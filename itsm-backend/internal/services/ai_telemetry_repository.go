@@ -90,13 +90,18 @@ func (r *aiTelemetryRepository) SaveAuditLedger(ctx context.Context, tenantID, u
 
 // UpdateFeedbackAccepted 翻转一条 ai_audit 记录的 accept/reject 决策。
 // 幂等：同值重复调用无副作用。仅对 item_type='ai_audit' 生效。
+//
+// 占位符编号必须与它在 SQL 文本中的**首次出现顺序**一致：SQLite 按出现顺序
+// 分配参数索引，而 mattn/go-sqlite3 按位置序号绑定；两者不一致时参数会
+// 落到错误的占位符上（曾致 UPDATE 影响 0 行 → 误报 ErrFeedbackNotFound）。
+// PostgreSQL 按编号绑定，重排编号对生产语义等价。
 func (r *aiTelemetryRepository) UpdateFeedbackAccepted(ctx context.Context, tenantID int64, id int64, accepted bool) error {
 	const sqlStr = `
 		UPDATE ai_feedbacks
-		SET accepted = $3
-		WHERE id = $1 AND tenant_id = $2 AND item_type = 'ai_audit'
+		SET accepted = $1
+		WHERE id = $2 AND tenant_id = $3 AND item_type = 'ai_audit'
 	`
-	res, err := r.db.ExecContext(ctx, sqlStr, id, tenantID, accepted)
+	res, err := r.db.ExecContext(ctx, sqlStr, accepted, id, tenantID)
 	if err != nil {
 		return fmt.Errorf("update ai feedback accepted: %w", err)
 	}

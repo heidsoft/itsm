@@ -124,7 +124,7 @@ func TestAISharedValueTypesAreDTOAliases(t *testing.T) {
 		typ  reflect.Type
 		want string
 	}{
-		{"AIEvaluationReport", reflect.TypeOf(dto.AIEvaluationReport{}), "GeneratedAt,LookbackDays,TotalFeedback,UsefulRate,AcceptedRate,AvgConfidence,HealthScore,HasData,ByScenario,BySkill,ConfidenceCalibration,Platform"},
+		{"AIEvaluationReport", reflect.TypeOf(dto.AIEvaluationReport{}), "AIDecisionMetrics,MinHealthDecisions,GeneratedAt,LookbackDays,TotalFeedback,UsefulRate,AvgConfidence,HealthScore,HasData,ByScenario,BySkill,ConfidenceCalibration,Platform"},
 		{"AIAuditEntry", reflect.TypeOf(dto.AIAuditEntry{}), "ID,CreatedAt,TenantID,UserID,RequestID,Scenario,InputRef,PromptVersion,Model,Confidence,Accepted,Suggestion,Notes"},
 		{"ForecastOutput", reflect.TypeOf(dto.ForecastOutput{}), "Predictions,Confidence,Model,Insights,Seasonality,Trend,AnomalyDates"},
 		{"SkillManifest", reflect.TypeOf(dto.SkillManifest{}), "Name,Version,Title,Provider,Description,LongDescription,IconURL,Screenshots,Tags,Category,Capabilities,InputSchema,OutputSchema,RequiredPermissions,MinSystemVersion,Author,Rating,InstallCount,IsOfficial,Checksum"},
