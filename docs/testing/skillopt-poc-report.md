@@ -258,3 +258,39 @@ improvement**. We do not claim success. `steps=72=train_size/batch_size`.
 Upstream `total tokens` counts only optimizer/reflect (skipped); real target
 tokens are in my `Trajectory`. No production publish; Go still requires
 gate + independent test + human `ai:approve` + two-person.
+
+
+### 7c. LARGER n + real SkillOpt attempt — NO credible improvement [verified run]
+
+Addressing the n=12 small-sample concern with the real MiniMax-M3 key.
+
+**Larger-n independent measurement (n=48, FULL held-out test, not sampled):**
+baseline `skills/baseline.md` vs hand-authored `skills/candidate.md`, same
+evaluator, independent, temp=0, max_tokens=256, server-side gold:
+
+| n | baseline | candidate | delta | gate | tokens | wall |
+|:--|:--|:--|:--|:--|:--|:--|
+| 12 | 0.7500 | 0.9167 | **+0.1667** | true | 17460 | 42.2s |
+| **48** | **0.8958** (43/48) | **0.8750** (42/48) | **−0.0208** (regression) | **false** | 69788 | 182.5s |
+
+**Honest conclusion:** the **n=12 +0.1667 was small-sample noise.** At n=48
+the hand-authored "candidate" is **not better** — slightly worse. **No credible
+improvement. Our Go control plane would REJECT it** (`candidateScore >
+baselineScore` strictly on independent test required). We do not claim success.
+
+**Official upstream `scripts.train`, MiniMax-M3, `sel_env_num=8`, larger
+`train.limit`, `merge_batch_size=2`, `max_completion_tokens=256`, 1 epoch:**
+```
+steps=72 accept=0 reject=0 skip=72 best_score=1.0000 (step 0) wall=8s
+epoch 1: accept=0 reject=0 best=1.0000 total tokens(upstream)=0
+```
+Baseline selection `1.0000` (nothing to improve) / no patch accepted.
+**Not a SkillOpt-trained improvement; not statistically significant; not
+published.** No production release. No fabrication. 
+
+### Blocked now even with a real strong key
+- **No credible improvement to find** on this task/model/baseline at larger n.
+- A *fully faithful* upstream run additionally needs my injected target calls
+  counted into SkillOpt's `total tokens`, and upstream optimizer calls not
+  skipped — requires a baseline that isn't already perfect on a harder,
+  disjoint held-out set; tracked as next-phase, not claimed here.
