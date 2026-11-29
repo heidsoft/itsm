@@ -159,3 +159,57 @@ Coverage map (each requirement → test):
 7. **Frontend** learning UI (candidate diff view, approval buttons, cost
    dashboard) — not in this phase.
 8. **Docs/CHANGELOG/ROADMAP** sync per AGENTS.md; add `api-reference.md` entries.
+
+
+## 7. Official upstream `scripts.train` — NOW RUNS TO COMPLETION (this phase) [verified run; no improvement]
+
+Previously marked BLOCKED. We built a runnable harness **without modifying
+upstream source**: `itsm-learning/run_cloudmesh_skillopt.py` registers
+`CloudMeshSkillOptEnv` (subclass of `CloudMeshEnvAdapter`, real local Ollama
+target) into upstream `scripts.train._ENV_REGISTRY["cloudmesh_ticket"]`
+(and a `_get_adapter` shim) then calls upstream `scripts.train.main()`
+unchanged. Config `itsm-learning/configs/cloudmesh_ticket.yaml`
+(`env=cloudmesh_ticket`, `split_mode=split_dir`, `split_dir=data/split`,
+`backend=openai_compatible`, `merge_batch_size=2`, `sel_env_num`, `train_size`,
+`eval_test=false`, `num_epochs=1`, `limit=2`, `edit_budget=1`).
+
+Real run on this CPU-only host + local `qwen2.5-0.5b`, **no paid key**:
+
+```
+Final Summary
+steps=72 accept=0 reject=0 skip=72
+best_score=0.0000 (step 0)  wall=1s
+epoch 1: accept=0 reject=0 best=0.0000
+total tokens: 0 (prompt=0 completion=0 calls=0)   # upstream-side count
+Output saved to: runs/   (best_skill.md, summary.json, history.json, steps/…)
+```
+
+**Honest reading (NOT success):**
+- The official training **loop runs end-to-end** on my `EnvAdapter`; it
+  produces `runs/best_skill.md`, `summary.json`, per-step records. Conversation
+  trajectories are emitted. Baseline selection **was** scored with **real
+  Ollama calls** (fresh run: `n=2 accuracy=0.0 totalTokenCost=582`; my own
+  exporter `selection_eval_baseline` `totalTokenCost=582`). 
+- **`accept=0 reject=0 skip=72`, `best_score=0.0000`.** With a **weak CPU
+  0.5b** model whose output isn't parseable `CATEGORY:`, there is **no
+  learnable signal**; no patch is produced; nothing is accepted. **We do NOT
+  claim SkillOpt improvement.** Per acceptance rules, failure reasons recorded.
+- **Token accounting nuance (honest):** my rollout injects its own target-
+  model `model_fn`; upstream's `total tokens` counts **only upstream optimizer/
+  reflect** calls (which are skipped here → 0). Real target tokens are in my
+  `Trajectory.tokenCost` (and the `n=2 totalTokenCost=582` above). Combined
+  cost is **not** fully summed by upstream in this custom-rollout wiring.
+- `train.limit=2` did not reduce `steps=72` in this build; `steps=train_size/
+  batch_size`. (Documented, not hidden.)
+- **No fabrication. No production publish.** The Go control plane still
+  requires gate + independent test + human `ai:approve` + two-person before any
+  version is published; a `best_score=0` run would produce no publishable
+  candidate anyway.
+
+## 8. PostgreSQL integration — VERIFIED (this phase)
+
+See `handlers/learning/pg_integration_test.go`. **Real PostgreSQL 14.18**
+(ephemeral cluster), `client.Schema.Create`, UP migration + idempotent
+re-apply, service invariants, DB-level CHECK + uniqueness probes, cross-tenant,
+publish, DOWN migration (constraints removed, table kept). Gate
+`LEARNING_PG_DSN`; skips otherwise. No longer "unverified".

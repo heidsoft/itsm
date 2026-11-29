@@ -44,6 +44,12 @@ class CloudMeshEnvAdapter(_SkillOptEnvAdapter):  # type: ignore[misc,valid-type]
         tenant_id: int | None = None,
     ) -> None:
         self.loader = loader.for_tenant(tenant_id) if tenant_id else loader
+        # attributes SkillOpt's default `reflect` reads
+        self.analyst_workers = 1
+        self.failure_only = False
+        self.minibatch_size = 1
+        self.edit_budget = 1
+        self.max_completion_tokens = 4096
         self.rollout_engine = CloudMeshRollout(
             model_fn=model_fn,
             evaluator=TicketEvaluator(),
@@ -75,6 +81,17 @@ class CloudMeshEnvAdapter(_SkillOptEnvAdapter):  # type: ignore[misc,valid-type]
         items = self.loader.get_split(s)
         return _deterministic_sample(items, env_num, seed)
 
+    # ---- env from batch (use batch.payload when present) -----------------
+    def build_env_from_batch(self, batch, **kwargs):
+        # SkillOpt's default drops batch.payload; we prefer the already-sampled
+        # items the dataloader put there, falling back to our own sampling.
+        payload = getattr(batch, "payload", None)
+        if payload:
+            return [_item_from_mapping(x) if isinstance(x, dict) else x for x in payload]
+        if batch.phase == "train":
+            return self.build_train_env(batch_size=batch.batch_size, seed=batch.seed, **kwargs)
+        return self.build_eval_env(env_num=batch.batch_size, split=batch.split, seed=batch.seed, **kwargs)
+
     # ---- rollout ----------------------------------------------------------
     def rollout(self, env_manager: list[TicketItem], skill_content: str, out_dir: str, **kwargs: Any) -> list[dict]:
         rows, trajs = self.rollout_engine.run_batch(skill_content, env_manager, out_dir)
@@ -90,6 +107,10 @@ class CloudMeshEnvAdapter(_SkillOptEnvAdapter):  # type: ignore[misc,valid-type]
         if callable(parent):  # pragma: no cover
             return parent(results, items)
         return list(results)
+
+
+def _item_from_mapping(x: dict) -> TicketItem:
+    return TicketItem.from_mapping(x, default_split=x.get("split", "train"))
 
 
 def _deterministic_sample(items: list[TicketItem], n: int, seed: int) -> list[TicketItem]:

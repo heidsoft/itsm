@@ -28,6 +28,7 @@ import os
 from typing import Any
 
 from .schema import TicketItem, VALID_SPLITS
+SplitTrain = "train"
 
 try:  # pragma: no cover - depends on optional dependency
     from skillopt.datasets.base import SplitDataLoader as _SkillOptSplitDataLoader
@@ -94,6 +95,23 @@ class CloudMeshSplitDataLoader(_SkillOptSplitDataLoader):  # type: ignore[misc,v
             raise TenantIsolationError("tenant_id must be positive")
         subset = [i for i in self._items if i.tenant_id == tenant_id]
         return CloudMeshSplitDataLoader(subset, tenant_id=tenant_id)
+
+    _SPLIT_ALIAS = {"train":"train","valid_seen":"val","selection":"val","val":"val","valid_unseen":"test","test":"test"}
+
+    def get_split_items(self, split: str) -> list[dict]:
+        """SkillOpt hook. Map aliases -> canonical; serve from self._items.
+
+        We don't rely on SplitDataLoader._splits being populated (our setup
+        intentionally doesn't call SplitDataLoader.setup), so read directly.
+        """
+        canon = self._SPLIT_ALIAS.get(split, split)
+        pool = [i for i in self._items if i.split == canon]
+        if self._tenant_id is not None:
+            pool = [i for i in pool if i.tenant_id == self._tenant_id]
+        return [i.to_skillopt_item() for i in pool]
+
+    def get_train_size(self) -> int | None:
+        return len(self.get_split(SplitTrain)) if hasattr(self, "get_split") else len(self._items)
 
     def get_split(self, split: str) -> list[TicketItem]:
         if split not in VALID_SPLITS:
