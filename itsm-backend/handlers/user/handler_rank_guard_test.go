@@ -8,6 +8,7 @@ import (
 	"net/http/httptest"
 	"testing"
 
+	"itsm-backend/dto"
 	"itsm-backend/ent"
 	entuser "itsm-backend/ent/user"
 
@@ -22,16 +23,22 @@ type rankGuardService struct {
 	Service // 嵌入接口，未实现的方法被调用即 panic（测试不应触达）
 
 	target             *ent.User
+	targetsByID        map[int]*ent.User
 	getUserErr         error
 	deleteCalled       bool
 	changeStatusCall   bool
 	resetPasswordCall  bool
 	resetPasswordValue string
+	batchUpdateCalled  bool
 }
 
+// targetsByID 支持批量守卫按 ID 返回不同角色；未命中时回退到 target（兼容既有单用户用例）。
 func (m *rankGuardService) GetUserByID(ctx context.Context, id, tenantID int) (*ent.User, error) {
 	if m.getUserErr != nil {
 		return nil, m.getUserErr
+	}
+	if u, ok := m.targetsByID[id]; ok {
+		return u, nil
 	}
 	return m.target, nil
 }
@@ -49,6 +56,11 @@ func (m *rankGuardService) ChangeUserStatus(ctx context.Context, id int, active 
 func (m *rankGuardService) ResetPassword(ctx context.Context, id int, newPassword string, tenantID int) error {
 	m.resetPasswordCall = true
 	m.resetPasswordValue = newPassword
+	return nil
+}
+
+func (m *rankGuardService) BatchUpdateUsers(ctx context.Context, req *dto.BatchUpdateUsersRequest, tenantID int) error {
+	m.batchUpdateCalled = true
 	return nil
 }
 
@@ -149,4 +161,64 @@ func TestResetPassword_UnknownTargetFallsThrough(t *testing.T) {
 
 	assert.Equal(t, http.StatusOK, w.Code, "mock service 返回成功；守卫不应自行伪造响应")
 	assert.True(t, svc.resetPasswordCall, "目标不存在时应落入 service 由其报 404")
+}
+
+// doBatchRankGuardPOST 构造批量请求 context；userIds 决定守卫检查哪些目标。
+func doBatchRankGuardPOST(h *UserHandler, userIDs string, action, callerRole string) (*httptest.ResponseRecorder, *gin.Context) {
+	w := httptest.NewRecorder()
+	c, _ := gin.CreateTestContext(w)
+	body := `{"userIds":` + userIDs + `,"action":"` + action + `"}`
+	c.Request = httptest.NewRequest(http.MethodPost, "/api/v1/users/batch", bytes.NewBufferString(body))
+	c.Request.Header.Set("Content-Type", "application/json")
+	c.Set("user_id", 100)
+	c.Set("role", callerRole)
+	c.Set("tenant_id", 1)
+	return w, c
+}
+
+// TestBatchUpdateUsers_RejectsHigherRankTarget V3.0 第 11 轮回归：批量停用不得包含
+// 高于自身角色的用户。此前批量路径绕过单用户秩守卫，admin 可一次停用 sysadmin/super_admin。
+func TestBatchUpdateUsers_RejectsHigherRankTarget(t *testing.T) {
+	for _, action := range []string{"deactivate", "activate", "department"} {
+		svc := &rankGuardService{targetsByID: map[int]*ent.User{
+			2: {ID: 2, TenantID: 1, Role: entuser.Role("agent"), Active: true},
+			3: {ID: 3, TenantID: 1, Role: entuser.Role("sysadmin"), Active: true},
+		}}
+		h := newRankGuardHandler(svc)
+
+		w, c := doBatchRankGuardPOST(h, "[2,3]", action, "admin")
+		h.BatchUpdateUsers(c)
+
+		assert.Equal(t, http.StatusForbidden, w.Code, "%s 批量含 sysadmin 应被拒绝", action)
+		assert.False(t, svc.batchUpdateCalled, "%s 被拒时不得触达 service", action)
+	}
+}
+
+// TestBatchUpdateUsers_AllowsLowerRankTargets 全部为同级/低级目标时整批放行，
+// 防止修复退化为「凡批量一律 403」的假安全。
+func TestBatchUpdateUsers_AllowsLowerRankTargets(t *testing.T) {
+	svc := &rankGuardService{targetsByID: map[int]*ent.User{
+		2: {ID: 2, TenantID: 1, Role: entuser.Role("agent"), Active: true},
+		3: {ID: 3, TenantID: 1, Role: entuser.Role("admin"), Active: true}, // 同级放行
+	}}
+	h := newRankGuardHandler(svc)
+
+	w, c := doBatchRankGuardPOST(h, "[2,3]", "deactivate", "admin")
+	h.BatchUpdateUsers(c)
+
+	assert.Equal(t, http.StatusOK, w.Code)
+	assert.True(t, svc.batchUpdateCalled)
+}
+
+// TestBatchUpdateUsers_UnknownTargetFallsThrough 目标不存在时守卫放行，交由 service
+// 按既有语义报「部分用户不存在或不属于当前租户」，错误契约不变。
+func TestBatchUpdateUsers_UnknownTargetFallsThrough(t *testing.T) {
+	svc := &rankGuardService{getUserErr: errors.New("用户不存在")}
+	h := newRankGuardHandler(svc)
+
+	w, c := doBatchRankGuardPOST(h, "[999]", "deactivate", "admin")
+	h.BatchUpdateUsers(c)
+
+	assert.Equal(t, http.StatusOK, w.Code, "mock service 返回成功；守卫不应自行伪造响应")
+	assert.True(t, svc.batchUpdateCalled, "目标不存在时应落入 service 由其报 404")
 }

@@ -77,10 +77,17 @@ if h.ensureTargetRankNotAboveCaller(c, id, tenantID) {
 - 兼容性：仅新增一种此前不该放行的 403；合法的低级/同级密码重置不受影响。前端无需改动（错误码 403 与 Delete/Status 既有守卫一致）。
 - 回滚：单次提交，删除守卫调用块即可完全回退；无数据迁移、无配置变更、无缓存结构变化。
 
-## 8. 遗留（登记，不在本轮范围）
+## 8. 第 11 轮追加：BatchUpdateUsers 批量秩守卫
 
-1. **BatchUpdateUsers 无 rank 守卫**：批量 `deactivate`/`department` 可绕过单用户守卫，把同租户高权限账号集体停用或改部门。同一根因，独立可验收，建议下一轮闭合。
-2. **最后管理员保护缺失**：`is_bootstrap_admin` 字段在用户管理面无消费方，租户可被删/停到无管理员。
-3. **mspRole 自授提权**：MSP 租户内 admin 可在 `UpdateUser` 请求体写 `mspRole:"provider_admin"`，登录时映射为 `msp_manager` 取得跨租户客户数据面；需 MSP 身份边界校验。
-4. **自定义角色 rank 绕过**：`CanGrantRoles` 按 `code` 查 rank，词表外自定义 code 落 default=0，可由有 `role:write` 的管理员建全权限角色再自授；需按权限码集合而非 code 比较。
-5. 本轮零前端改动、未做浏览器验证、未部署、未合并 PR。
+同一 PR 追加闭合第 10 轮登记的第 1 项遗留。`POST /api/v1/users/batch` 此前把 `userIds` 直接透传 service，service 只校验租户归属与「停用不含自己」，没有任何角色层级判断——admin 可用一次请求停用或改部门同租户的 sysadmin/super_admin，绕过单用户路径的秩守卫（批量停用还连带吊销目标 token，监督账号集体失效）。
+
+修复：新增 `ensureBatchTargetsRankNotAboveCaller`，复用同一个 `ensureTargetRankNotAboveCaller` 逐个目标检查（Rank 单一真源不另立口径），任一目标层级高于调用者即整批 403、service 零写入（fail-closed）。目标不存在时单用户守卫放行、交由 service 报既有文案「部分用户不存在或不属于当前租户」，错误契约不变。零 schema/权限码/路由/新接口/新生产文件。
+
+回归 3 例：三种 action（deactivate/activate/department）含 sysadmin 目标整批拒绝且不触达 service、全低级/同级目标放行、目标不存在交给 service。两路反向验证：① 完全中和批量守卫 → 3 用例红在 403→200；② 只检查首个目标（模拟「部分检查」假修复，高 rank 目标放在第二位）→ 同样红在断言，证明守卫覆盖整批而非仅首项；两路 `cmp` 逐字恢复。
+
+## 9. 遗留（登记，不在本轮范围）
+
+1. **最后管理员保护缺失**：`is_bootstrap_admin` 字段在用户管理面无消费方，租户可被删/停到无管理员。
+2. **mspRole 自授提权**：MSP 租户内 admin 可在 `UpdateUser` 请求体写 `mspRole:"provider_admin"`，登录时映射为 `msp_manager` 取得跨租户客户数据面；需 MSP 身份边界校验。
+3. **自定义角色 rank 绕过**：`CanGrantRoles` 按 `code` 查 rank，词表外自定义 code 落 default=0，可由有 `role:write` 的管理员建全权限角色再自授；需按权限码集合而非 code 比较。
+4. 两轮均零前端改动、未做浏览器验证、未部署、未合并 PR。

@@ -9,6 +9,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+- **Fix（权限，V3.0 第 11 轮追加）**：`POST /api/v1/users/batch` 补批量秩守卫，堵住绕过单用户守卫的批量提权/降权——此前 `DeleteUser`/`ChangeUserStatus`/`ResetPassword` 已有 `ensureTargetRankNotAboveCaller`，但批量路径直接把 `userIds` 透传 service，只校验租户归属与「停用不含自己」，不校验角色层级，admin 可一次停用/调部门同租户 sysadmin/super_admin（批量停用还连带吊销目标 token，监督账号集体失效）。新增 `ensureBatchTargetsRankNotAboveCaller` 复用同一个秩守卫逐个目标检查，任一目标层级高于调用者即整批 403、service 零写入（fail-closed）；目标不存在仍交由 service 报既有文案，错误契约不变。零 schema/权限码/路由/新接口/新生产文件，L.1 仍 124、L.3 仍 0。新增 3 例回归（三种 action 含高 rank 目标整批拒绝且不触达 service、全低级/同级目标放行、目标不存在交给 service）；两路反向验证（完全中和守卫、只检查首个目标的假修复）均精确红在 403→200 且触达 service，`cmp` 逐字恢复。第 10/11 轮同 PR 累积覆盖用户管理写面全部 rank 路径。
 - **Fix（权限）**：`PUT /api/v1/users/{id}/reset-password` 补角色层级守卫，堵住租户内 admin→sysadmin 提权（V3.0 第 10 轮）——同 handler 的 `DeleteUser`/`ChangeUserStatus` 已有 `ensureTargetRankNotAboveCaller`，唯独密码重置漏调，导致租户管理员可重置同租户 sysadmin/super_admin 的密码后以其身份登录、取得全部权限（整条链路在同一租户内，跨租户谓词挡不住）。在租户上下文校验后复用同一个守卫（Rank 单一真源 `domain/role.Rank`），目标层级高于调用者即 403、零写入；目标不存在仍按既有语义交由 service 报 404，错误契约不变。零 schema/迁移/权限码/路由/新生产文件，L.1 仍 124、L.3 仍 0。新增 3 例回归（高 rank 三员/超管拒绝且不触达 service、低级目标放行且密码原样传递、目标不存在放行交给 service）；既有两例 ResetPassword 测试补 `GetUserByID` mock 期望（本轮引入的真实红，按证据修复）。反向验证：中和守卫后拒绝用例精确红在 403→200 且触达 service，`cmp` 校验恢复逐字一致。设计见 `docs/engineering/user-reset-rank-guard-design.md`。遗留（未改，另轮处理）：`BatchUpdateUsers` 无 rank 守卫、最后管理员保护缺失、MSP `mspRole` 自授提权、自定义角色 code 绕过 rank。
 - **Fix**：AI 评估按人工已决记录计算采纳率，并分列采纳、拒绝与未决数。少于 10 条已决样本时暂停输出健康分。审计列表区分未决与拒绝，支持提交明确拒绝。
 
