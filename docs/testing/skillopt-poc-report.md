@@ -189,7 +189,7 @@ Output saved to: runs/   (best_skill.md, summary.json, history.json, steps/…)
   produces `runs/best_skill.md`, `summary.json`, per-step records. Conversation
   trajectories are emitted. Baseline selection **was** scored with **real
   Ollama calls** (fresh run: `n=2 accuracy=0.0 totalTokenCost=582`; my own
-  exporter `selection_eval_baseline` `totalTokenCost=582`). 
+  exporter `selection_eval_baseline` `totalTokenCost=582`).
 - **`accept=0 reject=0 skip=72`, `best_score=0.0000`.** With a **weak CPU
   0.5b** model whose output isn't parseable `CATEGORY:`, there is **no
   learnable signal**; no patch is produced; nothing is accepted. **We do NOT
