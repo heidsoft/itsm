@@ -449,6 +449,12 @@ func (h *UserHandler) ResetPassword(c *gin.Context) {
 		return
 	}
 
+	// 与 DeleteUser / ChangeUserStatus 同源的越权防护：禁止重置角色层级高于自身的账号密码。
+	// 缺失此守卫时，admin 可重置同租户 sysadmin/super_admin 的密码并登录接管其权限。
+	if h.ensureTargetRankNotAboveCaller(c, id, tenantID) {
+		return
+	}
+
 	err = h.userService.ResetPassword(c.Request.Context(), id, req.NewPassword, tenantID)
 	if err != nil {
 		h.logger.Errorf("重置密码失败: %v", err)
