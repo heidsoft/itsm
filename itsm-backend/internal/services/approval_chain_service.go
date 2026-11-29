@@ -3,8 +3,11 @@ package service
 import (
 	"context"
 	"fmt"
+	"net/http"
+	"strings"
 	"time"
 
+	"itsm-backend/common"
 	"itsm-backend/dto"
 	"itsm-backend/ent"
 	"itsm-backend/ent/approvalchain"
@@ -23,6 +26,47 @@ func NewApprovalChainService(client *ent.Client, logger *zap.SugaredLogger) *App
 		client: client,
 		logger: logger,
 	}
+}
+
+// validateApprovalChainReadiness 在审批链写库前校验 chain[].Role 中 group:<name> 步骤能否解析出审批人。
+//
+// 判据与流程定义发布守卫 validatePublishApprovalReadiness 同源：复用 approversForGroupName，
+// 严格对齐运行时 ExpandGroupsToUsers（组存在只取成员、不回退角色；组不存在才同名角色回退）。
+// 只在目标状态为 active 时校验——运行时 FindActiveChainByEntityType 只加载 active 链，
+// inactive 草稿允许先保存后补成员。查询报错一律失败关闭，不因异常而放行。
+func validateApprovalChainReadiness(ctx context.Context, client *ent.Client, tenantID int, steps []schema.ApprovalChainStep) error {
+	if client == nil || tenantID <= 0 {
+		return nil
+	}
+	var parts []string
+	for _, step := range steps {
+		role := strings.TrimSpace(step.Role)
+		if !strings.HasPrefix(role, "group:") {
+			continue
+		}
+		for _, name := range splitApprovalCSVTokens(strings.TrimPrefix(role, "group:")) {
+			hasApprover, reason, err := approversForGroupName(ctx, client, tenantID, name)
+			if err != nil {
+				return common.NewAppError(
+					common.ErrCodeConflict,
+					"审批链审批人就绪校验失败："+err.Error()+"；请修正审批链后重试。",
+					http.StatusConflict, nil,
+				)
+			}
+			if hasApprover {
+				continue
+			}
+			parts = append(parts, fmt.Sprintf("第 %d 级候选组 [%s] 解析不到任何审批人（%s）", step.Level, name, reason))
+		}
+	}
+	if len(parts) == 0 {
+		return nil
+	}
+	return common.NewAppError(
+		common.ErrCodeConflict,
+		fmt.Sprintf("审批链审批人就绪校验失败：%s。请为该组添加成员，或改用有成员的角色/组后再启用。", strings.Join(parts, "；")),
+		http.StatusConflict, nil,
+	)
 }
 
 // CreateApprovalChain 创建审批链
@@ -50,6 +94,14 @@ func (s *ApprovalChainService) CreateApprovalChain(ctx context.Context, req *dto
 	status := "active"
 	if req.Status != "" {
 		status = req.Status
+	}
+
+	// 激活态审批链会被 FindActiveChainByEntityType 选中并进入运行时解析；
+	// 空审批组在此刻必须阻断，否则任务创建后永远无人可批且无报错。
+	if status == "active" {
+		if err := validateApprovalChainReadiness(ctx, s.client, tenantID, chainSteps); err != nil {
+			return nil, err
+		}
 	}
 
 	entity, err := s.client.ApprovalChain.Create().
@@ -122,18 +174,22 @@ func (s *ApprovalChainService) ListApprovalChains(ctx context.Context, tenantID 
 
 // UpdateApprovalChain 更新审批链
 func (s *ApprovalChainService) UpdateApprovalChain(ctx context.Context, id int, req *dto.ApprovalChainRequest, tenantID int) (*ent.ApprovalChain, error) {
-	// 检查是否存在
-	exists, err := s.client.ApprovalChain.Query().
+	// 取出库中现有链：更新可能只改 status（激活）或只改 chain，
+	// 守卫必须按「最终落库状态」判定，而不是只看本次请求带了哪些字段。
+	existing, err := s.client.ApprovalChain.Query().
 		Where(approvalchain.ID(id)).
 		Where(approvalchain.TenantIDEQ(tenantID)).
-		Exist(ctx)
+		Only(ctx)
 	if err != nil {
+		if ent.IsNotFound(err) {
+			return nil, fmt.Errorf("审批链不存在: %d", id)
+		}
 		s.logger.Errorf("检查审批链失败: %v", err)
 		return nil, fmt.Errorf("检查审批链失败: %w", err)
 	}
-	if !exists {
-		return nil, fmt.Errorf("审批链不存在: %d", id)
-	}
+
+	effectiveChain := existing.Chain
+	effectiveStatus := existing.Status
 
 	update := s.client.ApprovalChain.UpdateOneID(id).
 		SetUpdatedAt(time.Now())
@@ -166,10 +222,19 @@ func (s *ApprovalChainService) UpdateApprovalChain(ctx context.Context, id int, 
 				ConditionAmountMax:  step.ConditionAmountMax,
 			}
 		}
+		effectiveChain = chainSteps
 		update = update.SetChain(chainSteps)
 	}
 	if req.Status != "" {
+		effectiveStatus = req.Status
 		update = update.SetStatus(req.Status)
+	}
+
+	// 激活态（含本次从 inactive 激活）必须过就绪守卫；停用草稿不做拦截。
+	if effectiveStatus == "active" {
+		if err := validateApprovalChainReadiness(ctx, s.client, tenantID, effectiveChain); err != nil {
+			return nil, err
+		}
 	}
 
 	entity, err := update.Save(ctx)
