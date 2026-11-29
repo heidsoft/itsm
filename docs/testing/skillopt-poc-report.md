@@ -213,3 +213,48 @@ See `handlers/learning/pg_integration_test.go`. **Real PostgreSQL 14.18**
 re-apply, service invariants, DB-level CHECK + uniqueness probes, cross-tenant,
 publish, DOWN migration (constraints removed, table kept). Gate
 `LEARNING_PG_DSN`; skips otherwise. No longer "unverified".
+
+
+### 7b. Re-run with a REAL strong model (MiniMax-M3) [verified run; no improvement to find]
+
+The prior §7 used local weak `qwen2.5-0.5b`. Re-checking `.env.prod`
+(**no `MINIMAX_API_KEY`**; instead `LLM_PROVIDER=minimax`, `LLM_MODEL=MiniMax-M3`,
+**a real `LLM_API_KEY` (`sk-…`, len 125, NOT a `ROTATED-…` placeholder)**;
+`itsm-backend/.env` `MINIMAX_API_KEY` IS `ROTATED-…`). Connectivity to
+**`https://api.minimaxi.com/v1`** with model **MiniMax-M3** verified; model
+emits `<think>…</think>` then `CATEGORY: <name>`. `extract_category` now
+strips `<think>…</think>` before the strict own-line contract.
+
+**Secret handling:** key read **at runtime** from `.env.prod`; **never
+printed, logged, written to any file/commit/note; never placed in prompts or
+trajectories**; passed via env `OPENAI_COMPATIBLE_API_KEY`. (`.env*` are
+gitignored; we add no secret.)
+
+#### Independent real baseline-vs-candidate, strong model [n=12 test]
+`CloudMeshRollout` + `TicketEvaluator`, same held-out test, independent runs,
+MiniMax-M3, temp=0, max_tokens=256, server-side gold:
+
+| | baseline `skills/baseline.md` | candidate `skills/candidate.md` (hand-authored) |
+|:--|:--|:--|
+| accuracy | **0.7500** (9/12) | **0.9167** (11/12) |
+| tokens | 8035 | 9425 |
+
+- **delta +0.1667**; `candidate_strictly_better=true`; total **17460 tokens**; wall **42.2s**.
+- **Still NOT a SkillOpt-trained candidate**; n=12 ⇒ not statistically robust.
+- (For contrast, weak local `qwen2.5-0.5b`: baseline 0.0833 → 0.2500, +0.1667, 8374 tokens.)
+
+#### Official upstream `scripts.train`, MiniMax-M3 target+optimizer [run]
+```
+Final Summary
+steps=72 accept=0 reject=0 skip=72
+best_score=1.0000 (step 0)   wall=10s
+epoch 1: accept=0 reject=0 best=1.0000
+total tokens: 0 (upstream-side)   # my injected target calls not counted
+```
+**Honest reading:** official loop runs; **MiniMax-M3 baseline selection is
+already `best_score=1.0000`** (perfect); there is nothing to improve →
+`accept=0 reject=0`, no patch, **no SkillOpt-trained candidate, no claimed
+improvement**. We do not claim success. `steps=72=train_size/batch_size`.
+Upstream `total tokens` counts only optimizer/reflect (skipped); real target
+tokens are in my `Trajectory`. No production publish; Go still requires
+gate + independent test + human `ai:approve` + two-person.

@@ -29,11 +29,19 @@ EVALUATOR_VERSION = "ticket-evaluator-v1"
 _CATEGORY_RE = re.compile(r"^\s*CATEGORY\s*:\s*([a-z_]+)\s*$", re.I | re.M)
 
 
+_THINK_RE = re.compile(r"<think>.*?</think>", re.S | re.I)
+
+
 def extract_category(raw_output: str) -> str | None:
-    """Pull `CATEGORY: <name>` from model output; ``None`` if absent/unknown."""
+    """Pull `CATEGORY: <name>` from model output; ``None`` if absent/unknown.
+
+    Strips reasoning `<think>...</think>` blocks (e.g. MiniMax-M3) first, then
+    applies the strict own-line contract. Model output is data; can't change gold.
+    """
     if not raw_output:
         return None
-    match = _CATEGORY_RE.search(raw_output)
+    cleaned = _THINK_RE.sub("", raw_output)
+    match = _CATEGORY_RE.search(cleaned)
     if not match:
         return None
     name = match.group(1).strip().lower()

@@ -62,9 +62,10 @@ class CloudMeshSkillOptEnv(CloudMeshEnvAdapter):
         allowed_tools: list[str] | None = None,
         **_ignored: object,
     ) -> None:
-        self._base_url = openai_compatible_base_url.rstrip("/")
-        self._api_key = openai_compatible_api_key or "ollama"
-        self._model = ollama_model
+        self._base_url = (os.environ.get("OPENAI_COMPATIBLE_BASE_URL") or openai_compatible_base_url).rstrip("/")
+        # key from env preferred; never logged; not written to files
+        self._api_key = os.environ.get("OPENAI_COMPATIBLE_API_KEY") or openai_compatible_api_key or "ollama"
+        self._model = os.environ.get("OPENAI_COMPATIBLE_MODEL") or ollama_model
         self._max_tokens = max_completion_tokens
 
         items = _load_items(data_path, split_dir)
@@ -79,6 +80,7 @@ class CloudMeshSkillOptEnv(CloudMeshEnvAdapter):
                 f"{self._base_url}/chat/completions", data=body,
                 headers={"Content-Type": "application/json", "Authorization": f"Bearer {self._api_key}"},
             )
+            req_headers = req.headers
             with urllib.request.urlopen(req, timeout=300) as r:
                 d = json.load(r)
             u = d.get("usage", {})
