@@ -189,6 +189,12 @@ type KnowledgeArticleVersion func(*sql.Selector)
 // KnownError is the predicate function for knownerror builders.
 type KnownError func(*sql.Selector)
 
+// LearningDataset is the predicate function for learningdataset builders.
+type LearningDataset func(*sql.Selector)
+
+// LearningJob is the predicate function for learningjob builders.
+type LearningJob func(*sql.Selector)
+
 // MSPAllocation is the predicate function for mspallocation builders.
 type MSPAllocation func(*sql.Selector)
 
@@ -335,6 +341,15 @@ type ServiceRequest func(*sql.Selector)
 
 // ServiceRequestApproval is the predicate function for servicerequestapproval builders.
 type ServiceRequestApproval func(*sql.Selector)
+
+// SkillCandidate is the predicate function for skillcandidate builders.
+type SkillCandidate func(*sql.Selector)
+
+// SkillEvaluation is the predicate function for skillevaluation builders.
+type SkillEvaluation func(*sql.Selector)
+
+// SkillVersion is the predicate function for skillversion builders.
+type SkillVersion func(*sql.Selector)
 
 // SourceOrganization is the predicate function for sourceorganization builders.
 type SourceOrganization func(*sql.Selector)

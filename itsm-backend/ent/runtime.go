@@ -66,6 +66,8 @@ import (
 	"itsm-backend/ent/knowledgearticlesession"
 	"itsm-backend/ent/knowledgearticleversion"
 	"itsm-backend/ent/knownerror"
+	"itsm-backend/ent/learningdataset"
+	"itsm-backend/ent/learningjob"
 	"itsm-backend/ent/marketplaceitem"
 	"itsm-backend/ent/menu"
 	"itsm-backend/ent/message"
@@ -106,6 +108,9 @@ import (
 	"itsm-backend/ent/servicecustomer"
 	"itsm-backend/ent/servicerequest"
 	"itsm-backend/ent/servicerequestapproval"
+	"itsm-backend/ent/skillcandidate"
+	"itsm-backend/ent/skillevaluation"
+	"itsm-backend/ent/skillversion"
 	"itsm-backend/ent/slaalerthistory"
 	"itsm-backend/ent/slaalertrule"
 	"itsm-backend/ent/sladefinition"
@@ -2623,6 +2628,256 @@ func init() {
 	knownerror.DefaultUpdatedAt = knownerrorDescUpdatedAt.Default.(func() time.Time)
 	// knownerror.UpdateDefaultUpdatedAt holds the default value on update for the updated_at field.
 	knownerror.UpdateDefaultUpdatedAt = knownerrorDescUpdatedAt.UpdateDefault.(func() time.Time)
+	learningdatasetFields := schema.LearningDataset{}.Fields()
+	_ = learningdatasetFields
+	// learningdatasetDescTenantID is the schema descriptor for tenant_id field.
+	learningdatasetDescTenantID := learningdatasetFields[0].Descriptor()
+	// learningdataset.TenantIDValidator is a validator for the "tenant_id" field. It is called by the builders before save.
+	learningdataset.TenantIDValidator = learningdatasetDescTenantID.Validators[0].(func(int) error)
+	// learningdatasetDescName is the schema descriptor for name field.
+	learningdatasetDescName := learningdatasetFields[1].Descriptor()
+	// learningdataset.NameValidator is a validator for the "name" field. It is called by the builders before save.
+	learningdataset.NameValidator = func() func(string) error {
+		validators := learningdatasetDescName.Validators
+		fns := [...]func(string) error{
+			validators[0].(func(string) error),
+			validators[1].(func(string) error),
+		}
+		return func(name string) error {
+			for _, fn := range fns {
+				if err := fn(name); err != nil {
+					return err
+				}
+			}
+			return nil
+		}
+	}()
+	// learningdatasetDescVersion is the schema descriptor for version field.
+	learningdatasetDescVersion := learningdatasetFields[2].Descriptor()
+	// learningdataset.VersionValidator is a validator for the "version" field. It is called by the builders before save.
+	learningdataset.VersionValidator = func() func(string) error {
+		validators := learningdatasetDescVersion.Validators
+		fns := [...]func(string) error{
+			validators[0].(func(string) error),
+			validators[1].(func(string) error),
+		}
+		return func(version string) error {
+			for _, fn := range fns {
+				if err := fn(version); err != nil {
+					return err
+				}
+			}
+			return nil
+		}
+	}()
+	// learningdatasetDescTaskType is the schema descriptor for task_type field.
+	learningdatasetDescTaskType := learningdatasetFields[3].Descriptor()
+	// learningdataset.DefaultTaskType holds the default value on creation for the task_type field.
+	learningdataset.DefaultTaskType = learningdatasetDescTaskType.Default.(string)
+	// learningdataset.TaskTypeValidator is a validator for the "task_type" field. It is called by the builders before save.
+	learningdataset.TaskTypeValidator = learningdatasetDescTaskType.Validators[0].(func(string) error)
+	// learningdatasetDescSource is the schema descriptor for source field.
+	learningdatasetDescSource := learningdatasetFields[4].Descriptor()
+	// learningdataset.DefaultSource holds the default value on creation for the source field.
+	learningdataset.DefaultSource = learningdatasetDescSource.Default.(string)
+	// learningdataset.SourceValidator is a validator for the "source" field. It is called by the builders before save.
+	learningdataset.SourceValidator = learningdatasetDescSource.Validators[0].(func(string) error)
+	// learningdatasetDescTrainCount is the schema descriptor for train_count field.
+	learningdatasetDescTrainCount := learningdatasetFields[5].Descriptor()
+	// learningdataset.DefaultTrainCount holds the default value on creation for the train_count field.
+	learningdataset.DefaultTrainCount = learningdatasetDescTrainCount.Default.(int)
+	// learningdatasetDescValCount is the schema descriptor for val_count field.
+	learningdatasetDescValCount := learningdatasetFields[6].Descriptor()
+	// learningdataset.DefaultValCount holds the default value on creation for the val_count field.
+	learningdataset.DefaultValCount = learningdatasetDescValCount.Default.(int)
+	// learningdatasetDescTestCount is the schema descriptor for test_count field.
+	learningdatasetDescTestCount := learningdatasetFields[7].Descriptor()
+	// learningdataset.DefaultTestCount holds the default value on creation for the test_count field.
+	learningdataset.DefaultTestCount = learningdatasetDescTestCount.Default.(int)
+	// learningdatasetDescSplitManifest is the schema descriptor for split_manifest field.
+	learningdatasetDescSplitManifest := learningdatasetFields[8].Descriptor()
+	// learningdataset.DefaultSplitManifest holds the default value on creation for the split_manifest field.
+	learningdataset.DefaultSplitManifest = learningdatasetDescSplitManifest.Default.(map[string][]string)
+	// learningdatasetDescContentChecksum is the schema descriptor for content_checksum field.
+	learningdatasetDescContentChecksum := learningdatasetFields[9].Descriptor()
+	// learningdataset.ContentChecksumValidator is a validator for the "content_checksum" field. It is called by the builders before save.
+	learningdataset.ContentChecksumValidator = func() func(string) error {
+		validators := learningdatasetDescContentChecksum.Validators
+		fns := [...]func(string) error{
+			validators[0].(func(string) error),
+			validators[1].(func(string) error),
+		}
+		return func(content_checksum string) error {
+			for _, fn := range fns {
+				if err := fn(content_checksum); err != nil {
+					return err
+				}
+			}
+			return nil
+		}
+	}()
+	// learningdatasetDescLeakageChecked is the schema descriptor for leakage_checked field.
+	learningdatasetDescLeakageChecked := learningdatasetFields[10].Descriptor()
+	// learningdataset.DefaultLeakageChecked holds the default value on creation for the leakage_checked field.
+	learningdataset.DefaultLeakageChecked = learningdatasetDescLeakageChecked.Default.(bool)
+	// learningdatasetDescLeakageReport is the schema descriptor for leakage_report field.
+	learningdatasetDescLeakageReport := learningdatasetFields[11].Descriptor()
+	// learningdataset.DefaultLeakageReport holds the default value on creation for the leakage_report field.
+	learningdataset.DefaultLeakageReport = learningdatasetDescLeakageReport.Default.(string)
+	// learningdataset.LeakageReportValidator is a validator for the "leakage_report" field. It is called by the builders before save.
+	learningdataset.LeakageReportValidator = learningdatasetDescLeakageReport.Validators[0].(func(string) error)
+	// learningdatasetDescStatus is the schema descriptor for status field.
+	learningdatasetDescStatus := learningdatasetFields[12].Descriptor()
+	// learningdataset.DefaultStatus holds the default value on creation for the status field.
+	learningdataset.DefaultStatus = learningdatasetDescStatus.Default.(string)
+	// learningdataset.StatusValidator is a validator for the "status" field. It is called by the builders before save.
+	learningdataset.StatusValidator = learningdatasetDescStatus.Validators[0].(func(string) error)
+	// learningdatasetDescCreatedBy is the schema descriptor for created_by field.
+	learningdatasetDescCreatedBy := learningdatasetFields[13].Descriptor()
+	// learningdataset.DefaultCreatedBy holds the default value on creation for the created_by field.
+	learningdataset.DefaultCreatedBy = learningdatasetDescCreatedBy.Default.(string)
+	// learningdataset.CreatedByValidator is a validator for the "created_by" field. It is called by the builders before save.
+	learningdataset.CreatedByValidator = learningdatasetDescCreatedBy.Validators[0].(func(string) error)
+	// learningdatasetDescCreatedAt is the schema descriptor for created_at field.
+	learningdatasetDescCreatedAt := learningdatasetFields[14].Descriptor()
+	// learningdataset.DefaultCreatedAt holds the default value on creation for the created_at field.
+	learningdataset.DefaultCreatedAt = learningdatasetDescCreatedAt.Default.(func() time.Time)
+	// learningdatasetDescUpdatedAt is the schema descriptor for updated_at field.
+	learningdatasetDescUpdatedAt := learningdatasetFields[15].Descriptor()
+	// learningdataset.DefaultUpdatedAt holds the default value on creation for the updated_at field.
+	learningdataset.DefaultUpdatedAt = learningdatasetDescUpdatedAt.Default.(func() time.Time)
+	// learningdataset.UpdateDefaultUpdatedAt holds the default value on update for the updated_at field.
+	learningdataset.UpdateDefaultUpdatedAt = learningdatasetDescUpdatedAt.UpdateDefault.(func() time.Time)
+	learningjobFields := schema.LearningJob{}.Fields()
+	_ = learningjobFields
+	// learningjobDescTenantID is the schema descriptor for tenant_id field.
+	learningjobDescTenantID := learningjobFields[0].Descriptor()
+	// learningjob.TenantIDValidator is a validator for the "tenant_id" field. It is called by the builders before save.
+	learningjob.TenantIDValidator = learningjobDescTenantID.Validators[0].(func(int) error)
+	// learningjobDescDatasetID is the schema descriptor for dataset_id field.
+	learningjobDescDatasetID := learningjobFields[1].Descriptor()
+	// learningjob.DatasetIDValidator is a validator for the "dataset_id" field. It is called by the builders before save.
+	learningjob.DatasetIDValidator = learningjobDescDatasetID.Validators[0].(func(int) error)
+	// learningjobDescBaseSkillVersionID is the schema descriptor for base_skill_version_id field.
+	learningjobDescBaseSkillVersionID := learningjobFields[2].Descriptor()
+	// learningjob.BaseSkillVersionIDValidator is a validator for the "base_skill_version_id" field. It is called by the builders before save.
+	learningjob.BaseSkillVersionIDValidator = learningjobDescBaseSkillVersionID.Validators[0].(func(int) error)
+	// learningjobDescSkillCode is the schema descriptor for skill_code field.
+	learningjobDescSkillCode := learningjobFields[3].Descriptor()
+	// learningjob.SkillCodeValidator is a validator for the "skill_code" field. It is called by the builders before save.
+	learningjob.SkillCodeValidator = func() func(string) error {
+		validators := learningjobDescSkillCode.Validators
+		fns := [...]func(string) error{
+			validators[0].(func(string) error),
+			validators[1].(func(string) error),
+		}
+		return func(skill_code string) error {
+			for _, fn := range fns {
+				if err := fn(skill_code); err != nil {
+					return err
+				}
+			}
+			return nil
+		}
+	}()
+	// learningjobDescStatus is the schema descriptor for status field.
+	learningjobDescStatus := learningjobFields[4].Descriptor()
+	// learningjob.DefaultStatus holds the default value on creation for the status field.
+	learningjob.DefaultStatus = learningjobDescStatus.Default.(string)
+	// learningjob.StatusValidator is a validator for the "status" field. It is called by the builders before save.
+	learningjob.StatusValidator = learningjobDescStatus.Validators[0].(func(string) error)
+	// learningjobDescIdempotencyKey is the schema descriptor for idempotency_key field.
+	learningjobDescIdempotencyKey := learningjobFields[5].Descriptor()
+	// learningjob.IdempotencyKeyValidator is a validator for the "idempotency_key" field. It is called by the builders before save.
+	learningjob.IdempotencyKeyValidator = func() func(string) error {
+		validators := learningjobDescIdempotencyKey.Validators
+		fns := [...]func(string) error{
+			validators[0].(func(string) error),
+			validators[1].(func(string) error),
+		}
+		return func(idempotency_key string) error {
+			for _, fn := range fns {
+				if err := fn(idempotency_key); err != nil {
+					return err
+				}
+			}
+			return nil
+		}
+	}()
+	// learningjobDescBudgetMaxTokens is the schema descriptor for budget_max_tokens field.
+	learningjobDescBudgetMaxTokens := learningjobFields[6].Descriptor()
+	// learningjob.DefaultBudgetMaxTokens holds the default value on creation for the budget_max_tokens field.
+	learningjob.DefaultBudgetMaxTokens = learningjobDescBudgetMaxTokens.Default.(int)
+	// learningjobDescBudgetMaxRuntimeSeconds is the schema descriptor for budget_max_runtime_seconds field.
+	learningjobDescBudgetMaxRuntimeSeconds := learningjobFields[7].Descriptor()
+	// learningjob.DefaultBudgetMaxRuntimeSeconds holds the default value on creation for the budget_max_runtime_seconds field.
+	learningjob.DefaultBudgetMaxRuntimeSeconds = learningjobDescBudgetMaxRuntimeSeconds.Default.(int)
+	// learningjobDescBudgetMaxCostMicros is the schema descriptor for budget_max_cost_micros field.
+	learningjobDescBudgetMaxCostMicros := learningjobFields[8].Descriptor()
+	// learningjob.DefaultBudgetMaxCostMicros holds the default value on creation for the budget_max_cost_micros field.
+	learningjob.DefaultBudgetMaxCostMicros = learningjobDescBudgetMaxCostMicros.Default.(int)
+	// learningjobDescConsumedTokens is the schema descriptor for consumed_tokens field.
+	learningjobDescConsumedTokens := learningjobFields[9].Descriptor()
+	// learningjob.DefaultConsumedTokens holds the default value on creation for the consumed_tokens field.
+	learningjob.DefaultConsumedTokens = learningjobDescConsumedTokens.Default.(int)
+	// learningjobDescConsumedRuntimeSeconds is the schema descriptor for consumed_runtime_seconds field.
+	learningjobDescConsumedRuntimeSeconds := learningjobFields[10].Descriptor()
+	// learningjob.DefaultConsumedRuntimeSeconds holds the default value on creation for the consumed_runtime_seconds field.
+	learningjob.DefaultConsumedRuntimeSeconds = learningjobDescConsumedRuntimeSeconds.Default.(int)
+	// learningjobDescConsumedCostMicros is the schema descriptor for consumed_cost_micros field.
+	learningjobDescConsumedCostMicros := learningjobFields[11].Descriptor()
+	// learningjob.DefaultConsumedCostMicros holds the default value on creation for the consumed_cost_micros field.
+	learningjob.DefaultConsumedCostMicros = learningjobDescConsumedCostMicros.Default.(int)
+	// learningjobDescAttempts is the schema descriptor for attempts field.
+	learningjobDescAttempts := learningjobFields[12].Descriptor()
+	// learningjob.DefaultAttempts holds the default value on creation for the attempts field.
+	learningjob.DefaultAttempts = learningjobDescAttempts.Default.(int)
+	// learningjobDescMaxAttempts is the schema descriptor for max_attempts field.
+	learningjobDescMaxAttempts := learningjobFields[13].Descriptor()
+	// learningjob.DefaultMaxAttempts holds the default value on creation for the max_attempts field.
+	learningjob.DefaultMaxAttempts = learningjobDescMaxAttempts.Default.(int)
+	// learningjobDescLeaseOwner is the schema descriptor for lease_owner field.
+	learningjobDescLeaseOwner := learningjobFields[14].Descriptor()
+	// learningjob.DefaultLeaseOwner holds the default value on creation for the lease_owner field.
+	learningjob.DefaultLeaseOwner = learningjobDescLeaseOwner.Default.(string)
+	// learningjob.LeaseOwnerValidator is a validator for the "lease_owner" field. It is called by the builders before save.
+	learningjob.LeaseOwnerValidator = learningjobDescLeaseOwner.Validators[0].(func(string) error)
+	// learningjobDescConfig is the schema descriptor for config field.
+	learningjobDescConfig := learningjobFields[16].Descriptor()
+	// learningjob.DefaultConfig holds the default value on creation for the config field.
+	learningjob.DefaultConfig = learningjobDescConfig.Default.(map[string]interface{})
+	// learningjobDescErrorClass is the schema descriptor for error_class field.
+	learningjobDescErrorClass := learningjobFields[17].Descriptor()
+	// learningjob.DefaultErrorClass holds the default value on creation for the error_class field.
+	learningjob.DefaultErrorClass = learningjobDescErrorClass.Default.(string)
+	// learningjob.ErrorClassValidator is a validator for the "error_class" field. It is called by the builders before save.
+	learningjob.ErrorClassValidator = learningjobDescErrorClass.Validators[0].(func(string) error)
+	// learningjobDescErrorMessage is the schema descriptor for error_message field.
+	learningjobDescErrorMessage := learningjobFields[18].Descriptor()
+	// learningjob.DefaultErrorMessage holds the default value on creation for the error_message field.
+	learningjob.DefaultErrorMessage = learningjobDescErrorMessage.Default.(string)
+	// learningjob.ErrorMessageValidator is a validator for the "error_message" field. It is called by the builders before save.
+	learningjob.ErrorMessageValidator = learningjobDescErrorMessage.Validators[0].(func(string) error)
+	// learningjobDescCancelRequested is the schema descriptor for cancel_requested field.
+	learningjobDescCancelRequested := learningjobFields[19].Descriptor()
+	// learningjob.DefaultCancelRequested holds the default value on creation for the cancel_requested field.
+	learningjob.DefaultCancelRequested = learningjobDescCancelRequested.Default.(bool)
+	// learningjobDescCreatedBy is the schema descriptor for created_by field.
+	learningjobDescCreatedBy := learningjobFields[22].Descriptor()
+	// learningjob.DefaultCreatedBy holds the default value on creation for the created_by field.
+	learningjob.DefaultCreatedBy = learningjobDescCreatedBy.Default.(string)
+	// learningjob.CreatedByValidator is a validator for the "created_by" field. It is called by the builders before save.
+	learningjob.CreatedByValidator = learningjobDescCreatedBy.Validators[0].(func(string) error)
+	// learningjobDescCreatedAt is the schema descriptor for created_at field.
+	learningjobDescCreatedAt := learningjobFields[23].Descriptor()
+	// learningjob.DefaultCreatedAt holds the default value on creation for the created_at field.
+	learningjob.DefaultCreatedAt = learningjobDescCreatedAt.Default.(func() time.Time)
+	// learningjobDescUpdatedAt is the schema descriptor for updated_at field.
+	learningjobDescUpdatedAt := learningjobFields[24].Descriptor()
+	// learningjob.DefaultUpdatedAt holds the default value on creation for the updated_at field.
+	learningjob.DefaultUpdatedAt = learningjobDescUpdatedAt.Default.(func() time.Time)
+	// learningjob.UpdateDefaultUpdatedAt holds the default value on update for the updated_at field.
+	learningjob.UpdateDefaultUpdatedAt = learningjobDescUpdatedAt.UpdateDefault.(func() time.Time)
 	mspallocationFields := schema.MSPAllocation{}.Fields()
 	_ = mspallocationFields
 	// mspallocationDescRole is the schema descriptor for role field.
@@ -4691,6 +4946,282 @@ func init() {
 	servicerequestapprovalDescVersion := servicerequestapprovalFields[17].Descriptor()
 	// servicerequestapproval.DefaultVersion holds the default value on creation for the version field.
 	servicerequestapproval.DefaultVersion = servicerequestapprovalDescVersion.Default.(int)
+	skillcandidateFields := schema.SkillCandidate{}.Fields()
+	_ = skillcandidateFields
+	// skillcandidateDescTenantID is the schema descriptor for tenant_id field.
+	skillcandidateDescTenantID := skillcandidateFields[0].Descriptor()
+	// skillcandidate.TenantIDValidator is a validator for the "tenant_id" field. It is called by the builders before save.
+	skillcandidate.TenantIDValidator = skillcandidateDescTenantID.Validators[0].(func(int) error)
+	// skillcandidateDescJobID is the schema descriptor for job_id field.
+	skillcandidateDescJobID := skillcandidateFields[1].Descriptor()
+	// skillcandidate.JobIDValidator is a validator for the "job_id" field. It is called by the builders before save.
+	skillcandidate.JobIDValidator = skillcandidateDescJobID.Validators[0].(func(int) error)
+	// skillcandidateDescBaseVersionID is the schema descriptor for base_version_id field.
+	skillcandidateDescBaseVersionID := skillcandidateFields[2].Descriptor()
+	// skillcandidate.BaseVersionIDValidator is a validator for the "base_version_id" field. It is called by the builders before save.
+	skillcandidate.BaseVersionIDValidator = skillcandidateDescBaseVersionID.Validators[0].(func(int) error)
+	// skillcandidateDescSkillCode is the schema descriptor for skill_code field.
+	skillcandidateDescSkillCode := skillcandidateFields[3].Descriptor()
+	// skillcandidate.SkillCodeValidator is a validator for the "skill_code" field. It is called by the builders before save.
+	skillcandidate.SkillCodeValidator = func() func(string) error {
+		validators := skillcandidateDescSkillCode.Validators
+		fns := [...]func(string) error{
+			validators[0].(func(string) error),
+			validators[1].(func(string) error),
+		}
+		return func(skill_code string) error {
+			for _, fn := range fns {
+				if err := fn(skill_code); err != nil {
+					return err
+				}
+			}
+			return nil
+		}
+	}()
+	// skillcandidateDescContent is the schema descriptor for content field.
+	skillcandidateDescContent := skillcandidateFields[4].Descriptor()
+	// skillcandidate.ContentValidator is a validator for the "content" field. It is called by the builders before save.
+	skillcandidate.ContentValidator = skillcandidateDescContent.Validators[0].(func(string) error)
+	// skillcandidateDescChecksum is the schema descriptor for checksum field.
+	skillcandidateDescChecksum := skillcandidateFields[5].Descriptor()
+	// skillcandidate.ChecksumValidator is a validator for the "checksum" field. It is called by the builders before save.
+	skillcandidate.ChecksumValidator = func() func(string) error {
+		validators := skillcandidateDescChecksum.Validators
+		fns := [...]func(string) error{
+			validators[0].(func(string) error),
+			validators[1].(func(string) error),
+		}
+		return func(checksum string) error {
+			for _, fn := range fns {
+				if err := fn(checksum); err != nil {
+					return err
+				}
+			}
+			return nil
+		}
+	}()
+	// skillcandidateDescDiff is the schema descriptor for diff field.
+	skillcandidateDescDiff := skillcandidateFields[6].Descriptor()
+	// skillcandidate.DefaultDiff holds the default value on creation for the diff field.
+	skillcandidate.DefaultDiff = skillcandidateDescDiff.Default.(string)
+	// skillcandidateDescStatus is the schema descriptor for status field.
+	skillcandidateDescStatus := skillcandidateFields[7].Descriptor()
+	// skillcandidate.DefaultStatus holds the default value on creation for the status field.
+	skillcandidate.DefaultStatus = skillcandidateDescStatus.Default.(string)
+	// skillcandidate.StatusValidator is a validator for the "status" field. It is called by the builders before save.
+	skillcandidate.StatusValidator = skillcandidateDescStatus.Validators[0].(func(string) error)
+	// skillcandidateDescBaselineScore is the schema descriptor for baseline_score field.
+	skillcandidateDescBaselineScore := skillcandidateFields[8].Descriptor()
+	// skillcandidate.DefaultBaselineScore holds the default value on creation for the baseline_score field.
+	skillcandidate.DefaultBaselineScore = skillcandidateDescBaselineScore.Default.(float64)
+	// skillcandidateDescCandidateScore is the schema descriptor for candidate_score field.
+	skillcandidateDescCandidateScore := skillcandidateFields[9].Descriptor()
+	// skillcandidate.DefaultCandidateScore holds the default value on creation for the candidate_score field.
+	skillcandidate.DefaultCandidateScore = skillcandidateDescCandidateScore.Default.(float64)
+	// skillcandidateDescScoreDelta is the schema descriptor for score_delta field.
+	skillcandidateDescScoreDelta := skillcandidateFields[10].Descriptor()
+	// skillcandidate.DefaultScoreDelta holds the default value on creation for the score_delta field.
+	skillcandidate.DefaultScoreDelta = skillcandidateDescScoreDelta.Default.(float64)
+	// skillcandidateDescGatePassed is the schema descriptor for gate_passed field.
+	skillcandidateDescGatePassed := skillcandidateFields[11].Descriptor()
+	// skillcandidate.DefaultGatePassed holds the default value on creation for the gate_passed field.
+	skillcandidate.DefaultGatePassed = skillcandidateDescGatePassed.Default.(bool)
+	// skillcandidateDescGateReason is the schema descriptor for gate_reason field.
+	skillcandidateDescGateReason := skillcandidateFields[12].Descriptor()
+	// skillcandidate.DefaultGateReason holds the default value on creation for the gate_reason field.
+	skillcandidate.DefaultGateReason = skillcandidateDescGateReason.Default.(string)
+	// skillcandidate.GateReasonValidator is a validator for the "gate_reason" field. It is called by the builders before save.
+	skillcandidate.GateReasonValidator = skillcandidateDescGateReason.Validators[0].(func(string) error)
+	// skillcandidateDescRejectionReason is the schema descriptor for rejection_reason field.
+	skillcandidateDescRejectionReason := skillcandidateFields[13].Descriptor()
+	// skillcandidate.DefaultRejectionReason holds the default value on creation for the rejection_reason field.
+	skillcandidate.DefaultRejectionReason = skillcandidateDescRejectionReason.Default.(string)
+	// skillcandidate.RejectionReasonValidator is a validator for the "rejection_reason" field. It is called by the builders before save.
+	skillcandidate.RejectionReasonValidator = skillcandidateDescRejectionReason.Validators[0].(func(string) error)
+	// skillcandidateDescApprovedBy is the schema descriptor for approved_by field.
+	skillcandidateDescApprovedBy := skillcandidateFields[14].Descriptor()
+	// skillcandidate.DefaultApprovedBy holds the default value on creation for the approved_by field.
+	skillcandidate.DefaultApprovedBy = skillcandidateDescApprovedBy.Default.(string)
+	// skillcandidate.ApprovedByValidator is a validator for the "approved_by" field. It is called by the builders before save.
+	skillcandidate.ApprovedByValidator = skillcandidateDescApprovedBy.Validators[0].(func(string) error)
+	// skillcandidateDescApprovalNote is the schema descriptor for approval_note field.
+	skillcandidateDescApprovalNote := skillcandidateFields[16].Descriptor()
+	// skillcandidate.DefaultApprovalNote holds the default value on creation for the approval_note field.
+	skillcandidate.DefaultApprovalNote = skillcandidateDescApprovalNote.Default.(string)
+	// skillcandidate.ApprovalNoteValidator is a validator for the "approval_note" field. It is called by the builders before save.
+	skillcandidate.ApprovalNoteValidator = skillcandidateDescApprovalNote.Validators[0].(func(string) error)
+	// skillcandidateDescPublishedVersionID is the schema descriptor for published_version_id field.
+	skillcandidateDescPublishedVersionID := skillcandidateFields[17].Descriptor()
+	// skillcandidate.DefaultPublishedVersionID holds the default value on creation for the published_version_id field.
+	skillcandidate.DefaultPublishedVersionID = skillcandidateDescPublishedVersionID.Default.(int)
+	// skillcandidateDescCreatedBy is the schema descriptor for created_by field.
+	skillcandidateDescCreatedBy := skillcandidateFields[19].Descriptor()
+	// skillcandidate.DefaultCreatedBy holds the default value on creation for the created_by field.
+	skillcandidate.DefaultCreatedBy = skillcandidateDescCreatedBy.Default.(string)
+	// skillcandidate.CreatedByValidator is a validator for the "created_by" field. It is called by the builders before save.
+	skillcandidate.CreatedByValidator = skillcandidateDescCreatedBy.Validators[0].(func(string) error)
+	// skillcandidateDescCreatedAt is the schema descriptor for created_at field.
+	skillcandidateDescCreatedAt := skillcandidateFields[20].Descriptor()
+	// skillcandidate.DefaultCreatedAt holds the default value on creation for the created_at field.
+	skillcandidate.DefaultCreatedAt = skillcandidateDescCreatedAt.Default.(func() time.Time)
+	// skillcandidateDescUpdatedAt is the schema descriptor for updated_at field.
+	skillcandidateDescUpdatedAt := skillcandidateFields[21].Descriptor()
+	// skillcandidate.DefaultUpdatedAt holds the default value on creation for the updated_at field.
+	skillcandidate.DefaultUpdatedAt = skillcandidateDescUpdatedAt.Default.(func() time.Time)
+	// skillcandidate.UpdateDefaultUpdatedAt holds the default value on update for the updated_at field.
+	skillcandidate.UpdateDefaultUpdatedAt = skillcandidateDescUpdatedAt.UpdateDefault.(func() time.Time)
+	skillevaluationFields := schema.SkillEvaluation{}.Fields()
+	_ = skillevaluationFields
+	// skillevaluationDescTenantID is the schema descriptor for tenant_id field.
+	skillevaluationDescTenantID := skillevaluationFields[0].Descriptor()
+	// skillevaluation.TenantIDValidator is a validator for the "tenant_id" field. It is called by the builders before save.
+	skillevaluation.TenantIDValidator = skillevaluationDescTenantID.Validators[0].(func(int) error)
+	// skillevaluationDescCandidateID is the schema descriptor for candidate_id field.
+	skillevaluationDescCandidateID := skillevaluationFields[1].Descriptor()
+	// skillevaluation.CandidateIDValidator is a validator for the "candidate_id" field. It is called by the builders before save.
+	skillevaluation.CandidateIDValidator = skillevaluationDescCandidateID.Validators[0].(func(int) error)
+	// skillevaluationDescJobID is the schema descriptor for job_id field.
+	skillevaluationDescJobID := skillevaluationFields[2].Descriptor()
+	// skillevaluation.JobIDValidator is a validator for the "job_id" field. It is called by the builders before save.
+	skillevaluation.JobIDValidator = skillevaluationDescJobID.Validators[0].(func(int) error)
+	// skillevaluationDescSplit is the schema descriptor for split field.
+	skillevaluationDescSplit := skillevaluationFields[3].Descriptor()
+	// skillevaluation.SplitValidator is a validator for the "split" field. It is called by the builders before save.
+	skillevaluation.SplitValidator = func() func(string) error {
+		validators := skillevaluationDescSplit.Validators
+		fns := [...]func(string) error{
+			validators[0].(func(string) error),
+			validators[1].(func(string) error),
+		}
+		return func(split string) error {
+			for _, fn := range fns {
+				if err := fn(split); err != nil {
+					return err
+				}
+			}
+			return nil
+		}
+	}()
+	// skillevaluationDescSampleCount is the schema descriptor for sample_count field.
+	skillevaluationDescSampleCount := skillevaluationFields[4].Descriptor()
+	// skillevaluation.DefaultSampleCount holds the default value on creation for the sample_count field.
+	skillevaluation.DefaultSampleCount = skillevaluationDescSampleCount.Default.(int)
+	// skillevaluationDescBaselineScore is the schema descriptor for baseline_score field.
+	skillevaluationDescBaselineScore := skillevaluationFields[5].Descriptor()
+	// skillevaluation.DefaultBaselineScore holds the default value on creation for the baseline_score field.
+	skillevaluation.DefaultBaselineScore = skillevaluationDescBaselineScore.Default.(float64)
+	// skillevaluationDescCandidateScore is the schema descriptor for candidate_score field.
+	skillevaluationDescCandidateScore := skillevaluationFields[6].Descriptor()
+	// skillevaluation.DefaultCandidateScore holds the default value on creation for the candidate_score field.
+	skillevaluation.DefaultCandidateScore = skillevaluationDescCandidateScore.Default.(float64)
+	// skillevaluationDescScoreDelta is the schema descriptor for score_delta field.
+	skillevaluationDescScoreDelta := skillevaluationFields[7].Descriptor()
+	// skillevaluation.DefaultScoreDelta holds the default value on creation for the score_delta field.
+	skillevaluation.DefaultScoreDelta = skillevaluationDescScoreDelta.Default.(float64)
+	// skillevaluationDescEvaluatorVersion is the schema descriptor for evaluator_version field.
+	skillevaluationDescEvaluatorVersion := skillevaluationFields[12].Descriptor()
+	// skillevaluation.DefaultEvaluatorVersion holds the default value on creation for the evaluator_version field.
+	skillevaluation.DefaultEvaluatorVersion = skillevaluationDescEvaluatorVersion.Default.(string)
+	// skillevaluation.EvaluatorVersionValidator is a validator for the "evaluator_version" field. It is called by the builders before save.
+	skillevaluation.EvaluatorVersionValidator = skillevaluationDescEvaluatorVersion.Validators[0].(func(string) error)
+	// skillevaluationDescDetail is the schema descriptor for detail field.
+	skillevaluationDescDetail := skillevaluationFields[13].Descriptor()
+	// skillevaluation.DefaultDetail holds the default value on creation for the detail field.
+	skillevaluation.DefaultDetail = skillevaluationDescDetail.Default.(string)
+	// skillevaluation.DetailValidator is a validator for the "detail" field. It is called by the builders before save.
+	skillevaluation.DetailValidator = skillevaluationDescDetail.Validators[0].(func(string) error)
+	// skillevaluationDescCreatedAt is the schema descriptor for created_at field.
+	skillevaluationDescCreatedAt := skillevaluationFields[14].Descriptor()
+	// skillevaluation.DefaultCreatedAt holds the default value on creation for the created_at field.
+	skillevaluation.DefaultCreatedAt = skillevaluationDescCreatedAt.Default.(func() time.Time)
+	skillversionFields := schema.SkillVersion{}.Fields()
+	_ = skillversionFields
+	// skillversionDescTenantID is the schema descriptor for tenant_id field.
+	skillversionDescTenantID := skillversionFields[0].Descriptor()
+	// skillversion.TenantIDValidator is a validator for the "tenant_id" field. It is called by the builders before save.
+	skillversion.TenantIDValidator = skillversionDescTenantID.Validators[0].(func(int) error)
+	// skillversionDescSkillCode is the schema descriptor for skill_code field.
+	skillversionDescSkillCode := skillversionFields[1].Descriptor()
+	// skillversion.SkillCodeValidator is a validator for the "skill_code" field. It is called by the builders before save.
+	skillversion.SkillCodeValidator = func() func(string) error {
+		validators := skillversionDescSkillCode.Validators
+		fns := [...]func(string) error{
+			validators[0].(func(string) error),
+			validators[1].(func(string) error),
+		}
+		return func(skill_code string) error {
+			for _, fn := range fns {
+				if err := fn(skill_code); err != nil {
+					return err
+				}
+			}
+			return nil
+		}
+	}()
+	// skillversionDescVersion is the schema descriptor for version field.
+	skillversionDescVersion := skillversionFields[2].Descriptor()
+	// skillversion.VersionValidator is a validator for the "version" field. It is called by the builders before save.
+	skillversion.VersionValidator = func() func(string) error {
+		validators := skillversionDescVersion.Validators
+		fns := [...]func(string) error{
+			validators[0].(func(string) error),
+			validators[1].(func(string) error),
+		}
+		return func(version string) error {
+			for _, fn := range fns {
+				if err := fn(version); err != nil {
+					return err
+				}
+			}
+			return nil
+		}
+	}()
+	// skillversionDescContent is the schema descriptor for content field.
+	skillversionDescContent := skillversionFields[3].Descriptor()
+	// skillversion.ContentValidator is a validator for the "content" field. It is called by the builders before save.
+	skillversion.ContentValidator = skillversionDescContent.Validators[0].(func(string) error)
+	// skillversionDescChecksum is the schema descriptor for checksum field.
+	skillversionDescChecksum := skillversionFields[4].Descriptor()
+	// skillversion.ChecksumValidator is a validator for the "checksum" field. It is called by the builders before save.
+	skillversion.ChecksumValidator = func() func(string) error {
+		validators := skillversionDescChecksum.Validators
+		fns := [...]func(string) error{
+			validators[0].(func(string) error),
+			validators[1].(func(string) error),
+		}
+		return func(checksum string) error {
+			for _, fn := range fns {
+				if err := fn(checksum); err != nil {
+					return err
+				}
+			}
+			return nil
+		}
+	}()
+	// skillversionDescStatus is the schema descriptor for status field.
+	skillversionDescStatus := skillversionFields[5].Descriptor()
+	// skillversion.DefaultStatus holds the default value on creation for the status field.
+	skillversion.DefaultStatus = skillversionDescStatus.Default.(string)
+	// skillversion.StatusValidator is a validator for the "status" field. It is called by the builders before save.
+	skillversion.StatusValidator = skillversionDescStatus.Validators[0].(func(string) error)
+	// skillversionDescParentVersionID is the schema descriptor for parent_version_id field.
+	skillversionDescParentVersionID := skillversionFields[6].Descriptor()
+	// skillversion.DefaultParentVersionID holds the default value on creation for the parent_version_id field.
+	skillversion.DefaultParentVersionID = skillversionDescParentVersionID.Default.(int)
+	// skillversionDescSourceJobID is the schema descriptor for source_job_id field.
+	skillversionDescSourceJobID := skillversionFields[7].Descriptor()
+	// skillversion.DefaultSourceJobID holds the default value on creation for the source_job_id field.
+	skillversion.DefaultSourceJobID = skillversionDescSourceJobID.Default.(int)
+	// skillversionDescCreatedBy is the schema descriptor for created_by field.
+	skillversionDescCreatedBy := skillversionFields[8].Descriptor()
+	// skillversion.DefaultCreatedBy holds the default value on creation for the created_by field.
+	skillversion.DefaultCreatedBy = skillversionDescCreatedBy.Default.(string)
+	// skillversion.CreatedByValidator is a validator for the "created_by" field. It is called by the builders before save.
+	skillversion.CreatedByValidator = skillversionDescCreatedBy.Validators[0].(func(string) error)
+	// skillversionDescCreatedAt is the schema descriptor for created_at field.
+	skillversionDescCreatedAt := skillversionFields[9].Descriptor()
+	// skillversion.DefaultCreatedAt holds the default value on creation for the created_at field.
+	skillversion.DefaultCreatedAt = skillversionDescCreatedAt.Default.(func() time.Time)
 	sourceorganizationFields := schema.SourceOrganization{}.Fields()
 	_ = sourceorganizationFields
 	// sourceorganizationDescTenantID is the schema descriptor for tenant_id field.

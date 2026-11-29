@@ -740,6 +740,30 @@ func (f KnownErrorFunc) Mutate(ctx context.Context, m ent.Mutation) (ent.Value, 
 	return nil, fmt.Errorf("unexpected mutation type %T. expect *ent.KnownErrorMutation", m)
 }
 
+// The LearningDatasetFunc type is an adapter to allow the use of ordinary
+// function as LearningDataset mutator.
+type LearningDatasetFunc func(context.Context, *ent.LearningDatasetMutation) (ent.Value, error)
+
+// Mutate calls f(ctx, m).
+func (f LearningDatasetFunc) Mutate(ctx context.Context, m ent.Mutation) (ent.Value, error) {
+	if mv, ok := m.(*ent.LearningDatasetMutation); ok {
+		return f(ctx, mv)
+	}
+	return nil, fmt.Errorf("unexpected mutation type %T. expect *ent.LearningDatasetMutation", m)
+}
+
+// The LearningJobFunc type is an adapter to allow the use of ordinary
+// function as LearningJob mutator.
+type LearningJobFunc func(context.Context, *ent.LearningJobMutation) (ent.Value, error)
+
+// Mutate calls f(ctx, m).
+func (f LearningJobFunc) Mutate(ctx context.Context, m ent.Mutation) (ent.Value, error) {
+	if mv, ok := m.(*ent.LearningJobMutation); ok {
+		return f(ctx, mv)
+	}
+	return nil, fmt.Errorf("unexpected mutation type %T. expect *ent.LearningJobMutation", m)
+}
+
 // The MSPAllocationFunc type is an adapter to allow the use of ordinary
 // function as MSPAllocation mutator.
 type MSPAllocationFunc func(context.Context, *ent.MSPAllocationMutation) (ent.Value, error)
@@ -1326,6 +1350,42 @@ func (f ServiceRequestApprovalFunc) Mutate(ctx context.Context, m ent.Mutation) 
 		return f(ctx, mv)
 	}
 	return nil, fmt.Errorf("unexpected mutation type %T. expect *ent.ServiceRequestApprovalMutation", m)
+}
+
+// The SkillCandidateFunc type is an adapter to allow the use of ordinary
+// function as SkillCandidate mutator.
+type SkillCandidateFunc func(context.Context, *ent.SkillCandidateMutation) (ent.Value, error)
+
+// Mutate calls f(ctx, m).
+func (f SkillCandidateFunc) Mutate(ctx context.Context, m ent.Mutation) (ent.Value, error) {
+	if mv, ok := m.(*ent.SkillCandidateMutation); ok {
+		return f(ctx, mv)
+	}
+	return nil, fmt.Errorf("unexpected mutation type %T. expect *ent.SkillCandidateMutation", m)
+}
+
+// The SkillEvaluationFunc type is an adapter to allow the use of ordinary
+// function as SkillEvaluation mutator.
+type SkillEvaluationFunc func(context.Context, *ent.SkillEvaluationMutation) (ent.Value, error)
+
+// Mutate calls f(ctx, m).
+func (f SkillEvaluationFunc) Mutate(ctx context.Context, m ent.Mutation) (ent.Value, error) {
+	if mv, ok := m.(*ent.SkillEvaluationMutation); ok {
+		return f(ctx, mv)
+	}
+	return nil, fmt.Errorf("unexpected mutation type %T. expect *ent.SkillEvaluationMutation", m)
+}
+
+// The SkillVersionFunc type is an adapter to allow the use of ordinary
+// function as SkillVersion mutator.
+type SkillVersionFunc func(context.Context, *ent.SkillVersionMutation) (ent.Value, error)
+
+// Mutate calls f(ctx, m).
+func (f SkillVersionFunc) Mutate(ctx context.Context, m ent.Mutation) (ent.Value, error) {
+	if mv, ok := m.(*ent.SkillVersionMutation); ok {
+		return f(ctx, mv)
+	}
+	return nil, fmt.Errorf("unexpected mutation type %T. expect *ent.SkillVersionMutation", m)
 }
 
 // The SourceOrganizationFunc type is an adapter to allow the use of ordinary

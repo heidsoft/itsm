@@ -59,6 +59,7 @@ import (
 	releaseHandler "itsm-backend/handlers/release"
 	"itsm-backend/handlers/service_catalog"
 	"itsm-backend/handlers/service_request"
+	"itsm-backend/handlers/learning"
 	"itsm-backend/handlers/skill"
 
 	"itsm-backend/handlers/mcp"
@@ -253,6 +254,10 @@ type RouterConfig struct {
 
 	// Skill Registry v1
 	SkillHandler *skill.Handler
+
+	// Agent Learning Plane（学习控制面：技能版本/数据集/训练任务/候选/评价）。
+	// 为 nil 时路由不注册，未启用学习的部署形态行为不变。
+	LearningHandler *learning.Handler
 
 	// MCP Handler —— 对外暴露 ITSM 能力的 Model Context Protocol 服务端。
 	// 协议面：POST /api/v1/mcp（JSON-RPC 2.0，方法级 dispatch）。
@@ -649,6 +654,12 @@ func SetupRoutes(r *gin.Engine, config *RouterConfig) {
 		//   POST   /api/v1/admin/skills/:code/invoke   统一调用入口（ai:read）
 		if config.SkillHandler != nil {
 			config.SkillHandler.RegisterRoutes(tenant.(*gin.RouterGroup))
+		}
+		// ==================== Agent Learning Plane ====================
+		// 路径：/api/v1/learning/{skill-versions,datasets,jobs,candidates}
+		// 权限：读 ai:read / 写 ai:write / 审批 ai:approve。
+		if config.LearningHandler != nil {
+			config.LearningHandler.RegisterRoutes(tenant.(*gin.RouterGroup))
 		}
 		// ==================== MCP 服务端 ====================
 		// 对外暴露 ITSM 能力的 Model Context Protocol 端点。

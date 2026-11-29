@@ -5228,3 +5228,40 @@ GET    /api/v1/on-call/current?groupId=5&at=2026-10-20T02:00:00Z
 ## 联系支持
 
 如有问题，请联系技术支持团队。
+
+---
+
+## Agent Learning Plane（学习控制面，/api/v1/learning）
+
+> Phase 1 最小闭环。租户隔离 + camelCase + `{code,message,data}`。
+> 权限复用：读 `ai:read` / 写 `ai:write` / 审批 `ai:approve`。列表返回 `{items,total,page,pageSize,totalPages}`。
+> 不做生产发布；发布需人工 `ai:approve` + 两人原则 + 门禁 + 独立 test 评价。详见 `docs/architecture/agent-learning-plane.md`。
+
+### 技能版本（不可变）
+- `GET /learning/skill-versions?skillCode&status&page&pageSize` `ai:read`
+- `POST /learning/skill-versions` `ai:write` body `{skillCode,version,content,parentVersionId?,status?}` → 已存在版本返回冲突；checksum=sha256(content)；**无更新接口**
+- `GET /learning/skill-versions/:id` `ai:read`（读取校验 checksum，失败 fail closed）
+
+### 数据集
+- `GET /learning/datasets?status&page&pageSize` `ai:read`
+- `POST /learning/datasets` `ai:write` body `{name,version,taskType?,source?,splitManifest}`；`splitManifest`=`{train,val,test}`→条目指纹；三份非空 + 两两互斥；未通过不可创建训练任务
+- `GET /learning/datasets/:id` `ai:read`
+
+### 训练任务
+- `GET /learning/jobs?status&page&pageSize` `ai:read`
+- `POST /learning/jobs` `ai:write` body `{datasetId,baseSkillVersionId,idempotencyKey,budget?,config?,maxAttempts?}`；`budget`=`{maxTokens,maxRuntimeSeconds,maxCostMicros}` 带硬上限；幂等命中返回既有 + header `X-Idempotent-Replay: true`
+- `GET /learning/jobs/:id` `ai:read`
+- `POST /learning/jobs/claim` `ai:write` body `{workerId,leaseSeconds?}` → `data:null` 表示无任务
+- `POST /learning/jobs/:id/heartbeat` `ai:write` body `{workerId,consumedTokens,consumedRuntimeSeconds,consumedCostMicros,leaseSeconds?}`（累计值；超预算→failed+409；取消→cancelled+409；租约丢失→409）
+- `POST /learning/jobs/:id/complete` `ai:write` body `{workerId,candidateContent,diff?,baselineScore,candidateScore,gatePassed,gateReason?,evaluations[]}`；候选+评价单事务；`evaluations[].split`∈train/val/test
+- `POST /learning/jobs/:id/fail` `ai:write` body `{workerId,errorClass,errorMessage?}`（errorMessage 净化，不存密钥/工单正文）
+- `POST /learning/jobs/:id/cancel` `ai:write`（pending→cancelled；running→置 cancelRequested 协作式）
+
+### 候选技能
+- `GET /learning/candidates?skillCode&status&page&pageSize` `ai:read`
+- `GET /learning/candidates/:id` `ai:read`（含 `diff`、`evaluations`、`publishBlockers`、`evaluationSummary`）
+- `POST /learning/candidates/:id/reject` `ai:approve` body `{reason}`
+- `POST /learning/candidates/:id/publish` `ai:approve` body `{version,note?}`；门禁：status=accepted + gatePassed + test 评价 passed + checksum + **审批人≠创建人** + `ai:approve`；成功产出不可变 `SkillVersion` + 审计
+
+### 错误语义
+400 参数 / 401 未认证 / 403 无权限 / 404 不存在或跨租户 / 409 状态冲突·幂等·预算·取消·租约·门禁 / 500 内部（净化，不泄漏原始错误/SQL/provider）。

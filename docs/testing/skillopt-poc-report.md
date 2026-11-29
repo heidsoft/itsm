@@ -1,0 +1,161 @@
+# SkillOpt POC report — verified / unverified / blocked
+
+Honest research report. **Nothing is fabricated.** Every number below is from
+an actual run on this host, or explicitly marked not-run. Weak local CPU model
++ tiny n ⇒ **no claim of statistical significance**.
+
+## Environment (recorded)
+
+| | |
+|:--|:--|
+| Host | macOS, **Intel Core i9-9880H @ 2.30GHz, x86_64, CPU-only, no GPU**, 16 GB RAM |
+| RAM reclaimable at entgen time | ~1.6 GB (overrode `ENTGEN_MIN_FREE_MB=1200`; peak ~4.1 GB) |
+| Go | 1.26.11 (`/usr/local/go/bin`); ent CLI v0.14.6 (`~/go/bin`) |
+| Python (isolated) | 3.10.17 venv `/private/var/folders/.../skillopt-venv`; `skillopt 0.2.0` |
+| LLM | **local Ollama** `http://127.0.0.1:11434/v1`; model `qwen2.5-0.5b-local:latest` (also `qwen2.5:7b`, `llama3.1:latest` 8B, `nomic-embed-text` available) |
+| Paid API | **none.** `MINIMAX_API_KEY` is placeholder `ROTATED-…`. |
+| SkillOpt upstream | `microsoft/SkillOpt@6836eb22fdf3d0fe43f8988fbaa18e0349fc14c9`, MIT |
+
+### Measured Ollama throughput on this CPU host [verified]
+
+- `qwen2.5:7b`: ~120s then **timeout**; cold start ~146s; **not usable** for a loop.
+- `qwen2.5-0.5b-local:latest`: cold ~125s → warm run1 11.2s → **warm run2 0.9s**
+  (~13.7 tok/s warm; earlier contention run ~1.2 tok/s). Warm ~1s/call.
+- Weak instruction-following observed (0.5b emitted prose instead of
+  `CATEGORY:` in raw probes); scored accordingly.
+
+## Phase B — reproduction attempt
+
+### VERIFIED
+
+1. SkillOpt repo real; MIT; v0.2.0; Python≥3.10. [source]
+2. Pinned commit; cloned; read `new-benchmark.md`, `envs/base.py`,
+   `datasets/base.py`, `types.py`, `configs/_base_`, `openai_compatible_backend`.
+3. Isolated venv built. `pip install -e .` **fails** on `cryptography`
+   (Rust/maturin); workaround `--no-deps` + manual deps; `import skillopt` OK.
+4. `scripts/train.py --help` runs. `openai_compatible` + Ollama config path known.
+5. **Real `CloudMeshEnvAdapter`** (actual `EnvAdapter` subclass) on real local
+   Ollama: `build_train_env`, `build_eval_env`, `rollout`, `get_task_types`,
+   `conversation.json` emitted, scored rows returned. [run]
+6. **Real baseline-vs-candidate** on held-out test split [run, below].
+
+### BLOCKED — official upstream `scripts/train.py` *training* run
+
+Not completed. Reasons (all verified, none hand-wavy):
+
+- **No usable model.** Only local CPU Ollama; no paid key (MiniMax rotated).
+- **Hardware.** Intel CPU-only; `qwen2.5:7b` **times out** (300s) per call;
+  `qwen2.5-0.5b` ~1s/call warm but **weak** → noisy. A SkillOpt training loop
+  needs hundreds of target + reflect + update calls ⇒ impractical in-session;
+  results wouldn't be credible anyway.
+- **Packaging.** `cryptography` can't build on this Python/host; worked around,
+  but a stock `pip install -e .` in CI must pin/lock or use a wheel.
+- Not a code defect in SkillOpt or our adapter; a **compute + credentials**
+  limit. We report it instead of claiming success.
+
+### Real Phase B measurement (NOT a SkillOpt-trained candidate)
+
+Command run: `LIMIT=12`, model `qwen2.5-0.5b-local:latest`, temp=0,
+same held-out `test` split (n=12, strictly disjoint), independent runs,
+my `CloudMeshRollout` + `TicketEvaluator`, server-side gold.
+
+| | baseline `skills/baseline.md` | candidate `skills/candidate.md` (hand-authored) |
+|:--|:--|:--|
+| accuracy | **0.0833** (1/12) | **0.2500** (3/12) |
+| tokens | 3491 | 4883 |
+| runtime (sum per-call) | 20,850 ms | 21,227 ms |
+
+- **delta = +0.1667**; gate `candidate_strictly_better = true`
+- total tokens **8374**; wall **42.1 s**; total cost **$0.00** (local Ollama)
+- raw artifact: `/tmp/phaseb_result.json`
+
+**Honest reading.** This validates the *measurement apparatus* (independent
+split, identical evaluator, real token+runtime capture, strict-improvement
+gate). The candidate here is a **hand-authored clearer skill**, **not** output
+of a SkillOpt training run, and **n=12** + a **weak 0.5b CPU model** ⇒ **not
+statistically robust**; we do **not** claim "SkillOpt improved the skill".
+Per acceptance rules, we record the limitation rather than claim optimization
+success. **Training cost recorded:** tokens above; **$0** local; runtime above.
+
+## Phase C — adapter [VERIFIED]
+
+34 Python tests pass; real `conversation.json`. Strict train/val/test +
+tenant isolation; `hard`/`soft`; versioned evaluator. (see integration doc)
+
+## Phase D — control plane [VERIFIED by tests + build]
+
+Go `handlers/learning`. 5 ent schemas; `make entgen` (43 files; `ent/` synced;
+`go build` clean). Service invariants all tested. Migration up+down. Router +
+bootstrap wired. (see tests below)
+
+## Phase E — test results [VERIFIED]
+
+```
+cd itsm-backend && go test ./handlers/learning/...          → ok
+cd itsm-learning && python -m pytest tests/ -q              → 35 passed
+go build ./handlers/learning/... ./router/... ./internal/bootstrap/... → ok
+```
+
+Coverage map (each requirement → test):
+
+| Requirement | Test |
+|:--|:--|
+| skill-version immutability | `TestSkillVersionImmutableNoUpdatePath`, `TestSkillVersionNewVersionKeepsOldForRollback`, `TestSkillVersionChecksumTamperDetected` |
+| tenant isolation | `TestTenantIsolation`, `test_tenant_isolation`, `test_split_isolation_real_dataset` |
+| job idempotency | `TestJobIdempotency`, `TestJobIdempotencyKeyRequired`, `TestCumulativeReportingIsIdempotent` |
+| baseline vs candidate | `TestBaselineVsCandidateAndGate`, `test_baseline_vs_candidate_independent_comparison`, `test_failed_candidate_is_rejected` |
+| failed-candidate rejection | `TestFailedCandidateRejected`, `TestPublishRequiresTestSplitPassed`, `TestTwoPersonRule` |
+| dataset leakage | `TestDatasetLeakageRejected`, `TestDatasetRequiresAllThreeNonEmptySplits`, `test_leakage_is_rejected_not_repaired`, `test_id_rename_does_not_defeat_leakage`, `test_assert_no_leakage_manifest` |
+| unauthorized tool-call blocking | `test_unauthorized_tool_call_blocked`, `test_tool_not_on_allowlist_blocked_even_if_known`, `test_allowlist_cannot_be_extended_by_model_output`, `test_malformed_tool_call_not_executed`, `test_no_dynamic_eval_of_model_output`, `test_per_episode_tool_budget`, `TestStoredSkillContentDoesNotAlterSchema` |
+| prompt injection & skill poisoning | `test_injection_detected`, `test_clean_text_no_false_positive`, `test_injected_skill_cannot_grant_tools_or_change_gold`, `test_ticket_content_injection_cannot_override`, `test_skill_poisoning_does_not_bypass_gate`, `TestPromptInjectionSkillStoredAsInertData`, `TestCandidateCannotSelfPublish` |
+| model-call budget limits | `TestBudgetEnforcedOnHeartbeat`, `TestJobBudgetHardLimits`, `TestCumulativeReportingIsIdempotent`, `test_per_episode_tool_budget`, `TestHeartbeatWrongWorkerRejected` |
+| task cancel & exception recovery | `TestCancelPendingJob`, `TestCancelRunningJobCooperative`, `TestLeaseExpiryRecoveryAndMaxAttempts`, `TestFailJob`, `TestErrorMessageSanitization`, `test_model_provider_error_is_scored_miss_not_crash` |
+
+### Security/correctness proofs called out by acceptance
+
+- **Candidate cannot bypass security:** tool allowlist + no-exec + blocked-call
+  audit; injection can't grant tools; checksum; poisoned content inert.
+- **Candidate cannot bypass human approval:** separate `ai:approve` route;
+  two-person rule; gate + independent test; `TestCandidateCannotSelfPublish`.
+- **No production deployment.** Nothing is published automatically; no
+  production security policy is modified; no `ai:approve` self-grant.
+- **Failure recorded, success not claimed.** §"BLOCKED" + honest Phase B note.
+
+## UNVERIFIED (not proven this phase)
+
+- **Statistical robustness** of any improvement (n tiny, weak model, single seed).
+- **Full upstream SkillOpt training loop** end-to-end on Ollama (blocked).
+- **PostgreSQL** execution (tests use SQLite; SQL migration written for PG but
+  not run against a live PG here; `client.Schema.Create` path on PG not run).
+- **Real ITSM ticket data** (used synthetic held-out set; worker re-verifies
+  fingerprints but raw-source query path not run against a live tenant).
+- **HTTP layer** (service-level tests; not a full Router+RBAC integration test
+  through `middleware.RequirePermission`).
+- **Concurrent claim race** on a real multi-worker PG deployment (conditional
+  update logic tested at unit level; not a load test).
+
+## BLOCKED
+
+- Paid/strong LLM (no key; CPU-only; 7B timeout). Stronger comparison blocked.
+- Official upstream minimal SkillOpt *training* benchmark (hardware + creds).
+- `pip install -e .` stock (cryptography); workaround documented.
+
+## Recommendations — next phase
+
+1. **GPU + a stronger model** (or paid `openai_compatible`) to run official
+   upstream `scripts/train.py` minimal benchmark + a real SkillOpt-trained
+   candidate; increase n; multiple seeds; report CI.
+2. **PostgreSQL integration test** + apply SQL migration; verify
+   `client.Schema.Create` + constraints on real PG; multi-worker claim race.
+3. **Full Router + `middleware.RequirePermission(ai:approve)`** integration
+   test; verify `ai:read/write/approve` split end-to-end.
+4. **Real raw-item source** (tenant-scoped ITSM ticket API) replacing local
+   JSON; keep raw text out of control-plane DB; verify fingerprint match.
+5. **Wire Python Worker → real SkillOpt `scripts.train`** `train_fn`
+   (`identity_train` is an honest no-op default now); persist full trajectory.
+6. **Reuse existing approval module** to also record an approval row when
+   publishing (today two-person + ai:approve is enforced; approval-record
+   linkage is next).
+7. **Frontend** learning UI (candidate diff view, approval buttons, cost
+   dashboard) — not in this phase.
+8. **Docs/CHANGELOG/ROADMAP** sync per AGENTS.md; add `api-reference.md` entries.

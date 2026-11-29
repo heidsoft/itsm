@@ -75,6 +75,7 @@ import (
 	releaseHandler "itsm-backend/handlers/release"
 	"itsm-backend/handlers/service_catalog"
 	"itsm-backend/handlers/service_request"
+	"itsm-backend/handlers/learning"
 	"itsm-backend/handlers/skill"
 	"itsm-backend/handlers/sla"
 	slaTemplateHandler "itsm-backend/handlers/sla_template"
@@ -1174,6 +1175,10 @@ func NewApplication() *Application {
 		seedCancel()
 	}
 
+	// Agent Learning Plane 控制面：只依赖 ent client，算法执行在 Python Worker。
+	// 装配失败不阻断进程——学习面是可选能力，核心 ITSM 流程不依赖它。
+	learningHandler := learning.NewHandler(learning.NewService(client), sugar)
+
 	// ==================== MCP 服务端（对外协议出口） ====================
 	// 把 ITSM 既有能力经 Model Context Protocol 暴露给外部 Agent 客户端
 	// （Claude Desktop / Claude Code / 第三方 Agent 编排器）。
@@ -1521,6 +1526,7 @@ func NewApplication() *Application {
 		AccountHandler: accountHandler.NewHandler(userService),
 
 		SkillHandler: skillHandler,
+		LearningHandler: learningHandler,
 
 		// MCP 服务端（对外协议出口）：复用既有工具面、执行链与交付门禁，
 		// 不新增业务能力。装配失败已在上面 fail-fast，不会出现空壳路由。
