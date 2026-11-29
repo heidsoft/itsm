@@ -184,3 +184,45 @@ func TestApprovalChainReadiness_NonGroupRoleAllowed(t *testing.T) {
 	require.NoError(t, err)
 	assert.Equal(t, "tech_lead", chain.Chain[0].Role)
 }
+
+// 11-12. V3.0 第 8 轮审计缺口：type 含空格的畸形写法（" group:x" / "group :x"）在运行时
+// 按 type=" group"/"group " 走 default 当角色名解析 0 审批人；旧守卫 TrimSpace 后误判为
+// 组引用、组有成员即放行（假就绪）。这里刻意让组**有成员**，确保用例能区分新旧实现：
+// 旧实现会错误放行，修复后必须 409 拦截并给出可操作诊断。
+func TestApprovalChainReadiness_SpacedGroupTypeBlocked(t *testing.T) {
+	cases := []struct {
+		name        string
+		role        string
+		groupSuffix string
+	}{
+		{"前导空格", " group:space-l1", "space-l1"},
+		{"type尾空格", "group :space-l2", "space-l2"},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			client, service, ctx, tenantID := chainReadinessSetup(t)
+			defer client.Close()
+			member := readinessUser(t, ctx, client, tenantID, "space-member-"+tc.groupSuffix)
+			readinessGroup(t, ctx, client, tenantID, tc.groupSuffix, member.ID)
+
+			_, err := service.CreateApprovalChain(ctx, chainReadinessReq("空格类型链", tc.role, "active"), tenantID)
+
+			requireReadinessConflict(t, err, "第 1 级", "多余空格", "运行时无法识别")
+			assert.Equal(t, 0, chainReadinessCount(t, client, ctx, tenantID), "被拒绝的创建必须零写入")
+		})
+	}
+}
+
+// 13. 反向保护：value 侧空格由 CSV trim 消化（与运行时 splitCSV 一致），不应被误判为畸形 type。
+// 这防止修复退化成「一律拒绝含空格的 role」，那样会误伤 group: a,b 等合法写法。
+func TestApprovalChainReadiness_ValueSpacesStillAllowed(t *testing.T) {
+	client, service, ctx, tenantID := chainReadinessSetup(t)
+	defer client.Close()
+	member := readinessUser(t, ctx, client, tenantID, "value-space-member")
+	readinessGroup(t, ctx, client, tenantID, "value-space-staffed", member.ID)
+
+	chain, err := service.CreateApprovalChain(ctx, chainReadinessReq("value空格链", "group:  value-space-staffed  ", "active"), tenantID)
+
+	require.NoError(t, err, "value 两侧空格由 splitApprovalCSVTokens trim，与运行时一致")
+	assert.Equal(t, "active", chain.Status)
+}

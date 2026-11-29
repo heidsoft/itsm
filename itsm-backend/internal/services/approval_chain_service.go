@@ -40,11 +40,29 @@ func validateApprovalChainReadiness(ctx context.Context, client *ent.Client, ten
 	}
 	var parts []string
 	for _, step := range steps {
-		role := strings.TrimSpace(step.Role)
-		if !strings.HasPrefix(role, "group:") {
+		role := step.Role
+		// 判定口径与运行时 resolveChainApprovers 严格一致：按首个冒号拆 type/value，
+		// 只认 type=="group"，不做整体 TrimSpace。此前用 TrimSpace+HasPrefix 会把
+		// " group:x" 这类 type 带空格的写法误判为组引用并放行，而运行时按 type=" group"
+		// 走 default 当角色名解析出 0 审批人 —— 守卫「假就绪」缺口（V3.0 第 8 轮审计发现）。
+		idx := strings.Index(role, ":")
+		if idx <= 0 {
+			continue // 无 type: 前缀（纯角色名/空值），与运行时 default 分支一致，非组引用
+		}
+		assigneeType, assigneeValue := role[:idx], role[idx+1:]
+		if assigneeType != "group" {
+			// type 因首尾空格不匹配（如 " group" / "group "）时，运行时无法当组解析，
+			// 明确拦截并给出可操作诊断，避免链生效后静默死锁；其他 type（role/dept_manager 等）
+			// 保持既有「非组步骤跳过」语义，不误伤按角色配置的审批链。
+			if strings.TrimSpace(assigneeType) == "group" {
+				parts = append(parts, fmt.Sprintf(
+					"第 %d 级审批人写法 [%s] 的组标识含多余空格，运行时无法识别为组引用，请改为 group:<组名>",
+					step.Level, role,
+				))
+			}
 			continue
 		}
-		for _, name := range splitApprovalCSVTokens(strings.TrimPrefix(role, "group:")) {
+		for _, name := range splitApprovalCSVTokens(assigneeValue) {
 			hasApprover, reason, err := approversForGroupName(ctx, client, tenantID, name)
 			if err != nil {
 				return common.NewAppError(
