@@ -21,4 +21,7 @@ var (
 	ErrProvisioningNotExecutable = errors.New("交付配置不完整，自动重试不会成功")
 	// ErrProvisioningPermanentlyFailed 云侧业务拒绝（余额不足/配额封禁/参数不存在）。
 	ErrProvisioningPermanentlyFailed = errors.New("云侧拒绝且自动重试不会成功")
+	// ErrProvisioningRequestNotActive 关联服务请求已撤回/拒绝/交付终态，禁止再执行或人工判定交付。
+	// 交付会对真实基础设施产生副作用，已撤回的申请不得被复活并重开资源。
+	ErrProvisioningRequestNotActive = errors.New("关联服务申请已撤回或已终结，禁止执行交付")
 )

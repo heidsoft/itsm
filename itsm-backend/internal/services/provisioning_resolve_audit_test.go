@@ -82,9 +82,20 @@ func TestResolveTaskManuallyWritesAuditTrail(t *testing.T) {
 	require.Equal(t, true, body["manual"])
 
 	// 失败判定同样要留谱系：在同一库内再造一个 pending 任务。
+	// 注意：第一次判定已把 fixture.request 推进到 delivered（终态），已终结的申请
+	// 不得再关联新任务判定（V3.0 第 12 轮交付前置守卫）。因此这里为第二个任务
+	// 建一个独立的 failed 申请，保持「失败态判定」这一合法场景的原测试意图。
+	secondRequest, err := fixture.client.ServiceRequest.Create().
+		SetTenantID(fixture.tenantID).
+		SetCatalogID(fixture.catalog.ID).
+		SetRequesterID(fixture.requester).
+		SetTitle("Need ECS second").
+		SetStatus("failed").
+		Save(ctx)
+	require.NoError(t, err)
 	secondTask, err := fixture.client.ProvisioningTask.Create().
 		SetTenantID(fixture.tenantID).
-		SetServiceRequestID(fixture.request.ID).
+		SetServiceRequestID(secondRequest.ID).
 		SetProvider("aliyun").
 		SetResourceType("ecs").
 		SetStatus("pending").
