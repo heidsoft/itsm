@@ -19,6 +19,7 @@ import (
 	entrole "itsm-backend/ent/role"
 	"itsm-backend/ent/user"
 	"itsm-backend/internal/bpmncontracts"
+	"itsm-backend/service/bpmn"
 )
 
 // ---------------------------------------------------------------------------
@@ -560,7 +561,8 @@ func validateActivatableBPMNXML(bpmnXML string) error {
 // 组名是审批人解析键而非展示名：BPMN userTask 的 candidateGroups 在流程实例化时
 // 落库到 process_task.candidate_groups，运行时由 service/bpmn.GroupResolver 的
 // ExpandGroupsToUsers 按组名精确展开。组存在但零成员（成员可被单独移除，不触发
-// 组级改名/删除守卫）时展开结果为空，流程照常发布、任务照常创建，却永远无人可批。
+// 组级改名/删除守卫）或成员全被禁用（active=false）时展开结果为空，流程照常发布、
+// 任务照常创建，却永远无人可批。
 //
 // 这里做与运行时逐条对齐的反向诊断：待发布 XML 里每个显式声明候选组的 userTask，
 // 是否至少能解析出一个审批人。判定口径见 approversForGroupName 的注释；不另立
@@ -594,8 +596,9 @@ func splitApprovalCSVTokens(s string) []string {
 // approversForGroupName 判断 groupName 在本租户内能否解析出审批人，并给出不可解析的原因。
 //
 // 与运行时 ExpandGroupsToUsers 严格对齐：
-//   - 组存在 → 只取 Edges.Members（即使为空也**不**回退角色，运行时 found[name]=true
-//     会直接跳过角色分支）；
+//   - 组存在 → 只取运行时同一判据 bpmn.ActiveGroupMembers 过滤后的活跃成员（即使为空
+//     也**不**回退角色，运行时 found[name]=true 会直接跳过角色分支）；成员全被禁用
+//     与零成员分别给出原因，便于管理员定位；
 //   - 组不存在 → 尝试同名 role.code 回退，活跃用户口径复刻 resolveRoleUsers：
 //     user.ActiveEQ(true) ∧ (M2M HasRolesWith ∪ 主角色枚举 RoleEQ)。
 //
@@ -610,8 +613,13 @@ func approversForGroupName(ctx context.Context, client *ent.Client, tenantID int
 	}
 	if len(groups) > 0 {
 		for _, g := range groups {
-			if len(g.Edges.Members) > 0 {
+			if len(bpmn.ActiveGroupMembers(g)) > 0 {
 				return true, "", nil
+			}
+		}
+		for _, g := range groups {
+			if len(g.Edges.Members) > 0 {
+				return false, "组存在但成员均被禁用（运行时不回退角色）", nil
 			}
 		}
 		return false, "组存在但无成员（运行时不回退角色）", nil
@@ -721,7 +729,7 @@ func validatePublishApprovalReadiness(ctx context.Context, client *ent.Client, t
 	}
 	return common.NewAppError(
 		common.ErrCodeConflict,
-		fmt.Sprintf("发布前审批人就绪校验失败：%s。请为该组添加成员，或改用有成员的角色/组后再发布。", strings.Join(parts, "；")),
+		fmt.Sprintf("发布前审批人就绪校验失败：%s。请为该组添加或启用成员，或改用有活跃成员的角色/组后再发布。", strings.Join(parts, "；")),
 		http.StatusConflict, nil,
 	)
 }

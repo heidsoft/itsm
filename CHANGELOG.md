@@ -9,6 +9,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+- **Fix（审批绕过 / 假就绪）**：禁用成员不再被当作合格审批人（V3.0 第 16 轮）——`users.active=false` 的用户虽然仍保留组成员关系，但旧实现 `ExpandGroupsToUsers` 无条件展开 `Edges.Members`，把禁用用户写入 `process_task.candidate_users` 与审批链展开结果；发布期 `approversForGroupName` 又以 `len(Edges.Members)>0` 判就绪，于是「组内成员全被禁用」被判为可审批、流程照常发布、任务照常创建，而禁用用户无法登录审批，形成无人可批且无报错的静默死锁（第 2 轮已登记为该遗留）。修复：新增 `service/bpmn.ActiveGroupMembers` 作为「谁可以审批」的单一判据（只取 `m.Active==true`），运行时展开与发布/重新激活守卫共同复用；全禁用组运行时返回空且不回退同名角色，发布返回 409/4090 且文案含节点 ID、组名与「成员均被禁用」，拒绝时零写入；零成员与全禁用给出不同原因便于定位。零 schema / 零迁移 / 零权限码 / 零路由 / 零新生产文件，L.1 仍 124；不删组成员关系、不自动启用用户、不自动授予角色、不自动通过审批；存量已发布流程与历史上已生成的待办不被动改写。守卫：新增 4 例真实 ent SQLite 用例（混合组只解析活跃成员、全禁用组不解析人且不回退角色、全禁用组阻断发布且零写入、混合组放行且运行时候选只含活跃成员）；两路反向验证分层取证——中和运行时过滤仅运行时用例红，中和发布守卫仅两条阻断用例红，恢复后 `cmp` 逐字一致。设计见 `docs/engineering/disabled-approver-eligibility-guard-design.md`。
+
 - **Fix**：AI 评估按人工已决记录计算采纳率，并分列采纳、拒绝与未决数。少于 10 条已决样本时暂停输出健康分。审计列表区分未决与拒绝，支持提交明确拒绝。
 
 - **Fix**：`PATCH /api/v1/ai/audit-logs/:id`（采纳/拒绝 AI 决策）在 SQLite 下恒返回 404「行不存在或非 ai_audit」——`ai_telemetry_repository.go` 的 `UPDATE ai_feedbacks SET accepted = $3 WHERE id = $1 AND tenant_id = $2` 存在**占位符索引错位**：SQLite 按参数在 SQL 文本中的首次出现顺序分配索引（`$3` 在 SET 子句最前 → 索引 1），而 mattn/go-sqlite3 按位置序号绑定，三个值全部落到错误占位符，UPDATE 影响 0 行并被误判为「行不存在」。PostgreSQL 按编号绑定，故生产环境无感、仅 SQLite（测试与本地嵌入式部署）暴露。修法：重排编号为 `SET accepted = $1 WHERE id = $2 AND tenant_id = $3` 并同步传参顺序，PG 语义等价。独立探针实测：原写法 affected=0、重排后 affected=1；反向探针（撤修复）精确红在断言、恢复后绿。已同步 `internal/layering` 字段形状守卫的 `AIEvaluationReport` 钉值（新增嵌入 `AIDecisionMetrics` 与 `MinHealthDecisions`，`AcceptedRate` 移入嵌入结构，`HealthScore` 改为可选）。
