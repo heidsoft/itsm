@@ -65,6 +65,7 @@ type EmailIntakeOrchestrator struct {
 	extractor       *EmailIntakeExtractor
 	resolver        *Resolver
 	incidentService EmailIncidentCreator
+	repairTickets   RepairTicketCreator
 	onCall          *OnCallService
 	config          OrchestratorConfig
 }
@@ -77,6 +78,14 @@ func NewEmailIntakeOrchestrator(client *ent.Client, extractor *EmailIntakeExtrac
 		config.ConfidenceCutoff = DefaultConfidenceCutoff
 	}
 	return &EmailIntakeOrchestrator{client: client, extractor: extractor, resolver: NewResolver(client), incidentService: incidentService, onCall: NewOnCallService(client), config: config}
+}
+
+// SetRepairTicketCreator 注入报修工单窄契约；未注入时报修意图按 fail-closed 处理：
+// 会话保持 VERIFIED，不会用「没有单据」冒充已创建维修工单。
+func (o *EmailIntakeOrchestrator) SetRepairTicketCreator(creator RepairTicketCreator) {
+	if o != nil {
+		o.repairTickets = creator
+	}
 }
 
 func (o *EmailIntakeOrchestrator) IngestConnectorMessage(ctx context.Context, tenantID int, instanceKey string, message *connector.InboundMessage) error {
@@ -285,7 +294,7 @@ func (o *EmailIntakeOrchestrator) Confirm(ctx context.Context, tenantID, convers
 	if conversation.Version != version {
 		return nil, errors.New("conversation was modified by another operator")
 	}
-	if conversation.Status == "INCIDENT_CREATED" {
+	if conversation.Status == "INCIDENT_CREATED" || conversation.Status == StatusRepairTicketCreated {
 		return conversation, nil
 	}
 	runtimeConfig := o.runtimeConfig(ctx, tenantID)
@@ -296,6 +305,12 @@ func (o *EmailIntakeOrchestrator) Confirm(ctx context.Context, tenantID, convers
 	resolution, err := o.resolver.Resolve(ctx, tenantID, fields)
 	if err != nil {
 		return nil, err
+	}
+	if fields.Intent == IntentRepairRequest {
+		if resolution.Status != ResolutionVerified {
+			return nil, fmt.Errorf("%w: resolution status %s", errRepairContractInvalid, resolution.Status)
+		}
+		return o.confirmRepair(ctx, tenantID, conversation.ID, version, fields, resolution, runtimeConfig, false, 0, "")
 	}
 	if resolution.Status != ResolutionVerified {
 		return nil, fmt.Errorf("conversation is not eligible for incident creation: %s", resolution.Status)
@@ -425,7 +440,7 @@ func (o *EmailIntakeOrchestrator) ApplyCorrections(ctx context.Context, tenantID
 	}
 	corrections, _ := fieldsToMap(fields)
 	fieldSources := copyMap(conversation.FieldSources)
-	for _, key := range []string{"sourceOrganizationName", "customerName", "branchName", "reportedContractNumber", "title", "description", "occurredAt", "impact", "urgency"} {
+	for _, key := range []string{"intent", "sourceOrganizationName", "customerName", "branchName", "reportedContractNumber", "title", "description", "occurredAt", "impact", "urgency"} {
 		fieldSources[key] = "human"
 	}
 	if _, err := o.client.EmailConversation.UpdateOneID(updated.ID).Where(emailconversation.TenantIDEQ(tenantID)).SetFieldSources(fieldSources).Save(ctx); err != nil {
@@ -467,6 +482,9 @@ func (o *EmailIntakeOrchestrator) Override(ctx context.Context, tenantID, conver
 		return nil, err
 	}
 	runtimeConfig := o.runtimeConfig(ctx, tenantID)
+	if fields.Intent == IntentRepairRequest {
+		return o.confirmRepair(ctx, tenantID, conversation.ID, version, fields, resolutionFromConversation(conversation.SupportContractID, conversation.CustomerID, conversation.BranchID, conversation.SourceOrganizationID), runtimeConfig, true, actorID, reason)
+	}
 	if o.incidentService == nil || runtimeConfig.AutomationReporterUserID <= 0 {
 		return nil, errors.New("incident automation reporter is not configured")
 	}
@@ -758,6 +776,9 @@ func numericUint64(value interface{}) (uint64, bool) {
 
 func mergeIntakeFields(current, incoming IntakeFields, sources map[string]interface{}) IntakeFields {
 	canReplace := func(field string) bool { value, _ := sources[field].(string); return value != "human" }
+	if incoming.Intent != "" && canReplace("intent") {
+		current.Intent = incoming.Intent
+	}
 	if incoming.SourceOrganizationName != "" && canReplace("sourceOrganizationName") {
 		current.SourceOrganizationName = incoming.SourceOrganizationName
 	}

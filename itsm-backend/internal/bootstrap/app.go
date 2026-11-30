@@ -1226,6 +1226,7 @@ func NewApplication() *Application {
 		sugar.Fatalw("Failed to register email intake process handler", "error", err)
 	}
 	emailIntakeHandler.SetOrchestrator(emailIntakeOrchestrator)
+	wireEmailRepairTickets(emailIntakeOrchestrator, ticketService)
 	// 值班排班：独立领域服务，同时被 /on-call/*（规范入口）与 /email-intake/on-call/*
 	// （历史入口）消费。两处共用同一个实例，避免语义分叉。
 	onCallService := on_call.NewService(client)

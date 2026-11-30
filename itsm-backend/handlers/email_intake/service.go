@@ -44,6 +44,7 @@ func NormalizeContractNumber(value string) string {
 }
 
 type IntakeFields struct {
+	Intent                 string     `json:"intent"`
 	SourceOrganizationName string     `json:"sourceOrganizationName"`
 	CustomerName           string     `json:"customerName"`
 	BranchName             string     `json:"branchName"`
