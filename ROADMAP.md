@@ -111,6 +111,8 @@ Concretely that means:
 - **[x] AI 决策内容绑定（V3.0 §10）** — 底账存被审批的建议本体与内容指纹，内容变化即 409/4090 零写入，落实「审批后参数变化须重新审批」。
 - **[x] 产品加固** — 菜单权限码注册表校验与两级收敛、通知未读计数与筛选契约、键盘焦点可见性、企微/飞书按 provider 的配置字段契约与凭据脱敏白名单。
 - **[x] 真实 PG 守卫接入 CI** — 新增 `pg-pool-guard` 工作流，此前两份连接池守卫因缺 PG 服务与 DSN 而在 CI 上一律 skip（纸面防御），现已真实执行。
+- [x] **工业服务模板首版（IND-002）** — 按租户安装工业设备 CI、维修工单和动态表单、角色权限及 BPMN 绑定。验收范围见 [工业模板运维说明](docs/product/cloudmesh-industrial-service-gap-analysis.md#ind-002-运维说明)。
+
 - **部门级变更路由** — 创建变更时将创建人的同租户部门随 `workflow.start` 命令保存，Worker 校验后匹配部门绑定。定向用例 `TestWorkflowStart_ChangeRouting_DepartmentSnapshot` 覆盖两部门分流、跨租户和已删除部门兜底、旧命令兼容及重试去重。目标 QA 租户的审批验收待执行。
 - 工单审批职责分离（PQ-01）。流转审批拦截申请人自审，独立驳回校验审批任务归属或当前级别的待审资格。真实 Gin 路由与隔离 SQLite 回归验证拒绝无业务写入。
 - [x] **TicketType 平台化** — 类型持久化、动态字段、创建快照、Preset Library、归档恢复和管理 UI。
