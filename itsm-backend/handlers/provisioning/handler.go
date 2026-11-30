@@ -212,6 +212,8 @@ func (h *Handler) respondProvisioningError(c *gin.Context, err error, fallback s
 		common.Fail(c, common.ConflictCode, "该交付任务当前状态不允许重试（仅失败任务可重试）")
 	case errors.Is(err, dto.ErrProvisioningTaskNotResolvable):
 		common.Fail(c, common.ConflictCode, "该交付任务当前状态不允许人工判定（执行中或已完成）")
+	case errors.Is(err, dto.ErrProvisioningRequestNotActive):
+		common.Fail(c, common.ConflictCode, "关联服务申请已撤回或已终结，禁止执行交付；如确需交付请先恢复申请状态")
 	case errors.Is(err, dto.ErrProvisioningNotExecutable):
 		// 交付配置不完整（缺地域/规格/云账号或凭据未装配）：重试不会成功，
 		// 必须由管理员补齐配置后人工重试。真实原因已写入任务 error_message，

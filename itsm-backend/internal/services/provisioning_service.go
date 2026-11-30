@@ -51,6 +51,8 @@ var (
 	// ErrProvisioningPermanentlyFailed 云侧业务拒绝（余额不足/配额封禁/参数不存在），
 	// 重试期望收益为零：停止自动重投，保留人工重试入口供运维修复后重新触发。
 	ErrProvisioningPermanentlyFailed = dto.ErrProvisioningPermanentlyFailed
+	// ErrProvisioningRequestNotActive 关联服务申请已撤回/拒绝/终态，禁止执行或人工判定交付。
+	ErrProvisioningRequestNotActive = dto.ErrProvisioningRequestNotActive
 )
 
 // staleTaskLease 判定「running 但已无人执行」的租约时长。
@@ -318,6 +320,12 @@ func (s *ProvisioningService) ExecuteTask(ctx context.Context, taskID, tenantID,
 	if !provisioning.CanExecute(provisioning.TaskStatus(task.Status)) &&
 		provisioning.TaskStatus(task.Status) != provisioning.TaskRunning {
 		return task, ErrProvisioningTaskNotRetryable
+	}
+
+	// 副作用闸门：任务可领取不代表其关联申请仍有效。已撤回/拒绝/终态的申请
+	// 不得被复活并重开云资源——放在原子领取之前，拒绝时任务状态不变。
+	if err := s.assertServiceRequestDeliverable(ctx, task, tenantID); err != nil {
+		return task, err
 	}
 
 	now := time.Now()
@@ -690,6 +698,30 @@ func sanitizeProvisioningError(err error) string {
 	return message
 }
 
+// assertServiceRequestDeliverable 交付前置守卫：执行或人工判定前确认关联服务申请
+// 仍处于可交付状态（provisioning / failed）。
+//
+// 根因：service_request 的撤回走 UpdateStatus(cancelled) 并终止审批流程实例，但不会
+// 取消已创建的 provisioning_task；ExecuteTask / ResolveTaskManually 此前只校验任务
+// 自身状态，领取后无条件把 SR 拉回 provisioning，导致已撤回申请被复活、真实创建云
+// 资源（或人工判定成 delivered），撤回形同虚设。这是副作用动作的撤回绕过 + 数据损坏。
+//
+// 查询失败按 fail-closed 处理（拒绝交付），避免「查不到就放行」把未知当安全。
+func (s *ProvisioningService) assertServiceRequestDeliverable(ctx context.Context, task *ent.ProvisioningTask, tenantID int) error {
+	sr, err := s.client.ServiceRequest.Query().
+		Where(servicerequest.ID(task.ServiceRequestID), servicerequest.TenantID(tenantID)).
+		Only(ctx)
+	if err != nil {
+		return fmt.Errorf("%w: 无法确认关联服务申请状态: %v", ErrProvisioningRequestNotActive, err)
+	}
+	switch sr.Status {
+	case domainServiceRequest.StatusProvisioning, domainServiceRequest.StatusFailed:
+		return nil
+	default:
+		return fmt.Errorf("%w: 服务申请状态为 %s（已撤回/拒绝/已终结），不得继续交付", ErrProvisioningRequestNotActive, sr.Status)
+	}
+}
+
 // markServiceRequestStatus 回写服务请求状态。best-effort：任务状态是交付链路
 // 的主事实，服务请求投影失败只留 Warn，不回滚已经发生的交付。
 func (s *ProvisioningService) markServiceRequestStatus(ctx context.Context, tenantID, serviceRequestID int, status, lastError string) {
@@ -824,6 +856,10 @@ func (s *ProvisioningService) ResolveTaskManually(ctx context.Context, taskID, t
 	}
 	if !provisioning.CanResolveManually(provisioning.TaskStatus(task.Status)) {
 		return task, ErrProvisioningTaskNotResolvable
+	}
+	// 与 ExecuteTask 同一道副作用闸门：已撤回的申请不得被人工判定成 delivered。
+	if err := s.assertServiceRequestDeliverable(ctx, task, tenantID); err != nil {
+		return task, err
 	}
 
 	update := tx.ProvisioningTask.UpdateOneID(task.ID).
