@@ -392,6 +392,11 @@ export interface CreateServiceRequestRequest {
   priority?: 'low' | 'medium' | 'high' | 'urgent';
   additionalNotes?: string;
   requestedFor?: number;
+  /**
+   * 提交幂等键：一次提交会话内保持稳定，重试/双击携带同一个值。
+   * 服务端按 (租户, 申请人, requestId) 去重，命中时返回同一条申请。
+   */
+  requestId?: string;
 }
 
 /**

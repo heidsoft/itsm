@@ -27121,6 +27121,11 @@ const docTemplate = `{
                     "type": "string",
                     "maxLength": 500
                 },
+                "requestId": {
+                    "description": "RequestID 提交幂等键：客户端在提交时生成并复用，同一 (租户,申请人,requestId) 只落一条申请。\n兼容期可选；空串按未提交处理。最长 128 与 ent schema request_key 字段一致。",
+                    "type": "string",
+                    "maxLength": 128
+                },
                 "sourceIpWhitelist": {
                     "type": "array",
                     "items": {

@@ -264,11 +264,25 @@ func (s *Service) Create(ctx context.Context, tenantID, requesterID int, catalog
 		return nil, common.NewBadRequestError("Invalid data classification", nil)
 	}
 
+	// 2.5 提交幂等快速路径：同一 (tenant, requester, requestId) 已落库则直接返回既有申请。
+	// 构建审批链之前命中，零审批链构建、零 SLA 重绑定、零 outbox 副作用。
+	// 并发竞态由 repository 的唯一约束兜底（见 Create/CreateWithWorkflowCommand）。
+	if reqData.RequestKey != nil && *reqData.RequestKey != "" {
+		existing, err := s.repo.GetByRequestKey(ctx, tenantID, requesterID, *reqData.RequestKey)
+		if err != nil {
+			return nil, common.NewInternalError("Failed to check request idempotency", err)
+		}
+		if existing != nil {
+			return existing, nil
+		}
+	}
+
 	// 3. Prepare Service Request
 	newReq := &ServiceRequest{
 		TenantID:           tenantID,
 		CatalogID:          catalogID,
 		RequesterID:        requesterID,
+		RequestKey:         reqData.RequestKey,
 		Status:             SRStatusSubmitted,
 		CurrentLevel:       1,
 		TotalLevels:        3,

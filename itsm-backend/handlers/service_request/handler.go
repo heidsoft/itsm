@@ -205,7 +205,19 @@ func (h *Handler) Create(c *gin.Context) {
 
 	expireAt := req.ExpireAt
 
+	// 提交幂等键：空串（含纯空白）归一为 nil，避免空串被当成一个全局幂等键
+	// 让无关申请互相命中；仅在非空时写入唯一索引。
+	var requestKey *string
+	if trimmed := strings.TrimSpace(req.RequestID); trimmed != "" {
+		if len(trimmed) > 128 {
+			common.Fail(c, 1001, "requestId too long")
+			return
+		}
+		requestKey = &trimmed
+	}
+
 	domainReq := &ServiceRequest{
+		RequestKey:         requestKey,
 		ComplianceAck:      req.ComplianceAck,
 		NeedsPublicIP:      req.NeedsPublicIP,
 		DataClassification: req.DataClassification,
