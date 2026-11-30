@@ -232,3 +232,39 @@ func TestGroupResolver_ExpandGroupsToUsers_RoleFallback(t *testing.T) {
 	require.NoError(t, err)
 	assert.ElementsMatch(t, []int{groupUser.ID}, ids, "幽灵名不影响同段内其他名字解析")
 }
+
+// V3.0 r16：禁用用户仍是组成员，但不得作为审批人被解析出来。
+// 旧实现直接 append Edges.Members，会把 active=false 的用户写进 candidate_users。
+func TestGroupResolver_ExpandGroupsToUsers_DisabledMembersAreNotApprovers(t *testing.T) {
+	client, resolver, ctx := setupGroupResolverDB(t)
+	defer client.Close()
+	tenant := createTestTenant(t, client, "T1")
+
+	active := createTestUser(t, client, tenant.ID, "active-member", "active@example.com")
+	disabled := createTestUser(t, client, tenant.ID, "disabled-member", "disabled@example.com")
+	_, err := disabled.Update().SetActive(false).Save(ctx)
+	require.NoError(t, err)
+	createTestGroup(t, client, tenant.ID, "approvers-mixed", active.ID, disabled.ID)
+
+	ids, names, err := resolver.ExpandGroupsToUsers(ctx, tenant.ID, "approvers-mixed")
+	require.NoError(t, err)
+	assert.ElementsMatch(t, []int{active.ID}, ids, "混合组只解析活跃成员")
+	assert.ElementsMatch(t, []string{"active-member"}, names)
+
+	// 全禁用组：组存在即跳过角色回退，展开必须为空（不能靠同名角色兜底）。
+	role, err := client.Role.Create().SetCode("approvers-disabled").
+		SetName("禁用审批组").SetTenantID(tenant.ID).Save(ctx)
+	require.NoError(t, err)
+	roleUser := createTestUser(t, client, tenant.ID, "role-user", "role@example.com")
+	_, err = roleUser.Update().AddRoleIDs(role.ID).Save(ctx)
+	require.NoError(t, err)
+	onlyDisabled := createTestUser(t, client, tenant.ID, "only-disabled", "only@example.com")
+	_, err = onlyDisabled.Update().SetActive(false).Save(ctx)
+	require.NoError(t, err)
+	createTestGroup(t, client, tenant.ID, "approvers-disabled", onlyDisabled.ID)
+
+	ids, names, err = resolver.ExpandGroupsToUsers(ctx, tenant.ID, "approvers-disabled")
+	require.NoError(t, err)
+	assert.Empty(t, ids, "成员全禁用时不得解析出审批人")
+	assert.Empty(t, names, "成员全禁用时不得产出候选人用户名")
+}

@@ -20,7 +20,7 @@
 - 不阻断 `assignee` / `candidateUsers` 已显式指定审批人的节点；不阻断 `approvalLevel > 0` 的变量驱动审批节点（审批人在运行时由 `approval_plan` 决定，发布期无法静态判定）。
 - 不检查未显式声明 `candidateGroups` 的节点（其分配语义可能来自脚本/动态变量，静态判定会误伤）。
 - 不覆盖审批链 `chain[].role = "group:<name>"` 的发布期诊断（审批链无独立「发布」入口，留作后续轮次）。`handlers/group` 侧对审批链引用的**变更期**阻断已由第 1 轮 PR #147 覆盖。
-- 不修改运行时 `ExpandGroupsToUsers` 的既有语义（该解析器对「组存在但成员全被禁用」仍会解析出用户 ID，属既有运行时口径，本轮不引入与其不一致的诊断判定；该点作为遗留单列）。
+- 不修改运行时 `ExpandGroupsToUsers` 的既有语义（该解析器对「组存在但成员全被禁用」仍会解析出用户 ID，属既有运行时口径，本轮不引入与其不一致的诊断判定；该点作为遗留单列）。**后续闭环**：该遗留已由 V3.0 第 16 轮收口，见 `disabled-approver-eligibility-guard-design.md`；运行时与发布守卫现在共用 `service/bpmn.ActiveGroupMembers`，全禁用组解析为空且阻断发布。
 
 ## 2. 根因
 

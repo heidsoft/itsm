@@ -241,3 +241,58 @@ func TestPublishApprovalReadiness_ExplicitAssigneeSkipped(t *testing.T) {
 	require.NoError(t, err, "显式 assignee 已有审批人，不得因空候选组误伤")
 	assert.True(t, published.IsActive)
 }
+
+// 10. V3.0 r16：组存在但成员全被禁用 —— 旧实现把它当作「有审批人」放行，
+// 运行时却把禁用用户写进 candidate_users，形成无人可批的假就绪。必须 409 且零写入。
+func TestPublishApprovalReadiness_DisabledMembersBlockPublish(t *testing.T) {
+	engine, ctx, tenantID, defID := setupReadinessDef(t, "disabled-members")
+	disabled := readinessUser(t, ctx, engine.client, tenantID, "disabled")
+	_, err := disabled.Update().SetActive(false).Save(ctx)
+	require.NoError(t, err)
+	readinessGroup(t, ctx, engine.client, tenantID, "approvers-disabled", disabled.ID)
+
+	_, err = engine.ProcessDefinitionService().PublishProcessDefinition(ctx, "disabled-members", "1.0",
+		&UpdateProcessDefinitionRequest{BPMNXML: readinessBPMN("approvers-disabled")})
+
+	requireReadinessConflict(t, err, readinessTaskID, "approvers-disabled", "成员均被禁用")
+	def, getErr := engine.client.ProcessDefinition.Get(ctx, defID)
+	require.NoError(t, getErr)
+	assert.False(t, def.IsActive, "被拒绝的发布不得翻激活态")
+	assert.Equal(t, bizBPMNSimpleApproval, string(def.BpmnXML), "被拒绝的发布不得写入 XML")
+}
+
+// 11. 混合组（活跃 + 禁用）仍可发布，且运行时只把活跃成员放进候选审批人。
+func TestPublishApprovalReadiness_MixedGroupAllowsPublishAndResolvesActiveOnly(t *testing.T) {
+	engine, ctx, tenantID, _ := setupReadinessDef(t, "mixed-members")
+	active := readinessUser(t, ctx, engine.client, tenantID, "active")
+	disabled := readinessUser(t, ctx, engine.client, tenantID, "disabled-mixed")
+	_, err := disabled.Update().SetActive(false).Save(ctx)
+	require.NoError(t, err)
+	readinessGroup(t, ctx, engine.client, tenantID, "approvers-mixed", active.ID, disabled.ID)
+
+	published, err := engine.ProcessDefinitionService().PublishProcessDefinition(ctx, "mixed-members", "1.0",
+		&UpdateProcessDefinitionRequest{BPMNXML: readinessBPMN("approvers-mixed")})
+	require.NoError(t, err, "有活跃成员的审批组必须允许发布")
+	assert.True(t, published.IsActive)
+
+	ids, _, err := bpmn.NewGroupResolver(engine.client).ExpandGroupsToUsers(ctx, tenantID, "approvers-mixed")
+	require.NoError(t, err)
+	assert.Equal(t, []int{active.ID}, ids, "运行时候选审批人不得含禁用成员")
+}
+
+// 12. 全禁用组即使有同名角色的活跃用户也不回退，守卫仍阻断（与运行时 found[name]=true 一致）。
+func TestPublishApprovalReadiness_DisabledMembersDoNotFallBackToRole(t *testing.T) {
+	engine, ctx, tenantID, _ := setupReadinessDef(t, "disabled-no-fallback")
+	role := readinessRole(t, ctx, engine.client, tenantID, "approvers-disabled-nofallback")
+	roleUser := readinessUser(t, ctx, engine.client, tenantID, "role-user")
+	require.NoError(t, roleUser.Update().AddRoleIDs(role.ID).Exec(ctx))
+	disabled := readinessUser(t, ctx, engine.client, tenantID, "disabled-member")
+	_, err := disabled.Update().SetActive(false).Save(ctx)
+	require.NoError(t, err)
+	readinessGroup(t, ctx, engine.client, tenantID, "approvers-disabled-nofallback", disabled.ID)
+
+	_, err = engine.ProcessDefinitionService().PublishProcessDefinition(ctx, "disabled-no-fallback", "1.0",
+		&UpdateProcessDefinitionRequest{BPMNXML: readinessBPMN("approvers-disabled-nofallback")})
+
+	requireReadinessConflict(t, err, "成员均被禁用", "approvers-disabled-nofallback")
+}
