@@ -3,6 +3,8 @@
 package ent
 
 import (
+	"time"
+
 	"itsm-backend/ent/aianalysisresult"
 	"itsm-backend/ent/alert"
 	"itsm-backend/ent/application"
@@ -141,7 +143,6 @@ import (
 	"itsm-backend/ent/user"
 	"itsm-backend/ent/vendor"
 	"itsm-backend/ent/workflowtemplate"
-	"time"
 )
 
 // The init function reads all schema descriptors with runtime code
@@ -4612,42 +4613,46 @@ func init() {
 	servicerequestDescRequesterID := servicerequestFields[3].Descriptor()
 	// servicerequest.RequesterIDValidator is a validator for the "requester_id" field. It is called by the builders before save.
 	servicerequest.RequesterIDValidator = servicerequestDescRequesterID.Validators[0].(func(int) error)
+	// servicerequestDescRequestKey is the schema descriptor for request_key field.
+	servicerequestDescRequestKey := servicerequestFields[4].Descriptor()
+	// servicerequest.RequestKeyValidator is a validator for the "request_key" field. It is called by the builders before save.
+	servicerequest.RequestKeyValidator = servicerequestDescRequestKey.Validators[0].(func(string) error)
 	// servicerequestDescStatus is the schema descriptor for status field.
-	servicerequestDescStatus := servicerequestFields[4].Descriptor()
+	servicerequestDescStatus := servicerequestFields[5].Descriptor()
 	// servicerequest.DefaultStatus holds the default value on creation for the status field.
 	servicerequest.DefaultStatus = servicerequestDescStatus.Default.(string)
 	// servicerequestDescDataClassification is the schema descriptor for data_classification field.
-	servicerequestDescDataClassification := servicerequestFields[9].Descriptor()
+	servicerequestDescDataClassification := servicerequestFields[10].Descriptor()
 	// servicerequest.DefaultDataClassification holds the default value on creation for the data_classification field.
 	servicerequest.DefaultDataClassification = servicerequestDescDataClassification.Default.(string)
 	// servicerequestDescNeedsPublicIP is the schema descriptor for needs_public_ip field.
-	servicerequestDescNeedsPublicIP := servicerequestFields[10].Descriptor()
+	servicerequestDescNeedsPublicIP := servicerequestFields[11].Descriptor()
 	// servicerequest.DefaultNeedsPublicIP holds the default value on creation for the needs_public_ip field.
 	servicerequest.DefaultNeedsPublicIP = servicerequestDescNeedsPublicIP.Default.(bool)
 	// servicerequestDescComplianceAck is the schema descriptor for compliance_ack field.
-	servicerequestDescComplianceAck := servicerequestFields[13].Descriptor()
+	servicerequestDescComplianceAck := servicerequestFields[14].Descriptor()
 	// servicerequest.DefaultComplianceAck holds the default value on creation for the compliance_ack field.
 	servicerequest.DefaultComplianceAck = servicerequestDescComplianceAck.Default.(bool)
 	// servicerequestDescCurrentLevel is the schema descriptor for current_level field.
-	servicerequestDescCurrentLevel := servicerequestFields[14].Descriptor()
+	servicerequestDescCurrentLevel := servicerequestFields[15].Descriptor()
 	// servicerequest.DefaultCurrentLevel holds the default value on creation for the current_level field.
 	servicerequest.DefaultCurrentLevel = servicerequestDescCurrentLevel.Default.(int)
 	// servicerequestDescTotalLevels is the schema descriptor for total_levels field.
-	servicerequestDescTotalLevels := servicerequestFields[15].Descriptor()
+	servicerequestDescTotalLevels := servicerequestFields[16].Descriptor()
 	// servicerequest.DefaultTotalLevels holds the default value on creation for the total_levels field.
 	servicerequest.DefaultTotalLevels = servicerequestDescTotalLevels.Default.(int)
 	// servicerequestDescVersion is the schema descriptor for version field.
-	servicerequestDescVersion := servicerequestFields[25].Descriptor()
+	servicerequestDescVersion := servicerequestFields[26].Descriptor()
 	// servicerequest.DefaultVersion holds the default value on creation for the version field.
 	servicerequest.DefaultVersion = servicerequestDescVersion.Default.(int)
 	// servicerequest.VersionValidator is a validator for the "version" field. It is called by the builders before save.
 	servicerequest.VersionValidator = servicerequestDescVersion.Validators[0].(func(int) error)
 	// servicerequestDescCreatedAt is the schema descriptor for created_at field.
-	servicerequestDescCreatedAt := servicerequestFields[26].Descriptor()
+	servicerequestDescCreatedAt := servicerequestFields[27].Descriptor()
 	// servicerequest.DefaultCreatedAt holds the default value on creation for the created_at field.
 	servicerequest.DefaultCreatedAt = servicerequestDescCreatedAt.Default.(func() time.Time)
 	// servicerequestDescUpdatedAt is the schema descriptor for updated_at field.
-	servicerequestDescUpdatedAt := servicerequestFields[27].Descriptor()
+	servicerequestDescUpdatedAt := servicerequestFields[28].Descriptor()
 	// servicerequest.DefaultUpdatedAt holds the default value on creation for the updated_at field.
 	servicerequest.DefaultUpdatedAt = servicerequestDescUpdatedAt.Default.(func() time.Time)
 	// servicerequest.UpdateDefaultUpdatedAt holds the default value on update for the updated_at field.

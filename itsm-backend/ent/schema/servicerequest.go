@@ -17,6 +17,10 @@ func (ServiceRequest) Fields() []ent.Field {
 		field.Int("catalog_id").Comment("服务目录ID").Positive(),
 		field.Int("ci_id").Comment("关联CI ID").Optional(),
 		field.Int("requester_id").Comment("申请人ID").Positive(),
+		// 提交幂等键：客户端在提交时生成，同一 (tenant, requester, request_key) 只落一行。
+		// Optional+Nillable 让存量行保持 NULL；SQL UNIQUE 索引下 NULL 互不相等，
+		// 因此加索引不撞历史数据，也不需要回填 migration。空串由 handler 归一为 nil。
+		field.String("request_key").Comment("提交幂等键").Optional().Nillable().MaxLen(128),
 		field.String("status").Comment("状态: submitted|approved|rejected|in_progress|completed|cancelled").Default("submitted"),
 		field.String("title").Comment("请求标题").Optional(),
 		field.Text("reason").Comment("申请原因").Optional(),
@@ -61,6 +65,8 @@ func (ServiceRequest) Edges() []ent.Edge { return nil }
 func (ServiceRequest) Indexes() []ent.Index {
 	return []ent.Index{
 		index.Fields("tenant_id", "created_at"),
+		// 提交幂等唯一键：含 tenant_id + requester_id 保证跨租户/跨申请人隔离。
+		index.Fields("tenant_id", "requester_id", "request_key").Unique(),
 		index.Fields("tenant_id", "requester_id", "created_at"),
 		index.Fields("tenant_id", "status", "created_at"),
 		index.Fields("tenant_id", "ci_id"),

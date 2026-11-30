@@ -21,6 +21,8 @@ const (
 	FieldCiID = "ci_id"
 	// FieldRequesterID holds the string denoting the requester_id field in the database.
 	FieldRequesterID = "requester_id"
+	// FieldRequestKey holds the string denoting the request_key field in the database.
+	FieldRequestKey = "request_key"
 	// FieldStatus holds the string denoting the status field in the database.
 	FieldStatus = "status"
 	// FieldTitle holds the string denoting the title field in the database.
@@ -82,6 +84,7 @@ var Columns = []string{
 	FieldCatalogID,
 	FieldCiID,
 	FieldRequesterID,
+	FieldRequestKey,
 	FieldStatus,
 	FieldTitle,
 	FieldReason,
@@ -126,6 +129,8 @@ var (
 	CatalogIDValidator func(int) error
 	// RequesterIDValidator is a validator for the "requester_id" field. It is called by the builders before save.
 	RequesterIDValidator func(int) error
+	// RequestKeyValidator is a validator for the "request_key" field. It is called by the builders before save.
+	RequestKeyValidator func(string) error
 	// DefaultStatus holds the default value on creation for the "status" field.
 	DefaultStatus string
 	// DefaultDataClassification holds the default value on creation for the "data_classification" field.
@@ -176,6 +181,11 @@ func ByCiID(opts ...sql.OrderTermOption) OrderOption {
 // ByRequesterID orders the results by the requester_id field.
 func ByRequesterID(opts ...sql.OrderTermOption) OrderOption {
 	return sql.OrderByField(FieldRequesterID, opts...).ToFunc()
+}
+
+// ByRequestKey orders the results by the request_key field.
+func ByRequestKey(opts ...sql.OrderTermOption) OrderOption {
+	return sql.OrderByField(FieldRequestKey, opts...).ToFunc()
 }
 
 // ByStatus orders the results by the status field.

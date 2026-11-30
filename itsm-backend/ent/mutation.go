@@ -6,6 +6,9 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"sync"
+	"time"
+
 	"itsm-backend/ent/aianalysisresult"
 	"itsm-backend/ent/alert"
 	"itsm-backend/ent/application"
@@ -146,8 +149,6 @@ import (
 	"itsm-backend/ent/user"
 	"itsm-backend/ent/vendor"
 	"itsm-backend/ent/workflowtemplate"
-	"sync"
-	"time"
 
 	"entgo.io/ent"
 	"entgo.io/ent/dialect/sql"
@@ -147689,6 +147690,7 @@ type ServiceRequestMutation struct {
 	addci_id                  *int
 	requester_id              *int
 	addrequester_id           *int
+	request_key               *string
 	status                    *string
 	title                     *string
 	reason                    *string
@@ -148060,6 +148062,55 @@ func (m *ServiceRequestMutation) AddedRequesterID() (r int, exists bool) {
 func (m *ServiceRequestMutation) ResetRequesterID() {
 	m.requester_id = nil
 	m.addrequester_id = nil
+}
+
+// SetRequestKey sets the "request_key" field.
+func (m *ServiceRequestMutation) SetRequestKey(s string) {
+	m.request_key = &s
+}
+
+// RequestKey returns the value of the "request_key" field in the mutation.
+func (m *ServiceRequestMutation) RequestKey() (r string, exists bool) {
+	v := m.request_key
+	if v == nil {
+		return
+	}
+	return *v, true
+}
+
+// OldRequestKey returns the old "request_key" field's value of the ServiceRequest entity.
+// If the ServiceRequest object wasn't provided to the builder, the object is fetched from the database.
+// An error is returned if the mutation operation is not UpdateOne, or the database query fails.
+func (m *ServiceRequestMutation) OldRequestKey(ctx context.Context) (v *string, err error) {
+	if !m.op.Is(OpUpdateOne) {
+		return v, errors.New("OldRequestKey is only allowed on UpdateOne operations")
+	}
+	if m.id == nil || m.oldValue == nil {
+		return v, errors.New("OldRequestKey requires an ID field in the mutation")
+	}
+	oldValue, err := m.oldValue(ctx)
+	if err != nil {
+		return v, fmt.Errorf("querying old value for OldRequestKey: %w", err)
+	}
+	return oldValue.RequestKey, nil
+}
+
+// ClearRequestKey clears the value of the "request_key" field.
+func (m *ServiceRequestMutation) ClearRequestKey() {
+	m.request_key = nil
+	m.clearedFields[servicerequest.FieldRequestKey] = struct{}{}
+}
+
+// RequestKeyCleared returns if the "request_key" field was cleared in this mutation.
+func (m *ServiceRequestMutation) RequestKeyCleared() bool {
+	_, ok := m.clearedFields[servicerequest.FieldRequestKey]
+	return ok
+}
+
+// ResetRequestKey resets all changes to the "request_key" field.
+func (m *ServiceRequestMutation) ResetRequestKey() {
+	m.request_key = nil
+	delete(m.clearedFields, servicerequest.FieldRequestKey)
 }
 
 // SetStatus sets the "status" field.
@@ -149317,7 +149368,7 @@ func (m *ServiceRequestMutation) Type() string {
 // order to get all numeric fields that were incremented/decremented, call
 // AddedFields().
 func (m *ServiceRequestMutation) Fields() []string {
-	fields := make([]string, 0, 29)
+	fields := make([]string, 0, 30)
 	if m.tenant_id != nil {
 		fields = append(fields, servicerequest.FieldTenantID)
 	}
@@ -149329,6 +149380,9 @@ func (m *ServiceRequestMutation) Fields() []string {
 	}
 	if m.requester_id != nil {
 		fields = append(fields, servicerequest.FieldRequesterID)
+	}
+	if m.request_key != nil {
+		fields = append(fields, servicerequest.FieldRequestKey)
 	}
 	if m.status != nil {
 		fields = append(fields, servicerequest.FieldStatus)
@@ -149421,6 +149475,8 @@ func (m *ServiceRequestMutation) Field(name string) (ent.Value, bool) {
 		return m.CiID()
 	case servicerequest.FieldRequesterID:
 		return m.RequesterID()
+	case servicerequest.FieldRequestKey:
+		return m.RequestKey()
 	case servicerequest.FieldStatus:
 		return m.Status()
 	case servicerequest.FieldTitle:
@@ -149488,6 +149544,8 @@ func (m *ServiceRequestMutation) OldField(ctx context.Context, name string) (ent
 		return m.OldCiID(ctx)
 	case servicerequest.FieldRequesterID:
 		return m.OldRequesterID(ctx)
+	case servicerequest.FieldRequestKey:
+		return m.OldRequestKey(ctx)
 	case servicerequest.FieldStatus:
 		return m.OldStatus(ctx)
 	case servicerequest.FieldTitle:
@@ -149574,6 +149632,13 @@ func (m *ServiceRequestMutation) SetField(name string, value ent.Value) error {
 			return fmt.Errorf("unexpected type %T for field %s", value, name)
 		}
 		m.SetRequesterID(v)
+		return nil
+	case servicerequest.FieldRequestKey:
+		v, ok := value.(string)
+		if !ok {
+			return fmt.Errorf("unexpected type %T for field %s", value, name)
+		}
+		m.SetRequestKey(v)
 		return nil
 	case servicerequest.FieldStatus:
 		v, ok := value.(string)
@@ -149882,6 +149947,9 @@ func (m *ServiceRequestMutation) ClearedFields() []string {
 	if m.FieldCleared(servicerequest.FieldCiID) {
 		fields = append(fields, servicerequest.FieldCiID)
 	}
+	if m.FieldCleared(servicerequest.FieldRequestKey) {
+		fields = append(fields, servicerequest.FieldRequestKey)
+	}
 	if m.FieldCleared(servicerequest.FieldTitle) {
 		fields = append(fields, servicerequest.FieldTitle)
 	}
@@ -149946,6 +150014,9 @@ func (m *ServiceRequestMutation) ClearField(name string) error {
 	switch name {
 	case servicerequest.FieldCiID:
 		m.ClearCiID()
+		return nil
+	case servicerequest.FieldRequestKey:
+		m.ClearRequestKey()
 		return nil
 	case servicerequest.FieldTitle:
 		m.ClearTitle()
@@ -150014,6 +150085,9 @@ func (m *ServiceRequestMutation) ResetField(name string) error {
 		return nil
 	case servicerequest.FieldRequesterID:
 		m.ResetRequesterID()
+		return nil
+	case servicerequest.FieldRequestKey:
+		m.ResetRequestKey()
 		return nil
 	case servicerequest.FieldStatus:
 		m.ResetStatus()

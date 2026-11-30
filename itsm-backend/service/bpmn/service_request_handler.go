@@ -2,6 +2,8 @@ package bpmn
 
 import (
 	"context"
+	"crypto/sha256"
+	"encoding/hex"
 	"fmt"
 	"time"
 
@@ -11,6 +13,29 @@ import (
 
 	"go.uber.org/zap"
 )
+
+// bpmnRequestKeyPrefix 把 BPMN ServiceTask 的幂等键与 HTTP 提交入口的 requestId 分区。
+// 命令层注入的 _idempotencyKey 是服务端生成的，客户端提交的 requestId 不该能自然命中它。
+const bpmnRequestKeyPrefix = "bpmn:"
+
+// maxBPMNRequestKeyLen 与 request_key schema 的 MaxLen(128) 对齐。
+const maxBPMNRequestKeyLen = 128
+
+// bpmnRequestKey 从命令层注入的 _idempotencyKey 派生服务申请幂等键。
+// 无键时返回 nil：保持没有 durable command 的旧调用逐字不变（NULL 在 SQL UNIQUE 下互不相等）。
+// 过长时取 sha256 十六进制截断，保持同一 raw key 恒定映射，不漂移。
+func bpmnRequestKey(variables map[string]interface{}) *string {
+	raw, _ := variables["_idempotencyKey"].(string)
+	if raw == "" {
+		return nil
+	}
+	key := bpmnRequestKeyPrefix + raw
+	if len(key) > maxBPMNRequestKeyLen {
+		sum := sha256.Sum256([]byte(raw))
+		key = bpmnRequestKeyPrefix + hex.EncodeToString(sum[:])
+	}
+	return &key
+}
 
 // ServiceRequestServiceTaskHandler 服务请求服务任务处理器
 type ServiceRequestServiceTaskHandler struct {
@@ -105,15 +130,64 @@ func (h *ServiceRequestServiceTaskHandler) createRequest(ctx context.Context, va
 		return nil, fmt.Errorf("申请人ID不能为空")
 	}
 
+	// durable command 的崩溃重放会再次调用本 handler，_idempotencyKey 恒定。
+	// 快速路径先按 (tenant, requester, request_key) 回查既有申请：命中即复用同一 ID，
+	// 让下游审批/履约作用于同一条 SR，避免再次建单后各自开机器。
+	requestKey := bpmnRequestKey(variables)
+	if requestKey != nil {
+		existing, queryErr := h.client.ServiceRequest.Query().
+			Where(
+				servicerequest.TenantIDEQ(tenantID),
+				servicerequest.RequesterIDEQ(requesterID),
+				servicerequest.RequestKeyEQ(*requestKey),
+			).
+			Only(ctx)
+		if queryErr == nil {
+			h.logger.Infow("ServiceRequest create reused via BPMN idempotency fast path",
+				"request_id", existing.ID, "tenant_id", tenantID, "request_key", *requestKey)
+			return &dto.ServiceTaskResult{
+				Success:    true,
+				Message:    fmt.Sprintf("服务请求 %d 已存在，复用幂等结果", existing.ID),
+				OutputVars: map[string]interface{}{"request_id": existing.ID, "tenant_id": tenantID},
+			}, nil
+		}
+		if !ent.IsNotFound(queryErr) {
+			// 查询异常失败关闭：不降级为新建一条，避免重复副作用。
+			return nil, fmt.Errorf("查询幂等键对应的服务请求失败: %w", queryErr)
+		}
+	}
+
 	sr, err := h.client.ServiceRequest.Create().
 		SetTenantID(tenantID).
 		SetCatalogID(catalogID).
 		SetRequesterID(requesterID).
+		SetNillableRequestKey(requestKey).
 		SetTitle(title).
 		SetReason(reason).
 		SetStatus("submitted").
 		Save(ctx)
 	if err != nil {
+		// 并发同键或串行重放撞唯一约束：回查赢家写入的同一行并返回其 ID。
+		// 不能把约束错误当失败让 worker 重试，否则 MaxAttempts 死信放大会掩盖重复副作用。
+		if ent.IsConstraintError(err) && requestKey != nil {
+			existing, lookupErr := h.client.ServiceRequest.Query().
+				Where(
+					servicerequest.TenantIDEQ(tenantID),
+					servicerequest.RequesterIDEQ(requesterID),
+					servicerequest.RequestKeyEQ(*requestKey),
+				).
+				Only(ctx)
+			if lookupErr == nil {
+				h.logger.Infow("ServiceRequest create conflict reused via BPMN idempotency key",
+					"request_id", existing.ID, "tenant_id", tenantID, "request_key", *requestKey)
+				return &dto.ServiceTaskResult{
+					Success:    true,
+					Message:    fmt.Sprintf("服务请求 %d 已存在，复用幂等结果", existing.ID),
+					OutputVars: map[string]interface{}{"request_id": existing.ID, "tenant_id": tenantID},
+				}, nil
+			}
+			return nil, fmt.Errorf("创建服务请求失败: %w（幂等回查失败: %v）", err, lookupErr)
+		}
 		return nil, fmt.Errorf("创建服务请求失败: %w", err)
 	}
 
