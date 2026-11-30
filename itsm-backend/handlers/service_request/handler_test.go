@@ -21,6 +21,7 @@ import (
 	"itsm-backend/dto"
 	"itsm-backend/ent"
 	"itsm-backend/ent/enttest"
+	"itsm-backend/ent/servicerequest"
 	"itsm-backend/ent/servicerequestapproval"
 	entuser "itsm-backend/ent/user"
 	"itsm-backend/handlers/cmdb"
@@ -175,6 +176,35 @@ func TestServiceRequestHandler_Create_Success(t *testing.T) {
 	data := resp.Data.(map[string]interface{})
 	assert.EqualValues(t, catID, data["catalogId"])
 	assert.Equal(t, "submitted", data["status"])
+}
+
+func TestServiceRequestHandler_Create_IdempotentSameRequestId(t *testing.T) {
+	r, client, _, _, catID := srSetup(t)
+	ctx := context.Background()
+	requestID := "http-idem-" + srUID()
+
+	makeReq := func() dto.CreateServiceRequestRequest {
+		return dto.CreateServiceRequestRequest{
+			CatalogID: catID, Title: "IdemHTTP-" + srUID(), Reason: "double click",
+			ComplianceAck: true, RequestID: requestID,
+		}
+	}
+
+	first := srDoReq(t, r, "POST", "/api/v1/service-requests", makeReq())
+	require.Equal(t, common.SuccessCode, first.Code, "body=%s", srStr(first))
+	firstData := first.Data.(map[string]interface{})
+	firstID := int(firstData["id"].(float64))
+
+	second := srDoReq(t, r, "POST", "/api/v1/service-requests", makeReq())
+	require.Equal(t, common.SuccessCode, second.Code, "body=%s", srStr(second))
+	secondData := second.Data.(map[string]interface{})
+	secondID := int(secondData["id"].(float64))
+
+	assert.Equal(t, firstID, secondID, "同一 requestId 两次 HTTP 提交必须返回同一条申请 ID")
+
+	count, err := client.ServiceRequest.Query().Where(servicerequest.IDEQ(firstID)).Count(ctx)
+	require.NoError(t, err)
+	assert.Equal(t, 1, count)
 }
 
 func TestServiceRequestHandler_Create_NoApprovalCatalogSkipsApprovalChain(t *testing.T) {
