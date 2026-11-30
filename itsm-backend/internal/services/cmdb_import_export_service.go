@@ -377,8 +377,9 @@ func (s *CMDBImportExportService) processImportTask(parent context.Context, task
 			failedCount++
 			errors = append(errors, dto.CIImportError{
 				RowNumber: rowNumber,
+				FieldName: "",
 				Code:      "ci_lookup_failed",
-				Message:   "检查CI是否存在失败",
+				Message:   fmt.Sprintf("检查CI是否存在失败: %v", err),
 			})
 			continue
 		}
