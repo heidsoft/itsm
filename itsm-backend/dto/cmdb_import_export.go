@@ -13,7 +13,7 @@ type ImportCIRequest struct {
 // ImportCIResult 导入结果
 type ImportCIResult struct {
 	TaskID       string          `json:"taskId"`           // 导入任务ID
-	Status       string          `json:"status"`           // 任务状态：pending processing completed failed
+	Status       string          `json:"status"`           // 任务状态：pending processing completed partial_success failed
 	TotalCount   int             `json:"totalCount"`       // 总行数
 	SuccessCount int             `json:"successCount"`     // 成功行数
 	FailedCount  int             `json:"failedCount"`      // 失败行数
@@ -24,9 +24,10 @@ type ImportCIResult struct {
 
 // CIImportError 导入错误详情
 type CIImportError struct {
-	RowNumber int    `json:"rowNumber"` // 行号
-	FieldName string `json:"fieldName"` // 字段名
-	Message   string `json:"message"`   // 错误信息
+	RowNumber int    `json:"rowNumber"`      // 行号
+	FieldName string `json:"fieldName"`      // 字段名
+	Code      string `json:"code,omitempty"` // 行错误分类
+	Message   string `json:"message"`        // 错误信息
 }
 
 // ExportCIRequest 导出CI请求

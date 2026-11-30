@@ -63,6 +63,7 @@ import (
 	"itsm-backend/handlers/incident"
 	"itsm-backend/handlers/knowledge"
 	"itsm-backend/handlers/known_error"
+	"itsm-backend/handlers/learning"
 	mspHandler "itsm-backend/handlers/msp"
 	notificationHandler "itsm-backend/handlers/notification"
 	"itsm-backend/handlers/on_call"
@@ -75,7 +76,6 @@ import (
 	releaseHandler "itsm-backend/handlers/release"
 	"itsm-backend/handlers/service_catalog"
 	"itsm-backend/handlers/service_request"
-	"itsm-backend/handlers/learning"
 	"itsm-backend/handlers/skill"
 	"itsm-backend/handlers/sla"
 	slaTemplateHandler "itsm-backend/handlers/sla_template"
@@ -1528,7 +1528,7 @@ func NewApplication() *Application {
 		// 但 ChangeOwnPassword 强制校验旧密码，权限面独立）。
 		AccountHandler: accountHandler.NewHandler(userService),
 
-		SkillHandler: skillHandler,
+		SkillHandler:    skillHandler,
 		LearningHandler: learningHandler,
 
 		// MCP 服务端（对外协议出口）：复用既有工具面、执行链与交付门禁，
@@ -1720,11 +1720,11 @@ func InitializeStorage(cfg *config.Config, client *ent.Client, sugar *zap.Sugare
 		if err != nil {
 			return fmt.Errorf("prepare initialization request: %w", err)
 		}
-		runID, err := assembly.Engine.Apply(ctx, request)
+		runID, err := assembly.ApplyAndVerify(ctx, request)
 		if err != nil {
-			return fmt.Errorf("initialize production defaults (run %d): %w", runID, err)
+			return err
 		}
-		sugar.Infow("seed completed", "deployment_mode", cfg.Deployment.Mode, "initialization_run_id", runID)
+		sugar.Infow("seed verified", "deployment_mode", cfg.Deployment.Mode, "initialization_run_id", runID)
 	}
 
 	// 运营性索引/序列必须在 schema 与迁移之后创建：它们不属于 ent schema，

@@ -339,7 +339,11 @@ func (h *Handler) Webhook(ctx *gin.Context) {
 			common.Fail(ctx, common.InternalErrorCode, "Failed to handle event")
 			return
 		}
-		h.markWebhookProcessed(ctx.Request.Context(), tenantID, headers["X-Lark-Request-Timestamp"], headers["X-Lark-Request-Nonce"], "ok")
+		status := "ok"
+		if resp.Action == "ignored" {
+			status = "ignored"
+		}
+		h.markWebhookProcessed(ctx.Request.Context(), tenantID, headers["X-Lark-Request-Timestamp"], headers["X-Lark-Request-Nonce"], status)
 		common.Success(ctx, resp)
 		return
 	}

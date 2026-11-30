@@ -189,16 +189,19 @@ dry_run() {
     log_info "Running dry-run restore validation..."
     log_info "Backup file: ${backup_file}"
 
-    # List contents
+    local archive_contents
+    if ! archive_contents=$(pg_restore --list "$backup_file"); then
+        log_err "Could not read archive contents"
+        return 1
+    fi
     log_info "Backup contents:"
-    pg_restore -h "${PGHOST}" -p "${PGPORT}" -U "${PGUSER}" --list "${backup_file}" | head -50
+    sed -n '1,50p' <<< "$archive_contents"
 
-    # Validate schema
-    log_info "Schema validation would restore:"
-    pg_restore -h "${PGHOST}" -p "${PGPORT}" -U "${PGUSER}" -d postgres \
-        --schema-only "${backup_file}" &>/dev/null && \
-        log_info "Schema validation: PASSED" || \
-        log_warn "Schema validation: Some warnings (may be expected)"
+    if ! pg_restore --schema-only --file=/dev/null "$backup_file"; then
+        log_err "Could not render archive schema"
+        return 1
+    fi
+    log_info "Archive catalog and schema rendering passed"
 }
 
 # Show usage

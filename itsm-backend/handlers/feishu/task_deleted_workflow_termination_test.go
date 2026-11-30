@@ -204,3 +204,21 @@ func TestTerminateWorkflowTxForwardsTxClient(t *testing.T) {
 	require.Equal(t, 1, term.calls)
 	require.NotNil(t, term.lastTx, "必须透传事务 client；传 nil 会让流程终止跑在事务外")
 }
+
+func TestHandleUnmappedTaskDeletionAcknowledgesWithoutClaimingTicketClosed(t *testing.T) {
+	client, svc, _, tenantID, ticketID := newCloseTestFixture(t, "unmapped")
+	term := &recordingTerminator{}
+	svc.SetWorkflowTerminator(term)
+
+	ctx := context.Background()
+	result, err := svc.HandleTaskEvent(ctx, tenantID, nil, "task.deleted",
+		map[string]interface{}{"task_guid": "unmapped-guid"})
+	require.NoError(t, err)
+	require.Equal(t, "task.deleted", result.EventType)
+	require.Equal(t, "ignored", result.Action)
+	require.Nil(t, result.Sync)
+	require.Zero(t, term.calls)
+	ticket, err := client.Ticket.Get(ctx, ticketID)
+	require.NoError(t, err)
+	require.Equal(t, "resolved", ticket.Status)
+}

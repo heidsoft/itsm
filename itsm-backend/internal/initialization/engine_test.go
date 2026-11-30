@@ -17,6 +17,7 @@ type testInitializer struct {
 	name         string
 	dependencies []string
 	apply        func(context.Context, Scope, Plan, dialect.Driver) (Result, error)
+	verify       func() error
 }
 
 func (i *testInitializer) Name() string           { return i.name }
@@ -33,6 +34,9 @@ func (i *testInitializer) Apply(ctx context.Context, scope Scope, plan Plan, dri
 }
 
 func (i *testInitializer) Verify(context.Context, Scope, Plan) error {
+	if i.verify != nil {
+		return i.verify()
+	}
 	return errors.New("Engine.Apply must not call out-of-transaction Verify")
 }
 
@@ -517,4 +521,27 @@ func TestEngineRejectsDependencyCycle(t *testing.T) {
 		&testInitializer{name: "b", dependencies: []string{"a"}},
 	}, time.Second)
 	require.ErrorContains(t, err, "dependency cycle")
+}
+
+func TestEngineVerifyPropagatesCommittedBaselineFailure(t *testing.T) {
+	failure := errors.New("required menu missing")
+	component := &testInitializer{name: "identity", verify: func() error { return nil }}
+	engine, err := NewEngine(newMemoryStore(), []Initializer{component}, time.Minute)
+	require.NoError(t, err)
+	scope := Scope{Type: "platform"}
+	verified, err := engine.Verify(context.Background(), scope)
+	require.NoError(t, err)
+	require.Equal(t, 1, verified)
+	component.verify = func() error { return failure }
+	verified, err = engine.Verify(context.Background(), scope)
+	require.ErrorIs(t, err, failure)
+	require.Zero(t, verified)
+}
+
+func TestEngineVerifyRejectsEmptyBaseline(t *testing.T) {
+	engine, err := NewEngine(newMemoryStore(), nil, time.Minute)
+	require.NoError(t, err)
+	verified, err := engine.Verify(context.Background(), Scope{Type: "platform"})
+	require.ErrorContains(t, err, "no components")
+	require.Zero(t, verified)
 }

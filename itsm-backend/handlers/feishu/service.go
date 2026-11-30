@@ -107,6 +107,9 @@ func (s *FeishuSyncService) HandleTaskEvent(ctx context.Context, tenantID int, f
 		if err != nil {
 			return nil, err
 		}
+		if resp == nil {
+			return &dto.FeishuWebhookResponse{EventType: eventType, Action: "ignored"}, nil
+		}
 		return &dto.FeishuWebhookResponse{EventType: eventType, Action: "ticket_closed", Sync: resp}, nil
 	}
 

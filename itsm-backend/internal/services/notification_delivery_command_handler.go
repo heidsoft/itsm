@@ -14,7 +14,9 @@ import (
 	"itsm-backend/ent/notificationpreference"
 	"itsm-backend/ent/servicerequest"
 	"itsm-backend/ent/ticket"
+	"itsm-backend/ent/ticketnotification"
 	"itsm-backend/ent/user"
+	"itsm-backend/internal/commandbus"
 
 	"go.uber.org/zap"
 )
@@ -60,8 +62,13 @@ func (h *NotificationDeliveryCommandHandler) Handle(ctx context.Context, cmd *en
 	existing, err := h.client.NotificationDelivery.Query().
 		Where(notificationdelivery.OperationalCommandIDEQ(cmd.ID), notificationdelivery.TenantIDEQ(cmd.TenantID)).
 		Only(ctx)
-	if err == nil && existing.Status == "sent" {
-		return nil
+	if err == nil {
+		switch existing.Status {
+		case "sent":
+			return nil
+		case "sending":
+			return notificationOutcomeUnconfirmed(existing.ID)
+		}
 	}
 	if err != nil && !ent.IsNotFound(err) {
 		return fmt.Errorf("query delivery audit: %w", err)
@@ -301,8 +308,18 @@ func (h *NotificationDeliveryCommandHandler) deliverConnector(ctx context.Contex
 			ticketNotificationID = *existing.TicketNotificationID
 		}
 	}
+	claimed, err := h.client.NotificationDelivery.Update().
+		Where(notificationdelivery.IDEQ(delivery.ID), notificationdelivery.TenantIDEQ(cmd.TenantID),
+			notificationdelivery.StatusIn("pending", "failed")).
+		SetStatus("sending").SetAttempt(cmd.Attempt).Save(ctx)
+	if err != nil {
+		return fmt.Errorf("record connector send intent: %w", err)
+	}
+	if claimed != 1 {
+		return notificationOutcomeUnconfirmed(delivery.ID)
+	}
 	messageID := cmd.IdempotencyKey
-	err := h.connectors.Send(ctx, cmd.TenantID, channel, &connector.Message{
+	err = h.connectors.Send(ctx, cmd.TenantID, channel, &connector.Message{
 		ID: messageID, Channel: target, Type: "text", Title: notificationType, Content: content,
 		Actions:  []connector.Action{{Type: "link", Text: actionText, URL: actionURL}},
 		Metadata: map[string]interface{}{"resource_type": resourceType, "resource_id": resourceID, "recipient_id": recipient.ID, "command_id": cmd.ID},
@@ -318,24 +335,42 @@ func (h *NotificationDeliveryCommandHandler) deliverConnector(ctx context.Contex
 			"command_id", cmd.ID, "recipient_id", recipient.ID, "error_type", fmt.Sprintf("%T", err))
 		return safeErr
 	}
-	now := time.Now()
-	// Send 已成功，消息已送达。状态更新失败不应触发重试，否则会导致重复投递。
-	// 此处 best-effort 更新并记录告警，由运维/对账任务兜底修复状态。
-	_, err = h.client.NotificationDelivery.UpdateOneID(delivery.ID).SetStatus("sent").SetAttempt(cmd.Attempt).
-		SetProviderMessageID(messageID).ClearErrorCode().ClearErrorMessage().SetSentAt(now).Save(ctx)
-	if err != nil {
-		h.logger.Errorw("failed to mark notification delivery as sent after successful send (message already delivered)",
-			"delivery_id", delivery.ID, "channel", channel, "tenant_id", cmd.TenantID,
-			"command_id", cmd.ID, "error", err)
-		return nil
-	}
-	if ticketNotificationID > 0 {
-		if _, err = h.client.TicketNotification.UpdateOneID(ticketNotificationID).SetStatus("sent").SetSentAt(now).Save(ctx); err != nil {
-			h.logger.Warnw("failed to mark ticket notification as sent",
-				"ticket_notification_id", ticketNotificationID, "error", err)
-		}
+	if err := h.recordConnectorAcceptance(ctx, cmd, delivery.ID, ticketNotificationID); err != nil {
+		h.logger.Errorw("connector accepted notification but local result could not be recorded",
+			"delivery_id", delivery.ID, "channel", channel, "tenant_id", cmd.TenantID, "command_id", cmd.ID)
+		return notificationOutcomeUnconfirmed(delivery.ID)
 	}
 	return nil
+}
+
+func notificationOutcomeUnconfirmed(deliveryID int) error {
+	return fmt.Errorf("notification_outcome_unconfirmed: delivery %d: %w", deliveryID, commandbus.ErrManualReconciliation)
+}
+
+func (h *NotificationDeliveryCommandHandler) recordConnectorAcceptance(ctx context.Context, cmd *ent.OperationalCommand, deliveryID, ticketNotificationID int) error {
+	tx, err := h.client.Tx(ctx)
+	if err != nil {
+		return err
+	}
+	defer tx.Rollback()
+
+	now := time.Now()
+	_, err = tx.NotificationDelivery.UpdateOneID(deliveryID).
+		Where(notificationdelivery.TenantIDEQ(cmd.TenantID), notificationdelivery.StatusEQ("sending"),
+			notificationdelivery.AttemptEQ(cmd.Attempt)).
+		SetStatus("sent").SetProviderMessageID(cmd.IdempotencyKey).
+		ClearErrorCode().ClearErrorMessage().SetSentAt(now).Save(ctx)
+	if err != nil {
+		return err
+	}
+	if ticketNotificationID > 0 {
+		if err := tx.TicketNotification.UpdateOneID(ticketNotificationID).
+			Where(ticketnotification.TenantIDEQ(cmd.TenantID)).
+			SetStatus("sent").SetSentAt(now).Exec(ctx); err != nil {
+			return err
+		}
+	}
+	return tx.Commit()
 }
 
 func payloadInt(payload map[string]interface{}, key string) (int, error) {

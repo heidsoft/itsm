@@ -66,23 +66,40 @@ func (s *CMDBImportExportService) HandleImportCommand(ctx context.Context, comma
 	if payloadTaskID, _ := command.Payload["taskId"].(string); payloadTaskID != task.TaskID {
 		return fmt.Errorf("CMDB import command identity mismatch")
 	}
-	if task.Status == "completed" {
+	if importRowsFinalized(task.Status, task.TotalCount) {
 		return nil
 	}
 	request := &dto.ImportCIRequest{
 		FileURL: task.FileURL, FileType: task.FileType, UpdateMode: task.UpdateMode, SheetName: task.SheetName,
 	}
 	s.processImportTask(ctx, task.TaskID, request, task.TenantID, task.OperatorID, task.OperatorName)
-	status, err := s.client.CMDBImportTask.Query().Where(
+	result, err := s.client.CMDBImportTask.Query().Where(
 		cmdbimporttask.IDEQ(task.ID), cmdbimporttask.TenantIDEQ(command.TenantID),
-	).Select(cmdbimporttask.FieldStatus).String(ctx)
+	).Only(ctx)
 	if err != nil {
 		return fmt.Errorf("reload CMDB import job: %w", err)
 	}
-	if status != "completed" {
+	if !importRowsFinalized(result.Status, result.TotalCount) {
 		return fmt.Errorf("CMDB import job did not complete")
 	}
 	return nil
+}
+
+func importRowStatus(total, failed int) string {
+	switch {
+	case failed == 0:
+		return "completed"
+	case failed == total:
+		return "failed"
+	default:
+		return "partial_success"
+	}
+}
+
+// A persisted row result acknowledges execution of the batch, independent of
+// the business outcome. A file-level failure remains eligible for worker retry.
+func importRowsFinalized(status string, total int) bool {
+	return status == "completed" || status == "partial_success" || (status == "failed" && total > 0)
 }
 
 func (s *CMDBImportExportService) HandleExportCommand(ctx context.Context, command *ent.OperationalCommand) error {
@@ -347,6 +364,7 @@ func (s *CMDBImportExportService) processImportTask(parent context.Context, task
 				errors = append(errors, dto.CIImportError{
 					RowNumber: rowNumber,
 					FieldName: e.Field,
+					Code:      "invalid_row",
 					Message:   e.Message,
 				})
 			}
@@ -359,8 +377,8 @@ func (s *CMDBImportExportService) processImportTask(parent context.Context, task
 			failedCount++
 			errors = append(errors, dto.CIImportError{
 				RowNumber: rowNumber,
-				FieldName: "",
-				Message:   fmt.Sprintf("检查CI是否存在失败: %v", err),
+				Code:      "ci_lookup_failed",
+				Message:   "检查CI是否存在失败",
 			})
 			continue
 		}
@@ -390,6 +408,7 @@ func (s *CMDBImportExportService) processImportTask(parent context.Context, task
 			errors = append(errors, dto.CIImportError{
 				RowNumber: rowNumber,
 				FieldName: "",
+				Code:      "ci_write_failed",
 				Message:   importCISaveError(err),
 			})
 			continue
@@ -398,37 +417,33 @@ func (s *CMDBImportExportService) processImportTask(parent context.Context, task
 		successCount++
 	}
 
-	// 更新任务结果
-	errMsg := ""
-	if len(errors) > 0 {
-		errJSON, _ := json.Marshal(errors)
-		errMsg = string(errJSON)
-	}
-	_ = errMsg // errMsg may be used in future error reporting
-
+	status := importRowStatus(len(dataRows), failedCount)
 	errorList := make([]map[string]interface{}, len(errors))
 	for i, e := range errors {
 		errorList[i] = map[string]interface{}{
 			"row_number": e.RowNumber,
 			"field_name": e.FieldName,
+			"code":       e.Code,
 			"message":    e.Message,
 		}
 	}
 
-	_, err = s.client.CMDBImportTask.Update().
+	updated, err := s.client.CMDBImportTask.Update().
 		Where(cmdbimporttask.TaskID(taskID), cmdbimporttask.TenantID(tenantID)).
-		SetStatus("completed").
+		SetStatus(status).
+		ClearErrorMessage().
 		SetTotalCount(len(dataRows)).
 		SetSuccessCount(successCount).
 		SetFailedCount(failedCount).
 		SetErrors(errorList).
 		SetCompletedAt(time.Now()).
 		Save(ctx)
-	if err != nil {
-		s.logger.Errorw("Failed to update import task result", "error", err, "task_id", taskID)
+	if err != nil || updated != 1 {
+		s.logger.Errorw("Failed to update import task result", "error", err, "task_id", taskID, "rows_affected", updated)
+		return
 	}
 
-	s.logger.Infow("Import task completed", "task_id", taskID, "total", len(dataRows), "success", successCount, "failed", failedCount)
+	s.logger.Infow("Import row results recorded", "task_id", taskID, "status", status, "total", len(dataRows), "success", successCount, "failed", failedCount)
 }
 
 // CreateExportTask 创建导出任务
@@ -1396,16 +1411,23 @@ func (s *CMDBImportExportService) convertToImportDTO(task *ent.CMDBImportTask) *
 		SuccessCount: task.SuccessCount,
 		FailedCount:  task.FailedCount,
 		CreatedAt:    task.CreatedAt,
-		CompletedAt:  &task.CompletedAt,
+	}
+	if task.Status == "completed" && task.TotalCount > 0 {
+		res.Status = importRowStatus(task.TotalCount, task.FailedCount)
+	}
+	if !task.CompletedAt.IsZero() {
+		res.CompletedAt = &task.CompletedAt
 	}
 
 	// 转换错误信息
 	if len(task.Errors) > 0 {
 		errors := make([]dto.CIImportError, len(task.Errors))
 		for i, e := range task.Errors {
+			code, _ := e["code"].(string)
 			errors[i] = dto.CIImportError{
 				RowNumber: int(e["row_number"].(float64)),
 				FieldName: e["field_name"].(string),
+				Code:      code,
 				Message:   e["message"].(string),
 			}
 		}

@@ -138,6 +138,26 @@ func (e *Engine) Plan(ctx context.Context, scope Scope) ([]Plan, error) {
 	return plans, nil
 }
 
+// Verify checks committed state against the current component baseline.
+func (e *Engine) Verify(ctx context.Context, scope Scope) (int, error) {
+	if err := ValidateScope(scope); err != nil {
+		return 0, err
+	}
+	plans, err := e.Plan(ctx, scope)
+	if err != nil {
+		return 0, err
+	}
+	if len(plans) == 0 {
+		return 0, fmt.Errorf("initialization baseline has no components")
+	}
+	for index, plan := range plans {
+		if err := e.components[plan.Component].Verify(ctx, scope, plan); err != nil {
+			return index, fmt.Errorf("verify component %s: %w", plan.Component, err)
+		}
+	}
+	return len(plans), nil
+}
+
 func (e *Engine) Apply(ctx context.Context, request Request) (runID int64, err error) {
 	if err := ValidateScope(request.Scope); err != nil {
 		return 0, err

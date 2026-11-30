@@ -1,6 +1,7 @@
 package seeder
 
 import (
+	"context"
 	"database/sql"
 	"fmt"
 	"os"
@@ -52,6 +53,18 @@ func NewProductionAssembly(
 		Store:      store,
 		Seeder:     productSeeder,
 	}, nil
+}
+
+// ApplyAndVerify runs the platform bootstrap and rereads the committed baseline.
+func (a *ProductionAssembly) ApplyAndVerify(ctx context.Context, request initialization.Request) (int64, error) {
+	runID, err := a.Engine.Apply(ctx, request)
+	if err != nil {
+		return runID, fmt.Errorf("initialize production defaults (run %d): %w", runID, err)
+	}
+	if _, err := a.Engine.Verify(ctx, request.Scope); err != nil {
+		return runID, fmt.Errorf("verify committed production defaults (run %d): %w", runID, err)
+	}
+	return runID, nil
 }
 
 // PlatformScope 是平台级初始化的唯一作用域。

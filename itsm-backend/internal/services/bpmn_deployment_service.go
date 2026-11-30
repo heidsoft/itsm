@@ -8,6 +8,7 @@ import (
 	"time"
 
 	"go.uber.org/zap"
+	"itsm-backend/common"
 	"itsm-backend/ent"
 	"itsm-backend/ent/processdefinition"
 	"itsm-backend/ent/processdeployment"
@@ -83,12 +84,15 @@ func (s *BPMNDeploymentService) DeployProcessDefinition(ctx context.Context, req
 		return nil, fmt.Errorf("创建流程定义失败: %w", err)
 	}
 
-	// 定时器注册失败不阻断部署（定义已落库，重新部署可重建时间表，与设计器发布口径一致），
-	// 但必须结构化告警：否则带定时启动的流程会静默永不自动启动，运维无从发现。
+	// The definition is already committed. Report scheduling failure with the
+	// deployment identity so the caller can reconcile it before retrying.
 	if s.timerStore != nil {
 		if err := s.registerStartTimers(ctx, definitions, processDef.Key, req.TenantID); err != nil {
 			s.logger.Warnw("failed to sync timer-start schedule on deployment",
-				"error", err, "process_key", processDef.Key, "tenant_id", req.TenantID)
+				"error", err, "process_key", processDef.Key, "tenant_id", req.TenantID,
+				"deployment_id", deployment.DeploymentID)
+			return deployment, common.NewBusinessError(common.ServiceUnavailableCode,
+				fmt.Sprintf("流程部署 %s 已保存，定时启动尚未确认", deployment.DeploymentID), "workflow_schedule_unconfirmed")
 		}
 	}
 

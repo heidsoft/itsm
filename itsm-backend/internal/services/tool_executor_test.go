@@ -3,6 +3,7 @@ package service
 import (
 	"context"
 	"errors"
+	"fmt"
 	"testing"
 
 	"github.com/stretchr/testify/require"
@@ -275,4 +276,40 @@ type failingApprovedToolGuard struct{}
 
 func (failingApprovedToolGuard) RevalidateApprovedTool(context.Context, int, int, string, string, string, string) (bool, string, string, error) {
 	return true, "unsafe provider detail", "", errors.New("private provider error")
+}
+
+func TestToolExecutorRejectsEmptyTicketUpdate(t *testing.T) {
+	client, tenant, user, executor := newToolExecutorFixture(t)
+	ctx := context.Background()
+	registry := NewToolRegistry(nil, nil, nil, client)
+	registry.SetTicketService(NewTicketServiceForTest(client, zap.NewNop().Sugar()))
+	executor.tools = registry
+	client.User.UpdateOneID(user.ID).SetRole(userpkg.RoleSuperAdmin).SaveX(ctx)
+	policy := authz.DerivePolicy("ticket", "write")
+	policy.AllowedPrincipals = []string{authz.PrincipalHuman, authz.PrincipalAgent}
+	definition, err := authz.EncodeDefinition("ticket write", policy)
+	require.NoError(t, err)
+	client.Permission.Create().SetCode("ticket:write").SetName("ticket write").
+		SetDescription(definition).SetResource("ticket").SetAction("write").SetTenantID(tenant.ID).SaveX(ctx)
+	permission, err := authz.NewRegistry(client).Lookup(ctx, tenant.ID, "ticket:write")
+	require.NoError(t, err)
+	ticket, err := client.Ticket.Create().
+		SetTenantID(tenant.ID).SetRequesterID(user.ID).SetTicketNumber("TKT-TOOL-EMPTY").
+		SetTitle("Unchanged ticket").SetDescription("Tool regression fixture").
+		SetType("incident").SetStatus("open").SetPriority("normal").SetVersion(1).Save(ctx)
+	require.NoError(t, err)
+
+	inv := createInvocation(t, client, tenant.ID, user.ID, "update_ticket",
+		fmt.Sprintf(`{"ticketId":%d,"version":1}`, ticket.ID), "pending", "approved")
+	client.ToolInvocation.UpdateOneID(inv.ID).SetPolicyVersion(permission.PolicyVersion()).SaveX(ctx)
+	err = executor.HandleCommand(ctx, &ent.OperationalCommand{AggregateID: inv.ID, TenantID: tenant.ID})
+	require.ErrorContains(t, err, "provide status, priority, resolution or assigneeId")
+
+	after, err := client.Ticket.Get(ctx, ticket.ID)
+	require.NoError(t, err)
+	require.Equal(t, ticket.Version, after.Version)
+	stored, err := client.ToolInvocation.Get(ctx, inv.ID)
+	require.NoError(t, err)
+	require.Equal(t, "failed", stored.Status)
+	require.Nil(t, stored.Result)
 }

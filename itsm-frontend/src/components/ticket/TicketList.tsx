@@ -229,7 +229,7 @@ const TicketList: React.FC<TicketListProps> = ({
       a.click();
       window.URL.revokeObjectURL(url);
       document.body.removeChild(a);
-      message.success('导出成功');
+      message.success('已发起下载');
     } catch (error) {
       // 「导出失败」四个字让使用者无法判断是筛选条件太大、权限不足还是后端故障。
       // 服务端 message 在 400/403/422 上都是可行动的，优先透出。

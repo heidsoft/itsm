@@ -374,15 +374,18 @@ func (w *Worker) heartbeat(ctx context.Context, cmd *ent.OperationalCommand, can
 	}
 }
 
+// ErrManualReconciliation means retrying automatically could repeat a side effect.
+var ErrManualReconciliation = errors.New("manual reconciliation required")
+
 func (w *Worker) fail(ctx context.Context, cmd *ent.OperationalCommand, cause error) error {
 	status := StatusPending
 	// 两类终态分支：
-	//  1) 耗尽重试次数（Attempt >= MaxAttempts）：真实的瞬时/配置错误反复失败，仍进 dead_letter
+	//  1) 需要人工对账或耗尽重试次数（Attempt >= MaxAttempts）：进入 dead_letter
 	//     供人工排查——这部分是「值得告警」的死信。
 	//  2) 目标聚合已不存在（被删除）：outbox 模式下命令与业务同事务写入，执行时聚合不可见即意味着
 	//     已删除，重试毫无意义。这类命令直接置为 cancelled（终态、与人工取消同义），不再污染
 	//     死信队列、不再触发死信告警（prod 曾因此一次性制造 200+ 条死信）。
-	if cmd.Attempt >= cmd.MaxAttempts {
+	if errors.Is(cause, ErrManualReconciliation) || cmd.Attempt >= cmd.MaxAttempts {
 		status = StatusDeadLetter
 	} else if isAggregateGone(cause) {
 		status = StatusCancelled

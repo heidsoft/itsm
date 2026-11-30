@@ -7,6 +7,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"strings"
+	"sync/atomic"
 	"testing"
 
 	"itsm-backend/dto"
@@ -297,5 +298,61 @@ func TestImportIdentitySaveRegression(t *testing.T) {
 				}
 			})
 		}
+	}
+}
+
+func TestCMDBImportWorkerPersistsFailedRowOutcomes(t *testing.T) {
+	for _, tc := range []struct {
+		name      string
+		validRow  bool
+		status    string
+		succeeded int
+	}{
+		{name: "mixed", validRow: true, status: "partial_success", succeeded: 1},
+		{name: "all_failed", status: "failed"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			client, ctx, service, tenantID, operatorID, ciTypeID := cmdbJobFixture(t)
+			var requests atomic.Int32
+			server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+				requests.Add(1)
+				fmt.Fprintf(w, "Name,CI Type ID,Status,Asset Tag\n,%d,active,invalid\n", ciTypeID)
+				if tc.validRow {
+					fmt.Fprintf(w, "valid,%d,active,valid\n", ciTypeID)
+				}
+			}))
+			defer server.Close()
+			created, err := service.CreateImportTask(ctx, &dto.ImportCIRequest{
+				FileURL: server.URL, FileType: "csv", UpdateMode: "skip",
+			}, tenantID, operatorID, "CMDB Operator")
+			require.NoError(t, err)
+			require.Nil(t, created.CompletedAt)
+
+			registry := commandbus.NewRegistry()
+			require.NoError(t, registry.Register(commandbus.CommandProcessCMDBImport, service.HandleImportCommand))
+			worker := commandbus.NewWorker(client, registry, zap.NewNop().Sugar(), "cmdb-worker")
+			processed, err := worker.RunOnce(ctx)
+			require.NoError(t, err)
+			require.True(t, processed)
+
+			result, err := service.GetImportTaskStatus(ctx, created.TaskID, tenantID)
+			require.NoError(t, err)
+			require.Equal(t, tc.status, result.Status)
+			require.Equal(t, tc.succeeded, result.SuccessCount)
+			require.Equal(t, 1, result.FailedCount)
+			require.Len(t, result.Errors, 1)
+			require.Equal(t, 2, result.Errors[0].RowNumber)
+			require.Equal(t, "invalid_row", result.Errors[0].Code)
+			require.NotNil(t, result.CompletedAt)
+			count, err := client.ConfigurationItem.Query().Where(configurationitem.TenantIDEQ(tenantID)).Count(ctx)
+			require.NoError(t, err)
+			require.Equal(t, tc.succeeded, count)
+
+			command, err := client.OperationalCommand.Query().Only(ctx)
+			require.NoError(t, err)
+			require.Equal(t, commandbus.StatusSucceeded, command.Status)
+			require.NoError(t, service.HandleImportCommand(ctx, command))
+			require.Equal(t, int32(1), requests.Load())
+		})
 	}
 }

@@ -113,7 +113,7 @@ mkdir -p "$DEPLOY_STATE_DIR" "$BACKUP_DIR" "$LOG_DIR"
 
 acquire_lock() {
     $DRY_RUN && return 0
-    deploy_lock_acquire "$DEPLOY_LOCK"
+    deploy_lock_acquire "$DEPLOY_LOCK" || return 1
     on_exit "deploy_lock_release"
 }
 
@@ -230,6 +230,10 @@ preflight_checks() {
         log_success "Docker available"
     fi
 
+    if ! $DRY_RUN && ! command -v jq >/dev/null; then
+        log_error "jq is required for API login verification"; errors=$((errors + 1))
+    fi
+
     # Docker Compose
     if ! dc version &>/dev/null 2>&1; then
         log_error "Docker Compose v2 not available"; errors=$((errors + 1))
@@ -313,14 +317,28 @@ backup_database() {
     local timestamp; timestamp=$(date +%Y%m%d_%H%M%S)
     local backup_file="$BACKUP_DIR/itsm_prod_${timestamp}.sql.gz"
 
-    if container_running "itsm-postgres-prod"; then
+    local running_containers
+    if ! running_containers=$(docker ps --format '{{.Names}}'); then
+        log_error "Unable to determine whether PostgreSQL is running"
+        return 1
+    fi
+    if grep -Fxq "itsm-postgres-prod" <<< "$running_containers"; then
         log_info "Creating database backup..."
         if $DRY_RUN; then
             run echo "Would backup to $backup_file"
         else
             local start; start=$(timer_start)
-            docker exec itsm-postgres-prod pg_dump -U "${DB_USER:-itsm}" -d "${DB_NAME:-itsm_prod}" \
-                | gzip > "$backup_file"
+            local pending_backup
+            if ! pending_backup=$(mktemp "${backup_file}.XXXXXX"); then
+                log_error "Unable to create temporary database backup"
+                return 1
+            fi
+            if ! (set -o pipefail; docker exec itsm-postgres-prod pg_dump -U "${DB_USER:-itsm}" -d "${DB_NAME:-itsm_prod}" \
+                | gzip > "$pending_backup") || ! gzip -t "$pending_backup" || ! mv "$pending_backup" "$backup_file"; then
+                rm -f "$pending_backup"
+                log_error "Database backup failed"
+                return 1
+            fi
             local size; size=$(du -h "$backup_file" | cut -f1)
             timer_end "$start" "Database backup"
             log_success "Backup: $backup_file ($size)"
@@ -343,11 +361,6 @@ build_images() {
     if $SKIP_BUILD; then
         log_warn "Build skipped (--skip-build)"
         return 0
-    fi
-
-    # Snapshot current state for rollback
-    if ! $DRY_RUN && [[ -f "$CURRENT_STATE" ]]; then
-        cp "$CURRENT_STATE" "$PREVIOUS_STATE"
     fi
 
     # Backend
@@ -382,15 +395,6 @@ build_images() {
         log_success "Frontend image built"
     fi
 
-    # Save deployment state
-    if ! $DRY_RUN; then
-        {
-            echo "deploy_time=$(date -u +%Y-%m-%dT%H:%M:%SZ)"
-            echo "git_commit=$(git rev-parse --short HEAD 2>/dev/null || echo unknown)"
-            echo "backend_digest=$(docker inspect --format='{{.Id}}' itsm-backend:prod 2>/dev/null || echo unknown)"
-            echo "frontend_digest=$(docker inspect --format='{{.Id}}' itsm-frontend:prod 2>/dev/null || echo unknown)"
-        } > "$CURRENT_STATE"
-    fi
 }
 
 # ============================================================
@@ -496,13 +500,11 @@ deploy_services() {
             return 1
         fi
 
-        # The worker has no HTTP endpoint; assert the container stays up.
+        # The worker exposes a container healthcheck.
         if wait_for_container_healthy "itsm-worker-prod" 60; then
             log_success "Worker is healthy"
-        elif container_running "itsm-worker-prod"; then
-            log_warn "Worker is running but reports no healthcheck status"
         else
-            log_error "Worker container exited; SLA/escalation/index schedules will not run"
+            log_error "Worker did not reach healthy state; background work may be unavailable"
             dc --env-file "$ENV_FILE" -f "$COMPOSE_PROD" logs --tail=50 itsm-worker
             return 1
         fi
@@ -523,11 +525,12 @@ verify_deployment() {
     log_phase "Phase 5/5: Verify Deployment"
     local errors=0
 
-    # Backend
-    if wait_for_http "${BACKEND_URL}${HEALTH_PATH}" "backend" 5; then
-        log_success "Backend: healthy"
+    # Verify readiness with the exact HTTP status.
+    local ready_status
+    if ready_status=$(curl -sS --max-time 5 -o /dev/null -w '%{http_code}' "${BACKEND_URL}/api/v1/readyz") && [[ "$ready_status" == 200 ]]; then
+        log_success "Backend: ready"
     else
-        log_error "Backend: unreachable"; errors=$((errors + 1))
+        log_error "Backend: readiness check failed (HTTP=${ready_status:-000})"; errors=$((errors + 1))
     fi
 
     # Frontend
@@ -539,33 +542,26 @@ verify_deployment() {
 
     # Containers
     for c in itsm-postgres-prod itsm-redis-prod itsm-nginx-prod itsm-worker-prod; do
-        if container_running "$c"; then
-            log_success "$c: running"
+        if wait_for_container_healthy "$c" 5; then
+            log_success "$c: healthy"
         else
-            log_error "$c: not running"; errors=$((errors + 1))
+            log_error "$c: unhealthy"; errors=$((errors + 1))
         fi
     done
 
-    # Smoke test: login.
-    # Read the real password from the deployment env file instead of falling
-    # back to a hard-coded default, which silently masked "no admin account
-    # was ever created" as a benign warning.
+    # Preflight loads ADMIN_PASSWORD from the deployment environment.
     log_info "Running API smoke test..."
-    local admin_password
-    admin_password=$(grep -E '^ADMIN_PASSWORD=' "$ENV_FILE" 2>/dev/null | cut -d= -f2- | tr -d '"' || true)
-    if [[ -z "$admin_password" ]]; then
-        log_warn "API login: skipped (ADMIN_PASSWORD is empty in $ENV_FILE)"
-        log_warn "  No admin account can be created without it — you will not be able to sign in."
+    local login_payload login_response
+    if [[ -n "${ADMIN_PASSWORD:-}" ]] &&
+        login_payload=$(jq -nc --arg password "$ADMIN_PASSWORD" '{username: "admin", password: $password}') &&
+        login_response=$(curl -sS --max-time 10 -w '\n%{http_code}' \
+            -X POST "${BACKEND_URL}/api/v1/auth/login" \
+            -H "Content-Type: application/json" --data "$login_payload") &&
+        [[ "${login_response##*$'\n'}" == "200" ]] &&
+        jq -e '.code == 0' <<< "${login_response%$'\n'*}" >/dev/null; then
+        log_success "API login: passed"
     else
-        local login_rc
-        login_rc=$(curl -sf -X POST "${BACKEND_URL}/api/v1/auth/login" \
-            -H "Content-Type: application/json" \
-            -d "{\"username\":\"admin\",\"password\":\"${admin_password}\"}" 2>/dev/null || echo '{"code":-1}')
-        if echo "$login_rc" | grep -q '"code":0'; then
-            log_success "API login: passed"
-        else
-            log_warn "API login: failed — admin account likely missing or password mismatched"
-        fi
+        log_error "API login: failed"; errors=$((errors + 1))
     fi
 
     [[ $errors -gt 0 ]] && return 1
@@ -575,36 +571,65 @@ verify_deployment() {
 # ============================================================
 # Rollback
 # ============================================================
+record_verified_deployment() {
+    local backend frontend worker pending
+    backend=$(docker inspect --format='{{.Image}}' itsm-backend-prod) || return 1
+    frontend=$(docker inspect --format='{{.Image}}' "$FRONTEND_CONTAINER") || return 1
+    worker=$(docker inspect --format='{{.Image}}' itsm-worker-prod) || return 1
+    [[ "$worker" == "$backend" ]] || return 1
+    [[ "$backend" =~ ^sha256:[0-9a-f]{64}$ && "$frontend" =~ ^sha256:[0-9a-f]{64}$ ]] || return 1
+    pending=$(mktemp "${CURRENT_STATE}.XXXXXX") || return 1
+    if ! {
+        printf 'deploy_time=%s\n' "$(date -u +%Y-%m-%dT%H:%M:%SZ)"
+        printf 'git_commit=%s\n' "$(git rev-parse --short HEAD 2>/dev/null || echo unknown)"
+        printf 'version=%s\nbackend_digest=%s\nfrontend_digest=%s\n' "$VERSION" "$backend" "$frontend"
+    } > "$pending" || ! mv "$pending" "$CURRENT_STATE"; then
+        rm -f "$pending"
+        return 1
+    fi
+}
+
 do_rollback() {
     log_phase "Rollback"
-
     if [[ ! -f "$PREVIOUS_STATE" ]]; then
         log_error "No previous deployment state found for rollback"
         return 1
     fi
 
-    # Read previous state safely (key=value format)
-    local prev_deploy_time prev_git_commit
-    prev_deploy_time=$(grep '^deploy_time=' "$PREVIOUS_STATE" | cut -d= -f2- || echo "unknown")
-    prev_git_commit=$(grep '^git_commit=' "$PREVIOUS_STATE" | cut -d= -f2- || echo "unknown")
-    log_warn "Rolling back to deployment from ${prev_deploy_time} (commit: ${prev_git_commit})..."
-
-    log_step "Stopping current services"
-    run dc --env-file "$ENV_FILE" -f "$COMPOSE_PROD" down
-
-    cp "$PREVIOUS_STATE" "$CURRENT_STATE"
-
-    log_step "Starting previous deployment"
-    run dc --env-file "$ENV_FILE" -f "$COMPOSE_PROD" up -d
-
-    log_info "Waiting for backend health check..."
-    sleep 10
-    if wait_for_http "${BACKEND_URL}${HEALTH_PATH}" "backend" 90; then
-        log_success "Rollback complete - backend is healthy"
-    else
-        log_error "Rollback failed - backend did not become healthy"
+    local version backend frontend
+    version=$(sed -n 's/^version=//p' "$PREVIOUS_STATE")
+    backend=$(sed -n 's/^backend_digest=//p' "$PREVIOUS_STATE")
+    frontend=$(sed -n 's/^frontend_digest=//p' "$PREVIOUS_STATE")
+    if [[ ! "$version" =~ ^[A-Za-z0-9_][A-Za-z0-9_.-]*$ ||
+          ! "$backend" =~ ^sha256:[0-9a-f]{64}$ || ! "$frontend" =~ ^sha256:[0-9a-f]{64}$ ]]; then
+        log_error "Previous deployment state has no verified application image identities"
         return 1
     fi
+    if $DRY_RUN; then
+        log_info "Rollback plan: restore application images for $version"
+        return 0
+    fi
+
+    # Ensure local tags still identify the exact images in the verified record.
+    if [[ "$(docker image inspect --format='{{.Id}}' "itsm-backend:$version")" != "$backend" ||
+          "$(docker image inspect --format='{{.Id}}' "itsm-frontend:$version")" != "$frontend" ]]; then
+        log_error "Previous application images are unavailable under their recorded tags"
+        return 1
+    fi
+    if ! (export VERSION="$version"; dc --env-file "$ENV_FILE" -f "$COMPOSE_PROD" \
+        up -d --no-build --pull never itsm-backend itsm-worker itsm-frontend nginx); then
+        log_error "Rollback could not start the recorded application version"
+        return 1
+    fi
+    if ! verify_deployment ||
+        [[ "$(docker inspect --format='{{.Image}}' itsm-backend-prod)" != "$backend" ||
+           "$(docker inspect --format='{{.Image}}' itsm-worker-prod)" != "$backend" ||
+           "$(docker inspect --format='{{.Image}}' "$FRONTEND_CONTAINER")" != "$frontend" ]]; then
+        log_error "Rollback failed application image or readiness verification"
+        return 1
+    fi
+    cp "$PREVIOUS_STATE" "$CURRENT_STATE" || return 1
+    log_success "Rollback verified: $version"
 }
 
 # ============================================================
@@ -691,7 +716,7 @@ full_deploy() {
         "Commit: $(git rev-parse --short HEAD 2>/dev/null || echo unknown)"
 
     # Acquire lock
-    acquire_lock
+    acquire_lock || return 1
 
     # Phase 1
     if ! preflight_checks; then
@@ -703,6 +728,10 @@ full_deploy() {
     if ! backup_database; then
         log_error "Deployment aborted: backup failed"
         exit 1
+    fi
+
+    if ! $DRY_RUN && [[ -f "$CURRENT_STATE" ]]; then
+        cp "$CURRENT_STATE" "$PREVIOUS_STATE" || return 1
     fi
 
     # Phase 3
@@ -733,6 +762,11 @@ full_deploy() {
         log_error "Verification failed! Attempting rollback..."
         do_rollback || true
         exit 1
+    fi
+
+    if ! record_verified_deployment; then
+        log_error "Deployment verification passed but the running image state could not be recorded"
+        return 1
     fi
 
     local duration; duration=$(( $(date +%s) - total_start ))
@@ -798,7 +832,11 @@ EOF
 case "$COMMAND" in
     init)     init_prod_env ;;
     deploy)   full_deploy ;;
-    rollback) do_rollback ;;
+    rollback)
+        acquire_lock || exit 1
+        source_env_file "$ENV_FILE" || exit 1
+        do_rollback
+        ;;
     backup)   backup_database ;;
     status)   show_status ;;
     health)   show_health ;;

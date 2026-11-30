@@ -224,7 +224,7 @@ export const TicketDeepAnalytics: React.FC<TicketDeepAnalyticsProps> = ({
       a.click();
       window.URL.revokeObjectURL(url);
       document.body.removeChild(a);
-      antMessage.success('导出成功');
+      antMessage.success('已发起下载');
     } catch (error) {
       console.error('导出失败:', error);
         antMessage.error('导出失败，请稍后再试');

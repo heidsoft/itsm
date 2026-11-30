@@ -136,6 +136,18 @@ async function readErrorEnvelope(
   }
 }
 
+async function readDownload(response: Response): Promise<Blob> {
+  const contentType = response.headers.get('Content-Type')?.split(';')[0].trim().toLowerCase();
+  if (contentType === 'application/json' || contentType?.endsWith('+json')) {
+    const envelope = await readErrorEnvelope(response.clone());
+    if (typeof envelope?.code === 'number') {
+      const message = envelope.code === 0 ? '下载接口未返回文件' : envelope.message || '下载失败';
+      throw new ApiRequestError(message, response.status, envelope.code || undefined);
+    }
+  }
+  return response.blob();
+}
+
 class HttpClient {
   private baseURL: string;
   private token: string | null = null;
@@ -468,7 +480,7 @@ class HttpClient {
           }
 
           if (responseType === 'blob') {
-            return (await retryResponse.blob()) as unknown as T;
+            return (await readDownload(retryResponse)) as unknown as T;
           }
 
           const retryData = (await retryResponse.json()) as ApiResponse<T>;
@@ -510,10 +522,10 @@ class HttpClient {
         );
       }
 
-      // Blob 响应：直接返回二进制，跳过 JSON 解析与 code 校验
+      // 下载路径校验错误信封后交付文件。
       if (responseType === 'blob') {
         logger.debug('HTTP Client Blob Response:', { status: response?.status });
-        return (await response.blob()) as unknown as T;
+        return (await readDownload(response)) as unknown as T;
       }
 
       const responseData = (await response.json()) as ApiResponse<T>;

@@ -754,6 +754,9 @@ func (t *ToolRegistry) Execute(ctx context.Context, tenantID int, name string, a
 		if v, ok := args["assigneeId"].(float64); ok {
 			assigneeID = int(v)
 		}
+		if status == "" && priority == "" && resolution == "" && assigneeID == 0 {
+			return nil, fmt.Errorf("update_ticket: provide status, priority, resolution or assigneeId")
+		}
 		// UpdateTicket 要求显式版本号；调用方没带时读当前版本再 CAS，
 		// 与并发写冲突时仍由乐观锁返回 conflict，不会静默覆盖。
 		version := 0

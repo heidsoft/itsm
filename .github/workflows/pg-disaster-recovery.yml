@@ -134,10 +134,11 @@ jobs:
 
       - name: Simulate data corruption
         run: |
-          docker exec pg-dr-test psql -U postgres -d itsm_test \
+          docker exec pg-dr-test psql -X -v ON_ERROR_STOP=1 -U postgres -d itsm_test \
             -c "DROP TABLE teams CASCADE;"
-          docker exec pg-dr-test psql -U postgres -d itsm_test \
-            -c "SELECT count(*) FROM teams;" && exit 1 || true
+          teams_missing=$(docker exec pg-dr-test psql -X -v ON_ERROR_STOP=1 -U postgres -d itsm_test -Atc \
+            "SELECT to_regclass('public.teams') IS NULL;")
+          test "$teams_missing" = t
 
       - name: Run restore
         run: |

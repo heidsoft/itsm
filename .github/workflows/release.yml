@@ -99,8 +99,8 @@ jobs:
       - name: Verify standalone output
         working-directory: ./itsm-frontend
         run: |
-          if [ ! -d ".next/standalone" ]; then
-            echo "::error::Standalone build output not found at .next/standalone"
+          if [ ! -s ".next/standalone/server.js" ]; then
+            echo "::error::Standalone server missing or empty at .next/standalone/server.js"
             exit 1
           fi
           echo "Standalone build verified"
@@ -108,10 +108,10 @@ jobs:
       - name: Prepare frontend build
         working-directory: ./itsm-frontend
         run: |
-          mkdir -p frontend-standalone
-          cp -r .next/standalone/. frontend-standalone/ 2>/dev/null || true
-          cp -r .next/static frontend-standalone/.next/ 2>/dev/null || true
-          cp -r public frontend-standalone/public 2>/dev/null || true
+          mkdir -p frontend-standalone/.next
+          cp -r .next/standalone/. frontend-standalone/
+          cp -r .next/static frontend-standalone/.next/
+          cp -r public frontend-standalone/public
 
       - name: Upload artifact
         uses: actions/upload-artifact@v7

@@ -50,8 +50,8 @@ build-no-cache: ## 不使用缓存构建
 deploy: ## 部署到生产环境
 	@echo "$(BLUE)部署到生产环境...$(NC)"
 	docker compose -f $(COMPOSE_FILE) --env-file $(ENV_FILE) down
-	docker compose -f $(COMPOSE_FILE) --env-file $(ENV_FILE) up -d
-	@echo "$(GREEN)部署完成！$(NC)"
+	docker compose -f $(COMPOSE_FILE) --env-file $(ENV_FILE) up -d --wait --wait-timeout 180
+	@echo "$(GREEN)Compose 服务已通过启动健康检查$(NC)"
 
 deploy-backend: ## 只部署后端
 	@echo "$(BLUE)部署后端...$(NC)"
@@ -201,8 +201,9 @@ dev-stop-local: ## 停止本地开发进程说明
 
 health: ## 健康检查
 	@echo "$(BLUE)检查服务状态...$(NC)"
-	@curl -s http://localhost/api/v1/health | jq . || echo "后端不健康"
-	@curl -s http://localhost | head -1 || echo "前端不健康"
+	@status=$$(curl -sS --max-time 10 -o /dev/null -w '%{http_code}' http://localhost/api/v1/readyz) && test "$$status" = 200
+	@status=$$(curl -sS --max-time 10 -o /dev/null -w '%{http_code}' http://localhost/) && test "$$status" = 200
+	@echo "$(GREEN)后端 readyz 和前端入口均返回 HTTP 200$(NC)"
 
 # ========================
 # 开发环境优化命令

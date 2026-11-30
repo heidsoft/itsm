@@ -657,3 +657,44 @@ func TestNotifySLAAlertLevelChangedTxCommits(t *testing.T) {
 	require.NotNil(t, commands[0].Payload)
 	require.Equal(t, "sla_alert", commands[0].Payload["type"])
 }
+
+func TestAcceptedNotificationWithFailedLocalWriteRequiresReconciliation(t *testing.T) {
+	client, ctx, tenantID, userID, ticketID := notificationDeliveryFixture(t)
+	require.NoError(t, client.User.UpdateOneID(userID).SetFeishuOpenID("ou_test_target").Exec(ctx))
+	fake := &notificationTestConnector{}
+	registry := connector.NewRegistry()
+	registry.Register(func() connector.Connector { return fake })
+	manager := connector.NewManager(registry, zap.NewNop().Sugar())
+	require.NoError(t, manager.Provision(ctx, connector.Config{TenantID: tenantID, Name: "feishu", Provider: "test", Enabled: true}))
+
+	client.TicketNotification.Use(func(next ent.Mutator) ent.Mutator {
+		return ent.MutateFunc(func(ctx context.Context, mutation ent.Mutation) (ent.Value, error) {
+			if status, ok := mutation.Field("status"); ok && status == "sent" {
+				return nil, errors.New("injected local write failure")
+			}
+			return next.Mutate(ctx, mutation)
+		})
+	})
+	cmd, err := commandbus.Enqueue(ctx, client, commandbus.EnqueueRequest{
+		TenantID: tenantID, CommandType: commandbus.CommandDeliverNotification,
+		AggregateType: "ticket", AggregateID: ticketID, IdempotencyKey: "acceptance-unconfirmed", MaxAttempts: 5,
+		Payload: map[string]interface{}{"ticketId": ticketID, "recipientId": userID, "type": "assigned", "channel": "feishu", "content": "notification fixture"},
+	})
+	require.NoError(t, err)
+	handler := NewNotificationDeliveryCommandHandler(client, manager, zap.NewNop().Sugar())
+	commands := commandbus.NewRegistry()
+	require.NoError(t, commands.Register(commandbus.CommandDeliverNotification, handler.Handle))
+	worker := commandbus.NewWorker(client, commands, zap.NewNop().Sugar(), "notification-worker")
+	processed, err := worker.RunOnce(ctx)
+	require.NoError(t, err)
+	require.True(t, processed)
+
+	stored := client.OperationalCommand.GetX(ctx, cmd.ID)
+	require.Equal(t, commandbus.StatusDeadLetter, stored.Status)
+	require.Equal(t, 1, stored.Attempt)
+	require.Contains(t, stored.LastError, "notification_outcome_unconfirmed")
+	require.Equal(t, "sending", client.NotificationDelivery.Query().OnlyX(ctx).Status)
+	require.Equal(t, "pending", client.TicketNotification.Query().OnlyX(ctx).Status)
+	require.ErrorIs(t, handler.Handle(ctx, stored), commandbus.ErrManualReconciliation)
+	require.Equal(t, int32(1), fake.sent.Load())
+}

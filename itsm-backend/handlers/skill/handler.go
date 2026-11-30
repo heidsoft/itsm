@@ -800,6 +800,8 @@ func classifyInvokeError(err error) string {
 		return "not_found"
 	case errors.Is(err, dto.ErrSkillValidation):
 		return "validation"
+	case errors.Is(err, errCustomSkillExecutorUnavailable):
+		return "executor_unavailable"
 	case errors.Is(err, context.DeadlineExceeded):
 		return "timeout"
 	case errors.Is(err, context.Canceled):
@@ -815,6 +817,8 @@ func failInvoke(c *gin.Context, code string, err error) {
 		common.Fail(c, common.NotFoundCode, "skill not found: "+code)
 	case errors.Is(err, dto.ErrSkillValidation):
 		common.ParamErrorWithErr(c, err, "请求参数错误")
+	case errors.Is(err, errCustomSkillExecutorUnavailable):
+		common.Fail(c, common.ServiceUnavailableCode, "技能执行器未配置或不可用")
 	case errors.Is(err, dto.ErrToolPermissionDenied):
 		// 拒绝是策略判定结果，不是服务故障：必须给 403 而不是 500。
 		// 原文（哪个主体缺哪个码）只进日志，不进响应，避免泄漏内部授权细节。

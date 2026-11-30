@@ -15,7 +15,9 @@ import (
 	"github.com/stretchr/testify/require"
 	"go.uber.org/zap"
 
+	"itsm-backend/common"
 	"itsm-backend/dto"
+	"itsm-backend/ent"
 	"itsm-backend/handlers/skill"
 	"itsm-backend/middleware"
 )
@@ -297,6 +299,44 @@ func TestInvoke_EchoSkill(t *testing.T) {
 	assert.Equal(t, "user.echo", data["code"])
 	// output != nil
 	assert.NotNil(t, data["output"])
+}
+
+func TestInvoke_UnavailableCustomExecutor(t *testing.T) {
+	for name, executor := range map[string]map[string]interface{}{
+		"missing":                  nil,
+		"static_without_constants": {"target": "static"},
+	} {
+		t.Run(name, func(t *testing.T) {
+			reg := skill.NewSkillRegistry()
+			previousMode := middleware.PermissionConfig.Mode
+			middleware.PermissionConfig.Mode = middleware.PermissionConfigModeHardcodeOnly
+			t.Cleanup(func() { middleware.PermissionConfig.Mode = previousMode })
+			r := gin.New()
+			api := r.Group("/api/v1", func(c *gin.Context) {
+				c.Set(middleware.TenantContextKey, &middleware.TenantContext{TenantID: 1})
+				c.Set("tenant_id", 1)
+				c.Set("user_id", 42)
+				c.Set("role", "admin")
+				c.Set("client", (*ent.Client)(nil))
+			})
+			skill.NewHandler(reg, zap.NewNop().Sugar(), nil).RegisterRoutes(api)
+			create := skill.SkillUpsertRequest{
+				Code: "user.unavailable", Version: "v1",
+				RequiredPermissions: []string{"marketplace:read"},
+				Executor:            executor,
+			}
+			w := doRequest(t, r, http.MethodPost, "/api/v1/admin/skills", create)
+			require.Equal(t, http.StatusOK, w.Code, w.Body.String())
+			w = doRequest(t, r, http.MethodPost, "/api/v1/admin/skills/user.unavailable/invoke",
+				skill.SkillInvokeRequest{Input: map[string]interface{}{"private": "test-value"}})
+			require.Equal(t, http.StatusServiceUnavailable, w.Code, w.Body.String())
+			var result responseEnvelope
+			require.NoError(t, json.Unmarshal(w.Body.Bytes(), &result))
+			require.Equal(t, common.ServiceUnavailableCode, result.Code)
+			require.Nil(t, result.Data)
+			require.NotContains(t, w.Body.String(), "test-value")
+		})
+	}
 }
 
 // 11. Invoke 不存在的 Skill → 404

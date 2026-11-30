@@ -12,7 +12,6 @@ import (
 	"itsm-backend/config"
 	"itsm-backend/database"
 	"itsm-backend/ent/tenant"
-	"itsm-backend/internal/initialization"
 	"itsm-backend/pkg/bootstrap"
 	"itsm-backend/pkg/seeder"
 
@@ -50,7 +49,6 @@ func main() {
 	}
 	engine := assembly.Engine
 	store := assembly.Store
-	components := assembly.Components
 	productSeeder := assembly.Seeder
 	scope := seeder.PlatformScope()
 	ctx := tenantctx.SystemContext(
@@ -141,20 +139,11 @@ func main() {
 		}
 		writeJSON(status)
 	case "verify":
-		plans, err := engine.Plan(ctx, scope)
+		verified, err := engine.Verify(ctx, scope)
 		if err != nil {
-			exitf("plan verification: %v", err)
+			exitf("initialization verification failed: %v", err)
 		}
-		componentByName := make(map[string]initialization.Initializer, len(components))
-		for _, component := range components {
-			componentByName[component.Name()] = component
-		}
-		for _, plan := range plans {
-			if err := componentByName[plan.Component].Verify(ctx, scope, plan); err != nil {
-				exitf("verify %s: %v", plan.Component, err)
-			}
-		}
-		writeJSON(map[string]any{"status": "verified", "components": len(plans)})
+		writeJSON(map[string]any{"status": "verified", "components": verified})
 	default:
 		exitf("unsupported action %q", *action)
 	}

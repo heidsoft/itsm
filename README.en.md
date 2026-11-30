@@ -522,6 +522,9 @@ make prod-deploy      # Deploy
 make prod-health      # Check status
 ```
 
+`make prod-deploy` waits for Compose services to become healthy or running and exits nonzero on timeout. `make prod-health` requires HTTP 200 from both backend readiness and the frontend entry point.
+`scripts/deploy-prod.sh deploy` and `scripts/prod-post-deploy-verify.sh` use `jq` to check login and API responses.
+
 Pre-launch checklist:
 
 - [ ] Change all default passwords and secrets (`ADMIN_PASSWORD`, `JWT_SECRET`, database, Redis)

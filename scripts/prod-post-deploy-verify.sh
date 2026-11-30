@@ -51,8 +51,14 @@ PASS=0; FAIL=0
 ok()   { echo -e "${GREEN}[PASS]${NC} $1"; PASS=$((PASS+1)); }
 fail() { echo -e "${RED}[FAIL]${NC} $1"; FAIL=$((FAIL+1)); }
 
-COOKIE_FILE="$(mktemp)"
-trap 'rm -f "$COOKIE_FILE"' EXIT
+if ! command -v jq >/dev/null; then
+  echo "[FAIL] 验收需要 jq" >&2
+  exit 1
+fi
+VERIFY_DIR="$(mktemp -d)"
+COOKIE_FILE="$VERIFY_DIR/cookies"
+RESPONSE_FILE="$VERIFY_DIR/response.json"
+trap 'rm -rf "$VERIFY_DIR"' EXIT
 
 echo "=== ITSM 部署后验收 $(date '+%F %T') base=$BASE_URL ==="
 
@@ -60,17 +66,23 @@ echo "=== ITSM 部署后验收 $(date '+%F %T') base=$BASE_URL ==="
 if $SKIP_VERSION; then
   echo "[SKIP] 版本对齐检查"
 else
-  if bash "$SCRIPT_DIR/check-deploy-version.sh"; then ok "版本对齐（.env.prod VERSION == git tag）"; else fail "版本漂移（见上方 VERSION 输出）"; fi
+  if bash "$SCRIPT_DIR/check-deploy-version.sh" --env-file "$ENV_FILE"; then ok "版本对齐（.env.prod VERSION == git tag）"; else fail "版本漂移（见上方 VERSION 输出）"; fi
 fi
 
 # ---- 2. 容器健康 ----
 COMPOSE_PROJECT="${COMPOSE_PROJECT:-itsm-prod}"
-UNHEALTHY=$(docker ps --filter "label=com.docker.compose.project=${COMPOSE_PROJECT}" --format '{{.Names}} {{.Status}}' | grep -cv healthy || true)
-if [ "$UNHEALTHY" -eq 0 ]; then
-  ok "compose 项目 ${COMPOSE_PROJECT} 全容器 healthy"
+if CONTAINERS=$(docker ps --filter "label=com.docker.compose.project=${COMPOSE_PROJECT}" \
+    --format '{{.Names}} {{.Status}}'); then
+  for SERVICE in postgres redis worker backend frontend nginx; do
+    NAME="itsm-${SERVICE}-prod"
+    if awk -v name="$NAME" '$1 == name && /\(healthy\)$/ { healthy=1 } END { exit !healthy }' <<< "$CONTAINERS"; then
+      ok "容器 $NAME healthy"
+    else
+      fail "容器 $NAME 缺失或未达到 healthy"
+    fi
+  done
 else
-  docker ps --filter "label=com.docker.compose.project=${COMPOSE_PROJECT}" --format '{{.Names}} {{.Status}}' | grep -v healthy || true
-  fail "${UNHEALTHY} 个容器非 healthy"
+  fail "无法读取 compose 项目 $COMPOSE_PROJECT 容器状态"
 fi
 
 # ---- 3. readyz ----
@@ -79,54 +91,55 @@ if [ "$READY" = "200" ]; then ok "readyz 200"; else fail "readyz 返回 $READY";
 
 # ---- 4. 登录 + 18 域读探测 ----
 if [ -z "${ADMIN_PASSWORD:-}" ] && [ -f "$ENV_FILE" ]; then
-  ADMIN_PASSWORD="$(grep -E '^ADMIN_PASSWORD=' "$ENV_FILE" | head -1 | cut -d= -f2 | tr -d '[:space:]')"
+  ADMIN_PASSWORD="$(sed -n 's/^ADMIN_PASSWORD=//p' "$ENV_FILE" | head -1)"
 fi
 if [ -z "${ADMIN_PASSWORD:-}" ]; then
   fail "无法获得 ADMIN_PASSWORD（未显式传入且 $ENV_FILE 缺失该键）"
 else
-  LOGIN_HTTP=$(curl -s -o /tmp/itsm-verify-login.json -w '%{http_code}' -m 10 \
-    -c "$COOKIE_FILE" -X POST "$BASE_URL/api/v1/auth/login" \
-    -H 'Content-Type: application/json' \
-    -d "{\"username\":\"${ADMIN_USERNAME}\",\"password\":\"${ADMIN_PASSWORD}\"}" || echo 000)
-  LOGIN_CODE=$(sed -n 's/.*"code":\([0-9]*\).*/\1/p' /tmp/itsm-verify-login.json | head -1)
-  rm -f /tmp/itsm-verify-login.json
-  if [ "$LOGIN_HTTP" = "200" ] && [ "$LOGIN_CODE" = "0" ]; then
+  LOGIN_PAYLOAD=$(jq -nc --arg username "$ADMIN_USERNAME" --arg password "$ADMIN_PASSWORD" \
+    '{username: $username, password: $password}')
+  if LOGIN_HTTP=$(curl -sS -o "$RESPONSE_FILE" -w '%{http_code}' -m 10 \
+      -c "$COOKIE_FILE" -X POST "$BASE_URL/api/v1/auth/login" \
+      -H 'Content-Type: application/json' --data "$LOGIN_PAYLOAD") &&
+      [ "$LOGIN_HTTP" = "200" ] && jq -e '.code == 0' "$RESPONSE_FILE" >/dev/null; then
     ok "管理员登录 ${ADMIN_USERNAME}（cookie 用后即删）"
+    PROBE_PATHS=(
+      tickets incidents problems changes service-requests
+      cmdb/cis knowledge/articles bpmn/process-definitions bpmn/process-instances
+      sla/policies notification-deliveries connectors releases
+      marketplace/items admin/operations/commands users tenants reports/service-quality
+    )
+    FAILED_PROBES=""
+    for P in "${PROBE_PATHS[@]}"; do
+      if PROBE_HTTP=$(curl -sS -o "$RESPONSE_FILE" -w '%{http_code}' -m 10 \
+          -b "$COOKIE_FILE" "$BASE_URL/api/v1/$P?page=1&pageSize=1") &&
+          [ "$PROBE_HTTP" = "200" ] && jq -e '.code == 0' "$RESPONSE_FILE" >/dev/null; then
+        ok "读探测 /$P"
+      else
+        fail "读探测 /$P 失败（HTTP=${PROBE_HTTP:-000}）"
+        FAILED_PROBES="$FAILED_PROBES $P"
+      fi
+    done
   else
-    fail "登录失败 HTTP=$LOGIN_HTTP code=${LOGIN_CODE}（后续探测跳过）"
+    fail "登录失败（HTTP=${LOGIN_HTTP:-000}，后续探测跳过）"
   fi
-
-  PROBE_PATHS=(
-    tickets incidents problems changes service-requests
-    cmdb/cis knowledge/articles bpmn/process-definitions bpmn/process-instances
-    sla/policies notification-deliveries connectors releases
-    marketplace/items admin/operations/commands users tenants reports/service-quality
-  )
-  FAILED_PROBES=""
-  for P in "${PROBE_PATHS[@]}"; do
-    BODY=$(curl -s -m 10 -b "$COOKIE_FILE" "$BASE_URL/api/v1/$P?page=1&pageSize=1")
-    HTTP_OK=$(echo "$BODY" | grep -q '"code":0' && echo yes || echo no)
-    if [ "$HTTP_OK" = "yes" ]; then
-      ok "读探测 /$P"
-    else
-      fail "读探测 /$P 非 code:0: $(echo "$BODY" | head -c 120)"
-      FAILED_PROBES="$FAILED_PROBES $P"
-    fi
-  done
 fi
 
 # ---- 5. 死信披露（不判阈值） ----
 DB_USER="$(grep -E '^DB_USER=' "$ENV_FILE" | head -1 | cut -d= -f2 | tr -d '[:space:]' 2>/dev/null || true)"
 DB_NAME="$(grep -E '^DB_NAME=' "$ENV_FILE" | head -1 | cut -d= -f2 | tr -d '[:space:]' 2>/dev/null || true)"
 if [ -n "$DB_USER" ] && [ -n "$DB_NAME" ]; then
-  DL_COUNT=$(docker exec "$POSTGRES_CONTAINER" psql -U "$DB_USER" -d "$DB_NAME" -t -A -c \
-    "SELECT count(*) FROM operational_commands WHERE status='dead_letter';" 2>/dev/null || echo "?")
-  if [ "$DL_COUNT" != "?" ]; then
+  if DL_COUNT=$(docker exec "$POSTGRES_CONTAINER" psql -X -v ON_ERROR_STOP=1 \
+      -U "$DB_USER" -d "$DB_NAME" -t -A -c \
+      "SELECT count(*) FROM operational_commands WHERE status='dead_letter';") &&
+      [[ "$DL_COUNT" =~ ^[0-9]+$ ]]; then
     echo "[INFO] dead-letter stock: $DL_COUNT (threshold/处置见 scripts/prod-dead-letter-check.sh + /admin/operations)"
     ok "dead-letter count readable"
   else
     fail "dead-letter count query failed"
   fi
+else
+  echo "[SKIP] 未提供 DB_USER 或 DB_NAME，无法读取死信计数"
 fi
 
 # ---- 6. 可选 --full：doctor + flow run ----

@@ -1,6 +1,8 @@
 package bpmn
 
 import (
+	"errors"
+
 	"github.com/gin-gonic/gin"
 	"itsm-backend/common"
 	"itsm-backend/dto"
@@ -48,6 +50,11 @@ func (c *AIGeneratorHandler) GenerateBPMN(ctx *gin.Context) {
 
 	resp, err := c.aiGeneratorService.GenerateBPMN(ctx.Request.Context(), &req, autoDeploy)
 	if err != nil {
+		var businessErr *common.BusinessError
+		if errors.As(err, &businessErr) {
+			common.RespondError(ctx, err, "流程部署未完成")
+			return
+		}
 		common.Fail(ctx, common.ServiceUnavailableCode, "AI工作流生成服务暂不可用")
 		return
 	}

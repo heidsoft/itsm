@@ -110,6 +110,21 @@ jobs:
           npx playwright test --config=playwright.ticket-type.config.ts
           ticket-type-full-chain.spec.ts --project=chromium
 
+      - name: Require executed TicketType E2E evidence
+        run: |
+          python3 - <<'PYTHON'
+          import xml.etree.ElementTree as ET
+
+          report = "itsm-frontend/test-results/ticket-type-full-chain.xml"
+          cases = ET.parse(report).findall(".//testcase")
+          if not cases:
+              raise SystemExit("TicketType gate emitted no test cases")
+          for case in cases:
+              if any(case.find(status) is not None for status in ("skipped", "failure", "error")):
+                  raise SystemExit(f"TicketType gate case did not pass: {case.get('name')}")
+          print(f"TicketType gate verified {len(cases)} executed test case(s)")
+          PYTHON
+
       - name: Upload TicketType E2E artifacts
         if: always()
         uses: actions/upload-artifact@v7

@@ -3,18 +3,20 @@ package skill
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"strings"
 
 	"itsm-backend/dto"
 )
 
+var errCustomSkillExecutorUnavailable = errors.New("custom skill executor unavailable")
+
 // CustomSkill 是 SkillRegistry 在运行期注册用户自定义 Skill 的统一容器。
 //
 // 它持有：
 //   - SkillManifest（来自配置 / DTO）
-//   - Optional Executor 字典（用户声明的"如何运行"配置；本期仅作为元数据记录，
-//     真正的执行仍由 SkillRegistry.Invoke 转发到具体的 Execute 实现）
+//   - Executor 字典（允许先保存定义，调用时必须有可用的执行器）
 //
 // 重要约束：自定义 Skill 必须配置 requiredPermissions 中至少一项，否则
 // SkillManifest.ValidateForRegistration 会拒绝 Register。
@@ -24,13 +26,12 @@ import (
 //   - CustomSkill 在 Registry 中可查询、可 Promote（pilot→ga）、可 Disable；
 //   - Execute() 阶段做以下事情：
 //     1) 校验 executor 是否声明 target（"echo" / "noop" / "static"）；
-//     2) 按照 target 类型返回约定结果（echo: 原样返回 input；noop: nil；static: 配置里的常量）；
+//     2) 按照 target 类型返回约定结果（echo: 原样返回 input；noop: {ok: true}；static: 配置里的常量）；
 //     3) 其它 target 视为配置错误，返回错误。
 type CustomSkill struct {
 	*dto.BaseSkill
-	manifest   dto.SkillManifest
-	executor   map[string]interface{}
-	executorOK bool
+	manifest dto.SkillManifest
+	executor map[string]interface{}
 }
 
 // CustomSkillConfig 构造 CustomSkill 的输入。
@@ -110,10 +111,9 @@ func NewCustomSkill(cfg CustomSkillConfig) *CustomSkill {
 	m.Checksum = m.ComputeChecksum()
 
 	return &CustomSkill{
-		BaseSkill:  b,
-		manifest:   m,
-		executor:   cfg.Executor,
-		executorOK: cfg.Executor != nil,
+		BaseSkill: b,
+		manifest:  m,
+		executor:  cfg.Executor,
 	}
 }
 
@@ -150,19 +150,20 @@ func (s *CustomSkill) Validate(input interface{}) error {
 //   - static：返回 { constants: <executor.constants> }（注意 constants 必须是 JSON object）
 //   - 其它：返回错误（fail closed）
 func (s *CustomSkill) Execute(ctx context.Context, input interface{}) (interface{}, error) {
-	if !s.executorOK {
-		return map[string]interface{}{"ok": true, "input": input, "note": "no executor configured"}, nil
+	if len(s.executor) == 0 {
+		return nil, errCustomSkillExecutorUnavailable
 	}
-	// 兼容 context
-	_ = ctx
+	if err := ctx.Err(); err != nil {
+		return nil, err
+	}
 
 	targetRaw, ok := s.executor["target"]
 	if !ok {
-		return nil, fmt.Errorf("custom skill executor.target is required")
+		return nil, fmt.Errorf("%w: target is required", errCustomSkillExecutorUnavailable)
 	}
 	target, ok := targetRaw.(string)
 	if !ok {
-		return nil, fmt.Errorf("custom skill executor.target must be a string")
+		return nil, fmt.Errorf("%w: target must be a string", errCustomSkillExecutorUnavailable)
 	}
 	target = strings.ToLower(strings.TrimSpace(target))
 
@@ -172,10 +173,13 @@ func (s *CustomSkill) Execute(ctx context.Context, input interface{}) (interface
 	case "noop":
 		return map[string]interface{}{"ok": true}, nil
 	case "static":
-		constants, _ := s.executor["constants"].(map[string]interface{})
+		constants, ok := s.executor["constants"].(map[string]interface{})
+		if !ok || constants == nil {
+			return nil, fmt.Errorf("%w: static constants must be an object", errCustomSkillExecutorUnavailable)
+		}
 		return map[string]interface{}{"constants": constants}, nil
 	default:
-		return nil, fmt.Errorf("custom skill executor.target=%q is not supported in this Sprint", target)
+		return nil, fmt.Errorf("%w: unsupported target", errCustomSkillExecutorUnavailable)
 	}
 }
 

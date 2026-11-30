@@ -472,6 +472,22 @@ describe('httpClient', () => {
       expect(result).toBe(blob);
     });
 
+    it.each([
+      [5003, '当前不可导出', '当前不可导出'],
+      [0, 'success', '下载接口未返回文件'],
+    ])('rejects an HTTP 200 API envelope with code %s on a download', async (code, message, expected) => {
+      const response = jsonResponse({ code, message, data: null });
+      response.headers.set('Content-Type', 'application/json; charset=utf-8');
+      fetchMock.mockResolvedValueOnce(response);
+
+      await expect(httpClient.request<Blob>({
+        method: 'POST',
+        url: '/api/v1/tickets/export',
+        data: { format: 'excel' },
+        responseType: 'blob',
+      })).rejects.toMatchObject({ name: 'ApiRequestError', message: expected, status: 200 });
+    });
+
     it('routes request({ data: FormData }) through the same CSRF handling', async () => {
       fetchMock.mockResolvedValueOnce(jsonResponse({ code: 0, message: 'ok', data: {} }));
 

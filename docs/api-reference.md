@@ -3593,6 +3593,24 @@ Authorization: Bearer <accessToken>
 
 ## CMDB 接口
 
+### CMDB 导入结果
+
+`POST /api/v1/cmdb/import` 返回 `pending` 时，导入记录和 Worker 命令已入库。
+`GET /api/v1/cmdb/import/:task_id` 和任务列表返回相同的任务状态。
+
+| `data.status` | 含义 |
+| --- | --- |
+| `pending` | 已受理 |
+| `processing` | 处理中 |
+| `completed` | 批处理结束且没有失败行。跳过的存量行与写入数可通过总数和各结果计数区分 |
+| `partial_success` | 部分行失败。查看 `failedCount` 和按行记录的 `errors` |
+| `failed` | 所有输入行失败，或读取、解析等整批阶段失败 |
+
+`completedAt` 在结果时间写入后才返回。队列命令成功表示已记录批处理结果，
+导入方仍应检查任务状态和失败明细。行错误的 `code` 为 `invalid_row`、
+`ci_lookup_failed` 或 `ci_write_failed`，历史行可能缺少该字段。CI 字段的最终状态需另行回读。
+
+
 > 路径前缀为 `/api/v1`。历史兼容别名 `GET /api/v1/configuration-items` 仍然可用。
 
 ### 获取 CMDB 本体（AI-Native 自描述接口）
@@ -5229,6 +5247,19 @@ GET    /api/v1/on-call/current?groupId=5&at=2026-10-20T02:00:00Z
 
 如有问题，请联系技术支持团队。
 
+
+### 自定义 Skill 的执行器不可用
+
+`POST /api/v1/admin/skills/:code/invoke` 对缺失或无效的自定义执行器返回 HTTP
+`503` 和业务码 `5003`。调用审计使用 `executor_unavailable` 分类，响应不回显调用输入。
+显式配置 `noop` 的技能仅执行空操作，返回值代表该执行器的结果。
+
+
+### 飞书任务删除回调
+
+`task.deleted` 找不到当前租户的工单同步记录时，回调返回 HTTP 200，并携带
+`action: "ignored"`。存在映射的工单与流程终止事务成功提交后，才返回 `action: "ticket_closed"`。
+
 ---
 
 ## Agent Learning Plane（学习控制面，/api/v1/learning）
@@ -5265,3 +5296,9 @@ GET    /api/v1/on-call/current?groupId=5&at=2026-10-20T02:00:00Z
 
 ### 错误语义
 400 参数 / 401 未认证 / 403 无权限 / 404 不存在或跨租户 / 409 状态冲突·幂等·预算·取消·租约·门禁 / 500 内部（净化，不泄漏原始错误/SQL/provider）。
+
+
+### BPMN 自动部署结果
+
+`POST /api/v1/bpmn/ai/generate?autoDeploy=true` 在流程定义已保存、定时启动同步失败时返回
+HTTP `503` 和业务码 `5003`。响应消息包含已保存的部署标识，供核对定义和时间表。

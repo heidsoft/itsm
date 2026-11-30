@@ -528,6 +528,9 @@ make prod-deploy      # 部署
 make prod-health      # 检查状态
 ```
 
+`make prod-deploy` 等待 Compose 服务达到健康或运行状态，超时返回非零。`make prod-health` 要求后端 readyz 和前端入口均返回 HTTP 200。
+`scripts/deploy-prod.sh deploy` 和 `scripts/prod-post-deploy-verify.sh` 使用 `jq` 检查管理员登录和 API 响应。
+
 上线前检查清单：
 
 - [ ] 修改所有默认密码和密钥（`ADMIN_PASSWORD`、`JWT_SECRET`、数据库、Redis）

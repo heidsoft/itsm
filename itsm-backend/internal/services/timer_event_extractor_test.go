@@ -351,7 +351,7 @@ func (s *failingCreateTimerStore) Create(ctx context.Context, req *CreateTimerRe
 // （含 process_key/tenant_id/error），而不是 fmt.Printf 吞掉。生产入口
 // POST /api/v1/bpmn/ai/generate?autoDeploy=true → GenerateBPMN → DeployProcessDefinition
 // 复用此路径；静默吞错会让定时启动的流程永不自动启动且运维不可见。
-// 非阻断语义与设计器 PublishProcessDefinition 一致：定义已落库，重新部署可重建时间表。
+// 定义保留，并显式返回未核验成功的定时器状态及部署标识。
 func TestRegisterStartTimers_FailureIsObservable(t *testing.T) {
 	client := newTimerExtractorTestClient(t, "register-start-timers-failure")
 	tenantID := createTimerTenant(t, client, "rsf")
@@ -368,8 +368,11 @@ func TestRegisterStartTimers_FailureIsObservable(t *testing.T) {
 		BPMNXML:  testBPMNWithStartTimer,
 		TenantID: tenantID,
 	})
-	require.NoError(t, err, "定时器注册失败不阻断部署")
+	require.ErrorContains(t, err, "workflow_schedule_unconfirmed")
 	require.NotNil(t, deployment)
+	require.ErrorContains(t, err, deployment.DeploymentID)
+	_, readErr := deploymentService.GetProcessDefinitionForDeployment(ctx, deployment.ID, tenantID)
+	require.NoError(t, readErr)
 
 	logs := observed.FilterMessage("failed to sync timer-start schedule on deployment").All()
 	require.Len(t, logs, 1, "定时器注册失败必须产生一条结构化告警，不得静默吞错")
