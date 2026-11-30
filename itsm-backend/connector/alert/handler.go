@@ -24,6 +24,15 @@ type Handler struct {
 	connectorManager *connector.Manager
 	repository       alertRepository
 	envIsDevelopment bool
+	promoter         Promoter
+}
+
+// SetPromoter 注入「告警 → 事件 + 工单」提升器。未注入时告警只落库，
+// 保持原有行为（兼容未装配业务域的测试与轻量部署）。
+func (h *Handler) SetPromoter(promoter Promoter) {
+	if h != nil {
+		h.promoter = promoter
+	}
 }
 
 // NewHandler creates an alert ingestion handler.
@@ -112,12 +121,31 @@ func (h *Handler) Ingest(c *gin.Context) {
 		common.Fail(c, common.InternalErrorCode, "保存告警失败")
 		return
 	}
-	common.Success(c, gin.H{
+
+	promotion := PromotionResult{}
+	if h.promoter != nil {
+		promotion, err = h.promoter.Promote(c.Request.Context(), tenantID, normalized, body)
+		if err != nil {
+			// 告警已落库但提升失败：如实返回 422，让上游重投而不是把
+			// 「只落库没建单」伪装成完整成功。提升器内部会释放去重登记，
+			// 重投可重新接管。
+			common.FailWithData(c, common.UnprocessableEntityCode, "告警转事件工单失败", gin.H{"detail": err.Error()})
+			return
+		}
+	}
+
+	response := gin.H{
 		"alert_id": normalized.AlertID,
 		"source":   normalized.Source,
 		"severity": normalized.Severity,
 		"status":   normalized.Status,
-	})
+	}
+	if h.promoter != nil {
+		response["promotion"] = promotion
+		response["incident_id"] = promotion.IncidentID
+		response["ticket_id"] = promotion.TicketID
+	}
+	common.Success(c, response)
 }
 
 func tenantIDFromContext(c *gin.Context) (int, bool) {
