@@ -30,6 +30,9 @@ type CreateServiceRequestRequest struct {
 	SourceIPWhitelist  []string   `json:"sourceIpWhitelist" binding:"omitempty"`
 	ExpireAt           *time.Time `json:"expireAt" binding:"omitempty"`
 	ComplianceAck      bool       `json:"complianceAck"`
+	// RequestID 提交幂等键：客户端在提交时生成并复用，同一 (租户,申请人,requestId) 只落一条申请。
+	// 兼容期可选；空串按未提交处理。最长 128 与 ent schema request_key 字段一致。
+	RequestID string `json:"requestId" binding:"omitempty,max=128"`
 }
 
 // UpdateServiceRequestStatusRequest 更新服务请求状态请求

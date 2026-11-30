@@ -1863,6 +1863,17 @@ Query Parameters:
 `{action, comment}`。⚠️ 实测 `/:id/approval` 与 `/:id/approvals` 两条路径注册到同一个
 handler，而前端两个客户端各用其中一条（台账 E4-19）；新代码统一使用复数形式 `/:id/approvals`。
 
+#### 提交幂等：`requestId`（2026-11-30 新增）
+
+`POST /service-requests` 的请求体新增可选字段 `requestId`（字符串，最长 128，空串等同未提交）：
+
+- 客户端在一次提交会话内生成并复用同一个 `requestId`（如双击、网络超时重试）。
+- 服务端按 `(tenant_id, requester_id, request_key)` 唯一键去重：重复提交只落一条申请，
+  **返回第一次创建的同一条申请（HTTP 200 / code 0）**，不新建审批链、不入第二条流程启动命令、
+  不会产生第二个交付任务。租户与申请人取自认证上下文，客户端无法借 `requestId` 跨租户或跨申请人命中他人申请。
+- 未提交 `requestId` 的旧客户端行为完全不变（每次调用新建一条申请）。
+- 适用范围：仅 HTTP 创建入口。BPMN 内部 `create_request` 任务不走此幂等键。
+
 #### 审批入口资格：`canApprove`（2026-11-04 新增）
 
 `GET /service-requests/{id}` 的响应（以及列表项）新增 `canApprove` 布尔字段：

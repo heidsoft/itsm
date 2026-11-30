@@ -36,6 +36,7 @@ func (r *EntRepository) toDomain(req *ent.ServiceRequest) *ServiceRequest {
 		TenantID:           req.TenantID,
 		CatalogID:          req.CatalogID,
 		RequesterID:        req.RequesterID,
+		RequestKey:         req.RequestKey,
 		CiID:               req.CiID,
 		Status:             req.Status,
 		Title:              req.Title,
@@ -101,6 +102,38 @@ func (r *EntRepository) toDomainApproval(app *ent.ServiceRequestApproval) *Servi
 	}
 }
 
+// GetByRequestKey 按提交幂等键回查既有申请。严格限定 tenant_id + requester_id + request_key；
+// 空 key 不查（未提交幂等键的旧客户端不进入此路径）。
+func (r *EntRepository) GetByRequestKey(ctx context.Context, tenantID, requesterID int, requestKey string) (*ServiceRequest, error) {
+	if requestKey == "" {
+		return nil, nil
+	}
+	existing, err := r.client.ServiceRequest.Query().
+		Where(
+			servicerequest.TenantIDEQ(tenantID),
+			servicerequest.RequesterIDEQ(requesterID),
+			servicerequest.RequestKeyEQ(requestKey),
+		).
+		Only(ctx)
+	if err != nil {
+		if ent.IsNotFound(err) {
+			return nil, nil
+		}
+		return nil, fmt.Errorf("query by request key: %w", err)
+	}
+	return r.toDomain(existing), nil
+}
+
+// idempotentLookup 在唯一约束命中时从事务外回查既有行。
+// 必须在 tx.Rollback() 之后调用：PG 在事务内撞唯一约束后会把事务标记为 aborted(25P02)，
+// 同事务无法继续查询；回滚后用一个全新的只读查询拿到并发赢家写入的那一行。
+func (r *EntRepository) idempotentLookup(ctx context.Context, req *ServiceRequest) (*ServiceRequest, error) {
+	if req.RequestKey == nil || *req.RequestKey == "" {
+		return nil, fmt.Errorf("idempotent conflict without request key")
+	}
+	return r.GetByRequestKey(ctx, req.TenantID, req.RequesterID, *req.RequestKey)
+}
+
 func (r *EntRepository) Create(ctx context.Context, req *ServiceRequest, approvals []*ServiceRequestApproval) (*ServiceRequest, error) {
 	tx, err := r.client.Tx(ctx)
 	if err != nil {
@@ -113,6 +146,7 @@ func (r *EntRepository) Create(ctx context.Context, req *ServiceRequest, approva
 		SetTenantID(req.TenantID).
 		SetCatalogID(req.CatalogID).
 		SetRequesterID(req.RequesterID).
+		SetNillableRequestKey(req.RequestKey).
 		SetStatus(req.Status).
 		SetCurrentLevel(req.CurrentLevel).
 		SetTotalLevels(req.TotalLevels).
@@ -148,6 +182,18 @@ func (r *EntRepository) Create(ctx context.Context, req *ServiceRequest, approva
 
 	savedReq, err := create.Save(ctx)
 	if err != nil {
+		// 提交幂等：唯一键 (tenant, requester, request_key) 命中说明并发/串行重复提交。
+		// 回滚当前事务后从事务外回查既有行；命中即返回同一条申请，零审批链/零副作用。
+		// 注意 defer tx.Rollback() 已覆盖回滚，这里只做回查；无 requestKey 时按原错误返回。
+		if ent.IsConstraintError(err) && req.RequestKey != nil && *req.RequestKey != "" {
+			existing, lookupErr := r.idempotentLookup(ctx, req)
+			if lookupErr != nil {
+				return nil, fmt.Errorf("creating service request: %w (idempotent lookup failed: %v)", err, lookupErr)
+			}
+			if existing != nil {
+				return existing, nil
+			}
+		}
 		return nil, fmt.Errorf("creating service request: %w", err)
 	}
 
@@ -200,6 +246,7 @@ func (r *EntRepository) CreateWithWorkflowCommand(ctx context.Context, req *Serv
 		SetTenantID(req.TenantID).
 		SetCatalogID(req.CatalogID).
 		SetRequesterID(req.RequesterID).
+		SetNillableRequestKey(req.RequestKey).
 		SetStatus(req.Status).
 		SetCurrentLevel(req.CurrentLevel).
 		SetTotalLevels(req.TotalLevels).
@@ -234,6 +281,22 @@ func (r *EntRepository) CreateWithWorkflowCommand(ctx context.Context, req *Serv
 
 	saved, err := create.Save(ctx)
 	if err != nil {
+		// 提交幂等（outbox 路径）：唯一键命中说明重复提交。先 rollback 显式丢弃
+		// 已 aborted 的事务（PG 25P02），再从事务外回查并发赢家写入的既有行。
+		if ent.IsConstraintError(err) && req.RequestKey != nil && *req.RequestKey != "" {
+			if rbErr := tx.Rollback(); rbErr != nil {
+				return nil, fmt.Errorf("creating service request: %w; rollback: %v", err, rbErr)
+			}
+			existing, lookupErr := r.idempotentLookup(ctx, req)
+			if lookupErr != nil {
+				return nil, fmt.Errorf("creating service request: %w (idempotent lookup failed: %v)", err, lookupErr)
+			}
+			if existing != nil {
+				return existing, nil
+			}
+			// 约束错误但没有既有行（理论上不该发生）：按原错误返回，不能再 rollback（已回滚）。
+			return nil, fmt.Errorf("creating service request: %w", err)
+		}
 		return rollback(fmt.Errorf("creating service request: %w", err))
 	}
 
