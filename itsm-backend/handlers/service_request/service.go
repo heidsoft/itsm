@@ -9,10 +9,12 @@ import (
 	"time"
 
 	"itsm-backend/common"
+	domainProvisioning "itsm-backend/domain/provisioning"
 	domainrole "itsm-backend/domain/role"
 	domainServiceRequest "itsm-backend/domain/servicerequest"
 	"itsm-backend/dto"
 	"itsm-backend/ent"
+	"itsm-backend/ent/provisioningtask"
 	"itsm-backend/handlers/cmdb"
 	"itsm-backend/handlers/service_catalog"
 	"itsm-backend/internal/datascope"
@@ -1314,6 +1316,14 @@ func (s *Service) UpdateStatus(ctx context.Context, id, tenantID, actorID int, a
 	} else if !isServiceRequestOperator(actorRole) {
 		return common.NewForbiddenError("Only service operators can update fulfillment status")
 	}
+	// 手工置为已交付必须有交付证据：有交付任务的申请须存在一条 succeeded 任务，
+	// 否则 operator 可以凭空制造「已交付」并污染 SLA resolution 与 BPMN 交付节点
+	// （delivered 是不可逆终态，无法事后纠错）。零任务的人工履约形态不受影响。
+	if status == SRStatusDelivered && req.Status != SRStatusDelivered {
+		if err := s.assertManualDeliveryBacked(ctx, req); err != nil {
+			return err
+		}
+	}
 	if err := s.repo.UpdateStatus(ctx, req, status, actorID); err != nil {
 		return s.classifyWriteFailure(ctx, req, err, "Failed to update service request status")
 	}
@@ -1327,6 +1337,52 @@ func (s *Service) UpdateStatus(ctx context.Context, id, tenantID, actorID int, a
 		s.markSLAFirstResponse(ctx, tenantID, id)
 		s.markSLAResolved(ctx, tenantID, id)
 		s.advanceDeliveryWorkflow(ctx, tenantID, actorID, id)
+	}
+	return nil
+}
+
+// assertManualDeliveryBacked 校验手工交付（provisioning→delivered）有交付证据。
+//
+// 交付存在两种合法形态：自动交付目录项会建 provisioning_task（成功后 task=succeeded、
+// SR 被回写为 delivered）；人工履约目录项在设计上不建任务，手工推进是唯一交付路径。
+// 因此零任务放行；有任务则要求至少一条 succeeded——否则交付任务可能还在排队/执行中，
+// 或已失败且从未成功，手工置为 delivered 会制造与任务事实矛盾的假交付，并连带把
+// SLA resolution 与 BPMN 交付节点一起污染。
+//
+// fail-closed：任务查询失败时拒绝交付，不得把「查不到」当「零任务」放行。
+func (s *Service) assertManualDeliveryBacked(ctx context.Context, req *ServiceRequest) error {
+	tasks, err := s.client.ProvisioningTask.Query().
+		Where(
+			provisioningtask.ServiceRequestIDEQ(req.ID),
+			provisioningtask.TenantIDEQ(req.TenantID),
+		).
+		All(ctx)
+	if err != nil {
+		return common.NewStateConflictError(
+			fmt.Sprintf("无法确认服务请求 %d 的交付任务状态，拒绝手工交付", req.ID),
+			fmt.Sprintf("delivery task lookup failed: %v", err))
+	}
+	if len(tasks) == 0 {
+		// 人工履约形态：目录项不支持自动交付，无任务即事实，手工交付合法。
+		return nil
+	}
+	hasSucceeded := false
+	for _, task := range tasks {
+		switch domainProvisioning.TaskStatus(task.Status) {
+		case domainProvisioning.TaskSucceeded:
+			hasSucceeded = true
+		case domainProvisioning.TaskPending, domainProvisioning.TaskRunning:
+			return common.NewStateConflictError(
+				fmt.Sprintf("服务请求 %d 的交付任务尚未收口（%s），不得手工置为已交付；请等待执行完成或人工判定",
+					req.ID, task.Status),
+				fmt.Sprintf("delivery task %d still %s", task.ID, task.Status))
+		}
+	}
+	if !hasSucceeded {
+		return common.NewStateConflictError(
+			fmt.Sprintf("服务请求 %d 存在交付任务但无成功记录，不得凭空交付；请执行、重试或人工判定任务",
+				req.ID),
+			fmt.Sprintf("delivery tasks exist but none succeeded for request %d", req.ID))
 	}
 	return nil
 }
