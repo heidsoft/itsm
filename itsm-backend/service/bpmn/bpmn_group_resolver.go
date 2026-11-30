@@ -59,10 +59,29 @@ func joinCSV(items []string) string {
 	return strings.Join(out, ",")
 }
 
+// ActiveGroupMembers 返回组内有审批资格的活跃成员。
+// 这是「谁可以审批」的单一判据：禁用用户（active=false）虽仍保留组成员关系，
+// 但不能再被解析为审批人；发布期诊断复用本函数，避免守卫与运行时各自立口径。
+func ActiveGroupMembers(g *ent.Group) []*ent.User {
+	if g == nil {
+		return nil
+	}
+	out := make([]*ent.User, 0, len(g.Edges.Members))
+	for _, m := range g.Edges.Members {
+		if m != nil && m.Active {
+			out = append(out, m)
+		}
+	}
+	return out
+}
+
 // ExpandGroupsToUsers 把 BPMN candidateGroups (CSV 组名) 展开为候选用户ID与用户名。
 // 返回值：
 //   - userIDs: 所有组成员用户的 ID（去重）
 //   - usernames: 所有组成员的 username/email（去重）
+//
+// 组成员只取 active=true 的活跃用户（见 ActiveGroupMembers）。组存在但成员
+// 全被禁用时展开为空，**不**因组名与角色 code 同名而回退角色。
 //
 // 角色回退：组名在 groups 表不存在时，若与
 // roles 表某个角色 code 同名，则按角色解析用户（M2M 边 ∪ 主角色枚举）。
@@ -119,7 +138,7 @@ func (r *GroupResolver) ExpandGroupsToUsers(ctx context.Context, tenantID int, c
 	}
 
 	for _, g := range groups {
-		for _, m := range g.Edges.Members {
+		for _, m := range ActiveGroupMembers(g) {
 			appendUser(m.ID, m.Username, m.Email)
 		}
 	}

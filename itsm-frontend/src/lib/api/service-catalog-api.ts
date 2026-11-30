@@ -582,6 +582,8 @@ export class ServiceCatalogApi {
         ? String(request.formData?.costCenter)
         : undefined,
       expireAt: request.formData?.expireAt ? request.formData?.expireAt : undefined,
+      // 提交幂等键：透传给后端按 (租户, 申请人, requestId) 去重。
+      requestId: request.requestId,
     };
 
     return httpClient.post('/api/v1/service-requests', payload);

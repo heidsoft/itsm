@@ -5,9 +5,10 @@ package ent
 import (
 	"encoding/json"
 	"fmt"
-	"itsm-backend/ent/servicerequest"
 	"strings"
 	"time"
+
+	"itsm-backend/ent/servicerequest"
 
 	"entgo.io/ent"
 	"entgo.io/ent/dialect/sql"
@@ -26,6 +27,8 @@ type ServiceRequest struct {
 	CiID int `json:"ci_id,omitempty"`
 	// 申请人ID
 	RequesterID int `json:"requester_id,omitempty"`
+	// 提交幂等键
+	RequestKey *string `json:"request_key,omitempty"`
 	// 状态: submitted|approved|rejected|in_progress|completed|cancelled
 	Status string `json:"status,omitempty"`
 	// 请求标题
@@ -90,7 +93,7 @@ func (*ServiceRequest) scanValues(columns []string) ([]any, error) {
 			values[i] = new(sql.NullBool)
 		case servicerequest.FieldID, servicerequest.FieldTenantID, servicerequest.FieldCatalogID, servicerequest.FieldCiID, servicerequest.FieldRequesterID, servicerequest.FieldCurrentLevel, servicerequest.FieldTotalLevels, servicerequest.FieldProcessorID, servicerequest.FieldVersion:
 			values[i] = new(sql.NullInt64)
-		case servicerequest.FieldStatus, servicerequest.FieldTitle, servicerequest.FieldReason, servicerequest.FieldCostCenter, servicerequest.FieldDataClassification, servicerequest.FieldCurrentApprover, servicerequest.FieldApproverComment, servicerequest.FieldCompletionNote, servicerequest.FieldLastError:
+		case servicerequest.FieldRequestKey, servicerequest.FieldStatus, servicerequest.FieldTitle, servicerequest.FieldReason, servicerequest.FieldCostCenter, servicerequest.FieldDataClassification, servicerequest.FieldCurrentApprover, servicerequest.FieldApproverComment, servicerequest.FieldCompletionNote, servicerequest.FieldLastError:
 			values[i] = new(sql.NullString)
 		case servicerequest.FieldExpireAt, servicerequest.FieldApprovedAt, servicerequest.FieldStartedAt, servicerequest.FieldCompletedAt, servicerequest.FieldCreatedAt, servicerequest.FieldUpdatedAt, servicerequest.FieldDeletedAt:
 			values[i] = new(sql.NullTime)
@@ -138,6 +141,13 @@ func (_m *ServiceRequest) assignValues(columns []string, values []any) error {
 				return fmt.Errorf("unexpected type %T for field requester_id", values[i])
 			} else if value.Valid {
 				_m.RequesterID = int(value.Int64)
+			}
+		case servicerequest.FieldRequestKey:
+			if value, ok := values[i].(*sql.NullString); !ok {
+				return fmt.Errorf("unexpected type %T for field request_key", values[i])
+			} else if value.Valid {
+				_m.RequestKey = new(string)
+				*_m.RequestKey = value.String
 			}
 		case servicerequest.FieldStatus:
 			if value, ok := values[i].(*sql.NullString); !ok {
@@ -343,6 +353,11 @@ func (_m *ServiceRequest) String() string {
 	builder.WriteString(", ")
 	builder.WriteString("requester_id=")
 	builder.WriteString(fmt.Sprintf("%v", _m.RequesterID))
+	builder.WriteString(", ")
+	if v := _m.RequestKey; v != nil {
+		builder.WriteString("request_key=")
+		builder.WriteString(*v)
+	}
 	builder.WriteString(", ")
 	builder.WriteString("status=")
 	builder.WriteString(_m.Status)

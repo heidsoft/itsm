@@ -6,9 +6,10 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"time"
+
 	"itsm-backend/ent/predicate"
 	"itsm-backend/ent/servicerequest"
-	"time"
 
 	"entgo.io/ent/dialect/sql"
 	"entgo.io/ent/dialect/sql/sqlgraph"
@@ -116,6 +117,26 @@ func (_u *ServiceRequestUpdate) SetNillableRequesterID(v *int) *ServiceRequestUp
 // AddRequesterID adds value to the "requester_id" field.
 func (_u *ServiceRequestUpdate) AddRequesterID(v int) *ServiceRequestUpdate {
 	_u.mutation.AddRequesterID(v)
+	return _u
+}
+
+// SetRequestKey sets the "request_key" field.
+func (_u *ServiceRequestUpdate) SetRequestKey(v string) *ServiceRequestUpdate {
+	_u.mutation.SetRequestKey(v)
+	return _u
+}
+
+// SetNillableRequestKey sets the "request_key" field if the given value is not nil.
+func (_u *ServiceRequestUpdate) SetNillableRequestKey(v *string) *ServiceRequestUpdate {
+	if v != nil {
+		_u.SetRequestKey(*v)
+	}
+	return _u
+}
+
+// ClearRequestKey clears the value of the "request_key" field.
+func (_u *ServiceRequestUpdate) ClearRequestKey() *ServiceRequestUpdate {
+	_u.mutation.ClearRequestKey()
 	return _u
 }
 
@@ -631,6 +652,11 @@ func (_u *ServiceRequestUpdate) check() error {
 			return &ValidationError{Name: "requester_id", err: fmt.Errorf(`ent: validator failed for field "ServiceRequest.requester_id": %w`, err)}
 		}
 	}
+	if v, ok := _u.mutation.RequestKey(); ok {
+		if err := servicerequest.RequestKeyValidator(v); err != nil {
+			return &ValidationError{Name: "request_key", err: fmt.Errorf(`ent: validator failed for field "ServiceRequest.request_key": %w`, err)}
+		}
+	}
 	if v, ok := _u.mutation.Version(); ok {
 		if err := servicerequest.VersionValidator(v); err != nil {
 			return &ValidationError{Name: "version", err: fmt.Errorf(`ent: validator failed for field "ServiceRequest.version": %w`, err)}
@@ -677,6 +703,12 @@ func (_u *ServiceRequestUpdate) sqlSave(ctx context.Context) (_node int, err err
 	}
 	if value, ok := _u.mutation.AddedRequesterID(); ok {
 		_spec.AddField(servicerequest.FieldRequesterID, field.TypeInt, value)
+	}
+	if value, ok := _u.mutation.RequestKey(); ok {
+		_spec.SetField(servicerequest.FieldRequestKey, field.TypeString, value)
+	}
+	if _u.mutation.RequestKeyCleared() {
+		_spec.ClearField(servicerequest.FieldRequestKey, field.TypeString)
 	}
 	if value, ok := _u.mutation.Status(); ok {
 		_spec.SetField(servicerequest.FieldStatus, field.TypeString, value)
@@ -930,6 +962,26 @@ func (_u *ServiceRequestUpdateOne) SetNillableRequesterID(v *int) *ServiceReques
 // AddRequesterID adds value to the "requester_id" field.
 func (_u *ServiceRequestUpdateOne) AddRequesterID(v int) *ServiceRequestUpdateOne {
 	_u.mutation.AddRequesterID(v)
+	return _u
+}
+
+// SetRequestKey sets the "request_key" field.
+func (_u *ServiceRequestUpdateOne) SetRequestKey(v string) *ServiceRequestUpdateOne {
+	_u.mutation.SetRequestKey(v)
+	return _u
+}
+
+// SetNillableRequestKey sets the "request_key" field if the given value is not nil.
+func (_u *ServiceRequestUpdateOne) SetNillableRequestKey(v *string) *ServiceRequestUpdateOne {
+	if v != nil {
+		_u.SetRequestKey(*v)
+	}
+	return _u
+}
+
+// ClearRequestKey clears the value of the "request_key" field.
+func (_u *ServiceRequestUpdateOne) ClearRequestKey() *ServiceRequestUpdateOne {
+	_u.mutation.ClearRequestKey()
 	return _u
 }
 
@@ -1458,6 +1510,11 @@ func (_u *ServiceRequestUpdateOne) check() error {
 			return &ValidationError{Name: "requester_id", err: fmt.Errorf(`ent: validator failed for field "ServiceRequest.requester_id": %w`, err)}
 		}
 	}
+	if v, ok := _u.mutation.RequestKey(); ok {
+		if err := servicerequest.RequestKeyValidator(v); err != nil {
+			return &ValidationError{Name: "request_key", err: fmt.Errorf(`ent: validator failed for field "ServiceRequest.request_key": %w`, err)}
+		}
+	}
 	if v, ok := _u.mutation.Version(); ok {
 		if err := servicerequest.VersionValidator(v); err != nil {
 			return &ValidationError{Name: "version", err: fmt.Errorf(`ent: validator failed for field "ServiceRequest.version": %w`, err)}
@@ -1521,6 +1578,12 @@ func (_u *ServiceRequestUpdateOne) sqlSave(ctx context.Context) (_node *ServiceR
 	}
 	if value, ok := _u.mutation.AddedRequesterID(); ok {
 		_spec.AddField(servicerequest.FieldRequesterID, field.TypeInt, value)
+	}
+	if value, ok := _u.mutation.RequestKey(); ok {
+		_spec.SetField(servicerequest.FieldRequestKey, field.TypeString, value)
+	}
+	if _u.mutation.RequestKeyCleared() {
+		_spec.ClearField(servicerequest.FieldRequestKey, field.TypeString)
 	}
 	if value, ok := _u.mutation.Status(); ok {
 		_spec.SetField(servicerequest.FieldStatus, field.TypeString, value)

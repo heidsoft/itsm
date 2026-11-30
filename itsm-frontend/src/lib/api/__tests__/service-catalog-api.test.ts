@@ -355,6 +355,30 @@ describe('ServiceCatalogApi', () => {
         expect.objectContaining({ catalogId: 5, reason: 'Need access' }),
       );
     });
+
+    it('透传 requestId 提交幂等键，未带时为 undefined', async () => {
+      mockPost.mockResolvedValue({ id: 2 });
+      await ServiceCatalogApi.createServiceRequest({
+        serviceId: '7',
+        requestId: 'idem-key-123',
+        formData: { reason: 'Retry' },
+      });
+      expect(mockPost).toHaveBeenCalledWith(
+        '/api/v1/service-requests',
+        expect.objectContaining({ catalogId: 7, requestId: 'idem-key-123' }),
+      );
+
+      mockPost.mockClear();
+      mockPost.mockResolvedValue({ id: 3 });
+      await ServiceCatalogApi.createServiceRequest({
+        serviceId: '8',
+        formData: { reason: 'No key' },
+      });
+      expect(mockPost).toHaveBeenCalledWith(
+        '/api/v1/service-requests',
+        expect.objectContaining({ catalogId: 8, requestId: undefined }),
+      );
+    });
   });
 
   describe('cancelServiceRequest', () => {

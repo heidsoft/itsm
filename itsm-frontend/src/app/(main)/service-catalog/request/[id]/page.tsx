@@ -4,7 +4,7 @@
  * 服务目录申请页面
  */
 
-import React, { useState, useEffect } from 'react';
+import React, { useState, useEffect, useRef } from 'react';
 import { useParams, useRouter } from 'next/navigation';
 import {
   Card,
@@ -48,6 +48,16 @@ export default function ServiceCatalogRequestPage() {
   const { message } = App.useApp();
   const id = Number(params?.id);
   const [form] = Form.useForm();
+  // 提交幂等键：一次提交会话内保持稳定。双击/网络重试携带同一个 requestId，
+  // 服务端按 (租户, 申请人, requestId) 去重，避免重复提交导致重复开机器/重复计费。
+  // 失败时不重置（重试必须复用同一键），成功跳转后组件卸载自然失效。
+  const requestIdRef = useRef<string>('');
+  if (!requestIdRef.current) {
+    requestIdRef.current =
+      typeof crypto !== 'undefined' && typeof crypto.randomUUID === 'function'
+        ? crypto.randomUUID()
+        : `${Date.now()}-${Math.random().toString(36).slice(2)}`;
+  }
   // 提交动作态（数据加载由 fetching 负责）。
   const [actionLoading, setActionLoading] = useState(false);
   const [catalog, setCatalog] = useState<CatalogInfo | null>(null);
@@ -101,6 +111,7 @@ export default function ServiceCatalogRequestPage() {
       const expireAt: Dayjs | undefined = values.expireAt as Dayjs | undefined;
       const payload: CreateServiceRequestRequest = {
         serviceId: String(id),
+        requestId: requestIdRef.current,
         formData: {
           requesterName: values.requesterName as string,
           requesterEmail: values.requesterEmail as string,
