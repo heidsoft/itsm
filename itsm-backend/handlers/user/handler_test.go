@@ -13,6 +13,7 @@ import (
 	"itsm-backend/common"
 	"itsm-backend/dto"
 	"itsm-backend/ent"
+	entuser "itsm-backend/ent/user"
 
 	"github.com/gin-gonic/gin"
 	"github.com/stretchr/testify/assert"
@@ -270,6 +271,8 @@ func TestCreateUser_WeakPasswordMapsToValidationError(t *testing.T) {
 func TestResetPassword_WeakPasswordMapsToValidationError(t *testing.T) {
 	m := &mockUserService{}
 	h, _ := newTestHandler(m)
+	// rank 守卫现在会先查目标角色；返回低级目标让其放行，保持本用例只测密码强度映射。
+	m.On("GetUserByID", mock.Anything, 1, 1).Return(&ent.User{ID: 1, TenantID: 1, Role: entuser.Role("agent"), Active: true}, nil)
 	m.On("ResetPassword", mock.Anything, 1, "lowercaseonly12345", 1).Return(
 		common.NewValidationError("密码长度必须为12到128位", nil))
 
@@ -294,6 +297,8 @@ func TestResetPassword_WeakPasswordMapsToValidationError(t *testing.T) {
 func TestResetPassword_Success(t *testing.T) {
 	m := &mockUserService{}
 	h, _ := newTestHandler(m)
+	// rank 守卫现在会先查目标角色；返回低级目标让其放行，保持本用例只测成功路径。
+	m.On("GetUserByID", mock.Anything, 1, 1).Return(&ent.User{ID: 1, TenantID: 1, Role: entuser.Role("agent"), Active: true}, nil)
 	m.On("ResetPassword", mock.Anything, 1, "newpass12345678", 1).Return(nil)
 
 	w := httptest.NewRecorder()

@@ -4653,6 +4653,7 @@ var (
 		{Name: "catalog_id", Type: field.TypeInt},
 		{Name: "ci_id", Type: field.TypeInt, Nullable: true},
 		{Name: "requester_id", Type: field.TypeInt},
+		{Name: "request_key", Type: field.TypeString, Nullable: true, Size: 128},
 		{Name: "status", Type: field.TypeString, Default: "submitted"},
 		{Name: "title", Type: field.TypeString, Nullable: true},
 		{Name: "reason", Type: field.TypeString, Nullable: true, Size: 2147483647},
@@ -4688,17 +4689,22 @@ var (
 			{
 				Name:    "servicerequest_tenant_id_created_at",
 				Unique:  false,
-				Columns: []*schema.Column{ServiceRequestsColumns[1], ServiceRequestsColumns[27]},
+				Columns: []*schema.Column{ServiceRequestsColumns[1], ServiceRequestsColumns[28]},
+			},
+			{
+				Name:    "servicerequest_tenant_id_requester_id_request_key",
+				Unique:  true,
+				Columns: []*schema.Column{ServiceRequestsColumns[1], ServiceRequestsColumns[4], ServiceRequestsColumns[5]},
 			},
 			{
 				Name:    "servicerequest_tenant_id_requester_id_created_at",
 				Unique:  false,
-				Columns: []*schema.Column{ServiceRequestsColumns[1], ServiceRequestsColumns[4], ServiceRequestsColumns[27]},
+				Columns: []*schema.Column{ServiceRequestsColumns[1], ServiceRequestsColumns[4], ServiceRequestsColumns[28]},
 			},
 			{
 				Name:    "servicerequest_tenant_id_status_created_at",
 				Unique:  false,
-				Columns: []*schema.Column{ServiceRequestsColumns[1], ServiceRequestsColumns[5], ServiceRequestsColumns[27]},
+				Columns: []*schema.Column{ServiceRequestsColumns[1], ServiceRequestsColumns[6], ServiceRequestsColumns[28]},
 			},
 			{
 				Name:    "servicerequest_tenant_id_ci_id",
@@ -4708,7 +4714,7 @@ var (
 			{
 				Name:    "servicerequest_tenant_id_current_level",
 				Unique:  false,
-				Columns: []*schema.Column{ServiceRequestsColumns[1], ServiceRequestsColumns[15]},
+				Columns: []*schema.Column{ServiceRequestsColumns[1], ServiceRequestsColumns[16]},
 			},
 		},
 	}

@@ -331,6 +331,19 @@ func (h *UserHandler) ensureTargetRankNotAboveCaller(c *gin.Context, targetID, t
 	return false
 }
 
+// ensureBatchTargetsRankNotAboveCaller 批量越权防护：逐个目标复用单用户秩守卫，
+// 任一目标层级高于调用者即整批拒绝（fail-closed，service 零写入）。
+// 目标不存在时单用户守卫放行，交由 BatchUpdateUsers service 按既有语义报
+// 「部分用户不存在或不属于当前租户」，错误契约不变。
+func (h *UserHandler) ensureBatchTargetsRankNotAboveCaller(c *gin.Context, ids []int, tenantID int) bool {
+	for _, id := range ids {
+		if h.ensureTargetRankNotAboveCaller(c, id, tenantID) {
+			return true
+		}
+	}
+	return false
+}
+
 func (h *UserHandler) DeleteUser(c *gin.Context) {
 	idStr := c.Param("id")
 	id, err := strconv.Atoi(idStr)
@@ -449,6 +462,12 @@ func (h *UserHandler) ResetPassword(c *gin.Context) {
 		return
 	}
 
+	// 与 DeleteUser / ChangeUserStatus 同源的越权防护：禁止重置角色层级高于自身的账号密码。
+	// 缺失此守卫时，admin 可重置同租户 sysadmin/super_admin 的密码并登录接管其权限。
+	if h.ensureTargetRankNotAboveCaller(c, id, tenantID) {
+		return
+	}
+
 	err = h.userService.ResetPassword(c.Request.Context(), id, req.NewPassword, tenantID)
 	if err != nil {
 		h.logger.Errorf("重置密码失败: %v", err)
@@ -516,6 +535,12 @@ func (h *UserHandler) BatchUpdateUsers(c *gin.Context) {
 		return
 	}
 	req.OperatorID = c.GetInt("user_id")
+
+	// 与单用户 Delete/Status/ResetPassword 同源的越权防护：批量操作不得包含层级高于自身的用户。
+	// 缺失此守卫时，admin 可批量停用/调部门同租户 sysadmin/super_admin，绕过单用户路径的秩守卫。
+	if h.ensureBatchTargetsRankNotAboveCaller(c, req.UserIDs, tenantID) {
+		return
+	}
 
 	err := h.userService.BatchUpdateUsers(c.Request.Context(), &req, tenantID)
 	if err != nil {

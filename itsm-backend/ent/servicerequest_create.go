@@ -6,8 +6,9 @@ import (
 	"context"
 	"errors"
 	"fmt"
-	"itsm-backend/ent/servicerequest"
 	"time"
+
+	"itsm-backend/ent/servicerequest"
 
 	"entgo.io/ent/dialect/sql/sqlgraph"
 	"entgo.io/ent/schema/field"
@@ -49,6 +50,20 @@ func (_c *ServiceRequestCreate) SetNillableCiID(v *int) *ServiceRequestCreate {
 // SetRequesterID sets the "requester_id" field.
 func (_c *ServiceRequestCreate) SetRequesterID(v int) *ServiceRequestCreate {
 	_c.mutation.SetRequesterID(v)
+	return _c
+}
+
+// SetRequestKey sets the "request_key" field.
+func (_c *ServiceRequestCreate) SetRequestKey(v string) *ServiceRequestCreate {
+	_c.mutation.SetRequestKey(v)
+	return _c
+}
+
+// SetNillableRequestKey sets the "request_key" field if the given value is not nil.
+func (_c *ServiceRequestCreate) SetNillableRequestKey(v *string) *ServiceRequestCreate {
+	if v != nil {
+		_c.SetRequestKey(*v)
+	}
 	return _c
 }
 
@@ -477,6 +492,11 @@ func (_c *ServiceRequestCreate) check() error {
 			return &ValidationError{Name: "requester_id", err: fmt.Errorf(`ent: validator failed for field "ServiceRequest.requester_id": %w`, err)}
 		}
 	}
+	if v, ok := _c.mutation.RequestKey(); ok {
+		if err := servicerequest.RequestKeyValidator(v); err != nil {
+			return &ValidationError{Name: "request_key", err: fmt.Errorf(`ent: validator failed for field "ServiceRequest.request_key": %w`, err)}
+		}
+	}
 	if _, ok := _c.mutation.Status(); !ok {
 		return &ValidationError{Name: "status", err: errors.New(`ent: missing required field "ServiceRequest.status"`)}
 	}
@@ -550,6 +570,10 @@ func (_c *ServiceRequestCreate) createSpec() (*ServiceRequest, *sqlgraph.CreateS
 	if value, ok := _c.mutation.RequesterID(); ok {
 		_spec.SetField(servicerequest.FieldRequesterID, field.TypeInt, value)
 		_node.RequesterID = value
+	}
+	if value, ok := _c.mutation.RequestKey(); ok {
+		_spec.SetField(servicerequest.FieldRequestKey, field.TypeString, value)
+		_node.RequestKey = &value
 	}
 	if value, ok := _c.mutation.Status(); ok {
 		_spec.SetField(servicerequest.FieldStatus, field.TypeString, value)
