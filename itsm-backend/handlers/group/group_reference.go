@@ -97,7 +97,7 @@ func findGroupReferences(ctx context.Context, client *ent.Client, tenantID int, 
 	}
 	for _, ch := range chains {
 		for _, st := range ch.Chain {
-			if st.Role == "group:"+groupName {
+			if approvalChainRoleReferencesGroup(st.Role, groupName) {
 				refs = append(refs, GroupReference{
 					Kind:   "approval_chain",
 					RefID:  ch.ID,
@@ -124,4 +124,38 @@ func csvContainsToken(csv, token string) bool {
 		}
 	}
 	return false
+}
+
+// approvalChainRoleReferencesGroup 判断审批链某一步的 role 声明是否引用了 groupName。
+//
+// 必须与运行时 resolveChainApprovers（internal/services/approval_chain_evaluation.go）
+// 的解析口径逐字对齐，否则守卫会假阴性：
+//  1. 运行时用 strings.Index(role, ":") 按首个冒号拆 type/value（idx>0 才拆），
+//     只有 type=="group" 才走 ExpandGroupsToUsers 分支；
+//  2. 运行时把 value 原样交给 ExpandGroupsToUsers，后者按 splitCSV 口径
+//     （逗号分隔 + 逐项 TrimSpace + 丢空项）拆成组名列表再精确查组。
+//
+// 因此以下写法在运行时都真实解析到 groupName，守卫必须同样识别：
+//
+//	"group:approvers-l1"              -> [approvers-l1]
+//	"group: approvers-l1"             -> [approvers-l1]（value 前导空格被 splitCSV trim）
+//	"group:approvers-l1,approvers-l2" -> [approvers-l1, approvers-l2]（多组）
+//
+// 而 role:xxx / 无冒号的纯角色名 / "group:approvers-l1x" 都不引用本组，不得误报。
+// 旧实现用 st.Role == "group:"+groupName 精确相等，只认第一种写法，
+// 后两种写法改名/删组时守卫漏报 → 审批人静默变空（第一优先级审批绕过）。
+func approvalChainRoleReferencesGroup(role, groupName string) bool {
+	if groupName == "" {
+		return false
+	}
+	assigneeType := role
+	assigneeValue := role
+	if idx := strings.Index(role, ":"); idx > 0 {
+		assigneeType = role[:idx]
+		assigneeValue = role[idx+1:]
+	}
+	if assigneeType != "group" {
+		return false
+	}
+	return csvContainsToken(assigneeValue, groupName)
 }

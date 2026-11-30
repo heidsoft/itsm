@@ -360,6 +360,99 @@ func TestGuard_HTTP层被引用组改名返回409(t *testing.T) {
 	assert.Contains(t, env.Message, "ref_flow", "诊断需指出引用来源流程")
 }
 
+// TestGuard_审批链CSV多组与空格写法被识别 闭合第一优先级审批绕过遗留：
+// 运行时 resolveChainApprovers 会把 "group: a,b" 拆成 [a,b] 并解析审批人，
+// 但旧守卫只做 "group:"+name 精确相等，带空格/多组写法改名删组时漏报。
+// 这里验证守卫现已按运行时同一口径识别，改名/删组均被 409 拦截。
+func TestGuard_审批链CSV多组与空格写法被识别(t *testing.T) {
+	variants := []struct {
+		name string
+		role string
+	}{
+		{"前导空格", "group: chain-referenced-group"},
+		{"CSV多组首位", "group:chain-referenced-group,other-group"},
+		{"CSV多组次位", "group:other-group, chain-referenced-group"},
+	}
+
+	for _, tc := range variants {
+		t.Run(tc.name, func(t *testing.T) {
+			const groupName = "chain-referenced-group"
+			client, tenantA, _, groupID := setupGuardEnv(t, groupName, false)
+
+			ctx := context.Background()
+			_, err := client.ApprovalChain.Create().
+				SetName("CSV空格链").
+				SetEntityType("change").
+				SetTenantID(tenantA).
+				SetChain([]schema.ApprovalChainStep{
+					{Level: 1, Role: tc.role, Name: "一级审批", IsRequired: true},
+				}).
+				Save(ctx)
+			require.NoError(t, err)
+
+			// 视图层：扫描器必须识别引用。
+			refs, err := findGroupReferences(ctx, client, tenantA, groupName)
+			require.NoError(t, err)
+			require.Len(t, refs, 1, "role=%q 应被识别为对本组的引用", tc.role)
+			assert.Equal(t, "approval_chain", refs[0].Kind)
+			assert.Equal(t, "CSV空格链", refs[0].RefKey)
+
+			// 写路径：改名/删组都必须被 409 拦截（守卫真正生效）。
+			svc := NewGroupService(client)
+			_, renErr := svc.UpdateGroup(ctx, groupID, &dto.UpdateGroupRequest{Name: "renamed"}, tenantA)
+			require.Error(t, renErr, "role=%q 被引用的组不得改名", tc.role)
+			var appErr *common.AppError
+			require.ErrorAs(t, renErr, &appErr)
+			assert.Equal(t, 409, appErr.HTTPStatus)
+
+			delErr := svc.DeleteGroup(ctx, groupID, tenantA)
+			require.Error(t, delErr, "role=%q 被引用的组不得删除", tc.role)
+			require.ErrorAs(t, delErr, &appErr)
+			assert.Equal(t, 409, appErr.HTTPStatus)
+		})
+	}
+}
+
+// TestGuard_审批链非组写法不误报 防止把 role:/子串写法当成引用而"一律拒绝"的假修复。
+func TestGuard_审批链非组写法不误报(t *testing.T) {
+	variants := []struct {
+		name string
+		role string
+	}{
+		{"role前缀", "role:chain-referenced-group"},
+		{"组名子串", "group:chain-referenced-group-x"},
+		{"其他组", "group:some-other-group"},
+	}
+
+	for _, tc := range variants {
+		t.Run(tc.name, func(t *testing.T) {
+			const groupName = "chain-referenced-group"
+			client, tenantA, _, groupID := setupGuardEnv(t, groupName, false)
+
+			ctx := context.Background()
+			_, err := client.ApprovalChain.Create().
+				SetName("非引用链").
+				SetEntityType("change").
+				SetTenantID(tenantA).
+				SetChain([]schema.ApprovalChainStep{
+					{Level: 1, Role: tc.role, Name: "一级审批", IsRequired: true},
+				}).
+				Save(ctx)
+			require.NoError(t, err)
+
+			refs, err := findGroupReferences(ctx, client, tenantA, groupName)
+			require.NoError(t, err)
+			assert.Empty(t, refs, "role=%q 不得误报为对本组的引用", tc.role)
+
+			// 未被引用 → 改名成功、删除成功，避免守卫变成「一律拒绝」。
+			svc := NewGroupService(client)
+			_, updErr := svc.UpdateGroup(ctx, groupID, &dto.UpdateGroupRequest{Name: "renamed"}, tenantA)
+			require.NoError(t, updErr)
+			require.NoError(t, svc.DeleteGroup(ctx, groupID, tenantA))
+		})
+	}
+}
+
 // TestGuard_HTTP层未引用组改名成功 防止守卫变成「一律拒绝」的假修复。
 func TestGuard_HTTP层未引用组改名成功(t *testing.T) {
 	const groupName = "free-group"
