@@ -1,0 +1,13 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<bpmn:definitions xmlns:bpmn="http://www.omg.org/spec/BPMN/20100524/MODEL"
+  xmlns:camunda="http://camunda.org/schema/1.0/bpmn" targetNamespace="urn:cloudmesh:industrial">
+  <bpmn:process id="industrial_maintenance" name="工业设备维修" isExecutable="true">
+    <bpmn:startEvent id="start"/>
+    <bpmn:userTask id="repair" name="维修处理" camunda:candidateGroups="industrial_technician"/>
+    <bpmn:userTask id="accept" name="维修验收" camunda:candidateGroups="industrial_reviewer"/>
+    <bpmn:endEvent id="end"/>
+    <bpmn:sequenceFlow id="start_repair" sourceRef="start" targetRef="repair"/>
+    <bpmn:sequenceFlow id="repair_accept" sourceRef="repair" targetRef="accept"/>
+    <bpmn:sequenceFlow id="accept_end" sourceRef="accept" targetRef="end"/>
+  </bpmn:process>
+</bpmn:definitions>

@@ -20,11 +20,12 @@ import (
 )
 
 func main() {
-	action := flag.String("action", "status", "plan|apply|status|verify|retry|audit-tenants|generate-bootstrap-token")
+	action := flag.String("action", "status", "plan|apply|status|verify|retry|audit-tenants|install-industrial|disable-industrial|generate-bootstrap-token")
 	releaseVersion := flag.String("release-version", os.Getenv("ITSM_RELEASE_VERSION"), "release version")
 	requestedBy := flag.String("requested-by", "operator", "audited requester identity")
 	bootstrapToken := flag.String("bootstrap-token", "", "bootstrap token for first admin creation (used with apply action)")
 	tenantStatus := flag.String("tenant-status", "active", "filter tenants by status for audit-tenants (use \"all\" to include every status)")
+	targetTenantID := flag.Int("target-tenant-id", 0, "tenant ID for industrial template operations")
 	flag.Parse()
 
 	cfg, err := config.LoadConfig()
@@ -114,6 +115,13 @@ func main() {
 			exitf("initialization run %d failed: %v", runID, err)
 		}
 		writeJSON(map[string]any{"runId": runID, "status": "succeeded"})
+	case "install-industrial", "disable-industrial":
+		disable := strings.EqualFold(strings.TrimSpace(*action), "disable-industrial")
+		runID, err := assembly.ApplyIndustrialTemplate(ctx, *targetTenantID, *requestedBy, *releaseVersion, disable)
+		if err != nil {
+			exitf("industrial template run %d: %v", runID, err)
+		}
+		writeJSON(map[string]any{"runId": runID, "tenantId": *targetTenantID, "disabled": disable})
 	case "audit-tenants":
 		// 只读：逐租户跑产品基线的逐组件验证，输出差异报告；
 		// 这是前滚修复方案的输入，不做任何写入。

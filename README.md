@@ -287,6 +287,10 @@ curl -X GET "http://localhost:8090/api/v1/sla/definitions?page=1&pageSize=20" \
   -b /tmp/itsm-cookies.txt
 ```
 
+### 工业服务模板
+
+完成平台初始化后，可为指定租户安装工业设备与维修工单配置。安装、角色分配、升级和停用见 [工业模板运维说明](docs/product/cloudmesh-industrial-service-gap-analysis.md#ind-002-运维说明)。
+
 ### 常用开发命令
 
 ```bash

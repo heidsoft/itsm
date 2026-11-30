@@ -286,6 +286,10 @@ curl -X GET "http://localhost:8090/api/v1/sla/definitions?page=1&pageSize=20" \
   -b /tmp/itsm-cookies.txt
 ```
 
+### Industrial Service Template
+
+After platform initialization, operators can install industrial equipment and maintenance ticket configuration for a selected tenant. See the [operations guide](docs/product/cloudmesh-industrial-service-gap-analysis.md#ind-002-运维说明) for installation, role assignment, updates, and deactivation.
+
 ### Common Development Commands
 
 ```bash
