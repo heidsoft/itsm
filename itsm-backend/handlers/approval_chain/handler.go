@@ -121,7 +121,8 @@ func (h *Handler) CreateChain(c *gin.Context) {
 
 	entity, err := h.chainService.CreateApprovalChain(c.Request.Context(), &req, tid)
 	if err != nil {
-		common.FailWithErr(c, err, "操作失败")
+		// RespondError 透传 AppError 的 409 与中文诊断；FailWithErr 会将其替换成兜底文案。
+		common.RespondError(c, err, "创建审批链失败")
 		return
 	}
 
@@ -148,7 +149,8 @@ func (h *Handler) UpdateChain(c *gin.Context) {
 
 	entity, err := h.chainService.UpdateApprovalChain(c.Request.Context(), id, &req, tid)
 	if err != nil {
-		common.FailWithErr(c, err, "操作失败")
+		// 与 CreateChain 一致：保留就绪守卫返回的 409 与组名/层级诊断。
+		common.RespondError(c, err, "更新审批链失败")
 		return
 	}
 
