@@ -3,14 +3,30 @@ package bpmn
 import (
 	"context"
 	"fmt"
+	"strings"
 	"time"
 
+	"itsm-backend/common"
+	domainServiceRequest "itsm-backend/domain/servicerequest"
 	"itsm-backend/dto"
 	"itsm-backend/ent"
 	"itsm-backend/ent/servicerequest"
 
 	"go.uber.org/zap"
 )
+
+// guardSRStatus 校验待写入 service_requests.status 的值在 9 值词表内。
+// SQLite 测试环境无 Postgres 的 ck_service_requests_status_vocabulary CHECK，
+// 若不在写入前显式校验，词表外值（approved/in_progress/completed 等）会在
+// 测试中假绿、在生产 Postgres 触发 23514 让 BPMN ServiceTask 节点失败。
+func guardSRStatus(status string) error {
+	if common.StatusValueAllowed("service_requests", "status", status) {
+		return nil
+	}
+	allowed, _ := common.StatusVocabularyFor("service_requests", "status")
+	return fmt.Errorf("非法的服务请求状态 %q（BPMN 服务任务只能写入词表内状态：%s）",
+		status, strings.Join(allowed, "|"))
+}
 
 // ServiceRequestServiceTaskHandler 服务请求服务任务处理器
 type ServiceRequestServiceTaskHandler struct {
@@ -148,6 +164,9 @@ func (h *ServiceRequestServiceTaskHandler) updateRequest(ctx context.Context, va
 		updateQuery.SetReason(reason)
 	}
 	if status, ok := variables["status"].(string); ok && status != "" {
+		if err := guardSRStatus(status); err != nil {
+			return nil, err
+		}
 		updateQuery.SetStatus(status)
 	}
 
@@ -179,15 +198,18 @@ func (h *ServiceRequestServiceTaskHandler) approveRequest(ctx context.Context, v
 	}
 
 	now := time.Now()
-	newLevel := sr.CurrentLevel + 1
-	newStatus := "approved"
-	if newLevel <= sr.TotalLevels {
-		newStatus = "in_progress"
+	// 三级审批语义与 handlers/service_request 共用同一映射（domain 单一事实源）：
+	// 末级 security_approved、中间级 manager_approved / it_approved。
+	// 原实现写入 approved / in_progress，均不在 9 值词表内，会在 Postgres CHECK 下失败。
+	newStatus := domainServiceRequest.LevelApprovedStatus(sr.CurrentLevel, sr.TotalLevels)
+	nextLevel := sr.CurrentLevel
+	if sr.CurrentLevel < sr.TotalLevels {
+		nextLevel = sr.CurrentLevel + 1
 	}
 
 	_, err = h.client.ServiceRequest.UpdateOneID(requestID).
 		SetStatus(newStatus).
-		SetCurrentLevel(newLevel).
+		SetCurrentLevel(nextLevel).
 		SetApprovedAt(now).
 		SetApproverComment(comment).
 		Save(ctx)
@@ -196,7 +218,7 @@ func (h *ServiceRequestServiceTaskHandler) approveRequest(ctx context.Context, v
 	}
 
 	h.logger.Infow("ServiceRequest approved via BPMN",
-		"request_id", requestID, "level", newLevel, "tenant_id", tenantID)
+		"request_id", requestID, "level", sr.CurrentLevel, "tenant_id", tenantID)
 
 	return &dto.ServiceTaskResult{
 		Success: true,
@@ -249,7 +271,7 @@ func (h *ServiceRequestServiceTaskHandler) assignRequest(ctx context.Context, va
 
 	_, err = h.client.ServiceRequest.UpdateOneID(requestID).
 		SetProcessorID(assigneeID).
-		SetStatus("in_progress").
+		SetStatus(domainServiceRequest.StatusProvisioning).
 		Save(ctx)
 	if err != nil {
 		return nil, fmt.Errorf("分配服务请求失败: %w", err)
@@ -278,7 +300,7 @@ func (h *ServiceRequestServiceTaskHandler) provisionResource(ctx context.Context
 	}
 
 	_, err = h.client.ServiceRequest.UpdateOneID(requestID).
-		SetStatus("in_progress").
+		SetStatus(domainServiceRequest.StatusProvisioning).
 		SetStartedAt(time.Now()).
 		Save(ctx)
 	if err != nil {
@@ -308,7 +330,7 @@ func (h *ServiceRequestServiceTaskHandler) completeRequest(ctx context.Context, 
 	}
 
 	_, err = h.client.ServiceRequest.UpdateOneID(requestID).
-		SetStatus("completed").
+		SetStatus(domainServiceRequest.StatusDelivered).
 		SetCompletedAt(time.Now()).
 		SetCompletionNote(note).
 		Save(ctx)

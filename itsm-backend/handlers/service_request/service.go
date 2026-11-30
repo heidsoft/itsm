@@ -894,16 +894,10 @@ func (s *Service) checkEligibility(actorID int, actorRole, actorDept, requesterD
 }
 
 // srLevelApprovedStatus 返回第 level 级审批通过后的请求状态。
-// 末级统一为 security_approved（履约门禁），保证与状态机/前端/履约一致；
-// 中间级为 manager_approved / it_approved，与遗留三级语义对齐。
+// 委托 domain/servicerequest.LevelApprovedStatus 单一事实源，避免与 BPMN
+// 服务任务处理器各写一份映射导致状态漂移。
 func srLevelApprovedStatus(level, total int) string {
-	if level >= total {
-		return SRStatusSecurityApproved
-	}
-	if level == 1 {
-		return SRStatusManagerApproved
-	}
-	return SRStatusITApproved
+	return domainServiceRequest.LevelApprovedStatus(level, total)
 }
 
 // srApprovalStageStatus 返回「第 level 级待审时」请求应处的状态。
