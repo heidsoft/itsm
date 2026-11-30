@@ -26,6 +26,8 @@ func SetupIncidentRoutes(tenant *gin.RouterGroup, h *incidentHandler.IncidentHan
 		inc.POST("/:id/acknowledge", middleware.RequirePermission("incident", "write"), h.Acknowledge)
 		inc.POST("/:id/resolve", middleware.RequirePermission("incident", "write"), h.Resolve)
 		inc.POST("/:id/close", middleware.RequirePermission("incident", "write"), h.Close)
+		// 业务恢复确认：复用 incident:write 与行级守卫，不新增权限码/生成物。
+		inc.POST("/:id/confirm-recovery", middleware.RequirePermission("incident", "write"), h.ConfirmRecovery)
 		inc.POST("/:id/reopen", middleware.RequirePermission("incident", "write"), h.Reopen)
 		inc.POST("/:id/assign", middleware.RequirePermission("incident", "write"), h.Assign)
 		inc.PUT("/:id/sla/pause", middleware.RequirePermission("incident", "write"), h.PauseSLA)
