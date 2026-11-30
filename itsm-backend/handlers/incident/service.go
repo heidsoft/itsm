@@ -124,6 +124,79 @@ func (s *Service) Reopen(ctx context.Context, id, userID, tenantID int, actorRol
 	return lifecycleError(s.productionService.ReopenIncident(ctx, id, userID, tenantID))
 }
 
+// ConfirmRecovery 记录业务侧恢复确认，并通过权威生命周期解决+关闭事件。
+//
+// 这是物流故障协同的最后一环：告警已转成事件与跟进工单，工程师处置完成后，
+// 业务人员确认「出库已恢复」再关闭事件。确认事实写进事件 metadata
+// （确认人、时间、说明），不新增实体；关闭仍走 ResolveIncident/CloseIncident，
+// 保留 SLA 计时收口、状态机校验与事件审计，不允许裸写终态。
+//
+// 行级权限沿用 acknowledgeGuard：管理角色或事件报告人/受理人可确认；
+// 普通业务角色需要由租户管理员授予相应角色，不引入新的权限码与生成物。
+func (s *Service) ConfirmRecovery(ctx context.Context, id, actorID, tenantID int, note, actorRole string) (*Incident, error) {
+	if err := s.acknowledgeGuard(ctx, id, actorID, actorRole, tenantID); err != nil {
+		return nil, err
+	}
+	note = strings.TrimSpace(note)
+	if note == "" {
+		return nil, common.NewBusinessError(common.ParamErrorCode, "请填写业务恢复说明", "")
+	}
+	current, err := s.repo.Get(ctx, id, tenantID)
+	if err != nil {
+		return nil, lifecycleError(err)
+	}
+	switch current.Status {
+	case common.IncidentStatusAssigned, common.IncidentStatusInProgress, common.IncidentStatusResolved:
+	default:
+		return nil, common.NewBusinessError(common.ConflictCode, "当前事件状态不允许业务恢复确认", "")
+	}
+	if confirmed, _ := current.Metadata["recoveryConfirmed"].(bool); confirmed {
+		return nil, common.NewBusinessError(common.ConflictCode, "该事件已完成业务恢复确认", "")
+	}
+	if linkedTicketID(current.Metadata) <= 0 {
+		return nil, common.NewBusinessError(common.UnprocessableEntityCode, "该事件未关联跟进工单，无法执行业务恢复确认", "")
+	}
+
+	metadata := make(map[string]interface{}, len(current.Metadata)+4)
+	for key, value := range current.Metadata {
+		metadata[key] = value
+	}
+	metadata["recoveryConfirmed"] = true
+	metadata["recoveryConfirmedBy"] = actorID
+	metadata["recoveryConfirmedAt"] = time.Now().UTC().Format(time.RFC3339)
+	metadata["recoveryNote"] = note
+	updated := *current
+	updated.Metadata = metadata
+	if _, err := s.repo.Update(ctx, &updated); err != nil {
+		return nil, lifecycleError(err)
+	}
+
+	if current.Status != common.IncidentStatusResolved {
+		if err := s.productionService.ResolveIncident(ctx, id, actorID, tenantID, "业务确认恢复："+note, "业务侧确认业务已恢复"); err != nil {
+			return nil, lifecycleError(err)
+		}
+	}
+	if err := s.productionService.CloseIncident(ctx, id, actorID, tenantID, "业务确认恢复后关闭："+note); err != nil {
+		return nil, lifecycleError(err)
+	}
+	return s.repo.Get(ctx, id, tenantID)
+}
+
+// linkedTicketID 读取告警提升时写入的 ticketId。Ent JSON 回读为 float64，
+// 内存态可能是 int/int64，统一收口避免类型断言散落。
+func linkedTicketID(metadata map[string]interface{}) int {
+	switch value := metadata["ticketId"].(type) {
+	case int:
+		return value
+	case int64:
+		return int(value)
+	case float64:
+		return int(value)
+	default:
+		return 0
+	}
+}
+
 // Assign 不纳入行级守卫：指派是"产生受理关系"的授权动作（受理人正是通过
 // assign 产生，对其做 owner/assignee 校验会循环依赖），路由层已有专用
 // incident:assign RBAC 门禁（见 router/incident_routes.go）。
