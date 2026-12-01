@@ -1,0 +1,25 @@
+commit 2005ce3d2402c007d0ec900e1df1e603ea0da97b
+Author:     heidsoft <heidsoft@local>
+AuthorDate: Sat Nov 28 01:31:59 2026 +0800
+Commit:     heidsoft <heidsoft@local>
+CommitDate: Sat Nov 28 01:31:59 2026 +0800
+
+    fix(frontend): bound shared modal shell to the viewport at 1280x720
+    
+    - globals.css: cap .ant-modal / .ant-modal-container at calc(100dvh - 128px)
+      (vh fallback), make the body the only scroll region and keep header/footer
+      fixed; short viewports (<=640px) use a 16px top offset. No !important and
+      no per-page CSS patch; the html prefix overrides antd v6 runtime styles.
+    - Verified in a real Chrome session on the production build: menu dialog
+      bottom 745 -> 692, footer bottom 725 -> 672 (fully visible), body scrollable,
+      portal select dropdown still within the viewport. Six admin pages show no
+      new horizontal overflow or card-height regression.
+    - Add Playwright regression tests for the dialog geometry and dropdown clipping.
+    - CHANGELOG [Unreleased] entry added; docs-gate 8/8 green.
+    - Not fixed this round: the separate typography/flex label-wrap root cause
+      (permission toolbar, capability table, system-config cards).
+
+ CHANGELOG.md                                       |  2 +
+ itsm-frontend/src/app/globals.css                  | 42 +++++++++++++++++
+ .../tests/e2e/admin-modal-viewport.spec.ts         | 54 ++++++++++++++++++++++
+ 3 files changed, 98 insertions(+)

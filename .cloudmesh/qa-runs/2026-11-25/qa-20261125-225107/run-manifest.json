@@ -1,0 +1,42 @@
+{
+  "run_id": "qa-20261125-225107",
+  "created": "2026-11-25T22:51+08:00",
+  "completed": "2026-11-26T00:30+08:00",
+  "source_version": "7ac67852977932b971c49f693fec6d52e5b47a9b",
+  "app_version": "v1.6.72",
+  "conclusion": "CONDITIONAL_PASS",
+  "top_level_files": [
+    "QA-001-layout-fix.patch",
+    "acceptance-report.md",
+    "build",
+    "build-report.json",
+    "cleanup-report.json",
+    "defect-report.md",
+    "deployment-report.json",
+    "image-manifest.json",
+    "logs",
+    "performance-report.md",
+    "run-manifest.json",
+    "screenshots",
+    "source-baseline.json",
+    "test-plan.md",
+    "test-results.json",
+    "traces"
+  ],
+  "evidence_counts": {
+    "logs": 25,
+    "build": 14,
+    "screenshots": 4,
+    "traces": 13
+  },
+  "sensitive_data": "none - all passwords/cookies/tokens redacted; .env.qa chmod 600 in isolated tree only, not in this directory",
+  "git_committed": false,
+  "boundaries": [
+    "no tag",
+    "no push",
+    "no GA declared",
+    "no prod data touched",
+    "QA-001 patch uncommitted for human review"
+  ],
+  "qa001_patch": "QA-001-layout-fix.patch (apply to itsm-frontend/src/app/layout.tsx; uncommitted, for human review)"
+}

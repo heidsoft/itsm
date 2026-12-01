@@ -1,0 +1,4 @@
+BUILD_START=2026-11-25T14:57:41Z
+CMD=docker compose build --no-cache itsm-ai-service
+HEAD=7ac67852977932b971c49f693fec6d52e5b47a9b
+EXIT=0 ELAPSED=2185s

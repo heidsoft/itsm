@@ -1,0 +1,4 @@
+BUILD_START=2026-11-25T14:57:35Z
+CMD=docker compose build --no-cache itsm-frontend
+HEAD=7ac67852977932b971c49f693fec6d52e5b47a9b
+EXIT=1 ELAPSED=3443s

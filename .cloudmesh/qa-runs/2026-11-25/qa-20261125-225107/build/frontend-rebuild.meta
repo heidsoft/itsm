@@ -1,0 +1,4 @@
+START=2026-11-25T16:02:46Z
+CMD=docker compose build --build-arg VERSION=v1.6.72 itsm-frontend (QA-001 fix applied)
+FIX=RecentVisitTracker moved inside QueryProvider in layout.tsx
+EXIT=0 ELAPSED=431s

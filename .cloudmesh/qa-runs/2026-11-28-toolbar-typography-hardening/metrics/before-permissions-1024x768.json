@@ -1,0 +1,25 @@
+{
+  "doc": {
+    "clientWidth": 1009,
+    "scrollWidth": 1057
+  },
+  "label": {
+    "height": 120,
+    "whiteSpace": "normal",
+    "width": 16,
+    "wordBreak": "break-word"
+  },
+  "table": null,
+  "toolbar": {
+    "actionColumnClientWidth": 117,
+    "actionColumnScrollWidth": 337,
+    "cardClientWidth": 719,
+    "cardScrollWidth": 931,
+    "rowClientWidth": 703,
+    "rowScrollWidth": 923
+  },
+  "viewport": [
+    1024,
+    768
+  ]
+}

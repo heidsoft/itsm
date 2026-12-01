@@ -1,0 +1,35 @@
+{
+  "run_id": "qa-20261125-225107",
+  "os": "macOS 26.7.1 (Darwin 25.6.0)",
+  "arch": "x86_64 (Intel Core i9-9880H)",
+  "cpu_vcpu": 16,
+  "host_mem_gib": 16,
+  "docker_vm_mem_gib": 6.2,
+  "docker_engine": "29.6.1",
+  "docker_compose": "v5.2.0",
+  "go_version": "go1.25.6 darwin/amd64",
+  "node_version": "v22.22.2",
+  "git": {
+    "branch": "main",
+    "local_head": "7ac67852977932b971c49f693fec6d52e5b47a9b",
+    "origin_main": "7ac67852977932b971c49f693fec6d52e5b47a9b",
+    "ahead_behind": "0 0",
+    "worktree_wip_at_entry": 12,
+    "worktree_wip_after_parallel_activity": 22,
+    "wip_preserved": true,
+    "isolation_tree": "/Users/heidsoft/itsm-qa-runtime-qa-20261125-225107",
+    "isolation_method": "git archive HEAD | tar -x (pure HEAD, no WIP)",
+    "qa_patch": "QA-001: frontend/src/app/layout.tsx RecentVisitTracker moved inside QueryProvider (uncommitted, for human review)"
+  },
+  "network": {
+    "goproxy_cn": 200,
+    "npm_registry": 200,
+    "pytorch_cpu_index": 200,
+    "aliyun_alpine_mirror": 301
+  },
+  "build": {
+    "buildx_probe": "pass (6s)",
+    "build_cache_reclaimed_gb": 19.47,
+    "disk_available_after_cleanup_gib": 46
+  }
+}

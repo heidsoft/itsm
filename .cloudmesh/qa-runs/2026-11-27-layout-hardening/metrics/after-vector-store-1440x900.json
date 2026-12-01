@@ -1,0 +1,47 @@
+{
+  "breakWordElements": [
+    {
+      "h": 30,
+      "tag": "H4",
+      "text": "向量存储配置",
+      "w": 181
+    }
+  ],
+  "cards": [
+    {
+      "h": 82,
+      "w": 352,
+      "x": 296,
+      "y": 207
+    },
+    {
+      "h": 82,
+      "w": 352,
+      "x": 664,
+      "y": 207
+    },
+    {
+      "h": 82,
+      "w": 352,
+      "x": 1033,
+      "y": 207
+    },
+    {
+      "h": 209,
+      "w": 1089,
+      "x": 296,
+      "y": 305
+    }
+  ],
+  "document": {
+    "clientWidth": 1425,
+    "horizontalOverflow": false,
+    "scrollWidth": 1425
+  },
+  "modals": [],
+  "path": "/admin/vector-store",
+  "viewport": [
+    1440,
+    900
+  ]
+}

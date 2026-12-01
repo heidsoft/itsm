@@ -1,0 +1,59 @@
+{
+  "run_id": "qa-20261125-225107",
+  "source_baseline": {
+    "head": "7ac67852977932b971c49f693fec6d52e5b47a9b",
+    "origin_main": "7ac67852977932b971c49f693fec6d52e5b47a9b",
+    "ahead_behind": "0 0",
+    "build_tree": "git archive HEAD -> /Users/heidsoft/itsm-qa-runtime-qa-20261125-225107 (5463 files, pure HEAD, no WIP)",
+    "qa_patch": "QA-001: itsm-frontend/src/app/layout.tsx - moved <RecentVisitTracker/> inside <QueryProvider> to fix SSG prerender crash",
+    "note": "main tree had 12->22 WIP files from parallel sessions; build used isolated tree only; QA patch is a local uncommitted fix, logged for human review, NOT pushed"
+  },
+  "images": [
+    {
+      "name": "itsm-backend:v1.6.72",
+      "image_id": "sha256:6c0c9839569a",
+      "size": "249MB",
+      "created": "2026-11-26T00:01:13+08:00",
+      "arch": "linux/amd64",
+      "build_method": "HOST CROSS-COMPILE fallback (CGO_ENABLED=0 GOOS=linux GOARCH=amd64 GOMAXPROCS=2 -p=2 GOMEMLIMIT=8GiB GOGC=100) + verbatim Dockerfile.prod runtime stage",
+      "build_exit": 0,
+      "build_time_total": "674s cross-compile + 9s migrate-tool + 17s package",
+      "main_sha256": "746c62e96b769d9f221964d6340c1b8e91c71ac815b8b33b9305b3cf43aedebe",
+      "migration_files": 96,
+      "embedded_buildtime_ldflag": "20261125154656",
+      "version_source": "runtime APP_VERSION=v1.6.72 (router.appVersion()), NOT embedded ldflags",
+      "disclosure": "backend image NOT produced by repo Dockerfile builder stage (in-VM go build stalled 47min under 6GiB VM + host swap thrashing); disclosed per runbook"
+    },
+    {
+      "name": "itsm-frontend:v1.6.72",
+      "image_id": "sha256:aad1a2a553b9",
+      "size": "366MB",
+      "created": "2026-11-26T00:09:55+08:00",
+      "arch": "linux/amd64",
+      "build_method": "docker compose build (with VERSION build-arg), QA-001 fix applied",
+      "first_build_exit": 1,
+      "rebuild_exit": 0,
+      "prerender_result": "148/148 static pages generated successfully after QA-001 fix",
+      "build_time_total": "431s rebuild (npm layers cached)"
+    },
+    {
+      "name": "itsm-ai-service:v1.6.72",
+      "image_id": "sha256:cdd588a16479",
+      "size": "1.32GB",
+      "created": "2026-11-25T23:31:12+08:00",
+      "arch": "linux/amd64",
+      "build_method": "docker compose build --no-cache",
+      "build_exit": 0,
+      "build_time_total": "2185s (torch CPU wheel 209MB dominates)"
+    }
+  ],
+  "traceability": {
+    "commit_sha": "7ac67852977932b971c49f693fec6d52e5b47a9b",
+    "build_time": "2026-11-25T15:46:56Z (backend ldflags)",
+    "app_version": "v1.6.72",
+    "image_ids": ["6c0c9839569a", "aad1a2a553b9", "cdd588a16479"],
+    "architecture": "amd64",
+    "no_secrets_in_layers": true,
+    "note": "no Secret/Token/DB password written into image layers; all env injected at runtime via compose"
+  }
+}

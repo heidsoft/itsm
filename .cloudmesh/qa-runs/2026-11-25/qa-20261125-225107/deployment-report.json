@@ -1,0 +1,48 @@
+{
+  "run_id": "qa-20261125-225107",
+  "compose_project": "itsm-qa-r1",
+  "deploy_command": "docker compose -p itsm-qa-r1 -f docker-compose.prod.yml -f docker-compose.qa-override.yml --env-file .env.qa up -d --no-build",
+  "deploy_exit": 0,
+  "deploy_elapsed_s": 31,
+  "init_exit_code": 0,
+  "init_note": "VerifyProduction fail-closed passed; legacy 001-006 missing-relation logs are known non-fatal replay",
+  "containers": [
+    {"name": "itsm-qa-postgres", "status": "healthy", "image": "pgvector/pgvector:pg17", "port": "127.0.0.1:15433"},
+    {"name": "itsm-qa-redis", "status": "healthy", "image": "redis:7-alpine", "port": "127.0.0.1:16380"},
+    {"name": "itsm-qa-init", "status": "exited(0)", "image": "itsm-backend:v1.6.72"},
+    {"name": "itsm-qa-backend", "status": "healthy", "image": "itsm-backend:v1.6.72", "port": "127.0.0.1:18090"},
+    {"name": "itsm-qa-ai-service", "status": "healthy", "image": "itsm-ai-service:v1.6.72"},
+    {"name": "itsm-qa-worker", "status": "healthy", "image": "itsm-backend:v1.6.72"},
+    {"name": "itsm-qa-frontend", "status": "healthy", "image": "itsm-frontend:v1.6.72"},
+    {"name": "itsm-qa-nginx", "status": "healthy (after 30s window)", "image": "nginx:alpine", "port": "127.0.0.1:18080"}
+  ],
+  "health_endpoints": {
+    "readyz": "200 schemaVersion=023_add_skill_definitions (aligned)",
+    "health": "200 status=ok",
+    "version": "200 version=v1.6.72 (APP_VERSION runtime override correct, no drift)",
+    "nginx_health": "200"
+  },
+  "db_baseline_fresh_install": {
+    "database": "itsm_qa_20261125",
+    "tables": 180,
+    "tenants": 1,
+    "users": 1,
+    "roles": 20,
+    "permissions": 173,
+    "menus": 101,
+    "note": "created on brand-new empty named volumes itsm_qa_r1_postgres_data / itsm_qa_r1_redis_data"
+  },
+  "isolation": {
+    "prod_volumes_untouched": ["itsm_postgres_prod_data", "itsm_redis_prod_data"],
+    "qa_volumes": ["itsm_qa_r1_postgres_data", "itsm_qa_r1_redis_data"],
+    "network": "itsm-qa-r1_itsm-prod-network (isolated bridge)",
+    "host_ports_protected": {"5432": "local postgres", "6379": "local redis", "8091": "local backend diag"}
+  },
+  "restart_recovery": {
+    "backend_restart": "healthy in 8s",
+    "readyz_after_restart": 200,
+    "ticket_count_before": 5,
+    "ticket_count_after": 5,
+    "data_loss": false
+  }
+}

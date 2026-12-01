@@ -338,3 +338,7 @@ itsm-backend/aliyun-sdk-api-verify
 itsm-backend/aliyun-oss-api-verify
 # 本地 Redis 的 RDB 转储（开发栈意外落盘），运行产物不入库。
 dump.rdb
+
+# QA run artifacts: Playwright traces capture login request bodies (plaintext credentials)
+# in resource payloads — never commit them. Metrics/reports are fine.
+.cloudmesh/**/traces/

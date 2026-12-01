@@ -1,0 +1,31 @@
+commit 4eb287122cbcab9571a0975509ce6b4de5c46f42
+Author:     heidsoft <heidsoft@local>
+AuthorDate: Sat Nov 28 06:46:24 2026 +0800
+Commit:     heidsoft <heidsoft@local>
+CommitDate: Sat Nov 28 06:46:24 2026 +0800
+
+    fix(frontend): keep admin toolbar labels and capability keys readable at narrow widths
+    
+    - typography.css: add shared field-label / code-token utilities that override
+      antd runtime word-break:break-word without !important, plus a 260px floor for
+      capability-key-cell.
+    - permissions page: use the shared label class, let the role select flex inside
+      its column, and switch to responsive Col spans with the action buttons on a
+      full-width row. At 1280x720 the label goes 16x120 -> 80x24 and card/row
+      overflow drops from +169/+177px to 0.
+    - capabilities page: tableLayout=fixed, scroll.x=1080 and explicit reason width
+      keep the first column at 260px instead of collapsing to 30px at 1024x768;
+      horizontal scrolling stays inside the table.
+    - Add 3 Playwright geometry regressions; eslint 0, full tsc 0, build 148/148,
+      docs-gate 8/8, lint:antd clean, capabilities Jest 8/8.
+    - Not fixed: pre-existing 48px header overflow at 1024 and the system-config
+      card-height mismatch are separate root causes.
+    
+    No backend, API, permission, authz or data changes. No deployment.
+
+ CHANGELOG.md                                       |  2 +
+ .../src/app/(main)/admin/capabilities/page.tsx     |  6 +-
+ .../src/app/(main)/admin/permissions/page.tsx      | 18 ++---
+ itsm-frontend/src/components/ui/typography.css     | 20 ++++++
+ .../tests/e2e/admin-toolbar-typography.spec.ts     | 81 ++++++++++++++++++++++
+ 5 files changed, 118 insertions(+), 9 deletions(-)

@@ -1,0 +1,41 @@
+{
+  "breakWordElements": [
+    {
+      "h": 66,
+      "tag": "H2",
+      "text": "配置继承",
+      "w": 977
+    }
+  ],
+  "cards": [
+    {
+      "h": 324,
+      "w": 646,
+      "x": 272,
+      "y": 197
+    },
+    {
+      "h": 317,
+      "w": 315,
+      "x": 934,
+      "y": 197
+    },
+    {
+      "h": 377,
+      "w": 315,
+      "x": 934,
+      "y": 530
+    }
+  ],
+  "document": {
+    "clientWidth": 1265,
+    "horizontalOverflow": false,
+    "scrollWidth": 1265
+  },
+  "modals": [],
+  "path": "/admin/config-inheritance",
+  "viewport": [
+    1280,
+    720
+  ]
+}

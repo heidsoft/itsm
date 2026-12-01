@@ -1,0 +1,23 @@
+{
+  "doc": {
+    "clientWidth": 1265,
+    "scrollWidth": 1265
+  },
+  "label": null,
+  "table": {
+    "keyColumnWidth": 260,
+    "scrollerClientWidth": 929,
+    "scrollerOverflowX": "auto",
+    "scrollerRight": 1225,
+    "scrollerScrollWidth": 2132,
+    "tableWidth": 1080,
+    "tokenHeight": 18,
+    "tokenWhiteSpace": "nowrap",
+    "tokenWidth": 43
+  },
+  "toolbar": null,
+  "viewport": [
+    1280,
+    720
+  ]
+}

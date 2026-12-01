@@ -1,0 +1,46 @@
+{
+  "run_id": "qa-20261125-225107",
+  "generated_at": "2026-11-25T22:53:00+08:00",
+  "policy": "仅清理本项目可确认资源；禁止全局 prune -a --volumes；持久化卷与共享基础镜像一律保留",
+  "resources": {
+    "containers_running_before": 0,
+    "containers_removed": [],
+    "containers_note": "docker ps -a 为空，无旧容器需停止/删除",
+    "images_removed": [],
+    "images_retained": [
+      "itsm-backend:v1.6.70",
+      "itsm-backend:v1.6.71",
+      "itsm-frontend:v1.6.70",
+      "itsm-frontend:v1.6.71",
+      "itsm-ai-service:v1.6.70",
+      "itsm-ai-service:v1.6.71"
+    ],
+    "images_retained_reason": "回滚基线，保留不删",
+    "build_cache_reclaimed_bytes": 19470000000,
+    "build_cache_reclaim_exit": "17 (SIGTERM after reclaim; df confirmed space freed)",
+    "volumes_protected": [
+      "itsm_postgres_prod_data",
+      "itsm_redis_prod_data"
+    ],
+    "volumes_created_for_qa": [
+      "itsm_qa_r1_postgres_data",
+      "itsm_qa_r1_redis_data"
+    ],
+    "base_images_retained": [
+      "pgvector/pgvector:pg17", "postgres:16-alpine", "redis:7-alpine",
+      "alpine:latest", "python:3.12-slim-bookworm", "nginx:alpine", "alpine:3.19"
+    ],
+    "shared_image_note": "基础镜像为多项目共享，不删除",
+    "networks_removed": [],
+    "networks_note": "仅默认 bridge/host/none，无 CloudMesh 残留网络",
+    "ports_protected": {
+      "5432": "宿主机本机 postgres 进程",
+      "6379": "宿主机本机 redis 进程",
+      "8091": "宿主机 itsm-backend 诊断口",
+      "5000": "macOS ControlCenter / cc-switch"
+    }
+  },
+  "disk_after_cleanup": "932Gi total, ~46Gi available on /",
+  "human_confirmation_required": false,
+  "conclusion": "清理仅涉及本项目构建缓存，无持久化数据、无共享资源、无高风险操作；可安全进入构建阶段"
+}

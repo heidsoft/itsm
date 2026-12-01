@@ -1,0 +1,47 @@
+{
+  "breakWordElements": [
+    {
+      "h": 30,
+      "tag": "H4",
+      "text": "能力矩阵",
+      "w": 88
+    }
+  ],
+  "cards": [
+    {
+      "h": 104,
+      "w": 260,
+      "x": 296,
+      "y": 177
+    },
+    {
+      "h": 104,
+      "w": 260,
+      "x": 572,
+      "y": 177
+    },
+    {
+      "h": 104,
+      "w": 260,
+      "x": 849,
+      "y": 177
+    },
+    {
+      "h": 104,
+      "w": 260,
+      "x": 1125,
+      "y": 177
+    }
+  ],
+  "document": {
+    "clientWidth": 1425,
+    "horizontalOverflow": false,
+    "scrollWidth": 1425
+  },
+  "modals": [],
+  "path": "/admin/capabilities",
+  "viewport": [
+    1440,
+    900
+  ]
+}

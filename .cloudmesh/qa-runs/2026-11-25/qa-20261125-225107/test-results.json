@@ -1,0 +1,115 @@
+{
+  "run_id": "qa-20261125-225107",
+  "source_version": "7ac67852977932b971c49f693fec6d52e5b47a9b + QA-001 patch",
+  "app_version": "v1.6.72",
+  "suites": [
+    {
+      "name": "blackbox_smoke",
+      "status": "PASS",
+      "pass": 75,
+      "warn": 3,
+      "fail": 0
+    },
+    {
+      "name": "post_deploy_verify",
+      "status": "PASS*",
+      "pass": 21,
+      "fail": 1,
+      "fail_note": "script defect: hardcoded prod container name"
+    },
+    {
+      "name": "menu_matrix",
+      "status": "PASS",
+      "menus": 99,
+      "page_pass": 99,
+      "api_pass": 99,
+      "fail": 0
+    },
+    {
+      "name": "security_flow",
+      "status": "PASS",
+      "pass": 10,
+      "fail": 0
+    },
+    {
+      "name": "tenant_isolation",
+      "status": "PASS",
+      "pass": 10,
+      "fail": 0
+    },
+    {
+      "name": "browser_e2e_real_chrome",
+      "status": "PASS",
+      "pages": 10,
+      "page_pass": 10,
+      "pageerror": 0
+    },
+    {
+      "name": "health_check",
+      "status": "PASS",
+      "containers_healthy": 8
+    },
+    {
+      "name": "init_baseline",
+      "status": "PASS",
+      "init_exit": 0,
+      "tables": 180
+    },
+    {
+      "name": "restart_recovery",
+      "status": "PASS",
+      "recover_s": 8,
+      "data_loss": false
+    },
+    {
+      "name": "performance",
+      "status": "PASS",
+      "p50_ms": 11.7,
+      "p95_ms": 13.6,
+      "p99_ms": 14.0
+    },
+    {
+      "name": "docs_gate",
+      "status": "PASS",
+      "total": 8,
+      "failed": 0
+    }
+  ],
+  "defects": [
+    {
+      "id": "QA-001",
+      "severity": "P1",
+      "status": "FIXED_VERIFIED",
+      "summary": "frontend fresh build QueryClient prerender crash; fixed + 148/148 pages pass"
+    },
+    {
+      "id": "QA-002",
+      "severity": "N/A",
+      "status": "NOT_A_PRODUCT_DEFECT",
+      "summary": "WS 403 due to one-time ticket + fast page-switch race"
+    },
+    {
+      "id": "QA-003",
+      "severity": "N/A",
+      "status": "NOT_A_PRODUCT_DEFECT",
+      "summary": "dead-letter query fail from hardcoded prod container name in verify script"
+    },
+    {
+      "id": "QA-004",
+      "severity": "P3",
+      "status": "OPEN",
+      "summary": "console error on login page: refreshToken empty (unauth state refresh attempt)"
+    },
+    {
+      "id": "QA-005",
+      "severity": "N/A",
+      "status": "NOT_A_PRODUCT_DEFECT",
+      "summary": "legacy e2e spec selectors/hardcoded passwords drift"
+    }
+  ],
+  "unresolved_p0_p1": 0,
+  "status_legend": {
+    "PASS*": "pass with disclosed non-product-defect caveat"
+  },
+  "conclusion": "CONDITIONAL_PASS - local delivery ready; QA-001 patch needs human review/commit; backend image used documented cross-compile fallback"
+}

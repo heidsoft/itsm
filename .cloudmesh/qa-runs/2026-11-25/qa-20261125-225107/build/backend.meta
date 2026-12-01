@@ -1,0 +1,6 @@
+BUILD_START=2026-11-25T14:57:45Z
+CMD=docker compose build --no-cache itsm-backend (Dockerfile.prod)
+HEAD=7ac67852977932b971c49f693fec6d52e5b47a9b
+FALLBACK_REASON=ent package compile stalled 47min at builder step 7/8 with zero log output; host swap 7106MB/8192MB used, Swapins=619M (thrashing, skill landmine #7)
+DECISION=stopped container build; switch to host cross-compile (CGO_ENABLED=0 GOOS=linux GOARCH=amd64 GOMAXPROCS=2 -p=2 GOMEMLIMIT=8GiB GOGC=100) + verbatim runtime Dockerfile
+DISCLOSURE=backend image is NOT produced by repo Dockerfile builder stage; will be disclosed in acceptance report

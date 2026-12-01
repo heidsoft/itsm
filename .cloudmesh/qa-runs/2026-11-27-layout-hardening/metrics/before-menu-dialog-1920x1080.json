@@ -1,0 +1,74 @@
+{
+  "breakWordElements": [
+    {
+      "h": 42,
+      "tag": "H2",
+      "text": "菜单管理",
+      "w": 1617
+    }
+  ],
+  "cards": [
+    {
+      "h": 104,
+      "w": 392,
+      "x": 272,
+      "y": 319
+    },
+    {
+      "h": 104,
+      "w": 392,
+      "x": 680,
+      "y": 319
+    },
+    {
+      "h": 104,
+      "w": 392,
+      "x": 1089,
+      "y": 319
+    },
+    {
+      "h": 104,
+      "w": 392,
+      "x": 1497,
+      "y": 319
+    },
+    {
+      "h": 75,
+      "w": 1617,
+      "x": 272,
+      "y": 447
+    },
+    {
+      "h": 1744,
+      "w": 1617,
+      "x": 272,
+      "y": 522
+    }
+  ],
+  "document": {
+    "clientWidth": 1920,
+    "horizontalOverflow": false,
+    "scrollWidth": 1920
+  },
+  "modals": [
+    {
+      "bodyOverflowY": "visible",
+      "bodyScrollable": false,
+      "bottomOverflow": -335,
+      "footerBottom": 725,
+      "footerVisible": true,
+      "rect": [
+        620,
+        100,
+        680,
+        645
+      ],
+      "title": "新建菜单项"
+    }
+  ],
+  "path": "/admin/menus",
+  "viewport": [
+    1920,
+    1080
+  ]
+}

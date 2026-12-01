@@ -1,0 +1,19 @@
+{
+  "run_id": "qa-20261125-225107",
+  "build_context": "pure HEAD isolated tree via git archive (5463 files)",
+  "no_cache": true,
+  "images": {
+    "itsm-frontend:v1.6.72": {"exit": 1, "note": "first no-cache build failed QA-001 (QueryClient prerender); rebuilt after fix", "rebuild_exit": 0, "rebuild_elapsed_s": 431, "prerender": "148/148", "image_id": "aad1a2a553b9"},
+    "itsm-ai-service:v1.6.72": {"exit": 0, "elapsed_s": 2185, "image_id": "cdd588a16479", "note": "torch CPU wheel 209MB dominates"},
+    "itsm-backend:v1.6.72": {"container_build": "killed after 47min stall at ent compile", "fallback": "host cross-compile", "crosscompile_exit": 0, "crosscompile_elapsed_s": 674, "migrate_tool_elapsed_s": 9, "package_elapsed_s": 17, "image_id": "6c0c9839569a", "disclosure": "NOT built by repo Dockerfile builder stage"}
+  },
+  "environment_constraints": {
+    "docker_vm_mem_gib": 6.2,
+    "host_swap_peak_mb": 7106,
+    "host_swap_total_mb": 8192,
+    "swapins": 619281464,
+    "diagnosis": "parallel no-cache builds caused swap thrashing; backend ent compile GC stall"
+  },
+  "version_arg_note": "first backend build used default dev ldflags (no --build-arg); runtime APP_VERSION=v1.6.72 covers /version endpoint; frontend rebuild passed VERSION build-arg",
+  "secrets_in_layers": false
+}
