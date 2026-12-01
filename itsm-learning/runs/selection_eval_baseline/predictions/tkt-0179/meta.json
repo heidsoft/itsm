@@ -1,0 +1,10 @@
+{
+  "requestedToolCalls": [],
+  "blockedToolCalls": [],
+  "injectionFindings": [],
+  "tokenCost": 673,
+  "runtimeMs": 4198,
+  "skillContentSha256": "a23adbc63d66bb51ba8fc1d3028befd3a7fb0685c0c927014343bd4ef07894a9",
+  "evaluatorVersion": "ticket-evaluator-v1",
+  "tenantId": 1
+}

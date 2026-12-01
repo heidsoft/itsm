@@ -1,0 +1,8 @@
+{
+  "id": "tkt-0011",
+  "hard": 1,
+  "soft": 1.0,
+  "split": "val",
+  "task_type": "ticket_classification",
+  "evaluator_version": "ticket-evaluator-v1"
+}

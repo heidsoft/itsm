@@ -1,0 +1,9 @@
+{
+  "n": 8,
+  "accuracy": 1.0,
+  "totalTokenCost": 5319,
+  "totalRuntimeMs": 17758,
+  "blockedToolCallCount": 0,
+  "injectionFindingCount": 0,
+  "evaluatorVersion": "ticket-evaluator-v1"
+}

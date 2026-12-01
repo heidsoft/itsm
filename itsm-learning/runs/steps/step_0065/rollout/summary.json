@@ -1,0 +1,9 @@
+{
+  "n": 0,
+  "accuracy": 0.0,
+  "totalTokenCost": 0,
+  "totalRuntimeMs": 0,
+  "blockedToolCallCount": 0,
+  "injectionFindingCount": 0,
+  "evaluatorVersion": "ticket-evaluator-v1"
+}
