@@ -12,6 +12,7 @@ import (
 	"itsm-backend/ent"
 	"itsm-backend/ent/approvalchain"
 	"itsm-backend/ent/changereviewmember"
+	entrole "itsm-backend/ent/role"
 	"itsm-backend/ent/schema"
 	"itsm-backend/ent/user"
 	"itsm-backend/service/approver"
@@ -393,9 +394,25 @@ func resolveReviewMembers(ctx context.Context, client *ent.Client, tenantID int,
 }
 
 // usersByRole 返回租户内某角色的全部有效用户（会签需要全量）。
+//
+// 角色解析口径 = M2M 边 ∪ 主角色枚举，与 group: 前缀的角色回退
+// （ExpandGroupsToUsers → resolveRoleUsers）、发布/写守卫（approversForGroupName）
+// 保持同一判据。Tier 2 实践角色（change_manager 等）与 Tier 3 MSP 角色只通过
+// user_roles M2M 边授予、不进 users.role 枚举（domain/role 词表分层），
+// 此前仅 RoleEQ 主角色会把 role:<实践角色> 恒解析为 0 审批人（V3.0 第 22 轮）。
 func usersByRole(client *ent.Client, tenantID int, role string) ([]int, []string, error) {
 	users, err := client.User.Query().
-		Where(user.RoleEQ(user.Role(role)), user.TenantIDEQ(tenantID), user.Active(true)).
+		Where(
+			user.TenantIDEQ(tenantID),
+			user.Active(true),
+			user.Or(
+				user.RoleEQ(user.Role(role)),
+				user.HasRolesWith(
+					entrole.TenantIDEQ(tenantID),
+					entrole.CodeEQ(role),
+				),
+			),
+		).
 		All(context.Background())
 	if err != nil {
 		return nil, nil, err
