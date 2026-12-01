@@ -55,6 +55,30 @@ var (
 	ErrProvisioningRequestNotActive = dto.ErrProvisioningRequestNotActive
 )
 
+// provisioningWritableSRStates 是交付链路异步回写唯一允许的服务申请源状态。
+// 必须与 assertServiceRequestDeliverable 的放行集合逐字一致：闸门放行 provisioning
+// 与 failed，回写就只能从这两个状态出发。取消/拒绝/已交付等终态一律不得被
+// 异步任务改写——闸门与最终写入之间最长有 5 分钟 worker 窗口，没有写时谓词
+// 就会把用户已撤回的申请复活成 delivered 并真实创建云资源（V3.0 r19 根因）。
+var provisioningWritableSRStates = []string{
+	domainServiceRequest.StatusProvisioning,
+	domainServiceRequest.StatusFailed,
+}
+
+// recordSRWritebackConflict 记录一次「异步回写试图改写非可交付源状态」的冲突。
+// 复用既有审计表与 recordProvisioningAudit，零 schema 变更；审计保存任务 ID、
+// 目标状态与实际状态，供运维按 ClientToken 核对云侧事实与 SR 事实的差异。
+func recordSRWritebackConflict(ctx context.Context, tx *ent.Tx, tenantID, actorUserID int, task *ent.ProvisioningTask, targetStatus, actualStatus string) error {
+	body := map[string]any{
+		"taskId":           task.ID,
+		"serviceRequestId": task.ServiceRequestID,
+		"targetStatus":     targetStatus,
+		"actualStatus":     actualStatus,
+		"reason":           "service request left writable states before async writeback",
+	}
+	return recordProvisioningAudit(ctx, tx, tenantID, actorUserID, task, "provision.sr.writeback_conflict", 409, body)
+}
+
 // staleTaskLease 判定「running 但已无人执行」的租约时长。
 //
 // 没有这个租约，worker 在 provider 调用中途崩溃（进程被杀、节点回收）会让任务
@@ -542,17 +566,43 @@ func (s *ProvisioningService) completeTask(ctx context.Context, tenantID int, ta
 		Exec(ctx); err != nil {
 		return nil, fmt.Errorf("回写任务结果失败: %w", err)
 	}
-	if err := tx.ServiceRequest.Update().
-		Where(servicerequest.ID(task.ServiceRequestID), servicerequest.TenantID(tenantID)).
+	// 写时源状态谓词：闸门放行后用户仍可能撤回/拒绝 SR，云资源真实建好后
+	// 不得把终态 SR 改写成 delivered。affected==0 即代表源状态已变，
+	// 记冲突审计并跳过交付完成联动，但任务仍然 succeeded（云事实不抹改）。
+	srUpdated, err := tx.ServiceRequest.Update().
+		Where(
+			servicerequest.ID(task.ServiceRequestID),
+			servicerequest.TenantID(tenantID),
+			servicerequest.StatusIn(provisioningWritableSRStates...),
+		).
 		SetStatus(domainServiceRequest.StatusDelivered).
-		Exec(ctx); err != nil {
+		AddVersion(1).
+		Save(ctx)
+	if err != nil {
 		return nil, fmt.Errorf("更新服务请求状态失败: %w", err)
+	}
+	conflict := srUpdated == 0
+	if conflict {
+		actual := "unknown"
+		if current, getErr := tx.ServiceRequest.Query().
+			Where(servicerequest.ID(task.ServiceRequestID), servicerequest.TenantID(tenantID)).
+			Only(ctx); getErr == nil {
+			actual = current.Status
+		}
+		if err := recordSRWritebackConflict(ctx, tx, tenantID, actorUserID, task, domainServiceRequest.StatusDelivered, actual); err != nil {
+			return nil, fmt.Errorf("写入回写冲突审计失败: %w", err)
+		}
 	}
 	if err := recordProvisioningAudit(ctx, tx, tenantID, actorUserID, task, "provision.execute.succeeded", 200, result); err != nil {
 		return nil, fmt.Errorf("写入交付审计失败: %w", err)
 	}
 	if err := tx.Commit(); err != nil {
 		return nil, fmt.Errorf("提交事务失败: %w", err)
+	}
+	if conflict {
+		s.logger.Warnw("service request left writable state before delivery completed; terminal state preserved",
+			"taskID", task.ID, "serviceRequestID", task.ServiceRequestID, "targetStatus", domainServiceRequest.StatusDelivered)
+		return s.client.ProvisioningTask.Get(ctx, task.ID)
 	}
 	// 交付主事实已落库。之后的 CMDB 投影和生命周期通知属于跨域联动，
 	// 失败只记录在任务结果/日志里，不能把一次真实成功的云上交付改判为失败。
@@ -599,12 +649,29 @@ func (s *ProvisioningService) failTask(ctx context.Context, tenantID int, task *
 		Exec(ctx); err != nil {
 		s.logger.Warnw("failed to update task status to failed", "taskID", task.ID, "error", err)
 	}
-	if err := tx.ServiceRequest.Update().
-		Where(servicerequest.ID(task.ServiceRequestID), servicerequest.TenantID(tenantID)).
+	srUpdated, err := tx.ServiceRequest.Update().
+		Where(
+			servicerequest.ID(task.ServiceRequestID),
+			servicerequest.TenantID(tenantID),
+			servicerequest.StatusIn(provisioningWritableSRStates...),
+		).
 		SetStatus(domainServiceRequest.StatusFailed).
 		SetLastError(message).
-		Exec(ctx); err != nil {
+		AddVersion(1).
+		Save(ctx)
+	if err != nil {
 		s.logger.Warnw("failed to update service request status", "serviceRequestID", task.ServiceRequestID, "error", err)
+	}
+	if srUpdated == 0 {
+		actual := "unknown"
+		if current, getErr := tx.ServiceRequest.Query().
+			Where(servicerequest.ID(task.ServiceRequestID), servicerequest.TenantID(tenantID)).
+			Only(ctx); getErr == nil {
+			actual = current.Status
+		}
+		if auditErr := recordSRWritebackConflict(ctx, tx, tenantID, actorUserID, task, domainServiceRequest.StatusFailed, actual); auditErr != nil {
+			s.logger.Warnw("failed to write writeback conflict audit", "taskID", task.ID, "error", auditErr)
+		}
 	}
 	if err := recordProvisioningAudit(ctx, tx, tenantID, actorUserID, task, "provision.execute.failed", 500, body); err != nil {
 		s.logger.Warnw("failed to write provisioning audit", "taskID", task.ID, "error", err)
@@ -726,13 +793,26 @@ func (s *ProvisioningService) assertServiceRequestDeliverable(ctx context.Contex
 // 的主事实，服务请求投影失败只留 Warn，不回滚已经发生的交付。
 func (s *ProvisioningService) markServiceRequestStatus(ctx context.Context, tenantID, serviceRequestID int, status, lastError string) {
 	update := s.client.ServiceRequest.Update().
-		Where(servicerequest.ID(serviceRequestID), servicerequest.TenantID(tenantID)).
-		SetStatus(status)
+		Where(
+			servicerequest.ID(serviceRequestID),
+			servicerequest.TenantID(tenantID),
+			servicerequest.StatusIn(provisioningWritableSRStates...),
+		).
+		SetStatus(status).
+		AddVersion(1)
 	if lastError != "" {
 		update = update.SetLastError(lastError)
 	}
-	if err := update.Exec(ctx); err != nil {
+	affected, err := update.Save(ctx)
+	if err != nil {
 		s.logger.Warnw("failed to update service request status", "serviceRequestID", serviceRequestID, "status", status, "error", err)
+		return
+	}
+	if affected == 0 {
+		// 源状态已离开 provisioning/failed：用户撤回、审批拒绝或另一路已交付。
+		// best-effort 投影失败只留 Warn，终态必须保持。
+		s.logger.Warnw("service request writeback skipped: no longer in writable state",
+			"serviceRequestID", serviceRequestID, "status", status)
 	}
 }
 
@@ -875,21 +955,34 @@ func (s *ProvisioningService) ResolveTaskManually(ctx context.Context, taskID, t
 		return nil, fmt.Errorf("更新交付任务失败: %w", err)
 	}
 
+	// 与 ExecuteTask 同一道写时源状态谓词：闸门是读时检查，任务更新与 SR 回写
+	// 之间仍可能被撤回。affected==0 时整笔回滚（含上面的任务状态更新），
+	// 让人工判定零写入，调用方重新读取后可再做决定。
+	var srUpdate *ent.ServiceRequestUpdate
 	if finalStatus == provisioning.TaskSucceeded {
-		if err := tx.ServiceRequest.Update().
-			Where(servicerequest.ID(task.ServiceRequestID), servicerequest.TenantID(tenantID)).
-			SetStatus(domainServiceRequest.StatusDelivered).
-			Exec(ctx); err != nil {
-			return nil, fmt.Errorf("更新服务请求状态失败: %w", err)
-		}
+		srUpdate = tx.ServiceRequest.Update().
+			Where(
+				servicerequest.ID(task.ServiceRequestID),
+				servicerequest.TenantID(tenantID),
+				servicerequest.StatusIn(provisioningWritableSRStates...),
+			).
+			SetStatus(domainServiceRequest.StatusDelivered)
 	} else {
-		if err := tx.ServiceRequest.Update().
-			Where(servicerequest.ID(task.ServiceRequestID), servicerequest.TenantID(tenantID)).
+		srUpdate = tx.ServiceRequest.Update().
+			Where(
+				servicerequest.ID(task.ServiceRequestID),
+				servicerequest.TenantID(tenantID),
+				servicerequest.StatusIn(provisioningWritableSRStates...),
+			).
 			SetStatus(domainServiceRequest.StatusFailed).
-			SetLastError(note).
-			Exec(ctx); err != nil {
-			return nil, fmt.Errorf("更新服务请求状态失败: %w", err)
-		}
+			SetLastError(note)
+	}
+	srUpdated, err := srUpdate.AddVersion(1).Save(ctx)
+	if err != nil {
+		return nil, fmt.Errorf("更新服务请求状态失败: %w", err)
+	}
+	if srUpdated == 0 {
+		return task, fmt.Errorf("%w: 服务申请已离开可交付状态，人工判定未写入", ErrProvisioningRequestNotActive)
 	}
 
 	// 人工判定是高风险操作：谁在什么时候把任务判成 delivered/failed、依据是什么，
