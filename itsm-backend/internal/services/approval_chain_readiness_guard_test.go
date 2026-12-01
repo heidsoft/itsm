@@ -226,3 +226,71 @@ func TestApprovalChainReadiness_ValueSpacesStillAllowed(t *testing.T) {
 	require.NoError(t, err, "value 两侧空格由 splitApprovalCSVTokens trim，与运行时一致")
 	assert.Equal(t, "active", chain.Status)
 }
+
+// 14. V3.0 第 20 轮：group: 后没有任何有效组名时，运行时 ExpandGroupsToUsers
+// 拿到空 token 列表 → 0 审批人；但旧守卫的 for range 对空切片直接跳过，链被判就绪。
+// 这里刻意造一个真实有成员的组，确保用例区分「空 value 恒 0 人」与「组真的空」两条路径。
+func TestApprovalChainReadiness_EmptyGroupValueBlocked(t *testing.T) {
+	cases := []struct {
+		name string
+		role string
+	}{
+		{"完全空", "group:"},
+		{"全空格", "group:   "},
+		{"逗号空项", "group:,  ,"},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			client, service, ctx, tenantID := chainReadinessSetup(t)
+			defer client.Close()
+			member := readinessUser(t, ctx, client, tenantID, "empty-value-member")
+			readinessGroup(t, ctx, client, tenantID, "empty-value-staffed", member.ID)
+
+			_, err := service.CreateApprovalChain(ctx, chainReadinessReq("空组名链", tc.role, "active"), tenantID)
+
+			requireReadinessConflict(t, err, "第 1 级", "未指定有效组名")
+			assert.Equal(t, 0, chainReadinessCount(t, client, ctx, tenantID), "被拒绝的创建必须零写入")
+		})
+	}
+}
+
+// 15. V3.0 第 20 轮：type 大小写变形与空格畸形同源——运行时 resolveChainApprovers
+// 用 switch assigneeType 精确匹配 "group"，Group:/GROUP:/gRoUp: 全落 default 当角色名，
+// 解析出 0 审批人；旧守卫 TrimSpace 仍不等 "group" 于是跳过、链被判就绪。
+// 同样让目标组**有成员**，确保旧实现放行、新实现 409。
+func TestApprovalChainReadiness_CaseVariantGroupTypeBlocked(t *testing.T) {
+	cases := []struct {
+		name   string
+		role   string
+		suffix string
+	}{
+		{"首字母大写", "Group:case-l1", "case-l1"},
+		{"全大写", "GROUP:case-l2", "case-l2"},
+		{"混合大小写", "gRoUp:case-l3", "case-l3"},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			client, service, ctx, tenantID := chainReadinessSetup(t)
+			defer client.Close()
+			member := readinessUser(t, ctx, client, tenantID, "case-member-"+tc.suffix)
+			readinessGroup(t, ctx, client, tenantID, tc.suffix, member.ID)
+
+			_, err := service.CreateApprovalChain(ctx, chainReadinessReq("大小写类型链", tc.role, "active"), tenantID)
+
+			requireReadinessConflict(t, err, "第 1 级", "大小写不符", "运行时无法识别")
+			assert.Equal(t, 0, chainReadinessCount(t, client, ctx, tenantID), "被拒绝的创建必须零写入")
+		})
+	}
+}
+
+// 16. 反向保护：合法的小写非 group type（role:）仍按既有语义放行，
+// 防止「一律拒绝带冒号的非 group type」的假修复误伤既有角色审批链。
+func TestApprovalChainReadiness_LowercaseRoleTypeStillAllowed(t *testing.T) {
+	client, service, ctx, tenantID := chainReadinessSetup(t)
+	defer client.Close()
+
+	chain, err := service.CreateApprovalChain(ctx, chainReadinessReq("角色类型链", "role:tech_lead", "active"), tenantID)
+
+	require.NoError(t, err, "role: 是既有的非组写法，不属于大小写畸形")
+	assert.Equal(t, "role:tech_lead", chain.Chain[0].Role)
+}

@@ -54,15 +54,35 @@ func validateApprovalChainReadiness(ctx context.Context, client *ent.Client, ten
 			// type 因首尾空格不匹配（如 " group" / "group "）时，运行时无法当组解析，
 			// 明确拦截并给出可操作诊断，避免链生效后静默死锁；其他 type（role/dept_manager 等）
 			// 保持既有「非组步骤跳过」语义，不误伤按角色配置的审批链。
-			if strings.TrimSpace(assigneeType) == "group" {
+			trimmedType := strings.TrimSpace(assigneeType)
+			if trimmedType == "group" {
 				parts = append(parts, fmt.Sprintf(
 					"第 %d 级审批人写法 [%s] 的组标识含多余空格，运行时无法识别为组引用，请改为 group:<组名>",
+					step.Level, role,
+				))
+			} else if strings.EqualFold(trimmedType, "group") {
+				// V3.0 第 20 轮：大小写变形（Group:/GROUP:/gRoUp:）与空格畸形同源——
+				// 运行时 switch assigneeType 精确匹配 "group"，大小写不符走 default
+				// 当角色名解析出 0 审批人；旧守卫 TrimSpace 也不匹配于是跳过，假就绪。
+				parts = append(parts, fmt.Sprintf(
+					"第 %d 级审批人写法 [%s] 的组标识大小写不符，运行时无法识别为组引用，请改为 group:<组名>",
 					step.Level, role,
 				))
 			}
 			continue
 		}
-		for _, name := range splitApprovalCSVTokens(assigneeValue) {
+		names := splitApprovalCSVTokens(assigneeValue)
+		if len(names) == 0 {
+			// V3.0 第 20 轮：group: 后没有任何有效组名时 token 列表为空，
+			// 旧守卫的 for range 直接跳过整级 → 放行；运行时展开同样拿到 0 人，
+			// 链生效后必填层静默死锁。这里按同一「假就绪」口径显式 409。
+			parts = append(parts, fmt.Sprintf(
+				"第 %d 级审批人写法 [%s] 的 group: 后未指定有效组名，运行时无法解析出审批人",
+				step.Level, role,
+			))
+			continue
+		}
+		for _, name := range names {
 			hasApprover, reason, err := approversForGroupName(ctx, client, tenantID, name)
 			if err != nil {
 				return common.NewAppError(
