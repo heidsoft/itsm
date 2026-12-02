@@ -865,7 +865,22 @@
   outline: none;
 }
 
-*:focus-visible {
+/* 键盘焦点环。
+
+   特异性说明（这里必须高于 Ant Design 的覆盖规则，否则键盘焦点环不可见）：
+   AntD 用 `:where(.css-dev-only-do-not-override-xxx)` 前缀把自身规则的类名
+   特异性归零，`:where()` 贡献 0，最终生效的选择器形如
+   `:where(...) .ant-alert .ant-alert-close-icon` —— 特异性 (0,2,0)，
+   且 AntD 的 <style> 在 globals.css 之后注入。
+   而裸的 `*:focus-visible` 只有 (0,1,0)，会被它压掉：实测登录页的
+   .ant-alert-close-icon 键盘 focus 时 computed outline 为 none，
+   焦点环完全不可见。
+
+   这里用 `:root body` 把特异性抬到 (0,2,1)——类数与 AntD 的最高档持平，
+   元素数多一层从而胜出，且仍低于需要动 ID 的程度；不用 !important。
+   `:root body` 的语义是「文档根下 body 的后代」，即全站作用域，
+   比 `html body` 更明确地表达「全局默认」意图。 */
+:root body *:focus-visible {
   outline: 2px solid var(--color-primary, #1677ff);
   outline-offset: 2px;
 }
