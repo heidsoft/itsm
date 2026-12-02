@@ -295,11 +295,13 @@ func (s *ApprovalChainService) ResolveApprovalPlan(ctx context.Context, tenantID
 // 全程按 tenantID 过滤，显式 ApproverID 也校验租户归属。
 func resolveChainApprovers(ctx context.Context, client *ent.Client, logger *zap.SugaredLogger, step schema.ApprovalChainStep, evalCtx ApprovalEvalContext) ([]int, []string, error) {
 	if step.ApproverID > 0 {
+		// 显式 ID 与 usersByRole / ActiveGroupMembers 同口径：停用用户不得作为审批人。
+		// 停用账号无法登录，指派给它会造成永久无人可批的死锁 + 抬高会签阈值。
 		u, err := client.User.Query().
-			Where(user.ID(step.ApproverID), user.TenantIDEQ(evalCtx.TenantID)).
+			Where(user.ID(step.ApproverID), user.TenantIDEQ(evalCtx.TenantID), user.Active(true)).
 			Only(ctx)
 		if err != nil || u == nil {
-			return nil, nil, fmt.Errorf("审批人 %d 不属于租户 %d", step.ApproverID, evalCtx.TenantID)
+			return nil, nil, fmt.Errorf("审批人 %d 不可用（不属于租户 %d 或已停用）", step.ApproverID, evalCtx.TenantID)
 		}
 		return []int{u.ID}, []string{u.Name}, nil
 	}
@@ -412,8 +414,9 @@ func usersByRole(client *ent.Client, tenantID int, role string) ([]int, []string
 // resolveFallbackApprovers escalate 时解析兜底审批人。
 func resolveFallbackApprovers(ctx context.Context, client *ent.Client, logger *zap.SugaredLogger, fallbackApproverID int, fallbackRole string, evalCtx ApprovalEvalContext) ([]int, []string, error) {
 	if fallbackApproverID > 0 {
+		// 与主审批人同口径：停用的兜底审批人不得作为审批人。
 		u, err := client.User.Query().
-			Where(user.ID(fallbackApproverID), user.TenantIDEQ(evalCtx.TenantID)).
+			Where(user.ID(fallbackApproverID), user.TenantIDEQ(evalCtx.TenantID), user.Active(true)).
 			Only(ctx)
 		if err == nil && u != nil {
 			return []int{u.ID}, []string{u.Name}, nil
