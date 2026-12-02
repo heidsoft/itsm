@@ -57,6 +57,22 @@ cd ent
 只在 `make entgen` 本身不可用时用；它会**原地写入** `ent/`，中断后须
 `git checkout -- itsm-backend/ent` 恢复。
 
+> **⚠️ 方式 A / B / C 的产物与 `make entgen` 不是逐字节相同（2026-12-01 实测）**
+>
+> stock `entc` CLI 在模块内原地生成，会跑 goimports 并按 `.golangci.yml` 的
+> `local-prefixes: itsm-backend` 重排 import 分组（`"time"` 归到 stdlib 组）；
+> 而 `cmd/entgen` 写到模块外的暂存目录，goimports 无法解析模块路径，留下生成器裸输出
+> （`"time"` 排在 local 组末尾）。
+>
+> 两者**只有 import 块不同、语义完全相同**，但字节不同 → `make entgen-check` 必红。
+> 已提交的 `ent/` 基线是 `cmd/entgen` 的裸输出形态（853 个文件如此），所以：
+>
+> - 用方式 A/B/C 生成后，**必须再跑一次 `make entgen`** 把产物拉回规范形态；
+> - 更稳妥的是根本不用方式 A/B/C——`make entgen` 已经解决写入安全，没有理由绕行。
+>
+> 2026-12-01 那次「6 个文件漂移」（`mutation.go` / `runtime.go` / `servicerequest*.go`）
+> 就是这么来的：#158 用 stock 路径重生成后，`entgen-check` 从此恒红。
+
 ### 方式 B：旧入口（已弃用，仅为兼容旧脚本）
 
 ```bash
@@ -131,7 +147,9 @@ GOMEMLIMIT=14GiB /tmp/entc generate ./schema
 cd /Users/heidsoft/Downloads/research/itsm
 
 # 1. schema 未改动时，ent/ 应当零 diff（证明生成是确定性的、可复现的）
-git status --porcelain -- itsm-backend/ent | wc -l    # 应为 0
+#    前提：这一步生成用的是 make entgen（cmd/entgen）。用方式 A/B/C 生成会因
+#    goimports 分组差异出现 6 个「仅 import 不同」的文件，那是工具路径差异，不是漂移。
+make entgen-check      # exit=0 才算一致；比 git status 更准（不写盘）
 
 # 2. 编译
 cd itsm-backend && go build ./...

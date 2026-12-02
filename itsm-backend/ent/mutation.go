@@ -6,9 +6,6 @@ import (
 	"context"
 	"errors"
 	"fmt"
-	"sync"
-	"time"
-
 	"itsm-backend/ent/aianalysisresult"
 	"itsm-backend/ent/alert"
 	"itsm-backend/ent/application"
@@ -149,6 +146,8 @@ import (
 	"itsm-backend/ent/user"
 	"itsm-backend/ent/vendor"
 	"itsm-backend/ent/workflowtemplate"
+	"sync"
+	"time"
 
 	"entgo.io/ent"
 	"entgo.io/ent/dialect/sql"
