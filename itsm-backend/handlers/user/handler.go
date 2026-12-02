@@ -41,6 +41,17 @@ func mapUserServiceError(c *gin.Context, err error) bool {
 	return true
 }
 
+// mapLastAdminError 把「租户最后管理员保护」哨兵映射为 403 + 可行动文案。
+// 必须放在通用 FailWithErr 之前：后者会把领域文案折叠成「操作失败」，
+// 管理员无从知道应先新增或提升另一名管理员。
+func mapLastAdminError(c *gin.Context, err error) bool {
+	if errors.Is(err, dto.ErrTenantLastAdministrator) {
+		common.Fail(c, common.ForbiddenCode, dto.ErrTenantLastAdministrator.Error())
+		return true
+	}
+	return false
+}
+
 // mainRoleVocabulary 是 users.role 接受的主角色词表，与 dto.CreateUserRequest 的
 // oneof 校验保持一致；文案用它告诉调用方到底能填什么。
 const mainRoleVocabulary = "super_admin/admin/sysadmin/security_admin/audit_admin/it_admin/manager/agent/technician/end_user"
@@ -287,6 +298,9 @@ func (h *UserHandler) UpdateUser(c *gin.Context) {
 	user, err := h.userService.UpdateUser(c.Request.Context(), id, &req, tenantID)
 	if err != nil {
 		h.logger.Errorf("更新用户失败: %v", err)
+		if mapLastAdminError(c, err) {
+			return
+		}
 		if strings.Contains(err.Error(), "用户不存在") {
 			common.NotFound(c, "用户不存在")
 			return
@@ -365,6 +379,9 @@ func (h *UserHandler) DeleteUser(c *gin.Context) {
 	err = h.userService.DeleteUser(c.Request.Context(), id, tenantID)
 	if err != nil {
 		h.logger.Errorf("删除用户失败: %v", err)
+		if mapLastAdminError(c, err) {
+			return
+		}
 		if strings.Contains(err.Error(), "用户不存在") {
 			common.NotFound(c, "用户不存在")
 			return
@@ -418,6 +435,9 @@ func (h *UserHandler) ChangeUserStatus(c *gin.Context) {
 	err = h.userService.ChangeUserStatus(c.Request.Context(), id, req.Active, currentUserID, tenantID)
 	if err != nil {
 		h.logger.Errorf("更改用户状态失败: %v", err)
+		if mapLastAdminError(c, err) {
+			return
+		}
 		if strings.Contains(err.Error(), "用户不存在") {
 			common.NotFound(c, "用户不存在")
 			return
@@ -545,6 +565,9 @@ func (h *UserHandler) BatchUpdateUsers(c *gin.Context) {
 	err := h.userService.BatchUpdateUsers(c.Request.Context(), &req, tenantID)
 	if err != nil {
 		h.logger.Errorf("批量更新用户失败: %v", err)
+		if mapLastAdminError(c, err) {
+			return
+		}
 		common.FailWithErr(c, err, "操作失败")
 		return
 	}

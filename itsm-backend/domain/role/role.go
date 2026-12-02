@@ -132,6 +132,27 @@ func IsAdminLike(r string) bool {
 	}
 }
 
+// IsUserAdministrator 判断角色是否持有「用户管理权」——即能创建/恢复其他管理员，
+// 因而可以作为「租户最后一名管理员」被保留下来。
+//
+// 权威口径来自 internal/authz.BuiltinRolePermissionCodes 与 super_admin 的全局旁路：
+//   - super_admin：全局旁路，不受角色权限表约束；
+//   - sysadmin：allPermissionCodes()；
+//   - admin：显式持有 user:write / user:delete / role:write。
+//
+// 刻意不复用 IsAdminLike：那是数据视野口径（含 manager、audit_admin），
+// 而 security_admin/audit_admin 对用户只有 user:read、manager/it_admin 没有
+// user:* 写码，它们无法在租户失去管理员后自助恢复。
+// 该谓词是「最后管理员保护」计数口径的单一事实源。
+func IsUserAdministrator(r string) bool {
+	switch r {
+	case SuperAdmin, SysAdmin, Admin:
+		return true
+	default:
+		return false
+	}
+}
+
 // IsSuperAdmin 判断是否超级管理员。
 func IsSuperAdmin(r string) bool { return r == SuperAdmin }
 
