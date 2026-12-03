@@ -388,7 +388,10 @@ const AIAuditConsole: React.FC = () => {
                     if (!detail) return;
                     setFlipPending(true);
                     try {
-                      await aiUpdateAuditAccepted(detail.id, true);
+                      // 回传内容指纹（V3.0 §10 内容绑定）：服务端重算库内当前
+                      // 指纹并比对，失配即 409「内容已变更，请重新查看后再决策」。
+                      // 不传则跳过比对——那只是兼容路径，不提供内容保护。
+                      await aiUpdateAuditAccepted(detail.id, true, detail.suggestionFingerprint);
                       setLogs(prev => prev.map(e => (
                         e.id === detail.id ? { ...e, accepted: true } : e
                       )));
@@ -412,7 +415,7 @@ const AIAuditConsole: React.FC = () => {
                     if (!detail) return;
                     setFlipPending(true);
                     try {
-                      await aiUpdateAuditAccepted(detail.id, false);
+                      await aiUpdateAuditAccepted(detail.id, false, detail.suggestionFingerprint);
                       setLogs(prev => prev.map(e => (
                         e.id === detail.id ? { ...e, accepted: false } : e
                       )));
@@ -432,7 +435,11 @@ const AIAuditConsole: React.FC = () => {
             </Descriptions.Item>
             <Descriptions.Item label="建议内容">
               <pre style={{ margin: 0, whiteSpace: 'pre-wrap', wordBreak: 'break-all', fontSize: 12 }}>
-                {detail.suggestion ? JSON.stringify(detail.suggestion, null, 2) : '-'}
+                {detail.suggestionBody
+                  ? detail.suggestionBody
+                  : detail.suggestion
+                    ? JSON.stringify(detail.suggestion, null, 2)
+                    : '-'}
               </pre>
             </Descriptions.Item>
             <Descriptions.Item label="原始备注">

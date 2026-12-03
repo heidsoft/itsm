@@ -125,7 +125,7 @@ func TestAISharedValueTypesAreDTOAliases(t *testing.T) {
 		want string
 	}{
 		{"AIEvaluationReport", reflect.TypeOf(dto.AIEvaluationReport{}), "AIDecisionMetrics,MinHealthDecisions,GeneratedAt,LookbackDays,TotalFeedback,UsefulRate,AvgConfidence,HealthScore,HasData,ByScenario,BySkill,ConfidenceCalibration,Platform"},
-		{"AIAuditEntry", reflect.TypeOf(dto.AIAuditEntry{}), "ID,CreatedAt,TenantID,UserID,RequestID,Scenario,InputRef,PromptVersion,Model,Confidence,Accepted,Suggestion,Notes"},
+		{"AIAuditEntry", reflect.TypeOf(dto.AIAuditEntry{}), "ID,CreatedAt,TenantID,UserID,RequestID,Scenario,InputRef,PromptVersion,Model,Confidence,Accepted,DecidedBy,DecidedAt,SuggestionBody,SuggestionFingerprint,Suggestion,Notes"},
 		{"ForecastOutput", reflect.TypeOf(dto.ForecastOutput{}), "Predictions,Confidence,Model,Insights,Seasonality,Trend,AnomalyDates"},
 		{"SkillManifest", reflect.TypeOf(dto.SkillManifest{}), "Name,Version,Title,Provider,Description,LongDescription,IconURL,Screenshots,Tags,Category,Capabilities,InputSchema,OutputSchema,RequiredPermissions,MinSystemVersion,Author,Rating,InstallCount,IsOfficial,Checksum"},
 		{"SkillMetrics", reflect.TypeOf(dto.SkillMetrics{}), "TotalCalls,SuccessRate,AvgLatencyMs,ErrorCount,LastUsedAt"},
@@ -313,8 +313,10 @@ func TestAIServiceContractShapes(t *testing.T) {
 		"Evaluate(ctx context.Context, tenantID int, lookbackDays int) (*dto.AIEvaluationReport, error)",
 		"GetMetrics(ctx context.Context, tenantID int, lookbackDays int) (*dto.AIMetrics, error)",
 		"ListAuditLogs(ctx context.Context, tenantID int, page, pageSize int, kind string, lookbackDays int) ([]dto.AIAuditEntry, int, error)",
-		"UpdateAuditAccepted(ctx context.Context, tenantID int, id int64, accepted bool) error",
-		"RecordDecisionAudit(ctx context.Context, tenantID, userID int, reqID, scenario, inputRef, promptVersion, model string, confidence float64, suggestion map[string]interface{}) (int64, error)",
+		// 决策绑定（V3.0 §10）：actorID 是决策者身份参数，缺它就无法把
+		// 「谁批的」落库。签名回退到无 actorID 的形态即视为漂移。
+		"UpdateAuditAccepted(ctx context.Context, tenantID int, id int64, actorID int, accepted bool, expectedFingerprint string) error",
+		"RecordDecisionAudit(ctx context.Context, tenantID, userID int, reqID, scenario, inputRef, promptVersion, model string, confidence float64, suggestion map[string]interface{}, suggestionBody string) (int64, error)",
 		"SummarizeWithMetadata(ctx context.Context, text string, maxLen int) (*dto.SummaryWithMetadata, error)",
 	} {
 		if !strings.Contains(squashSpace(contract), squashSpace(decl)) {
@@ -351,5 +353,5 @@ func TestAIServiceContractShapes(t *testing.T) {
 // AuditLedgerAssert 是域内 AuditLedgerWriter 的镜像签名（供集中锁做
 // 编译期满足检查；生产实现是共享层 AI 遥测服务）。
 type AuditLedgerAssert interface {
-	RecordDecisionAudit(ctx context.Context, tenantID, userID int, reqID, scenario, inputRef, promptVersion, model string, confidence float64, suggestion map[string]interface{}) (int64, error)
+	RecordDecisionAudit(ctx context.Context, tenantID, userID int, reqID, scenario, inputRef, promptVersion, model string, confidence float64, suggestion map[string]interface{}, suggestionBody string) (int64, error)
 }

@@ -199,10 +199,17 @@ func (s *FeishuSyncService) CreateTicketFromInboundMessage(ctx context.Context, 
 				"model": result.Model, "promptVersion": result.PromptVersion,
 				"degraded": result.Degraded,
 			}
+			// V3.0 §10 内容绑定：这里的 suggestion 本身就是内容本体
+			// （含分诊理由 explanation），不是元数据摘要——直接序列化为
+			// 本体传入，底账才留得住「批的是哪份结论」。
+			body, bodyErr := json.Marshal(suggestion)
+			if bodyErr != nil {
+				body = nil
+			}
 			auditID, auditErr := s.decisionAuditor.RecordDecisionAudit(
 				ctx, tenantID, requesterID, "", "feishu_inbound_triage",
 				fmt.Sprintf("ticket:%d", ticket.ID), result.PromptVersion, result.Model,
-				result.Confidence, suggestion)
+				result.Confidence, suggestion, string(body))
 			if auditErr != nil {
 				// 建议失败不影响已建工单：这是 decision support，不是业务不变量。
 				s.logger.Warnw("failed to record inbound triage decision ledger",

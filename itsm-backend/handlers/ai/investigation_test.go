@@ -132,12 +132,14 @@ func (s *investigationTriageStub) SuggestForTenant(_ context.Context, _, _ strin
 type investigationLedgerStub struct {
 	scenarios []string
 	inputRefs []string
+	bodies    []string
 	nextID    int64
 }
 
-func (l *investigationLedgerStub) RecordDecisionAudit(_ context.Context, _, _ int, _, scenario, inputRef, _, _ string, _ float64, _ map[string]interface{}) (int64, error) {
+func (l *investigationLedgerStub) RecordDecisionAudit(_ context.Context, _, _ int, _, scenario, inputRef, _, _ string, _ float64, _ map[string]interface{}, suggestionBody string) (int64, error) {
 	l.scenarios = append(l.scenarios, scenario)
 	l.inputRefs = append(l.inputRefs, inputRef)
+	l.bodies = append(l.bodies, suggestionBody)
 	l.nextID++
 	return l.nextID, nil
 }
@@ -277,6 +279,26 @@ func TestInvestigateTicket_LLMSynthesisSuccess(t *testing.T) {
 	assert.Equal(t, "investigation", env.ledger.scenarios[0])
 	assert.Equal(t, fmt.Sprintf("ticket:%d", env.ticketID), env.ledger.inputRefs[0])
 	assert.Equal(t, int64(1), resp.AuditID)
+
+	// 内容绑定（V3.0 §10）：底账必须承载**被审批的建议本体**，而不只是
+	// 元数据摘要（此前只有 {degraded,kbHits,cmdbFound,actions} 这类计数）。
+	// 审计据此才能回答「批的是哪组建议动作」。
+	//
+	// 断言验**值**而非仅 key 存在：只写空串时「Contains」仍会命中，
+	// 断言就失去区分能力。
+	require.Len(t, env.ledger.bodies, 1)
+	body := env.ledger.bodies[0]
+	require.NotEmpty(t, body, "底账不得只存元数据摘要，必须存建议本体")
+	var parsed map[string]interface{}
+	require.NoError(t, json.Unmarshal([]byte(body), &parsed),
+		"本体必须是可解析的 JSON：%s", body)
+	actions, ok := parsed["suggestedActions"].([]interface{})
+	require.True(t, ok, "本体必须含建议动作数组：%s", body)
+	require.NotEmpty(t, actions, "本体不得含空的动作数组：%s", body)
+	first, ok := actions[0].(map[string]interface{})
+	require.True(t, ok, "动作项必须是对象：%s", body)
+	assert.NotEmpty(t, first["action"], "本体必须含具体动作内容：%s", body)
+	assert.Contains(t, first, "requiresApproval", "本体必须含「是否需审批」判据：%s", body)
 
 	// 历史落库：analysis_type=investigation，每次重跑新增一条。
 	count := env.client.AIAnalysisResult.Query().

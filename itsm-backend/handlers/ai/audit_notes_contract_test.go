@@ -42,7 +42,11 @@ func newAuditNotesDB(t *testing.T) *sql.DB {
 			useful BOOLEAN NOT NULL,
 			score INT,
 			notes TEXT,
-			accepted BOOLEAN
+			accepted BOOLEAN,
+			decided_by INT,
+			decided_at TIMESTAMP,
+			suggestion_body TEXT,
+			suggestion_fingerprint VARCHAR(64)
 		);`)
 	require.NoError(t, err)
 	return db

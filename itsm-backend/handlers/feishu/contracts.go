@@ -19,7 +19,7 @@ type InboundTriageAdvisor interface {
 // InboundDecisionAuditor 把服务端产出的建议写入 ai_feedbacks 决策底账
 // （item_type='ai_audit'，accepted=NULL），供操作者经 PATCH /ai/audit-logs/:id 人工确认。
 type InboundDecisionAuditor interface {
-	RecordDecisionAudit(ctx context.Context, tenantID, userID int, reqID, scenario, inputRef, promptVersion, model string, confidence float64, suggestion map[string]interface{}) (int64, error)
+	RecordDecisionAudit(ctx context.Context, tenantID, userID int, reqID, scenario, inputRef, promptVersion, model string, confidence float64, suggestion map[string]interface{}, suggestionBody string) (int64, error)
 }
 
 // TicketWorkflowTerminator 在「飞书侧任务被删除」导致工单进入终态时，

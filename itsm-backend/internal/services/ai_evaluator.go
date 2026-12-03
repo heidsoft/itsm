@@ -306,8 +306,8 @@ func (s *AITelemetryService) ListAuditLogs(ctx context.Context, tenantID int, pa
 
 	const countSQL = "SELECT COUNT(*) FROM ai_feedbacks WHERE tenant_id = $1 AND item_type = 'ai_audit' AND created_at >= $2"
 	const countSQLKind = "SELECT COUNT(*) FROM ai_feedbacks WHERE tenant_id = $1 AND item_type = 'ai_audit' AND created_at >= $2 AND kind = $3"
-	const listSQL = "SELECT id, created_at, tenant_id, user_id, request_id, kind, COALESCE(query, ''), accepted, COALESCE(score, 0), COALESCE(notes, '') FROM ai_feedbacks WHERE tenant_id = $1 AND item_type = 'ai_audit' AND created_at >= $2 ORDER BY created_at DESC, id DESC LIMIT $3 OFFSET $4"
-	const listSQLKind = "SELECT id, created_at, tenant_id, user_id, request_id, kind, COALESCE(query, ''), accepted, COALESCE(score, 0), COALESCE(notes, '') FROM ai_feedbacks WHERE tenant_id = $1 AND item_type = 'ai_audit' AND created_at >= $2 AND kind = $3 ORDER BY created_at DESC, id DESC LIMIT $4 OFFSET $5"
+	const listSQL = "SELECT id, created_at, tenant_id, user_id, request_id, kind, COALESCE(query, ''), accepted, COALESCE(score, 0), COALESCE(notes, ''), decided_by, decided_at, COALESCE(suggestion_body, ''), COALESCE(suggestion_fingerprint, '') FROM ai_feedbacks WHERE tenant_id = $1 AND item_type = 'ai_audit' AND created_at >= $2 ORDER BY created_at DESC, id DESC LIMIT $3 OFFSET $4"
+	const listSQLKind = "SELECT id, created_at, tenant_id, user_id, request_id, kind, COALESCE(query, ''), accepted, COALESCE(score, 0), COALESCE(notes, ''), decided_by, decided_at, COALESCE(suggestion_body, ''), COALESCE(suggestion_fingerprint, '') FROM ai_feedbacks WHERE tenant_id = $1 AND item_type = 'ai_audit' AND created_at >= $2 AND kind = $3 ORDER BY created_at DESC, id DESC LIMIT $4 OFFSET $5"
 
 	var total int
 	var err error
@@ -342,12 +342,24 @@ func (s *AITelemetryService) ListAuditLogs(ctx context.Context, tenantID int, pa
 		var createdAt time.Time
 		var score int
 		var notes string
-		if err := rows.Scan(&e.ID, &createdAt, &e.TenantID, &e.UserID, &e.RequestID, &e.Scenario, &e.InputRef, &e.Accepted, &score, &notes); err != nil {
+		var decidedBy sql.NullInt64
+		var decidedAt sql.NullTime
+		if err := rows.Scan(&e.ID, &createdAt, &e.TenantID, &e.UserID, &e.RequestID, &e.Scenario, &e.InputRef, &e.Accepted, &score, &notes, &decidedBy, &decidedAt, &e.SuggestionBody, &e.SuggestionFingerprint); err != nil {
 			return nil, 0, fmt.Errorf("failed to scan audit log: %w", err)
 		}
 		e.CreatedAt = createdAt.Format(time.RFC3339)
 		e.Confidence = round4(float64(score) / 100.0)
 		e.Notes = notes
+		// 决策绑定回显：decided_by/decided_at 与 accepted 同一次 PATCH 写入；
+		// 存量行（迁移 024 之前已决策的）没有这两列值，保持 NULL 展示
+		// 「历史决策，决策者未记录」——不能拿行作者 user_id 冒充决策者。
+		if decidedBy.Valid {
+			v := int(decidedBy.Int64)
+			e.DecidedBy = &v
+		}
+		if decidedAt.Valid {
+			e.DecidedAt = decidedAt.Time.Format(time.RFC3339)
+		}
 		// notes 中冗余了 confidence 等字段；解析时仅提取结构化元数据，原始 notes 保留展示。
 		// 键名必须与 handlers/ai RecordAudit 写入库的 payload 一致（camelCase）。
 		if notes != "" {

@@ -11,6 +11,7 @@ import (
 	"itsm-backend/dto"
 	"itsm-backend/ent"
 	"itsm-backend/ent/auditlog"
+	"itsm-backend/internal/decisionbinding"
 	"itsm-backend/middleware"
 
 	"go.uber.org/zap"
@@ -105,9 +106,14 @@ func (s *AITelemetryService) SaveFeedback(ctx context.Context, tenantID, userID 
 	return s.repo.SaveFeedback(ctx, tenantID, userID, reqID, kind, query, itemType, itemID, useful, score, notes, accepted)
 }
 
-// UpdateAuditAccepted 翻转 ai_feedbacks.accepted。详见 repository。
-func (s *AITelemetryService) UpdateAuditAccepted(ctx context.Context, tenantID int, id int64, accepted bool) error {
-	return s.repo.UpdateFeedbackAccepted(ctx, int64(tenantID), id, accepted)
+// UpdateAuditAccepted 翻转 ai_feedbacks.accepted 并绑定决策者身份。
+// actorID 是做出 accept/reject 决策的用户 ID（V3.0 §10 决策绑定），
+// 由 handler 从认证上下文取出传入。
+// expectedFingerprint 是决策方读到的内容指纹（V3.0 §10 内容绑定）：
+// 与服务端重算的当前指纹失配时拒绝决策（内容已变，须重新评估后再批）。
+// 详见 repository。
+func (s *AITelemetryService) UpdateAuditAccepted(ctx context.Context, tenantID int, id int64, actorID int, accepted bool, expectedFingerprint string) error {
+	return s.repo.UpdateFeedbackAccepted(ctx, int64(tenantID), id, actorID, accepted, expectedFingerprint)
 }
 
 // RecordDecisionAudit 写一条服务端 AI 决策底账并返回行 ID。
@@ -117,7 +123,13 @@ func (s *AITelemetryService) UpdateAuditAccepted(ctx context.Context, tenantID i
 // （超出按 0 处理并钳制 score），notes JSON 键名与 RecordAudit 的写读契约一致
 // （camelCase，见 audit_notes_contract_test.go）。accepted 保持 NULL=未决策，
 // 由操作者经 PATCH /ai/audit-logs/:id 翻转。
-func (s *AITelemetryService) RecordDecisionAudit(ctx context.Context, tenantID, userID int, reqID, scenario, inputRef, promptVersion, model string, confidence float64, suggestion map[string]interface{}) (int64, error) {
+//
+// V3.0 §10 内容绑定：suggestionBody 是**被审批的建议本体**（如摘要正文、
+// 分诊结论、预测明细、调查建议动作），与 suggestion（面向读面的元数据摘要）
+// 分开：前者是「批的是哪一份内容」，后者是「这条记录是什么类型」。
+// suggestionBody 非空时算稳定指纹一并落库，作为「审批后内容变化须重新
+// 审批」的判据（决策入口回传指纹，服务端比对失配即拒绝）。
+func (s *AITelemetryService) RecordDecisionAudit(ctx context.Context, tenantID, userID int, reqID, scenario, inputRef, promptVersion, model string, confidence float64, suggestion map[string]interface{}, suggestionBody string) (int64, error) {
 	if s == nil || s.repo == nil {
 		return 0, fmt.Errorf("ai telemetry service not initialized")
 	}
@@ -135,8 +147,17 @@ func (s *AITelemetryService) RecordDecisionAudit(ctx context.Context, tenantID, 
 	if err != nil {
 		return 0, fmt.Errorf("marshal ai audit notes: %w", err)
 	}
+	// 指纹只对**有内容**的底账计算：无内容的行保持空串，让决策入口能区分
+	// 「这行没有可比对的内容」与「这行有内容且指纹相同」。
+	fingerprint := ""
+	if suggestionBody != "" {
+		fingerprint, err = decisionbinding.ContentFingerprint(suggestionBody)
+		if err != nil {
+			return 0, fmt.Errorf("fingerprint ai audit suggestion body: %w", err)
+		}
+	}
 	score := int(confidence * 100)
-	return s.repo.SaveAuditLedger(ctx, tenantID, userID, reqID, scenario, inputRef, string(noteBytes), score)
+	return s.repo.SaveAuditLedger(ctx, tenantID, userID, reqID, scenario, inputRef, string(noteBytes), score, suggestionBody, fingerprint)
 }
 
 // AIMetrics 值类型唯一实现在 dto 包；此处保留同名别名以保持 service 包公开 API。

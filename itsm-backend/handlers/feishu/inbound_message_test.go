@@ -290,7 +290,7 @@ type inboundTestAuditor struct {
 	err     error
 }
 
-func (a *inboundTestAuditor) RecordDecisionAudit(_ context.Context, tenantID, userID int, _, scenario, inputRef, promptVersion, model string, confidence float64, suggestion map[string]interface{}) (int64, error) {
+func (a *inboundTestAuditor) RecordDecisionAudit(_ context.Context, tenantID, userID int, _, scenario, inputRef, promptVersion, model string, confidence float64, suggestion map[string]interface{}, suggestionBody string) (int64, error) {
 	if a.err != nil {
 		return 0, a.err
 	}
