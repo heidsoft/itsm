@@ -1661,12 +1661,14 @@ func (s *bpmnTaskService) Vote(ctx context.Context, taskID string, req *VoteRequ
 		return fmt.Errorf("开始会签投票事务失败: %w", err)
 	}
 	defer func() { _ = tx.Rollback() }()
-	task, err := resolveCounterSignTask(ctx, s.client, taskID, tenantID)
+	// 事务内的只读判定必须复用 tx.Client()：任务解析与归属授权都要读库，
+	// 用根 client 会在事务已持有一条连接时再向池里要第二条——池=1 时永久
+	// 阻塞，池=N 并发时把整池占死，连无关请求一起挂住（V3.0 r27）。
+	task, err := resolveCounterSignTask(ctx, tx.Client(), taskID, tenantID)
 	if err != nil {
 		return err
 	}
-	engineForAuth := NewCustomProcessEngine(s.client, s.logger).(*CustomProcessEngine)
-	if err := engineForAuth.authorizeTaskActor(ctx, task); err != nil {
+	if err := s.completeTaskEngine().authorizeTaskActorWithClient(ctx, tx.Client(), task); err != nil {
 		return err
 	}
 	if task.Status == "completed" || task.Status == "cancelled" {
