@@ -30,6 +30,44 @@ func guardSRStatus(status string) error {
 		status, strings.Join(allowed, "|"))
 }
 
+// bpmnTerminalSRStates 是不可逆终态：进入后服务申请已明确结束，
+// BPMN 服务任务不得再改写。与 provisioning 域 r19 的写回守卫同源口径：
+//   - cancelled/rejected 被 complete/assign/provision/approve 复活 → 真实开机器/计费
+//   - delivered 被 reject/cancel 回退 → 抹掉已交付事实，污染 SLA 与流程审计
+//
+// failed 是可重试态、security_approved 仍要推进履约，均不在此列。
+var bpmnTerminalSRStates = []string{
+	domainServiceRequest.StatusRejected,
+	domainServiceRequest.StatusDelivered,
+	domainServiceRequest.StatusCancelled,
+}
+
+// writableSRUpdate 构造带写时终态谓词 + 乐观锁的更新 builder。
+// StatusNotIn 在 SQL 层挡住终态改写；AddVersion(1) 让「读校验后、写之前」
+// 被并发推进到终态时同样失败关闭（CAS 语义）。租户谓词与读时 getRequestByIDWithTenant
+// 同口径，构成双层隔离。
+func (h *ServiceRequestServiceTaskHandler) writableSRUpdate(id, tenantID int) *ent.ServiceRequestUpdateOne {
+	return h.client.ServiceRequest.UpdateOneID(id).
+		Where(
+			servicerequest.TenantID(tenantID),
+			servicerequest.StatusNotIn(bpmnTerminalSRStates...),
+		).
+		AddVersion(1)
+}
+
+// srTerminalGuardErr 把写时谓词未命中（ent.NotFoundError）转成明确中文诊断，
+// 其余错误（DB 故障等）按原 action 文案透传，避免吞错。
+func srTerminalGuardErr(err error, requestID int, action string) error {
+	if err == nil {
+		return nil
+	}
+	if ent.IsNotFound(err) {
+		return fmt.Errorf("%s失败: 服务请求 %d 已处于终态(rejected/delivered/cancelled)，BPMN 服务任务不得改写已结束的申请",
+			action, requestID)
+	}
+	return fmt.Errorf("%s失败: %w", action, err)
+}
+
 // bpmnRequestKeyPrefix 把 BPMN ServiceTask 的幂等键与 HTTP 提交入口的 requestId 分区。
 // 命令层注入的 _idempotencyKey 是服务端生成的，客户端提交的 requestId 不该能自然命中它。
 const bpmnRequestKeyPrefix = "bpmn:"
@@ -229,7 +267,7 @@ func (h *ServiceRequestServiceTaskHandler) updateRequest(ctx context.Context, va
 		return nil, err
 	}
 
-	updateQuery := h.client.ServiceRequest.UpdateOneID(requestID)
+	updateQuery := h.writableSRUpdate(requestID, tenantID)
 
 	if title, ok := variables["title"].(string); ok && title != "" {
 		updateQuery.SetTitle(title)
@@ -246,7 +284,7 @@ func (h *ServiceRequestServiceTaskHandler) updateRequest(ctx context.Context, va
 
 	_, err = updateQuery.Save(ctx)
 	if err != nil {
-		return nil, fmt.Errorf("更新服务请求失败: %w", err)
+		return nil, srTerminalGuardErr(err, requestID, "更新服务请求")
 	}
 
 	h.logger.Infow("ServiceRequest updated via BPMN", "request_id", requestID, "tenant_id", tenantID)
@@ -281,14 +319,14 @@ func (h *ServiceRequestServiceTaskHandler) approveRequest(ctx context.Context, v
 		nextLevel = sr.CurrentLevel + 1
 	}
 
-	_, err = h.client.ServiceRequest.UpdateOneID(requestID).
+	_, err = h.writableSRUpdate(requestID, tenantID).
 		SetStatus(newStatus).
 		SetCurrentLevel(nextLevel).
 		SetApprovedAt(now).
 		SetApproverComment(comment).
 		Save(ctx)
 	if err != nil {
-		return nil, fmt.Errorf("审批服务请求失败: %w", err)
+		return nil, srTerminalGuardErr(err, requestID, "审批服务请求")
 	}
 
 	h.logger.Infow("ServiceRequest approved via BPMN",
@@ -313,12 +351,12 @@ func (h *ServiceRequestServiceTaskHandler) rejectRequest(ctx context.Context, va
 		return nil, err
 	}
 
-	_, err = h.client.ServiceRequest.UpdateOneID(requestID).
+	_, err = h.writableSRUpdate(requestID, tenantID).
 		SetStatus("rejected").
 		SetApproverComment(reason).
 		Save(ctx)
 	if err != nil {
-		return nil, fmt.Errorf("驳回服务请求失败: %w", err)
+		return nil, srTerminalGuardErr(err, requestID, "驳回服务请求")
 	}
 
 	h.logger.Infow("ServiceRequest rejected via BPMN",
@@ -343,12 +381,12 @@ func (h *ServiceRequestServiceTaskHandler) assignRequest(ctx context.Context, va
 		return nil, err
 	}
 
-	_, err = h.client.ServiceRequest.UpdateOneID(requestID).
+	_, err = h.writableSRUpdate(requestID, tenantID).
 		SetProcessorID(assigneeID).
 		SetStatus(domainServiceRequest.StatusProvisioning).
 		Save(ctx)
 	if err != nil {
-		return nil, fmt.Errorf("分配服务请求失败: %w", err)
+		return nil, srTerminalGuardErr(err, requestID, "分配服务请求")
 	}
 
 	h.logger.Infow("ServiceRequest assigned via BPMN",
@@ -373,12 +411,12 @@ func (h *ServiceRequestServiceTaskHandler) provisionResource(ctx context.Context
 		return nil, err
 	}
 
-	_, err = h.client.ServiceRequest.UpdateOneID(requestID).
+	_, err = h.writableSRUpdate(requestID, tenantID).
 		SetStatus(domainServiceRequest.StatusProvisioning).
 		SetStartedAt(time.Now()).
 		Save(ctx)
 	if err != nil {
-		return nil, fmt.Errorf("预置资源失败: %w", err)
+		return nil, srTerminalGuardErr(err, requestID, "预置资源")
 	}
 
 	h.logger.Infow("ServiceRequest resource provisioning via BPMN",
@@ -403,13 +441,13 @@ func (h *ServiceRequestServiceTaskHandler) completeRequest(ctx context.Context, 
 		return nil, err
 	}
 
-	_, err = h.client.ServiceRequest.UpdateOneID(requestID).
+	_, err = h.writableSRUpdate(requestID, tenantID).
 		SetStatus(domainServiceRequest.StatusDelivered).
 		SetCompletedAt(time.Now()).
 		SetCompletionNote(note).
 		Save(ctx)
 	if err != nil {
-		return nil, fmt.Errorf("完成服务请求失败: %w", err)
+		return nil, srTerminalGuardErr(err, requestID, "完成服务请求")
 	}
 
 	h.logger.Infow("ServiceRequest completed via BPMN",
@@ -434,11 +472,11 @@ func (h *ServiceRequestServiceTaskHandler) cancelRequest(ctx context.Context, va
 		return nil, err
 	}
 
-	_, err = h.client.ServiceRequest.UpdateOneID(requestID).
+	_, err = h.writableSRUpdate(requestID, tenantID).
 		SetStatus("cancelled").
 		Save(ctx)
 	if err != nil {
-		return nil, fmt.Errorf("取消服务请求失败: %w", err)
+		return nil, srTerminalGuardErr(err, requestID, "取消服务请求")
 	}
 
 	h.logger.Infow("ServiceRequest cancelled via BPMN",
