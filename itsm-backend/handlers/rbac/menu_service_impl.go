@@ -25,6 +25,33 @@ type menuServiceImpl struct {
 	logger *zap.SugaredLogger
 }
 
+// 侧栏 renderMenuItems 只渲染「父 + 子」两级：三级菜单在数据里存在，但用户永远看不到。
+// 写入侧统一收敛到两级，避免「管理端保存成功、导航里静默消失」。
+const maxMenuDepth = 2
+
+// assertPermissionCodeRegistered 权限码必须来自当前租户的 permissions 注册表。
+// AutoComplete 允许自由输入，若无服务端闸门，拼错/臆造的码会让菜单对所有人生效
+// （filterMenusByPermission 把空/未知码当无权限要求）或全员不可见。
+func (s *menuServiceImpl) assertPermissionCodeRegistered(ctx context.Context, code *string, tenantID int) error {
+	if code == nil {
+		return nil
+	}
+	normalized := strings.TrimSpace(*code)
+	if normalized == "" {
+		return nil
+	}
+	exists, err := s.client.Permission.Query().
+		Where(permission.CodeEQ(normalized), permission.TenantIDEQ(tenantID)).
+		Exist(ctx)
+	if err != nil {
+		return fmt.Errorf("查询权限码失败: %w", err)
+	}
+	if !exists {
+		return common.NewValidationError(fmt.Sprintf("权限码 %q 未在权限注册表中登记", normalized), nil)
+	}
+	return nil
+}
+
 // NewMenuService 创建菜单服务
 func NewMenuService(client *ent.Client, logger *zap.SugaredLogger) *menuServiceImpl {
 	return &menuServiceImpl{
@@ -37,17 +64,24 @@ func NewMenuService(client *ent.Client, logger *zap.SugaredLogger) *menuServiceI
 func (s *menuServiceImpl) CreateMenu(ctx context.Context, req *dto.CreateMenuRequest, tenantID int) (*dto.MenuDTO, error) {
 	s.logger.Infow("Creating menu", "name", req.Name, "tenant_id", tenantID)
 
-	// 验证父菜单是否存在（如果指定了父菜单）。parentId 0 与未传同义，都表示顶级菜单。
+	// 验证父菜单是否存在且本身是顶级菜单。parentId 0 与未传同义，都表示顶级菜单。
 	if req.ParentID != nil && *req.ParentID != 0 {
-		exists, err := s.client.Menu.Query().
+		parent, err := s.client.Menu.Query().
 			Where(menu.ID(*req.ParentID), menu.TenantID(tenantID)).
-			Exist(ctx)
+			Only(ctx)
 		if err != nil {
+			if ent.IsNotFound(err) {
+				return nil, common.NewValidationError("上级菜单不存在或不属于当前租户", nil)
+			}
 			return nil, fmt.Errorf("查询父菜单失败: %w", err)
 		}
-		if !exists {
-			return nil, common.NewValidationError("上级菜单不存在或不属于当前租户", nil)
+		if parent.ParentID != nil {
+			return nil, common.NewValidationError("菜单仅支持两级：上级菜单本身已是子菜单", nil)
 		}
+	}
+
+	if err := s.assertPermissionCodeRegistered(ctx, req.PermissionCode, tenantID); err != nil {
+		return nil, err
 	}
 
 	// 设置默认值
@@ -90,8 +124,8 @@ func (s *menuServiceImpl) CreateMenu(ctx context.Context, req *dto.CreateMenuReq
 	if req.ParentID != nil && *req.ParentID != 0 {
 		create = create.SetParentID(*req.ParentID)
 	}
-	if req.PermissionCode != nil && *req.PermissionCode != "" {
-		create = create.SetPermissionCode(*req.PermissionCode)
+	if req.PermissionCode != nil && strings.TrimSpace(*req.PermissionCode) != "" {
+		create = create.SetPermissionCode(strings.TrimSpace(*req.PermissionCode))
 	}
 	if req.Description != "" {
 		create = create.SetDescription(req.Description)
@@ -151,17 +185,25 @@ func (s *menuServiceImpl) assertParentAssignable(ctx context.Context, menuID int
 	}
 
 	children := make(map[int][]int, len(menus))
-	parentFound := false
+	var parentEntity *ent.Menu
 	for _, m := range menus {
 		if m.ID == parentID {
-			parentFound = true
+			parentEntity = m
 		}
 		if m.ParentID != nil {
 			children[*m.ParentID] = append(children[*m.ParentID], m.ID)
 		}
 	}
-	if !parentFound {
+	if parentEntity == nil {
 		return common.NewValidationError("上级菜单不存在或不属于当前租户", nil)
+	}
+	// 侧栏只渲染两级：上级必须本身是顶级，且被移动的菜单不能带子树，
+	// 否则它的子项会落到第三级、在导航中静默消失。
+	if parentEntity.ParentID != nil {
+		return common.NewValidationError("菜单仅支持两级：上级菜单本身已是子菜单", nil)
+	}
+	if len(children[menuID]) > 0 {
+		return common.NewValidationError("菜单仅支持两级：已有下级菜单的项不能再挂到其它菜单下", nil)
 	}
 
 	visited := map[int]bool{menuID: true}
@@ -217,7 +259,10 @@ func (s *menuServiceImpl) UpdateMenu(ctx context.Context, id int, req *dto.Updat
 		}
 	}
 	if req.PermissionCode != nil {
-		update = update.SetPermissionCode(*req.PermissionCode)
+		if err := s.assertPermissionCodeRegistered(ctx, req.PermissionCode, tenantID); err != nil {
+			return nil, err
+		}
+		update = update.SetPermissionCode(strings.TrimSpace(*req.PermissionCode))
 	}
 	if req.SortOrder != nil {
 		update = update.SetSortOrder(*req.SortOrder)

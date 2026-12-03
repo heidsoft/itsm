@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"net/http"
+	"strings"
 	"sync/atomic"
 	"testing"
 
@@ -12,6 +13,7 @@ import (
 	"itsm-backend/dto"
 	"itsm-backend/ent"
 	"itsm-backend/ent/enttest"
+	"itsm-backend/ent/menu"
 
 	_ "github.com/mattn/go-sqlite3"
 
@@ -224,6 +226,7 @@ func TestCreateMenu_DuplicatePathReturnsConflict(t *testing.T) {
 		Save(ctx)
 	require.NoError(t, err)
 
+	seedMenuPermission(t, client, tenant.ID, "ticket:read")
 	perm := "ticket:read"
 	req := &dto.CreateMenuRequest{Name: "工单管理", Path: "/tickets", PermissionCode: &perm}
 
@@ -245,6 +248,7 @@ func TestCreateMenu_DuplicatePathReturnsConflict(t *testing.T) {
 		SetStatus("active").
 		Save(ctx)
 	require.NoError(t, err)
+	seedMenuPermission(t, client, tenantB.ID, "ticket:read")
 	_, err = svc.CreateMenu(ctx, req, tenantB.ID)
 	require.NoError(t, err, "另一租户同 path 应创建成功")
 }
@@ -380,3 +384,101 @@ func testDSN() string {
 
 // ptr 原本定义在 service/user_service_table_test.go，随菜单测试迁入后须在本包重建。
 func ptr(s string) *string { return &s }
+
+func seedMenuPermission(t *testing.T, client *ent.Client, tenantID int, code string) {
+	t.Helper()
+	parts := strings.SplitN(code, ":", 2)
+	if len(parts) != 2 {
+		t.Fatalf("测试权限码必须是 resource:action，实际 %q", code)
+	}
+	_, err := client.Permission.Create().
+		SetCode(code).SetName(code).SetResource(parts[0]).SetAction(parts[1]).
+		SetTenantID(tenantID).Save(context.Background())
+	require.NoError(t, err)
+}
+
+func menuTenant(t *testing.T, client *ent.Client, name, code string) *ent.Tenant {
+	t.Helper()
+	tenant, err := client.Tenant.Create().
+		SetName(name).SetCode(code).SetDomain(code + ".example.com").SetStatus("active").
+		Save(context.Background())
+	require.NoError(t, err)
+	return tenant
+}
+
+// 权限码自由输入的 P1：AutoComplete 可提交任意字符串，服务端必须只接受
+// 当前租户 permissions 表里已登记的码；空值仍表示「对所有登录用户可见」。
+func TestMenuPermissionCodeMustBeRegistered(t *testing.T) {
+	client := enttest.Open(t, "sqlite3", testDSN())
+	defer client.Close()
+	svc := NewMenuService(client, zaptest.NewLogger(t).Sugar())
+	ctx := context.Background()
+	tenant := menuTenant(t, client, "Menu Perm Tenant", "menu-perm")
+
+	bogus := "ticket:totally-bogus"
+	_, err := svc.CreateMenu(ctx, &dto.CreateMenuRequest{
+		Name: "越权菜单", Path: "/bogus", PermissionCode: &bogus,
+	}, tenant.ID)
+	require.Error(t, err, "未登记权限码必须拒绝")
+	var invalid *common.AppError
+	require.True(t, errors.As(err, &invalid), "应返回参数错误，实际: %v", err)
+	require.Equal(t, http.StatusBadRequest, invalid.HTTPStatus)
+	count, err := client.Menu.Query().Where(menu.TenantID(tenant.ID)).Count(ctx)
+	require.NoError(t, err)
+	require.Zero(t, count, "被拒绝的创建不得落库")
+
+	seedMenuPermission(t, client, tenant.ID, "ticket:read")
+	registered := " ticket:read "
+	created, err := svc.CreateMenu(ctx, &dto.CreateMenuRequest{
+		Name: "工单管理", Path: "/tickets", PermissionCode: &registered,
+	}, tenant.ID)
+	require.NoError(t, err)
+	require.Equal(t, "ticket:read", *created.PermissionCode, "权限码落库前应 trim")
+
+	// 更新同样受闸门约束，且拒绝时不改任何字段
+	name := "改名不应落库"
+	_, err = svc.UpdateMenu(ctx, created.ID, &dto.UpdateMenuRequest{Name: &name, PermissionCode: &bogus}, tenant.ID)
+	require.Error(t, err, "更新时的未登记权限码必须拒绝")
+	dbRow, err := client.Menu.Get(ctx, created.ID)
+	require.NoError(t, err)
+	require.Equal(t, "工单管理", dbRow.Name, "整次更新应 fail-closed")
+	require.Equal(t, "ticket:read", dbRow.PermissionCode)
+}
+
+// 侧栏只渲染两级：创建时不能把菜单挂到二级菜单下，更新时也不能把带子树的
+// 顶级菜单挂到另一顶级菜单下（否则它的子项会变成第三级并静默消失）。
+func TestMenuDepthConvergesToTwoLevels(t *testing.T) {
+	client := enttest.Open(t, "sqlite3", testDSN())
+	defer client.Close()
+	svc := NewMenuService(client, zaptest.NewLogger(t).Sugar())
+	ctx := context.Background()
+	tenant := menuTenant(t, client, "Menu Depth Tenant", "menu-depth")
+
+	parent, err := svc.CreateMenu(ctx, &dto.CreateMenuRequest{Name: "工单", Path: "/tickets"}, tenant.ID)
+	require.NoError(t, err)
+	child, err := svc.CreateMenu(ctx, &dto.CreateMenuRequest{
+		Name: "我的工单", Path: "/tickets/mine", ParentID: intRef(parent.ID),
+	}, tenant.ID)
+	require.NoError(t, err)
+
+	_, err = svc.CreateMenu(ctx, &dto.CreateMenuRequest{
+		Name: "三级菜单", Path: "/tickets/mine/detail", ParentID: intRef(child.ID),
+	}, tenant.ID)
+	require.Error(t, err, "不能创建第三级菜单")
+	require.Contains(t, err.Error(), "两级")
+
+	other, err := svc.CreateMenu(ctx, &dto.CreateMenuRequest{Name: "事件", Path: "/incidents"}, tenant.ID)
+	require.NoError(t, err)
+	_, err = svc.UpdateMenu(ctx, parent.ID, &dto.UpdateMenuRequest{ParentID: intRef(other.ID)}, tenant.ID)
+	require.Error(t, err, "带子树的菜单不能再挂到其它菜单下")
+	dbParent, err := client.Menu.Get(ctx, parent.ID)
+	require.NoError(t, err)
+	require.Nil(t, dbParent.ParentID, "被拒绝的移动不得改库")
+
+	// 叶子子菜单在顶级之间移动仍然合法
+	_, err = svc.UpdateMenu(ctx, child.ID, &dto.UpdateMenuRequest{ParentID: intRef(other.ID)}, tenant.ID)
+	require.NoError(t, err)
+	dbChild, err := client.Menu.Get(ctx, child.ID)
+	require.NoError(t, err)
+	require.Equal(t, other.ID, *dbChild.ParentID)
+}
