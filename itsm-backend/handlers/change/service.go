@@ -10,6 +10,7 @@ import (
 	"time"
 
 	"itsm-backend/common"
+	"itsm-backend/database"
 	"itsm-backend/dto"
 	"itsm-backend/ent"
 	"itsm-backend/ent/change"
@@ -1057,12 +1058,100 @@ func (s *Service) TransitionStatus(ctx context.Context, id, tenantID, userID int
 	// 防御点一致）：无桥接也无 ent 事务，状态 CAS 退回 repo 承担。
 	//
 	// 事务句柄优先取仓储的 WorkflowTx（原生 *sql.Tx + 绑定 ent client）：
-	// 只有它能在同一事务里同时做 ent 写（桥接/状态）与原生 SQL 写
+	// 只有它能在同一事务里同时做 ent 写（桥接/状态）与原生 SQL 读写
 	// （change_approval_chains 无 ent schema），终态收口才具备原子性。
 	// 仓储没有原生句柄时（mock/legacy 装配）退化为纯 ent 事务。
+
+	// approvalDecidedByBridge 标记本次审批是否被 BPMN 桥接真正消费（写成
+	// ProcessApprovalDecision 审计事实）。会签门禁只在这个前提下求值：
+	// 未绑定流程时审批决定不落库，任何"求值"都看不到这一票，强行按链判定
+	// 会把单级审批永久卡在 pending（见 api-reference「审批与状态流转」）。
+	approvalDecidedByBridge := false
+
+	// 审批链的读取位置取决于事务是否具备原生 SQL 句柄：
+	//
+	//   · 生产装配（EntRepository 同时实现 workflowTxStarter 与
+	//     approvalChainQuerier）：先开事务，再用**事务自己的**句柄读审批链与
+	//     决策表。授权判定、会签求值与桥接写/状态 CAS 因此共享同一快照、
+	//     同一条连接——读不会向池里再要第二条，池=1 也不会阻塞。
+	//   · 退化装配（mock 仓储 / 纯 ent 事务）：没有原生句柄，读取只能留在
+	//     事务外；否则事务内会回退到全局 client，重演「事务持连接再要连接」
+	//     的自锁（与 service_request 仓储 Create 的约束冲突回查同一类缺陷）。
+	//
+	// 早期版本把所有读都放在事务外，靠「复用快照与事务内重读等价」的论证
+	// 规避自锁；但快照与事务之间仍有窗口：审批链被并发改写时，授权判定和
+	// 会签求值会基于已经失效的链。把读收进事务后这个窗口消失。
+	needApproval := targetStatus == "approved" || targetStatus == "rejected"
+	starter, canStartRawTx := s.repo.(workflowTxStarter)
+	chainReader, canReadThroughTx := s.repo.(approvalChainQuerier)
+	readThroughTx := needApproval && s.entClient != nil && canStartRawTx && canReadThroughTx
+
 	var tx *WorkflowTx
-	if s.entClient != nil {
-		if starter, ok := s.repo.(workflowTxStarter); ok {
+	var approvalChain []*ApprovalChain
+
+	if readThroughTx {
+		var txErr error
+		tx, txErr = starter.BeginWorkflowTx(ctx)
+		if txErr != nil {
+			return nil, fmt.Errorf("开启事务失败: %w", txErr)
+		}
+		defer tx.Rollback()
+		chain, chainErr := chainReader.GetApprovalChainWithQuerier(ctx, tx.Querier(), id, tenantID)
+		if chainErr != nil {
+			s.logger.Errorw("TransitionStatus: failed to get approval chain", "error", chainErr, "change_id", id, "tenant_id", tenantID)
+			return nil, fmt.Errorf("failed to get approval chain")
+		}
+		approvalChain = chain
+	}
+
+	// For approval actions, verify user is the approver
+	if needApproval {
+		if !readThroughTx {
+			chain, chainErr := s.repo.GetApprovalChain(ctx, id, tenantID)
+			if chainErr != nil {
+				s.logger.Errorw("TransitionStatus: failed to get approval chain", "error", chainErr, "change_id", id, "tenant_id", tenantID)
+				return nil, fmt.Errorf("failed to get approval chain")
+			}
+			approvalChain = chain
+		}
+		decisions, decErr := s.approvalDecisionsInScope(ctx, tx, id, tenantID)
+		if decErr != nil {
+			s.logger.Errorw("TransitionStatus: failed to get approval decisions", "error", decErr, "change_id", id, "tenant_id", tenantID)
+			return nil, fmt.Errorf("failed to get approval decisions")
+		}
+		decidedActors := map[int]struct{}{}
+		for _, d := range decisions {
+			decidedActors[d.ApproverID] = struct{}{}
+		}
+		isApprover := false
+		for _, c := range approvalChain {
+			if c.ApproverID == userID {
+				if _, decided := decidedActors[userID]; !decided {
+					isApprover = true
+					break
+				}
+			}
+		}
+		if !isApprover {
+			// 找不到该用户的待办审批有两种截然不同的成因，必须区分：
+			//  1. 用户确实不是审批人，或已经审批过 → 403（ErrNotApprover）
+			//  2. 并发场景下审批已被抢先者消费 → 409（ErrConcurrentModification）
+			// 判据：重新读取变更状态。若与本次校验时的快照不同，说明状态已被
+			// 其他请求推进，此时返回"不是审批人"会误导调用方（用户其实是审批人，
+			// 只是来晚了），也会让运维误判为权限配置问题。
+			// 重读也必须走事务句柄（有事务时），否则又是一次跨句柄读。
+			if freshStatus, getErr := s.currentStatusInScope(ctx, tx, id, tenantID); getErr == nil && freshStatus != c.Status {
+				return nil, fmt.Errorf("%w: 审批已被并发处理（状态 '%s' → '%s'）",
+					ErrConcurrentModification, c.Status, freshStatus)
+			}
+			return nil, fmt.Errorf("%w: user_id=%d", ErrNotApprover, userID)
+		}
+	}
+
+	// 非审批动作（或退化装配）到此才开事务：事务只服务于桥接写入与状态 CAS。
+	// 顺序要求：先开事务再读会让事务「持连接再要连接」。
+	if tx == nil && s.entClient != nil {
+		if canStartRawTx {
 			var txErr error
 			tx, txErr = starter.BeginWorkflowTx(ctx)
 			if txErr != nil {
@@ -1078,51 +1167,8 @@ func (s *Service) TransitionStatus(ctx context.Context, id, tenantID, userID int
 		defer tx.Rollback()
 	}
 
-	// approvalDecidedByBridge 标记本次审批是否被 BPMN 桥接真正消费（写成
-	// ProcessApprovalDecision 审计事实）。会签门禁只在这个前提下求值：
-	// 未绑定流程时审批决定不落库，任何"求值"都看不到这一票，强行按链判定
-	// 会把单级审批永久卡在 pending（见 api-reference「审批与状态流转」）。
-	approvalDecidedByBridge := false
-
-	// For approval actions, verify user is the approver
+	// For approval actions, bridge the decision into BPMN.
 	if targetStatus == "approved" || targetStatus == "rejected" {
-		chain, err := s.repo.GetApprovalChain(ctx, id, tenantID)
-		if err != nil {
-			s.logger.Errorw("TransitionStatus: failed to get approval chain", "error", err, "change_id", id, "tenant_id", tenantID)
-			return nil, fmt.Errorf("failed to get approval chain")
-		}
-		decisions, err := s.GetBPMNApprovalDecisions(ctx, id, tenantID)
-		if err != nil {
-			s.logger.Errorw("TransitionStatus: failed to get approval decisions", "error", err, "change_id", id, "tenant_id", tenantID)
-			return nil, fmt.Errorf("failed to get approval decisions")
-		}
-		decidedActors := map[int]struct{}{}
-		for _, d := range decisions {
-			decidedActors[d.ApproverID] = struct{}{}
-		}
-		isApprover := false
-		for _, c := range chain {
-			if c.ApproverID == userID {
-				if _, decided := decidedActors[userID]; !decided {
-					isApprover = true
-					break
-				}
-			}
-		}
-		if !isApprover {
-			// 找不到该用户的待办审批有两种截然不同的成因，必须区分：
-			//  1. 用户确实不是审批人，或已经审批过 → 403（ErrNotApprover）
-			//  2. 并发场景下审批已被抢先者消费 → 409（ErrConcurrentModification）
-			// 判据：重新读取变更状态。若与本次校验时的快照不同，说明状态已被
-			// 其他请求推进，此时返回"不是审批人"会误导调用方（用户其实是审批人，
-			// 只是来晚了），也会让运维误判为权限配置问题。
-			if fresh, getErr := s.repo.Get(ctx, id, tenantID); getErr == nil && fresh.Status != c.Status {
-				return nil, fmt.Errorf("%w: 审批已被并发处理（状态 '%s' → '%s'）",
-					ErrConcurrentModification, c.Status, fresh.Status)
-			}
-			return nil, fmt.Errorf("%w: user_id=%d", ErrNotApprover, userID)
-		}
-
 		// 审批先桥接完成对应的 BPMN 待办任务（以流程任务为权威审批来源）。
 		// 三态语义：无关联流程实例 → 回退纯业务审批；已绑定但无可操作待办 → bridge 返回
 		// conflict 并中止，避免业务状态与流程状态分叉。
@@ -1204,11 +1250,11 @@ func (s *Service) TransitionStatus(ctx context.Context, id, tenantID, userID int
 	//   · 达阈值 → 继续走 approved 状态推进
 	// 求值读的是 tx.Client() 的决策表：本次审批刚由桥接写入同一事务，若读出
 	// 事务外连接会看不到这一票，导致最后一票永远无法达标。
+	// 审批链本身用开事务前的快照（approvalChain）：桥接写的是
+	// ProcessApprovalDecision，不改 change_approval_chains，快照与重读等价；
+	// 在事务里重读会让事务再向池里要一条连接。
 	if targetStatus == "approved" && tx != nil && approvalDecidedByBridge {
-		chain, chainErr := s.repo.GetApprovalChain(ctx, id, tenantID)
-		if chainErr != nil {
-			return nil, fmt.Errorf("failed to get approval chain: %w", chainErr)
-		}
+		chain := approvalChain
 		decisions, decErr := s.bpmnApprovalDecisionsWithClient(ctx, tx.Client(), id, tenantID)
 		if decErr != nil {
 			return nil, fmt.Errorf("failed to get approval decisions: %w", decErr)
@@ -1243,10 +1289,8 @@ func (s *Service) TransitionStatus(ctx context.Context, id, tenantID, userID int
 	// 静默退化成「一个人批掉整单」——与其在文档里写一句"请配置模板"，不如让
 	// 缺失配置当场报错（与主路径 2026-10-22 修复的缺陷同源）。
 	if targetStatus == "approved" && !approvalDecidedByBridge {
-		chain, chainErr := s.repo.GetApprovalChain(ctx, id, tenantID)
-		if chainErr != nil {
-			return nil, fmt.Errorf("failed to get approval chain: %w", chainErr)
-		}
+		// 同上：用开事务前的审批链快照，避免事务内再取一条连接。
+		chain := approvalChain
 		// 用本票合成一次审批历史：够阈值就放行，不够就拒绝，不依赖任何持久化。
 		thisVote := []*ApprovalRecord{{ApproverID: userID, Status: "approved"}}
 		applyChainLevels(chain, thisVote)
@@ -1481,6 +1525,44 @@ func (s *Service) bpmnApprovalDecisionsWithClient(ctx context.Context, client *e
 		})
 	}
 	return records, nil
+}
+
+// approvalChainQuerier 由能从调用方事务句柄读取审批链的仓储实现（EntRepository）。
+//
+// 用可选接口而不是加进 Repository：mock 仓储（单测）没有原生 *sql.Tx，
+// 强行加入会让所有既有 mock 编译失败，且语义上并不成立。
+type approvalChainQuerier interface {
+	GetApprovalChainWithQuerier(ctx context.Context, q database.SQLExecutor, changeID, tenantID int) ([]*ApprovalChain, error)
+}
+
+// approvalDecisionsInScope 读取审批决定：有事务句柄时用事务内的 ent client，
+// 否则退回全局 client。必须用事务句柄，否则读不到本事务刚由桥接写入的这一票，
+// 会签求值就会永远差一票。
+func (s *Service) approvalDecisionsInScope(ctx context.Context, tx *WorkflowTx, changeID, tenantID int) ([]*ApprovalRecord, error) {
+	if tx != nil && tx.Client() != nil {
+		return s.bpmnApprovalDecisionsWithClient(ctx, tx.Client(), changeID, tenantID)
+	}
+	return s.GetBPMNApprovalDecisions(ctx, changeID, tenantID)
+}
+
+// currentStatusInScope 读取变更当前状态：有事务句柄时用事务内的 ent client，
+// 否则退回仓储。用于区分「不是审批人」与「审批已被并发消费」——该判断发生在
+// 事务内，走仓储就又变成跨句柄读（事务持连接再向池里要一条）。
+func (s *Service) currentStatusInScope(ctx context.Context, tx *WorkflowTx, id, tenantID int) (string, error) {
+	if tx != nil && tx.Client() != nil {
+		entity, err := tx.Client().Change.Query().
+			Where(change.IDEQ(id), change.TenantIDEQ(tenantID)).
+			Only(ctx)
+		if err != nil {
+			return "", err
+		}
+		return string(entity.Status), nil
+	}
+	fresh, err := s.repo.Get(ctx, id, tenantID)
+	if err != nil {
+		return "", err
+	}
+	return fresh.Status, nil
 }
 
 // ==================== PIR (Post-Implementation Review) Methods ====================

@@ -324,7 +324,8 @@ func (s *ProvisioningService) ExecuteTask(ctx context.Context, taskID, tenantID,
 
 	// 副作用闸门：任务可领取不代表其关联申请仍有效。已撤回/拒绝/终态的申请
 	// 不得被复活并重开云资源——放在原子领取之前，拒绝时任务状态不变。
-	if err := s.assertServiceRequestDeliverable(ctx, task, tenantID); err != nil {
+	// 此处尚未开启事务，用 s.client（无第二条连接可占）。
+	if err := s.assertServiceRequestDeliverable(ctx, s.client, task, tenantID); err != nil {
 		return task, err
 	}
 
@@ -707,8 +708,15 @@ func sanitizeProvisioningError(err error) string {
 // 资源（或人工判定成 delivered），撤回形同虚设。这是副作用动作的撤回绕过 + 数据损坏。
 //
 // 查询失败按 fail-closed 处理（拒绝交付），避免「查不到就放行」把未知当安全。
-func (s *ProvisioningService) assertServiceRequestDeliverable(ctx context.Context, task *ent.ProvisioningTask, tenantID int) error {
-	sr, err := s.client.ServiceRequest.Query().
+//
+// client 参数是**连接归属**而不是可选项：调用方已在事务里时必须传 tx.Client()。
+// 用 s.client 会在事务仍持有一条连接的情况下再向池里要第二条——池=1 时永久阻塞，
+// 池=N 时并发请求把池占死（与 service_request 仓储的 Create 同一类自锁）。
+func (s *ProvisioningService) assertServiceRequestDeliverable(ctx context.Context, client *ent.Client, task *ent.ProvisioningTask, tenantID int) error {
+	if client == nil {
+		client = s.client
+	}
+	sr, err := client.ServiceRequest.Query().
 		Where(servicerequest.ID(task.ServiceRequestID), servicerequest.TenantID(tenantID)).
 		Only(ctx)
 	if err != nil {
@@ -858,7 +866,8 @@ func (s *ProvisioningService) ResolveTaskManually(ctx context.Context, taskID, t
 		return task, ErrProvisioningTaskNotResolvable
 	}
 	// 与 ExecuteTask 同一道副作用闸门：已撤回的申请不得被人工判定成 delivered。
-	if err := s.assertServiceRequestDeliverable(ctx, task, tenantID); err != nil {
+	// 这里事务已开启，必须走 tx.Client()——用 s.client 会「持连接再要连接」。
+	if err := s.assertServiceRequestDeliverable(ctx, tx.Client(), task, tenantID); err != nil {
 		return task, err
 	}
 

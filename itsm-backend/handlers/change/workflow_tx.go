@@ -6,6 +6,7 @@ import (
 	"errors"
 	"fmt"
 
+	"itsm-backend/database"
 	"itsm-backend/ent"
 
 	entsql "entgo.io/ent/dialect/sql"
@@ -34,6 +35,19 @@ type WorkflowTx struct {
 // Client 返回绑定当前事务的 ent 客户端。事务内的所有 ent 写都必须走它，
 // 否则写入会落到事务之外，回滚时不被撤销。
 func (t *WorkflowTx) Client() *ent.Client { return t.client }
+
+// Querier 返回绑定当前事务的原生 SQL 句柄。
+//
+// 用途：`change_approval_chains` 没有 ent schema，只能用原生 SQL 读；事务内
+// 读必须用这条句柄，不能回退到仓储的 *sql.DB——那会在事务已持有一条连接时
+// 再向池里要第二条，池=1 时永久阻塞。纯 ent 事务（未装配 *sql.DB 的
+// mock/legacy 装配）没有原生句柄，返回 nil，调用方据此把读取留在事务外。
+func (t *WorkflowTx) Querier() database.SQLExecutor {
+	if t == nil || t.sqlTx == nil {
+		return nil
+	}
+	return t.sqlTx
+}
 
 // Commit 提交事务。
 func (t *WorkflowTx) Commit() error {

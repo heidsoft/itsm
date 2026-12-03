@@ -34,30 +34,40 @@ mkdir -p "${BIN_DIR}" "${STAGE_ROOT}"
 
 # The generation itself is isolated in a per-run staging dir, but the diff +
 # write-back phase must be serialized: two concurrent runs could otherwise
-# interleave deletes and copies into ent/. Use an atomic mkdir lock (portable
-# on macOS where flock is unavailable) and revoke stale locks by owner PID.
-SYNC_LOCK_DIR="${CACHE_DIR}/.sync.lock"
+# interleave deletes and copies into ent/.
+#
+# The lock is a single file created with `set -o noclobber` (atomic on macOS,
+# where flock is unavailable). It used to be a directory created with mkdir,
+# but releasing it needed `rmdir`, and any environment that denies directory
+# removal (sandboxed agents, some CI sandboxes) silently left the lock behind —
+# every later run then spun for 300s and aborted. A file lock only needs
+# `rm -f`, which is far more universally permitted. Stale locks are reclaimed
+# by owner-PID liveness, plus a mtime grace period for the window between
+# creating the file and writing the PID into it.
+SYNC_LOCK_FILE="${CACHE_DIR}/.sync.lock.pid"
 LOCK_HELD=0
 
 acquire_sync_lock() {
   local deadline=$((SECONDS + 300))
   while true; do
-    if mkdir "${SYNC_LOCK_DIR}" 2>/dev/null; then
-      echo "$$" > "${SYNC_LOCK_DIR}/owner"
+    if ( set -o noclobber; printf '%s\n' "$$" > "${SYNC_LOCK_FILE}" ) 2>/dev/null; then
       LOCK_HELD=1
       return 0
     fi
     local owner=""
-    if [ -f "${SYNC_LOCK_DIR}/owner" ]; then
-      owner="$(cat "${SYNC_LOCK_DIR}/owner" 2>/dev/null || true)"
-      if [ -n "${owner}" ] && ! kill -0 "${owner}" 2>/dev/null; then
-        rm -f "${SYNC_LOCK_DIR}/owner" 2>/dev/null || true
-        rmdir "${SYNC_LOCK_DIR}" 2>/dev/null || true
-        continue
-      fi
+    owner="$(cat "${SYNC_LOCK_FILE}" 2>/dev/null || true)"
+    if [ -n "${owner}" ] && ! kill -0 "${owner}" 2>/dev/null; then
+      # 持有者进程已消失（崩溃 / 被 kill -9）：立即回收。
+      rm -f "${SYNC_LOCK_FILE}" 2>/dev/null || true
+      continue
+    fi
+    if [ -z "${owner}" ] && [ -n "$(find "${SYNC_LOCK_FILE}" -maxdepth 0 -mmin +1 2>/dev/null)" ]; then
+      # 锁文件为空且已存在超过 1 分钟：创建者在写 PID 之前就死了。
+      rm -f "${SYNC_LOCK_FILE}" 2>/dev/null || true
+      continue
     fi
     if [ "${SECONDS}" -ge "${deadline}" ]; then
-      echo "[entgen] another sync holds ${SYNC_LOCK_DIR}; aborting after 300s" >&2
+      echo "[entgen] another sync holds ${SYNC_LOCK_FILE}; aborting after 300s" >&2
       return 1
     fi
     sleep 1
@@ -66,8 +76,7 @@ acquire_sync_lock() {
 
 release_sync_lock() {
   if [ "${LOCK_HELD}" = "1" ]; then
-    rm -f "${SYNC_LOCK_DIR}/owner" 2>/dev/null || true
-    rmdir "${SYNC_LOCK_DIR}" 2>/dev/null || true
+    rm -f "${SYNC_LOCK_FILE}" 2>/dev/null || true
     LOCK_HELD=0
   fi
   return 0
@@ -141,6 +150,7 @@ acquire_sync_lock
 python3 - "${BACKEND_DIR}" "${STAGE_DIR}" "${MODE}" <<'PY'
 import hashlib
 import os
+import re
 import shutil
 import sys
 from pathlib import Path
@@ -155,6 +165,12 @@ def list_files(root):
 def digest(path):
     return hashlib.sha256(path.read_bytes()).hexdigest()
 
+IMPORT_BLOCK = re.compile(rb"import \([^)]*\)", re.S)
+
+def importless(path):
+    """去掉 import 块后的内容：用来把「纯格式化漂移」与「真实生成漂移」区分开。"""
+    return IMPORT_BLOCK.sub(b"import (IMPORTS)", path.read_bytes(), count=1)
+
 staged = list_files(stage)
 current = list_files(ent)
 
@@ -168,8 +184,18 @@ if bad:
 changes = []
 for rel, src in sorted(staged.items()):
     dst = ent / rel
-    if not dst.exists() or digest(dst) != digest(src):
-        changes.append(("A" if not dst.exists() else "M", rel))
+    if not dst.exists():
+        changes.append(("A", rel))
+        continue
+    if digest(dst) == digest(src):
+        continue
+    # 只有 import 块不同 → 生成路径不同（stock entc 会跑 goimports 重排分组，
+    # cmd/entgen 的暂存在模块外、留裸输出）。这不是 schema 变更，报出来时要
+    # 说清楚，否则下一个人会以为生成物过期、白跑一次完整生成。
+    if importless(dst) == importless(src):
+        changes.append(("F", rel))
+        continue
+    changes.append(("M", rel))
 
 for rel, dst in sorted(current.items()):
     if rel in staged or rel == "generate.go" or rel.startswith("schema/"):
@@ -187,6 +213,16 @@ print(f"[entgen] schemas={schema_count} staged_files={len(staged)} mutation_line
 for kind, rel in changes:
     print(f"  {kind} {rel}")
 print(f"[entgen] {len(changes)} file(s) differ")
+
+formatting_only = sum(1 for kind, _ in changes if kind == "F")
+if formatting_only:
+    print(
+        f"[entgen] {formatting_only} of them differ ONLY in import grouping "
+        "(F). That means they were produced by a different path — stock `entc` "
+        "CLI, `go generate ./ent`, or IDE format-on-save — not by a schema change. "
+        "Run `make entgen` to normalise; see docs/delivery/entc-codegen-runbook.md.",
+        file=sys.stderr,
+    )
 
 budget = int(os.environ.get("ENTGEN_MUTATION_BUDGET", "250000"))
 if mutation_lines > budget:
@@ -216,3 +252,13 @@ for kind, rel in changes:
             tmp.unlink()
 print("[entgen] synced into ent/")
 PY
+
+if [ "${MODE}" = "apply" ]; then
+  # The fingerprint records the *inputs* (go directive, ent version/checksums,
+  # generator source). Regenerating after an input change leaves it stale until
+  # someone refreshes it; saying so here is cheaper than a red CI run later.
+  if ! bash "${BACKEND_DIR}/scripts/codegen-fingerprint.sh" --check >/dev/null 2>&1; then
+    echo "[entgen] note: codegen inputs changed since the committed fingerprint."
+    echo "[entgen]       run 'make entgen-fingerprint' and commit codegen-fingerprint.json."
+  fi
+fi

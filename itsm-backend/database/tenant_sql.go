@@ -46,6 +46,31 @@ func WithTenantSQL[T any](ctx context.Context, db *sql.DB, tenantID int, fn func
 	return fn(conn)
 }
 
+// WithTenantQuerier is the connection-agnostic counterpart to WithTenantSQL:
+// the caller already owns a handle (typically the *sql.Tx of a business
+// transaction), so this only enforces the tenant preconditions and hands the
+// querier straight through.
+//
+// Why it exists: a repository that always goes through WithTenantSQL needs a
+// *sql.DB, which means "read the approval chain" executed inside a transaction
+// would acquire a *second* connection from the pool while the transaction still
+// holds the first. With MaxOpenConns=1 that is a permanent hang, and with N
+// concurrent requests it is pool exhaustion. Passing the transaction's own
+// querier removes the second acquisition entirely.
+func WithTenantQuerier[T any](ctx context.Context, q SQLExecutor, tenantID int, fn func(SQLExecutor) (T, error)) (T, error) {
+	var zero T
+	if q == nil {
+		return zero, fmt.Errorf("tenant SQL querier is not configured")
+	}
+	if tenantID <= 0 {
+		return zero, fmt.Errorf("tenant SQL requires a positive tenant ID")
+	}
+	if contextTenant, ok := tenantctx.TenantID(ctx); ok && contextTenant != tenantID {
+		return zero, fmt.Errorf("tenant SQL context tenant %d does not match query tenant %d", contextTenant, tenantID)
+	}
+	return fn(q)
+}
+
 // WithTenantTx is the transaction counterpart to WithTenantSQL. The callback
 // must only perform database work; this helper commits on success and rolls
 // back on every error, so callers cannot accidentally commit a transaction

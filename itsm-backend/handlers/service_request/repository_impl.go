@@ -183,9 +183,14 @@ func (r *EntRepository) Create(ctx context.Context, req *ServiceRequest, approva
 	savedReq, err := create.Save(ctx)
 	if err != nil {
 		// 提交幂等：唯一键 (tenant, requester, request_key) 命中说明并发/串行重复提交。
-		// 回滚当前事务后从事务外回查既有行；命中即返回同一条申请，零审批链/零副作用。
-		// 注意 defer tx.Rollback() 已覆盖回滚，这里只做回查；无 requestKey 时按原错误返回。
+		// 必须**先回滚再回查**：回查走 r.client，需要第二条连接；若此时事务仍持有
+		// 自己的连接，则 MaxOpenConns=1 时串行重复也会永久阻塞，并发数 ≥ 池容量时
+		// 池会被「持连接等连接」的请求全部占死（生产默认 25，双击/网关重发即可触发）。
+		// 与 CreateWithWorkflowCommand 的同类分支保持同一顺序。
 		if ent.IsConstraintError(err) && req.RequestKey != nil && *req.RequestKey != "" {
+			if rbErr := tx.Rollback(); rbErr != nil {
+				return nil, fmt.Errorf("creating service request: %w; rollback: %v", err, rbErr)
+			}
 			existing, lookupErr := r.idempotentLookup(ctx, req)
 			if lookupErr != nil {
 				return nil, fmt.Errorf("creating service request: %w (idempotent lookup failed: %v)", err, lookupErr)
@@ -193,6 +198,8 @@ func (r *EntRepository) Create(ctx context.Context, req *ServiceRequest, approva
 			if existing != nil {
 				return existing, nil
 			}
+			// 约束错误但查不到既有行（理论上不该发生）：按原错误返回，不能再回滚。
+			return nil, fmt.Errorf("creating service request: %w", err)
 		}
 		return nil, fmt.Errorf("creating service request: %w", err)
 	}

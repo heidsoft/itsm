@@ -57,6 +57,22 @@ cd ent
 只在 `make entgen` 本身不可用时用；它会**原地写入** `ent/`，中断后须
 `git checkout -- itsm-backend/ent` 恢复。
 
+> **⚠️ 方式 A / B / C 的产物与 `make entgen` 不是逐字节相同（2026-12-01 实测）**
+>
+> stock `entc` CLI 在模块内原地生成，会跑 goimports 并按 `.golangci.yml` 的
+> `local-prefixes: itsm-backend` 重排 import 分组（`"time"` 归到 stdlib 组）；
+> 而 `cmd/entgen` 写到模块外的暂存目录，goimports 无法解析模块路径，留下生成器裸输出
+> （`"time"` 排在 local 组末尾）。
+>
+> 两者**只有 import 块不同、语义完全相同**，但字节不同 → `make entgen-check` 必红。
+> 已提交的 `ent/` 基线是 `cmd/entgen` 的裸输出形态（853 个文件如此），所以：
+>
+> - 用方式 A/B/C 生成后，**必须再跑一次 `make entgen`** 把产物拉回规范形态；
+> - 更稳妥的是根本不用方式 A/B/C——`make entgen` 已经解决写入安全，没有理由绕行。
+>
+> 2026-12-01 那次「6 个文件漂移」（`mutation.go` / `runtime.go` / `servicerequest*.go`）
+> 就是这么来的：#158 用 stock 路径重生成后，`entgen-check` 从此恒红。
+
 ### 方式 B：旧入口（已弃用，仅为兼容旧脚本）
 
 ```bash
@@ -131,7 +147,9 @@ GOMEMLIMIT=14GiB /tmp/entc generate ./schema
 cd /Users/heidsoft/Downloads/research/itsm
 
 # 1. schema 未改动时，ent/ 应当零 diff（证明生成是确定性的、可复现的）
-git status --porcelain -- itsm-backend/ent | wc -l    # 应为 0
+#    前提：这一步生成用的是 make entgen（cmd/entgen）。用方式 A/B/C 生成会因
+#    goimports 分组差异出现 6 个「仅 import 不同」的文件，那是工具路径差异，不是漂移。
+make entgen-check      # exit=0 才算一致；比 git status 更准（不写盘）
 
 # 2. 编译
 cd itsm-backend && go build ./...
@@ -142,23 +160,57 @@ go test ./service/... ./handlers/... -count=1
 
 ---
 
+## 三·补、生成输入指纹（codegen-fingerprint.json）
+
+`make entgen-check` 回答的是「ent/ 与当前输入一致吗」，但它不解释**为什么**漂移。工具链或 ent 版本一换，生成的 diff 就是几百个文件的格式重排，评审时无法区分「schema 改了」与「换了 Go 版本」。
+
+`codegen-fingerprint.json`（提交在 `itsm-backend/` 根）记录的是生成**输入**，与生成物无关：
+
+| 字段 | 含义 | 是否参与比对 |
+|---|---|---|
+| `goDirective` / `toolchainDirective` | `go.mod` 的语言/工具链指令（决定 `go/format` 行为） | 是 |
+| `entVersion` | `go.mod` 里的 `entgo.io/ent` 版本 | 是 |
+| `entModuleSum` / `entModuleGoModSum` | 该 ent 版本在 `go.sum` 的 `h1:` 校验和（证明模块字节没变） | 是 |
+| `generatorSha256` | `cmd/entgen/**` 全量源码的 sha256 | 是 |
+| `goRuntimeVersion` / `goRuntimeFull` | 本机 `go version` | 否（仅提示） |
+| `schemaSha256` / `schemaFiles` | `ent/schema/**/*.go` 摘要 | 否（语义漂移由 entgen-check 负责） |
+
+```bash
+make entgen-fingerprint-check   # CI：输入漂移即 FAIL，不生成、不写盘（秒级）
+make entgen-fingerprint         # 刷新基线（工具链/ent/生成器变更后，与生成物同一提交）
+```
+
+为什么 `entModuleSum` 取自 `go.sum` 而不是哈希整个 `go.sum`：无关依赖升级不应触发指纹漂移，而 ent 模块字节变了必须触发。
+
+为什么 schema 不参与比对：schema 改动本来就要重新生成，`entgen-check` 已经强制这一点；把 schema 也塞进指纹只会让每个 schema PR 多一步无信息量的基线刷新。
+
+**判定纪律**：指纹 FAIL 时不要直接 `make entgen-fingerprint` 洗掉。先看是哪个字段变了——
+- `goDirective`/`entVersion`/`entModule*`：工具链/依赖变更，先 `make entgen` 生成并**逐文件确认差异只来自工具链**，再刷新指纹；
+- `generatorSha256`：`cmd/entgen` 被改过，生成逻辑变了，必须重新生成并评审。
+
+---
+
 ## 四、改过 schema 之后的完整流程
 
 ```bash
 # 1. 改 schema（例如给 knowledgearticle 加字段）
 vim itsm-backend/ent/schema/knowledgearticle.go
 
-# 2. 生成
-cd itsm-backend/ent && ( /usr/bin/time -l /tmp/entc generate ./schema ) > /tmp/entc.log 2>&1
+# 2. 生成（必须走 make entgen：只有它产出的字节形态与已提交基线一致）
+make entgen
 
 # 3. 确认编译
-cd .. && go build ./...
+cd itsm-backend && go build ./...
 
 # 4. 跑测试（重点看 service/ 与 handlers/）
 go test ./service/... ./handlers/... -count=1
 
 # 5. 检查 diff 范围是否合理（不应有大量无关文件变动）
 cd .. && git status --porcelain -- itsm-backend/ent
+
+# 6. schema 变化不需要刷新指纹（schema 是 informational）；
+#    若同时动了 go.mod / cmd/entgen，则必须：
+make entgen-fingerprint
 ```
 
 **生产环境别忘了**：镜像上线前必须跑 `ent migrate`（见 AGENTS.md）。

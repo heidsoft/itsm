@@ -18,6 +18,7 @@ import (
 	"itsm-backend/internal/datascope"
 	"itsm-backend/internal/invocationid"
 	"itsm-backend/internal/knowledgeaccess"
+	"itsm-backend/internal/toolapproval"
 	"itsm-backend/metrics"
 	"itsm-backend/middleware"
 )
@@ -534,7 +535,7 @@ func businessRefsFromArgs(args map[string]interface{}) (ticketID, changeID int) 
 func (s *Service) DryRunTool(ctx context.Context, userID, tenantID int, role, name string, args map[string]interface{}) (*dto.ToolDryRunResponse, error) {
 	// 普通模式：按请求者自己的主体判定。
 	return s.dryRunForPrincipal(ctx, userID, tenantID, role, name, args,
-		authz.PrincipalFromContext(ctx), 0, "")
+		authz.PrincipalFromContext(ctx), 0, "", "")
 }
 
 // ReviewInvocation 复核一条**既有**工具调用：按它当时的发起主体与当前策略重新判定。
@@ -587,8 +588,17 @@ func (s *Service) ReviewInvocation(ctx context.Context, invocationID, tenantID, 
 		return nil, fmt.Errorf("%w: invocation %d initiator invalid: %v",
 			ErrToolPermissionDenied, invocationID, rerr)
 	}
+
+	// 审批有效期必须进入「现在能否执行」的结论：决策侧与执行侧都会拒绝过期
+	// 审批，复核读面若仍报 allowed=true，审批人看到的是一条必然失败的调用。
+	// 基准与放行/执行完全一致，避免三处各写一份时间判断而漂移。
+	// 这里只覆盖结论，不改被复核记录：复核仍是零副作用读面。
+	blockedReason := ""
+	if approvalRequestExpired(inv, inv.ApprovalState, time.Now()) {
+		blockedReason = fmt.Sprintf("审批已超过有效期（%s），请重新发起工具调用", toolapproval.TTL)
+	}
 	return s.dryRunForPrincipal(ctx, inv.UserID, tenantID, currentRole, inv.ToolName, decoded.Args,
-		decoded.Principal, inv.ID, inv.PolicyVersion)
+		decoded.Principal, inv.ID, inv.PolicyVersion, blockedReason)
 }
 
 // dryRunForPrincipal 是预演的唯一实现：普通预演与复核共用，只是判定主体不同。

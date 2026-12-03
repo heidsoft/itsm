@@ -11,6 +11,7 @@ import (
 	"time"
 
 	"itsm-backend/common"
+	"itsm-backend/database"
 	domainrole "itsm-backend/domain/role"
 	"itsm-backend/ent"
 	"itsm-backend/ent/change"
@@ -720,6 +721,20 @@ func (r *EntRepository) GetApprovalChain(ctx context.Context, changeID int, tena
 		return nil, fmt.Errorf("change approval chain repository not initialised")
 	}
 	return r.approvalChains.ListByChange(ctx, changeID, tenantID)
+}
+
+// GetApprovalChainWithQuerier 用调用方提供的事务句柄读取审批链。
+//
+// 与 GetApprovalChain 的区别只在连接归属：本方法不向池里取连接，句柄由
+// 调用方（通常是 WorkflowTx.Querier()）提供。TransitionStatus 用它把
+// 「授权判定 + 会签求值」和「桥接写 + 状态 CAS」收敛到同一事务、同一条连接。
+func (r *EntRepository) GetApprovalChainWithQuerier(
+	ctx context.Context, q database.SQLExecutor, changeID int, tenantID int,
+) ([]*ApprovalChain, error) {
+	if r.approvalChains == nil {
+		return nil, fmt.Errorf("change approval chain repository not initialised")
+	}
+	return r.approvalChains.ListByChangeWithQuerier(ctx, q, changeID, tenantID)
 }
 
 func (r *EntRepository) DeleteApprovalChain(ctx context.Context, changeID int, tenantID int) error {

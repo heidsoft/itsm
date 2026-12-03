@@ -136,6 +136,43 @@ func (s *Store) SaveDeadlines(ctx context.Context, tenantID int, aggregateType s
 	return err
 }
 
+// EnsureDeadlines 只在聚合根尚无 SLA 状态时写入截止时间，返回是否真正落库。
+//
+// 与 SaveDeadlines 的差别是语义而不是写法：SaveDeadlines 是「把这行改成这组截止时间」
+// （覆盖），EnsureDeadlines 是「首次初始化，已有就什么都不做」。**创建期绑定必须是后者**：
+// 服务请求的提交幂等把「重复提交」实现为「唯一约束回查后原样返回既有申请」，
+// 调用方拿到的是一个零新业务记录的既有聚合根，随后仍会走一遍创建期绑定。
+// 若这里用覆盖式写入，第二次算出的截止时间会把首次的写掉（存量请求的 SLA 计时窗口
+// 被静默重置），并把已 resolved 的状态强行改回 active（已关闭的 SLA 被复活）。
+//
+// 并发安全由 (tenant_id, aggregate_type, aggregate_id) 唯一索引保证：两个并发绑定
+// 只有一个能插入成功，另一个拿到约束冲突即视为「已初始化」，返回 (false, nil)。
+// 因此调用方无需先查后插，也不存在 TOCTOU 窗口。
+func (s *Store) EnsureDeadlines(ctx context.Context, tenantID int, aggregateType string, aggregateID int, slaDefinitionID int, responseDeadline, resolutionDeadline *time.Time) (bool, error) {
+	cr := s.client.SLAState.Create().
+		SetTenantID(tenantID).
+		SetAggregateType(aggregateType).
+		SetAggregateID(aggregateID).
+		SetStatus("active")
+	if slaDefinitionID > 0 {
+		cr.SetSLADefinitionID(slaDefinitionID)
+	}
+	if responseDeadline != nil {
+		cr.SetResponseDeadline(*responseDeadline)
+	}
+	if resolutionDeadline != nil {
+		cr.SetResolutionDeadline(*resolutionDeadline)
+	}
+
+	if _, err := cr.Save(ctx); err != nil {
+		if ent.IsConstraintError(err) {
+			return false, nil
+		}
+		return false, err
+	}
+	return true, nil
+}
+
 // GetState 查询聚合根的 SLA 状态。
 func (s *Store) GetState(ctx context.Context, tenantID int, aggregateType string, aggregateID int) (*ent.SLAState, error) {
 	return s.client.SLAState.Query().

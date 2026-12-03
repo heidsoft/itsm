@@ -3,8 +3,6 @@
 package ent
 
 import (
-	"time"
-
 	"itsm-backend/ent/aianalysisresult"
 	"itsm-backend/ent/alert"
 	"itsm-backend/ent/application"
@@ -148,6 +146,7 @@ import (
 	"itsm-backend/ent/user"
 	"itsm-backend/ent/vendor"
 	"itsm-backend/ent/workflowtemplate"
+	"time"
 )
 
 // The init function reads all schema descriptors with runtime code

@@ -78,6 +78,18 @@ func (s *bpmnTaskService) completeTaskEngine() *CustomProcessEngine {
 // 当前操作人是任务的 assignee/candidate，或是显式的 task:admin。
 // 后台任务必须携带 tenantctx 系统上下文，不能因为缺少 user_id 而静默放行。
 func (s *bpmnTaskService) AuthorizeTaskAccess(ctx context.Context, task *ent.ProcessTask, requireActor bool) error {
+	return s.authorizeTaskAccessWithClient(ctx, s.client, task, requireActor)
+}
+
+// authorizeTaskAccessWithClient 与 AuthorizeTaskAccess 同语义，但显式指定连接归属。
+//
+// 调用方已开启事务时必须传 tx.Client()：授权过程要读 user / candidate 表，用
+// s.client 会在事务仍持有一条连接时再向池里要第二条——池=1 时永久阻塞，池=N 时
+// 并发请求把池占死。client 为 nil 时退回 s.client（单测/legacy 装配）。
+func (s *bpmnTaskService) authorizeTaskAccessWithClient(ctx context.Context, client *ent.Client, task *ent.ProcessTask, requireActor bool) error {
+	if client == nil {
+		client = s.client
+	}
 	if task == nil {
 		return common.NewBusinessError(common.NotFoundCode, "任务不存在", "")
 	}
@@ -89,17 +101,17 @@ func (s *bpmnTaskService) AuthorizeTaskAccess(ctx context.Context, task *ent.Pro
 		return common.NewBusinessError(common.UnauthorizedCode, "缺少执行人身份，无法校验任务归属", "")
 	}
 	if role, ok := middleware.RBACRoleFromContext(ctx); ok &&
-		middleware.AuthorizeResourceForRole(ctx, s.client, role, "task", "admin", task.TenantID) {
+		middleware.AuthorizeResourceForRole(ctx, client, role, "task", "admin", task.TenantID) {
 		return nil
 	}
-	actor, actorErr := s.client.User.Query().Where(user.ID(userID), user.TenantID(task.TenantID)).Only(ctx)
+	actor, actorErr := client.User.Query().Where(user.ID(userID), user.TenantID(task.TenantID)).Only(ctx)
 	if actorErr != nil {
 		return common.NewBusinessError(common.ForbiddenCode, "当前用户不属于任务所在租户", "")
 	}
 	if identityMatchesTaskUser(task.TaskVariables["assigned_by"], actor) {
 		return nil
 	}
-	if err := s.completeTaskEngine().authorizeTaskActorWithClient(ctx, s.client, task); err == nil {
+	if err := s.completeTaskEngine().authorizeTaskActorWithClient(ctx, client, task); err == nil {
 		return nil
 	}
 	// 委托后原处理人仍应能读取自己处理过的任务；写操作仍只允许当前
@@ -514,7 +526,8 @@ func (s *bpmnTaskService) ReassignTask(ctx context.Context, taskID string, newAs
 		return fmt.Errorf("任务不存在或不属于当前租户: %w", err)
 	}
 	if strings.TrimSpace(task.Assignee) != "" && task.Assignee != "0" {
-		if err := s.AuthorizeTaskAccess(ctx, task, true); err != nil {
+		// 事务已开启：授权必须走 tx.Client()，否则「持连接再要连接」。
+		if err := s.authorizeTaskAccessWithClient(ctx, tx.Client(), task, true); err != nil {
 			return err
 		}
 	}

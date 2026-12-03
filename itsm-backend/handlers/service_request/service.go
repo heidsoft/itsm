@@ -119,6 +119,10 @@ func (s *Service) SetSLAService(slaSvc SRSLAService) { s.slaSvc = slaSvc }
 // 服务请求无 priority 字段——匹配走「不带优先级」的定义（租户为服务请求
 // 单独配的定义即可命中）；无匹配定义即不绑定（与问题域同一决策：
 // 不套用隐藏默认值，避免存量请求被静默绑上非预期时限）。
+//
+// 绑定是「只初始化一次」而不是「覆盖」：本函数在重复提交路径上会被再次调用
+// （唯一约束回查返回既有申请后，调用方拿到的仍是这条既有聚合根），
+// 覆盖式写入会重置存量请求的 SLA 截止时间，甚至把已解决的 SLA 改回 active。
 func (s *Service) bindSLAOnCreate(ctx context.Context, tenantID, requestID int) {
 	if s.slaSvc == nil {
 		return
@@ -136,8 +140,16 @@ func (s *Service) bindSLAOnCreate(ctx context.Context, tenantID, requestID int) 
 	if store == nil {
 		return
 	}
-	if err := store.SaveDeadlines(ctx, tenantID, "service_request", requestID, slaResult.SLADefinitionID, slaResult.ResponseDeadline, slaResult.ResolutionDeadline); err != nil {
+	created, err := store.EnsureDeadlines(ctx, tenantID, "service_request", requestID,
+		slaResult.SLADefinitionID, slaResult.ResponseDeadline, slaResult.ResolutionDeadline)
+	if err != nil {
 		s.logger.Warnw("Failed to save service request SLA state, continuing", "request_id", requestID, "error", err)
+		return
+	}
+	if !created {
+		// 已绑定过：重复提交/并发重放走到这里。保留既有截止时间与状态，不做任何写入。
+		s.logger.Debugw("Service request SLA already initialized, skip re-binding",
+			"tenant_id", tenantID, "request_id", requestID)
 	}
 }
 

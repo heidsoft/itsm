@@ -445,16 +445,28 @@ func (r *EntRepository) DecideToolInvocation(ctx context.Context, id, tenantID, 
 	return toToolInvocationDomain(updated), nil
 }
 
-// approvalRequestExpired 决定一次待决审批的有效期基准。
+// approvalRequestExpired 决定一条调用是否已超出审批有效期。
 //
-// 双人审批的第二票以「首审时间」为基准，而不是创建时间：否则首审人批完后
-// 第二个人可以无限期补票，双人复核就退化成「迟早会通过」。
-// 其余待决态（pending / pending_agent / pending_agent_two）以创建时间为基准。
+// 基准按状态取，不能一律用创建时间：
+//
+//   - pending / pending_agent / pending_agent_two：还没人批，以创建时间为基准；
+//   - awaiting_second：首票已过，以首审 approved_at 为基准，否则首审人批完后
+//     第二个人可以无限期补票，双人复核退化成「迟早会通过」；
+//   - approved：已批准、等待执行，以最终批准时间为基准（与执行侧同一口径）；
+//   - expired：已判定过期，恒为真，复核读面也必须给出「不可用」；
+//   - rejected / auto / 其他：审批有效期不适用（拒绝没有授权可过期，自动执行
+//     不经过人工审批），不得因为记录放久了就把它们说成过期。
 func approvalRequestExpired(inv *ent.ToolInvocation, state string, now time.Time) bool {
-	if state == "awaiting_second" {
+	switch state {
+	case "pending", "pending_agent", "pending_agent_two":
+		return toolapproval.Expired(inv.CreatedAt, now)
+	case "awaiting_second", "approved":
 		return toolapproval.Expired(inv.ApprovedAt, now)
+	case "expired":
+		return true
+	default:
+		return false
 	}
-	return toolapproval.Expired(inv.CreatedAt, now)
 }
 
 // Root Cause Analysis

@@ -1,0 +1,20 @@
+{
+  "compared": {
+    "entModuleGoModSum": "h1:z46QBUdGC+BATwsedbDuREfSS0oSCV+csdEYlL4p73s=",
+    "entModuleSum": "h1:/f2696BpwuWAEEG6PVGWflg6+Inrpq4pRWuNlWz/Skk=",
+    "entVersion": "v0.14.6",
+    "generatorSha256": "288ef5e81f4ab8c73e66dc4ac32233b8a89e538ca0b069ccad8d4ea23fcafdce",
+    "goDirective": "1.26.11",
+    "toolchainDirective": ""
+  },
+  "informational": {
+    "generatorFiles": [
+      "cmd/entgen/main.go"
+    ],
+    "goRuntimeFull": "go1.26.11 darwin/amd64",
+    "goRuntimeVersion": "go1.26.11",
+    "schemaFiles": 142,
+    "schemaSha256": "f1b15c3745f505a203b1e5e4f43a565cb5866999affd3aaa7321958f035a6850"
+  },
+  "schemaVersion": 1
+}

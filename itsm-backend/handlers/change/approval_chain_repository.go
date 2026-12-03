@@ -3,6 +3,7 @@ package change
 import (
 	"context"
 	"database/sql"
+	"fmt"
 	"time"
 
 	"itsm-backend/database"
@@ -25,7 +26,32 @@ func newChangeApprovalChainRepository(db *sql.DB) *changeApprovalChainRepository
 
 // ListByChange 返回审批链中每个 step（含审批人姓名）。
 // 返回空切片而非 nil：避免 JSON 序列化为 null 导致前端崩溃。
+//
+// 本方法从池里取连接（WithTenantSQL）。事务内必须改用
+// ListByChangeWithQuerier，否则会重演「事务持连接再向池里要第二条」的自锁。
 func (r *changeApprovalChainRepository) ListByChange(ctx context.Context, changeID, tenantID int) ([]*ApprovalChain, error) {
+	if r.db == nil {
+		return nil, fmt.Errorf("change approval chain database is not configured")
+	}
+	return database.WithTenantSQL(ctx, r.db, tenantID, func(q database.SQLExecutor) ([]*ApprovalChain, error) {
+		return scanApprovalChain(ctx, q, changeID, tenantID)
+	})
+}
+
+// ListByChangeWithQuerier 用调用方提供的 SQL 句柄读取审批链。
+//
+// 句柄可以是 *sql.DB（普通查询）或 *sql.Tx（事务内查询）。事务内传入
+// 事务自己的句柄时不会另取连接——这是 TransitionStatus 把审批链读取收进
+// 业务事务的前提，也是「池=1 时审批串行即阻塞」的消除点。
+func (r *changeApprovalChainRepository) ListByChangeWithQuerier(
+	ctx context.Context, q database.SQLExecutor, changeID, tenantID int,
+) ([]*ApprovalChain, error) {
+	return database.WithTenantQuerier(ctx, q, tenantID, func(q database.SQLExecutor) ([]*ApprovalChain, error) {
+		return scanApprovalChain(ctx, q, changeID, tenantID)
+	})
+}
+
+func scanApprovalChain(ctx context.Context, q database.SQLExecutor, changeID, tenantID int) ([]*ApprovalChain, error) {
 	const query = `
 		SELECT c.id, c.level, c.approver_id, u.name as approver_name, c.role, c.status, c.is_required, c.approval_type, c.threshold, c.created_at
 		FROM change_approval_chains c
@@ -33,23 +59,21 @@ func (r *changeApprovalChainRepository) ListByChange(ctx context.Context, change
 		WHERE c.change_id = $1 AND c.tenant_id = $2
 		ORDER BY c.level ASC
 	`
-	return database.WithTenantSQL(ctx, r.db, tenantID, func(q database.SQLExecutor) ([]*ApprovalChain, error) {
-		rows, err := q.QueryContext(ctx, query, changeID, tenantID)
-		if err != nil {
+	rows, err := q.QueryContext(ctx, query, changeID, tenantID)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	chain := make([]*ApprovalChain, 0)
+	for rows.Next() {
+		var item ApprovalChain
+		if err := rows.Scan(&item.ID, &item.Level, &item.ApproverID, &item.ApproverName, &item.Role, &item.Status, &item.IsRequired, &item.ApprovalType, &item.Threshold, &item.CreatedAt); err != nil {
 			return nil, err
 		}
-		defer rows.Close()
-		chain := make([]*ApprovalChain, 0)
-		for rows.Next() {
-			var item ApprovalChain
-			if err := rows.Scan(&item.ID, &item.Level, &item.ApproverID, &item.ApproverName, &item.Role, &item.Status, &item.IsRequired, &item.ApprovalType, &item.Threshold, &item.CreatedAt); err != nil {
-				return nil, err
-			}
-			item.ChangeID, item.TenantID = changeID, tenantID
-			chain = append(chain, &item)
-		}
-		return chain, rows.Err()
-	})
+		item.ChangeID, item.TenantID = changeID, tenantID
+		chain = append(chain, &item)
+	}
+	return chain, rows.Err()
 }
 
 // DeleteByChange 删除某变更的整条审批链（租户隔离）。
