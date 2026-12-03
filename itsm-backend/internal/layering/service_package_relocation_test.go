@@ -227,7 +227,7 @@ func TestSPRGatesStayStrongAfterRelocation(t *testing.T) {
 	}
 	pb := sprReadRepo(t, "scripts", "docs-gate", "product-surface-baseline.txt")
 	// 钉值随基线实测走：2026-12-01 交付异步回写源状态谓词守卫新增
-	// internal/services/provisioning_sr_writeback_guard_test.go 后基线为 375
+	// internal/services/provisioning_sr_writeback_guard_test.go 后基线为 376（集成分支含 #172+#175 两个新增测试文件，实测值）
 	//（measure=ls internal/services/*.go 同口径）；纯 HEAD@635eb9394 实测已为 374，
 	// 基线记录 373 有 1 个远端合并漏账（PR#153-160 并入时未同步基线），在本次补账中
 	// 一并登记到精确实测值，不留余量。此前 2026-11-28 空审批组发布守卫后为 373、
