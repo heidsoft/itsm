@@ -39,13 +39,35 @@ import { usePermissions } from '@/lib/hooks/use-permissions';
 import { formatDateTime } from '@/lib/formatters';
 import { PERM } from '@/lib/permissions';
 
+type ConfigField = {
+  key: string;
+  label: string;
+  secret?: boolean;
+};
+
+// 配置字段必须按 provider 区分：飞书读 credentials.app_id/app_secret，
+// 企业微信读 corp_id/corp_secret/agent_id/encoding_aes_key。
+// 此前这里对所有连接器都渲染 appId/appSecret，企微根本没有可填的字段，
+// 且写入的驼峰键 provider 一个都读不到。
+const CONNECTOR_FIELDS: Record<string, ConfigField[]> = {
+  feishu: [
+    { key: 'appId', label: 'App ID' },
+    { key: 'appSecret', label: 'App Secret', secret: true },
+    { key: 'verificationToken', label: 'Verification Token', secret: true },
+    { key: 'encryptKey', label: 'Encrypt Key', secret: true },
+  ],
+  wecom: [
+    { key: 'corpId', label: '企业 ID（Corp ID）' },
+    { key: 'corpSecret', label: '应用 Secret（Corp Secret）', secret: true },
+    { key: 'agentId', label: '应用 Agent ID' },
+    { key: 'callbackToken', label: '回调 Token', secret: true },
+    { key: 'encodingAesKey', label: '回调 EncodingAESKey', secret: true },
+  ],
+};
+
 type InstallForm = {
-  appId: string;
-  appSecret: string;
-  verificationToken: string;
-  encryptKey: string;
-  debugChannel: string;
-  region: string;
+  credentials: Record<string, string>;
+  settings: { debugChannel: string; region: string };
 };
 
 const statusConfig = {
@@ -88,6 +110,22 @@ const typeNames = {
 const connectorRuntimeName = (installation: TenantInstallation) =>
   installation.itemName?.replace(/-connector$/, '') || '';
 
+// 未登记的 provider 不套用飞书字段：按已有凭据键生成输入框，字段名保持
+// httpClient 交给我们的 camelCase 形态，由后端归一到 provider 的 snake_case。
+const connectorFields = (
+  runtimeName: string,
+  config: TenantInstallation['config'],
+): ConfigField[] => {
+  const known = CONNECTOR_FIELDS[runtimeName];
+  if (known) return known;
+  const credentials = (config?.credentials || {}) as Record<string, unknown>;
+  return Object.keys(credentials).map(key => ({
+    key: key.replace(/_([a-z])/g, (_, c: string) => c.toUpperCase()),
+    label: key,
+    secret: /secret|token|key|encrypt/i.test(key),
+  }));
+};
+
 const dependencyStatusLabel: Record<string, string> = {
   ok: '依赖已对齐',
   unsatisfied: '前置未满足',
@@ -104,13 +142,15 @@ const makeForm = (installation: TenantInstallation): InstallForm => {
   const config = installation.config || {};
   const credentials = (config.credentials || {}) as Record<string, unknown>;
   const settings = (config.settings || {}) as Record<string, unknown>;
+  const fields = connectorFields(connectorRuntimeName(installation), config);
   return {
-    appId: String(credentials.appId || ''),
-    appSecret: String(credentials.appSecret || ''),
-    verificationToken: String(credentials.verificationToken || ''),
-    encryptKey: String(credentials.encryptKey || ''),
-    debugChannel: String(settings.debugChannel || ''),
-    region: String(settings.region || 'cn'),
+    credentials: Object.fromEntries(
+      fields.map(field => [field.key, String(credentials[field.key] ?? '')]),
+    ),
+    settings: {
+      debugChannel: String(settings.debugChannel ?? ''),
+      region: String(settings.region ?? 'cn'),
+    },
   };
 };
 
@@ -312,18 +352,23 @@ const InstallationsPage = () => {
   const handleSaveConfig = async (installation: TenantInstallation) => {
     const form = forms[installation.id] || makeForm(installation);
     const currentConfig = installation.config || {};
+    const fields = connectorFields(connectorRuntimeName(installation), currentConfig);
+    // 保留未在当前表单出现的键（例如 OAuth 凭据），只覆盖本 provider 的字段。
+    // 空输入不写入：后端会把未改动的 "***" 掩码还原为库中现值，而不是清空密钥。
+    const nextCredentials = {
+      ...((currentConfig.credentials || {}) as Record<string, unknown>),
+    };
+    fields.forEach(field => {
+      const value = form.credentials[field.key]?.trim() ?? '';
+      if (value) nextCredentials[field.key] = value;
+    });
     const nextConfig = {
       ...currentConfig,
-      credentials: {
-        appId: form.appId.trim(),
-        appSecret: form.appSecret.trim(),
-        verificationToken: form.verificationToken.trim(),
-        encryptKey: form.encryptKey.trim(),
-      },
+      credentials: nextCredentials,
       settings: {
         ...((currentConfig.settings || {}) as Record<string, unknown>),
-        debugChannel: form.debugChannel.trim(),
-        region: form.region,
+        debugChannel: form.settings.debugChannel.trim(),
+        region: form.settings.region,
       },
     };
     setSavingId(installation.id);
@@ -476,6 +521,7 @@ const InstallationsPage = () => {
           const isFeishu = runtimeName === 'feishu';
           const isEditing = editingId === installation.id;
           const form = forms[installation.id] || makeForm(installation);
+          const fields = connectorFields(runtimeName, installation.config);
           const displayName = installation.itemTitle || installation.itemName || `应用 #${installation.itemId}`;
           // 配置面只有连接器有：技能没有租户级配置项，后端会明确拒绝，
           // 摆一个点了必然失败的按钮比不摆更糟。
@@ -583,15 +629,42 @@ const InstallationsPage = () => {
 
                 {canManageMarketplace && isEditing && (
                   <div className="rounded-md border p-4 space-y-4">
+                    {fields.length === 0 && (
+                      <p className="text-sm text-gray-500">该连接器暂无可配置项；请先确认目录版本声明。</p>
+                    )}
                     <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
-                      <Field label="App ID" value={form.appId} onChange={value => updateForm(installation.id, { appId: value })} />
-                      <Field label="App Secret" type="password" value={form.appSecret} onChange={value => updateForm(installation.id, { appSecret: value })} />
-                      <Field label="Verification Token" type="password" value={form.verificationToken} onChange={value => updateForm(installation.id, { verificationToken: value })} />
-                      <Field label="Encrypt Key" type="password" value={form.encryptKey} onChange={value => updateForm(installation.id, { encryptKey: value })} />
-                      <Field label="Debug Channel" value={form.debugChannel} onChange={value => updateForm(installation.id, { debugChannel: value })} />
+                      {fields.map(field => (
+                        <Field
+                          key={field.key}
+                          label={field.label}
+                          type={field.secret ? 'password' : 'text'}
+                          value={form.credentials[field.key] ?? ''}
+                          onChange={value =>
+                            updateForm(installation.id, {
+                              credentials: { ...form.credentials, [field.key]: value },
+                            })
+                          }
+                        />
+                      ))}
+                      <Field
+                        label="Debug Channel"
+                        value={form.settings.debugChannel}
+                        onChange={value =>
+                          updateForm(installation.id, {
+                            settings: { ...form.settings, debugChannel: value },
+                          })
+                        }
+                      />
                       <div>
                         <div className="text-sm font-medium mb-1">区域</div>
-                        <Select value={form.region} onValueChange={value => updateForm(installation.id, { region: value })}>
+                        <Select
+                          value={form.settings.region}
+                          onValueChange={value =>
+                            updateForm(installation.id, {
+                              settings: { ...form.settings, region: value },
+                            })
+                          }
+                        >
                           <SelectTrigger>
                             <SelectValue />
                           </SelectTrigger>
@@ -746,7 +819,12 @@ const Field = ({
 }) => (
   <div>
     <div className="text-sm font-medium mb-1">{label}</div>
-    <Input type={type} value={value} onChange={event => onChange(event.target.value)} />
+    <Input
+      aria-label={label}
+      type={type}
+      value={value}
+      onChange={event => onChange(event.target.value)}
+    />
   </div>
 );
 

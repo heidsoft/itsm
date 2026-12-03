@@ -125,6 +125,121 @@ describe('我的应用页读取扁平安装 DTO', () => {
   });
 });
 
+const wecomInstallation: TenantInstallation = {
+  ...skillInstallation,
+  id: 11,
+  itemId: 6,
+  itemName: 'wecom-connector',
+  itemTitle: '企业微信连接器',
+  itemDescription: '企业微信应用消息与回调',
+  itemType: 'connector',
+  status: 'failed',
+  errorMessage: 'wecom: credentials.corp_id and corp_secret are required',
+  config: {
+    credentials: { corpId: 'ww_old', corpSecret: '***', encodingAesKey: '***' },
+    settings: { region: 'cn' },
+  },
+};
+
+const feishuInstallation: TenantInstallation = {
+  ...skillInstallation,
+  id: 12,
+  itemId: 7,
+  itemName: 'feishu-connector',
+  itemTitle: '飞书连接器',
+  itemDescription: '飞书应用消息',
+  itemType: 'connector',
+  status: 'failed',
+  errorMessage: 'feishu: credentials.app_id and app_secret are required',
+  config: {
+    credentials: { appId: 'cli_old', appSecret: '***' },
+    settings: { region: 'cn' },
+  },
+};
+
+describe('连接器配置面按 provider 生成字段', () => {
+  it('企业微信显示企业 ID/Corp Secret/EncodingAESKey，保存不再写飞书字段', async () => {
+    mockedService.listInstallations.mockResolvedValue([wecomInstallation]);
+    mockedService.updateInstallationConfig.mockResolvedValue({
+      ...wecomInstallation,
+      status: 'active',
+      errorMessage: '',
+    });
+    renderPage();
+
+    await screen.findByText('企业微信连接器');
+    fireEvent.click(screen.getByRole('button', { name: '配置' }));
+
+    expect(await screen.findByLabelText('企业 ID（Corp ID）')).toHaveValue('ww_old');
+    expect(screen.getByLabelText('回调 EncodingAESKey')).toHaveValue('***');
+    expect(screen.queryByLabelText('App ID')).toBeNull();
+
+    fireEvent.change(screen.getByLabelText('企业 ID（Corp ID）'), { target: { value: 'ww_new' } });
+    fireEvent.change(screen.getByLabelText('应用 Secret（Corp Secret）'), {
+      target: { value: 'new-secret' },
+    });
+    fireEvent.click(screen.getByRole('button', { name: /保存配置/ }));
+
+    await waitFor(() => expect(mockedService.updateInstallationConfig).toHaveBeenCalledTimes(1));
+    const [itemId, payload] = mockedService.updateInstallationConfig.mock.calls[0];
+    expect(itemId).toBe(6);
+    const credentials = (payload as { credentials: Record<string, unknown> }).credentials;
+    expect(credentials).toMatchObject({
+      corpId: 'ww_new',
+      corpSecret: 'new-secret',
+      encodingAesKey: '***',
+    });
+    expect(credentials).not.toHaveProperty('appId');
+    expect(credentials).not.toHaveProperty('appSecret');
+  });
+
+  it('飞书仍是 App ID/App Secret，且不混入企业微信字段', async () => {
+    mockedService.listInstallations.mockResolvedValue([feishuInstallation]);
+    mockedService.updateInstallationConfig.mockResolvedValue({
+      ...feishuInstallation,
+      status: 'active',
+      errorMessage: '',
+    });
+    renderPage();
+
+    await screen.findByText('飞书连接器');
+    fireEvent.click(screen.getByRole('button', { name: '配置' }));
+
+    expect(await screen.findByLabelText('App ID')).toHaveValue('cli_old');
+    expect(screen.queryByLabelText('企业 ID（Corp ID）')).toBeNull();
+
+    fireEvent.change(screen.getByLabelText('App Secret'), { target: { value: 'new-app-secret' } });
+    fireEvent.click(screen.getByRole('button', { name: /保存配置/ }));
+
+    await waitFor(() => expect(mockedService.updateInstallationConfig).toHaveBeenCalledTimes(1));
+    const credentials = (
+      mockedService.updateInstallationConfig.mock.calls[0][1] as { credentials: Record<string, unknown> }
+    ).credentials;
+    expect(credentials).toMatchObject({ appId: 'cli_old', appSecret: 'new-app-secret' });
+    expect(credentials).not.toHaveProperty('corpId');
+    expect(credentials).not.toHaveProperty('encodingAesKey');
+  });
+
+  it('清空掩码字段不会把真实密钥写成空串', async () => {
+    mockedService.listInstallations.mockResolvedValue([wecomInstallation]);
+    mockedService.updateInstallationConfig.mockResolvedValue(wecomInstallation);
+    renderPage();
+
+    await screen.findByText('企业微信连接器');
+    fireEvent.click(screen.getByRole('button', { name: '配置' }));
+    fireEvent.change(await screen.findByLabelText('回调 EncodingAESKey'), {
+      target: { value: '' },
+    });
+    fireEvent.click(screen.getByRole('button', { name: /保存配置/ }));
+
+    await waitFor(() => expect(mockedService.updateInstallationConfig).toHaveBeenCalledTimes(1));
+    const credentials = (
+      mockedService.updateInstallationConfig.mock.calls[0][1] as { credentials: Record<string, unknown> }
+    ).credentials;
+    expect(credentials.encodingAesKey).toBe('***');
+  });
+});
+
 describe('升级与自动升级', () => {
   it('upgradeAvailable=true 时打开升级弹窗，确认后调用 items/:id/upgrade 并就地更新版本号', async () => {
     const upgraded = { ...skillInstallation, installedVersion: '1.1.0', upgradeAvailable: false };
