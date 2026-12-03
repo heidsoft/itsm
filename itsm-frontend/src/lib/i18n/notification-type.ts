@@ -73,6 +73,21 @@ export function notificationTypeKey(type: string | undefined | null): Notificati
 }
 
 /**
+ * 列表筛选口径：用户通知的 `type` 列在真实写入路径里恒为 `info`
+ * （notification_delivery_command_handler.deliverInApp 把事件类型写进 `title`），
+ * 直接按 `type` 过滤会让所有非「全部」的类型筛选恒空。
+ * 优先解析标题中的事件枚举，再退回 type 列，最后落到 info。
+ */
+export function notificationFilterKey(
+  notification: { title?: string; type?: string } | undefined | null,
+): NotificationTypeKey {
+  if (!notification) return 'info';
+  return notificationTypeKey(notification.title)
+    ?? notificationTypeKey(notification.type)
+    ?? 'info';
+}
+
+/**
  * 判断一段文本本身是否为「裸枚举」——即后端误把 event_type 当标题写进来的情形。
  *
  * 标题列既可能是人工文案（如 BPMN 抄送通知的真实标题），也可能是枚举原文；

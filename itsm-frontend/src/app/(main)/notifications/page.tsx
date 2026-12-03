@@ -52,7 +52,12 @@ import {
 import { useAuthStore } from '@/lib/store/auth-store';
 import { notificationWS } from '@/lib/services/notification-ws';
 import { useI18n } from '@/lib/i18n';
-import { resolveNotificationTitle, notificationTypeKey } from '@/lib/i18n/notification-type';
+import {
+  resolveNotificationTitle,
+  notificationTypeKey,
+  notificationFilterKey,
+  type NotificationTypeKey,
+} from '@/lib/i18n/notification-type';
 import { useRouter } from 'next/navigation';
 
 const { Title, Text } = Typography;
@@ -132,6 +137,22 @@ const CHANNELS: ChannelConfig[] = [
   { key: 'sms', nameKey: 'notifications.sms', icon: Smartphone, color: 'green' },
 ];
 
+// 用户通知的 type 列恒为 info，真实事件类型在 title（见 deliverInApp）。
+// 类型筛选必须用同一份词表键；偏好长词 EVENT_TYPES 不是消息列表的取值范围。
+const TYPE_FILTER_KEYS: NotificationTypeKey[] = [
+  'created',
+  'assigned',
+  'statusChanged',
+  'commented',
+  'slaWarning',
+  'slaViolated',
+  'resolved',
+  'closed',
+  'approvalRequired',
+  'approvalCompleted',
+  'info',
+];
+
 export default function NotificationsPage() {
   const { t } = useI18n();
   const router = useRouter();
@@ -151,8 +172,7 @@ export default function NotificationsPage() {
 
   // 筛选状态
   const [searchText, setSearchText] = useState('');
-  const [channelFilter, setChannelFilter] = useState<string | null>(null);
-  const [typeFilter, setTypeFilter] = useState<string | null>(null);
+  const [typeFilter, setTypeFilter] = useState<NotificationTypeKey | null>(null);
   const [dateRange, setDateRange] = useState<[dayjs.Dayjs, dayjs.Dayjs] | null>(null);
 
   // WebSocket 状态
@@ -388,12 +408,9 @@ export default function NotificationsPage() {
             return false;
           }
         }
-        // 渠道筛选
-        if (channelFilter && item.channel !== channelFilter) {
-          return false;
-        }
-        // 类型筛选
-        if (typeFilter && item.type !== typeFilter) {
+        // 类型筛选：用户通知的 type 列恒为 info，事件类型在 title，
+        // 必须走与展示文案同一份词表键，否则筛选恒空。
+        if (typeFilter && notificationFilterKey(item) !== typeFilter) {
           return false;
         }
         // 日期范围筛选
@@ -406,7 +423,7 @@ export default function NotificationsPage() {
         return true;
       });
     },
-    [searchText, channelFilter, typeFilter, dateRange]
+    [searchText, typeFilter, dateRange]
   );
 
   // 获取筛选后的通知
@@ -425,7 +442,7 @@ export default function NotificationsPage() {
 
   // 是否有生效筛选：筛选态下 Tab badge 必须反映「筛出来的条数」，
   // 无筛选时改用服务端权威计数（不受 pageSize=100 页长封顶）。
-  const hasActiveFilter = Boolean(searchText || channelFilter || typeFilter || dateRange);
+  const hasActiveFilter = Boolean(searchText || typeFilter || dateRange);
   const allBadgeCount = hasActiveFilter ? filteredNotifications.length : allTotal;
   const unreadBadgeCount = hasActiveFilter ? filteredUnreadNotifications.length : serverUnread;
 
@@ -575,11 +592,7 @@ export default function NotificationsPage() {
               description={
                 <div className="space-y-1">
                   {showContent && <Text>{contentText}</Text>}
-                  {notification.sentAt && (
-                    <div className="text-xs text-gray-500">
-                      {t('notifications.sentAt')}: {formatDateTime(notification.sentAt)}
-                    </div>
-                  )}
+                  {/* sentAt 由 Mapper 直接取 createdAt，标题右侧已经展示，不再重复一行 */}
                   {notification.readAt && (
                     <div className="text-xs text-gray-500">
                       {t('notifications.readAt')}: {formatDateTime(notification.readAt)}
@@ -607,34 +620,18 @@ export default function NotificationsPage() {
           allowClear
         />
       </Col>
-      <Col xs={24} md={5}>
-        <Select
-          placeholder={t('notifications.channel')}
-          style={{ width: '100%' }}
-          value={channelFilter}
-          onChange={setChannelFilter}
-          allowClear
-          options={CHANNELS.map(channel => ({
-            value: channel.key,
-            label: (
-              <Space>
-                {getChannelIcon(channel.key)}
-                {t(channel.nameKey)}
-              </Space>
-            ),
-          }))}
-        />
-      </Col>
-      <Col xs={24} md={5}>
+      {/* 用户通知没有 channel 字段（Mapper 的 in_app 只是通知中心场景说明），
+          不再提供必然筛不出结果的渠道下拉；保留“全部类型”这一真实可取值的筛选。 */}
+      <Col xs={24} md={8}>
         <Select
           placeholder={t('notifications.allTypes')}
           style={{ width: '100%' }}
           value={typeFilter}
           onChange={setTypeFilter}
           allowClear
-          options={EVENT_TYPES.map(event => ({
-            value: event.type,
-            label: t(event.nameKey),
+          options={TYPE_FILTER_KEYS.map(key => ({
+            value: key,
+            label: t(`notifications.type.${key}`),
           }))}
         />
       </Col>

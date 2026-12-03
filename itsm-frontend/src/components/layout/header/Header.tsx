@@ -18,6 +18,7 @@ import {
 } from '@/lib/api/ticket-notification-api';
 import type { GlobalSearchResponse } from '@/lib/api/global-search-api';
 import { notificationWS } from '@/lib/services/notification-ws';
+import { unreadCountAfterMarkRead } from '@/lib/notifications/unread-count';
 import { isGlobalSearchShortcut } from '@/lib/shortcuts/global-search-shortcut';
 import { UserMenuDropdown } from './UserMenuDropdown';
 import { NotificationDrawer } from './NotificationDrawer';
@@ -187,18 +188,20 @@ export const Header: React.FC<HeaderProps> = ({
     }, 1500);
   };
 
-  // 标记已读
+  // 标记已读：服务端幂等，但铃铛只能在「此前确实未读」时递减。
+  // 抽屉里点击已读条目仍会重新确认一次，却不再把服务端权威计数越点越小。
   const markAsRead = useCallback(async (id: number) => {
+    const wasUnread = notifications.find(n => n.id === id)?.status !== 'read';
     try {
       await TicketNotificationApi.markNotificationRead(id);
       setNotifications(prev =>
         prev.map(n => (n.id === id ? { ...n, status: 'read' as const } : n))
       );
-      setUnreadCount(prev => Math.max(0, prev - 1));
+      setUnreadCount(prev => unreadCountAfterMarkRead(prev, wasUnread));
     } catch (error) {
       console.error('Failed to mark notification as read:', error);
     }
-  }, []);
+  }, [notifications]);
 
   const markAllAsRead = useCallback(async () => {
     try {
