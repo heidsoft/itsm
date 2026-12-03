@@ -457,11 +457,20 @@ func (r *EntRepository) DecideToolInvocation(ctx context.Context, id, tenantID, 
 //   - rejected / auto / 其他：审批有效期不适用（拒绝没有授权可过期，自动执行
 //     不经过人工审批），不得因为记录放久了就把它们说成过期。
 func approvalRequestExpired(inv *ent.ToolInvocation, state string, now time.Time) bool {
+	return approvalStateExpired(state, inv.CreatedAt, inv.ApprovedAt, now)
+}
+
+// approvalStateExpired 是有效期判定的唯一实现，同时服务持久化模型与领域模型。
+//
+// 复核读面拿到的是领域对象（*ToolInvocation），决策/执行拿到的是 Ent 实体；
+// 若各自判断一次，三处就会在「approved 用哪个时间」「expired 还该不该算过期」
+// 上慢慢分叉。这里只保留状态 + 两个时间戳作为输入，调用方负责取字段。
+func approvalStateExpired(state string, createdAt, approvedAt, now time.Time) bool {
 	switch state {
 	case "pending", "pending_agent", "pending_agent_two":
-		return toolapproval.Expired(inv.CreatedAt, now)
+		return toolapproval.Expired(createdAt, now)
 	case "awaiting_second", "approved":
-		return toolapproval.Expired(inv.ApprovedAt, now)
+		return toolapproval.Expired(approvedAt, now)
 	case "expired":
 		return true
 	default:

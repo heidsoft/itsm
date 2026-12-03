@@ -594,7 +594,11 @@ func (s *Service) ReviewInvocation(ctx context.Context, invocationID, tenantID, 
 	// 基准与放行/执行完全一致，避免三处各写一份时间判断而漂移。
 	// 这里只覆盖结论，不改被复核记录：复核仍是零副作用读面。
 	blockedReason := ""
-	if approvalRequestExpired(inv, inv.ApprovalState, time.Now()) {
+	approvedAt := time.Time{}
+	if inv.ApprovedAt != nil {
+		approvedAt = *inv.ApprovedAt
+	}
+	if approvalStateExpired(inv.ApprovalState, inv.CreatedAt, approvedAt, time.Now()) {
 		blockedReason = fmt.Sprintf("审批已超过有效期（%s），请重新发起工具调用", toolapproval.TTL)
 	}
 	return s.dryRunForPrincipal(ctx, inv.UserID, tenantID, currentRole, inv.ToolName, decoded.Args,
@@ -613,6 +617,7 @@ func (s *Service) dryRunForPrincipal(
 	principal string,
 	reviewedInvocationID int,
 	baselinePolicyVersion string,
+	blockedReason string,
 ) (*dto.ToolDryRunResponse, error) {
 	d, err := s.evaluateToolCall(ctx, tenantID, userID, role, name, principal)
 	if err != nil {
@@ -644,6 +649,18 @@ func (s *Service) dryRunForPrincipal(
 		resp.Reason = "工具调用被拒绝"
 	}
 
+	// 审批有效期属于「此刻能否放行」的一部分，必须与策略结论一起落到同一个
+	// 响应里：策略允许但审批已过期时，allowed 必须为 false，且清掉审批态
+	// （否则前端会把一条无法批准的记录继续画成待审批）。只在策略本身允许时
+	// 覆盖原因——策略已拒绝时，过期不是主要矛盾，也不该掩盖真正的拒绝理由。
+	if blockedReason != "" && d.Allowed {
+		resp.Allowed = false
+		resp.NeedsApproval = false
+		resp.ApprovalState = ""
+		resp.MinApprovals = 0
+		resp.Reason = blockedReason
+	}
+
 	// 复核模式：附带与被复核记录的策略指纹比对结论。
 	// 这段逻辑必须由服务端算，不能交给前端拼字符串——「同指纹 ⟺ 同判据」
 	// 是本项目的核心不变量，前端各自实现一份比较必然出现口径分歧。
@@ -656,7 +673,7 @@ func (s *Service) dryRunForPrincipal(
 	// 预演必须留痕：审计回答「谁在何时预演了什么、当时判定是什么」。
 	// 少了这条，预演就成了一个无法追溯的只读通道——恰恰是审计系统最该覆盖的部分。
 	status := "dry_run_allowed"
-	if !d.Allowed {
+	if !resp.Allowed {
 		status = "dry_run_denied"
 	}
 	auditID := s.recordDryRunAudit(ctx, tenantID, userID, role, name, args,

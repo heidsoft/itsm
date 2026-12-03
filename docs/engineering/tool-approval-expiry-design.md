@@ -75,6 +75,19 @@ AI 写工具（`NeedsApproval=true`）的审批记录**永不过期**：
 - 返回错误而不是 `nil`：outbox 命令应显式失败（`MaxAttempts=1` 进死信），
   否则一次过期审批的执行尝试会被记成「处理成功」。
 
+### 3.4 复核读面（ReviewInvocation）
+
+审批人点是「这条调用现在还该放行吗」，因此复核读面必须与决策/执行同口径：
+
+- 决策/执行已拒绝过期审批时，复核若仍报 `allowed=true`，审批人看到的是一条
+  必然 409 的调用；
+- 实现上复用同一判定函数（`approvalStateExpired(state, createdAt, approvedAt, now)`），
+  只是输入从 Ent 实体换成领域对象的时间字段，不在 handler 里另写时间比较；
+- 过期时返回 `allowed=false`、清空 `approvalState`/`minApprovals`，原因写明
+  「审批已超过有效期，请重新发起」，并落 `dry_run_denied` 审计，而不是
+  `dry_run_allowed`；
+- 复核仍是零副作用：不把记录改写成 `expired`，不推进执行状态。
+
 ## 4. 兼容性
 
 - 数据库：零 DDL。`approval_state` 是普通字符串列（无枚举约束），新增值
@@ -99,6 +112,11 @@ AI 写工具（`NeedsApproval=true`）的审批记录**永不过期**：
 | `TestApproveExpiredToolHTTPContract` | HTTP 409 + 业务码 + 可读文案 |
 | `TestToolExecutorRefusesExpiredApproval` | 执行前拦截、零副作用、落 `expired/failed` |
 | `TestToolExecutorExecutesApprovalInsideWindow` | 防「执行侧一律拒绝」 |
+| `TestReview_ExpiredPendingReportsNotAllowed` | 复核报不可用、清审批态、审计为 denied、零副作用 |
+| `TestReview_AwaitingSecondUsesFirstApprovalTime` | 复审基准是首审时间，不是创建时间 |
+| `TestReview_ExpiredAwaitingSecondReportsNotAllowed` | 首审过期后复核不可用 |
+| `TestReview_ExpiredApprovedReportsNotAllowed` | 已批准超期与执行侧同口径 |
+| `TestReview_FreshPendingStillAllowed` | 防复核「一律拒绝」 |
 
 反向验证（已完成）：
 
@@ -106,12 +124,17 @@ AI 写工具（`NeedsApproval=true`）的审批记录**永不过期**：
    红在「期望 error 得到 nil」，恢复后 `cmp` 逐字一致。
 2. 中和执行侧守卫（`if false && toolapproval.Expired(...)`）→ 过期调用被
    真实执行，用例红在「期望 error / 期望零副作用」；恢复后 `cmp` 逐字一致。
+3. 中和复核侧结论覆盖（`if false && blockedReason != "" ...`）→ 3 个过期复核
+   用例红在 `Allowed` 仍为 true；恢复后逐字一致。
+4. 把 `awaiting_second` 的基准改回 `created_at` → 「首审新鲜仍可复核」用例
+   精确变红；恢复后逐字一致。
 
 ## 6. 回滚
 
 改动仅 3 个生产文件（新增 `internal/toolapproval`、改
 `handlers/ai/repository_impl.go`、`internal/services/tool_executor.go`），
-无 schema/迁移/路由/权限码。回滚只需还原这三处；已写入的 `expired` 行是
+复核读面一致性补齐只改 `handlers/ai/service.go` 并复用同一判定函数；
+无 schema/迁移/路由/权限码。回滚只需还原这些文件；已写入的 `expired` 行是
 审计事实，不应回滚（它们本来就不该再执行）。
 
 ## 7. 遗留（未在本轮处理）
@@ -120,10 +143,8 @@ AI 写工具（`NeedsApproval=true`）的审批记录**永不过期**：
   应在 `toolapproval` 增加受审计的配置入口，而不是在调用方各写一份。
 - 前端尚未为 `expired` 提供独立标签/筛选；当前表现为退出待办列表，
   审批页的 `STATE_LABELS` 会回退成原始 `expired` 文案（未本地化）。
-- 预检读面 `POST /api/v1/agent/tools/invocations/:id/review`（`ai:read`）仍只
-  判主体/策略，不判有效期：它不产生授权，过期请求在其结果里可能显示「可
-  批准」，真正放行仍会被 409 拒绝。若要两个读面口径一致，应让预检复用
-  `toolapproval`，而不是在 handler 里另写一份时间判断。
+- 未执行 `expires_at` 列或后台批量过期任务：过期在决策/执行/复核三个读点
+  按需判定，避免后台任务误伤或引入第二套时间事实。
 - `tool_invocations` 的 `approved_at` 仍是单列：双人审批只保留「最终批准
   时间 + 首审人写进 reason」，若未来需要完整审批时间线，应另建 decision
   记录，而不是继续在单行上叠字段。
