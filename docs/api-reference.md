@@ -2745,8 +2745,14 @@ Authorization: Bearer <accessToken>
 `minApprovals`（按 `toolName` → 权限码实时从目录解析；目录不可读时降级为
 `"unknown"`/`0`，安全判定不受影响，仍以执行时 Gate 2.5 的严格路径为准）。
 `approvalState` 取值含 `pending_agent`（AI 发起单人审批）、`pending_agent_two`
-（AI 发起双人审批）、`awaiting_second`（首审已过待二审）；AI 发起的调用
-**发起人不可自批**，二审必须来自不同审批人。
+（AI 发起双人审批）、`awaiting_second`（首审已过待二审）、`expired`（审批已过
+有效期）；AI 发起的调用**发起人不可自批**，二审必须来自不同审批人。
+
+审批有效期 24h（`internal/toolapproval.TTL`）：待决调用以 `createdAt` 为基准，
+`awaiting_second` 以首审 `approvedAt` 为基准，已批准待执行以最终 `approvedAt`
+为基准。超期后 `POST /api/v1/agent/tools/{id}/approve` 返回 `409 / 4090`，记录落
+`expired` 且不产生执行命令；已批准但超期的调用在 worker 执行前被拦截并落
+`expired/failed`，不产生工具副作用。拒绝票不受有效期限制。
 
 **AI 工具审批的权限与资格（Phase A，2026-11-17）**：`POST /api/v1/agent/tools/{id}/approve`
 要求 `ai:approve` 权限码（自 `ai:write` 拆出；`end_user` 不再默认持有）。
