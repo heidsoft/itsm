@@ -304,3 +304,100 @@ func TestResolveApprovalPlan_NoChain(t *testing.T) {
 	_, err := svc.ResolveApprovalPlan(ctx, tn.ID, "change", ApprovalEvalContext{}, nil)
 	require.Error(t, err, "未配置审批链时必须显式报错，绝不能默认免审/自审批")
 }
+
+// ==================== 显式 ApproverID 的 active 校验（V3.0 r24）====================
+// 根因：resolveChainApprovers / resolveFallbackApprovers 的显式 ID 分支只校验租户，
+// 未校验 active；对照 usersByRole 已过滤 Active(true)。禁用用户仍进入候选名单、
+// 抬高 parallel/all 会签阈值、并被指派为待办 → 永久无人可批的审批死锁。
+// 口径：与 bpmn.ActiveGroupMembers / bpmn_task_service.validateTargetUser 一致，
+// 禁用用户不得作为审批人。
+
+// mkEvalInactiveUser 造同租户的停用用户（active=false），模拟 DeleteUser / ChangeUserStatus(false)。
+func mkEvalInactiveUser(t *testing.T, ctx context.Context, client *ent.Client, tenantID int, suffix string) *ent.User {
+	u, err := client.User.Create().
+		SetUsername("u_inactive_" + suffix).
+		SetEmail("u_inactive_" + suffix + "@example.com").
+		SetName("Inactive " + suffix).
+		SetPasswordHash("h").
+		SetRole(user.Role("manager")).
+		SetActive(false).
+		SetTenantID(tenantID).
+		Save(ctx)
+	require.NoError(t, err)
+	return u
+}
+
+// ---- 11. 主修复点：显式 ApproverID 指向停用用户 → 无人可审 → block fail-closed ----
+func TestEvaluateApprovalChain_InactiveExplicitApproverBlocked(t *testing.T) {
+	client, svc, ctx := newEvalClient(t)
+	defer client.Close()
+	tn := mkEvalTenant(t, ctx, client, "inex")
+	inactive := mkEvalInactiveUser(t, ctx, client, tn.ID, "explicit")
+
+	chain := mkChainEntity(t, ctx, client, tn.ID, "ticket", []schema.ApprovalChainStep{
+		{Level: 1, ApproverID: inactive.ID, Role: "", Name: "停用审批人", IsRequired: true, FallbackAction: FallbackBlock},
+	})
+	res, err := svc.Evaluate(ctx, chain, ApprovalEvalContext{TenantID: tn.ID}, nil)
+	require.NoError(t, err)
+	assert.NotContains(t, res.Levels[0].ApproverIDs, inactive.ID, "停用用户不得进入候选审批人名单")
+	assert.Equal(t, "blocked", res.Levels[0].Status)
+	assert.True(t, res.Blocked, "必需层唯一审批人已停用必须失败关闭，不得指派给无法登录的人")
+}
+
+// ---- 12. 防「一律拒绝」假修复：active 的显式 ApproverID 必须仍可审批 ----
+func TestEvaluateApprovalChain_ActiveExplicitApproverStillWorks(t *testing.T) {
+	client, svc, ctx := newEvalClient(t)
+	defer client.Close()
+	tn := mkEvalTenant(t, ctx, client, "aex")
+	active := mkEvalUser(t, ctx, client, tn.ID, "manager", "activex")
+
+	chain := mkChainEntity(t, ctx, client, tn.ID, "ticket", []schema.ApprovalChainStep{
+		{Level: 1, ApproverID: active.ID, Role: "", Name: "有效审批人", IsRequired: true, FallbackAction: FallbackBlock},
+	})
+	res, err := svc.Evaluate(ctx, chain, ApprovalEvalContext{TenantID: tn.ID}, nil)
+	require.NoError(t, err)
+	assert.Contains(t, res.Levels[0].ApproverIDs, active.ID, "active 的显式审批人必须保留")
+	assert.Equal(t, "pending", res.Levels[0].Status)
+	assert.False(t, res.Blocked)
+}
+
+// ---- 13. 第二修复点：escalate 兜底审批人停用 → 兜底无效 → block ----
+func TestEvaluateApprovalChain_InactiveFallbackApproverBlocked(t *testing.T) {
+	client, svc, ctx := newEvalClient(t)
+	defer client.Close()
+	tn := mkEvalTenant(t, ctx, client, "ifb")
+	inactiveFallback := mkEvalInactiveUser(t, ctx, client, tn.ID, "fallback")
+
+	chain := mkChainEntity(t, ctx, client, tn.ID, "ticket", []schema.ApprovalChainStep{
+		{
+			Level: 1, Role: "no_such_role", Name: "必需但无人", IsRequired: true,
+			FallbackAction: FallbackEscalate, FallbackApproverID: inactiveFallback.ID,
+		},
+	})
+	res, err := svc.Evaluate(ctx, chain, ApprovalEvalContext{TenantID: tn.ID}, nil)
+	require.NoError(t, err)
+	assert.True(t, res.Levels[0].FallbackTriggered)
+	assert.NotContains(t, res.Levels[0].ApproverIDs, inactiveFallback.ID, "停用的兜底审批人不得进入候选")
+	assert.Equal(t, "blocked", res.Levels[0].Status, "兜底审批人已停用必须失败关闭")
+	assert.True(t, res.Blocked)
+}
+
+// ---- 14. 防「一律拒绝」假修复：active 的兜底审批人仍可升级处理 ----
+func TestEvaluateApprovalChain_ActiveFallbackStillWorks(t *testing.T) {
+	client, svc, ctx := newEvalClient(t)
+	defer client.Close()
+	tn := mkEvalTenant(t, ctx, client, "afb")
+	activeFallback := mkEvalUser(t, ctx, client, tn.ID, "manager", "afallback")
+
+	chain := mkChainEntity(t, ctx, client, tn.ID, "ticket", []schema.ApprovalChainStep{
+		{
+			Level: 1, Role: "no_such_role", Name: "必需但无人", IsRequired: true,
+			FallbackAction: FallbackEscalate, FallbackApproverID: activeFallback.ID,
+		},
+	})
+	res, err := svc.Evaluate(ctx, chain, ApprovalEvalContext{TenantID: tn.ID}, nil)
+	require.NoError(t, err)
+	assert.Contains(t, res.Levels[0].ApproverIDs, activeFallback.ID, "active 的兜底审批人必须保留")
+	assert.Equal(t, "pending", res.Levels[0].Status)
+	assert.False(t, res.Blocked)
+}

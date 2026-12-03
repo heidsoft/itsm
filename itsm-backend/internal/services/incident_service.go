@@ -304,6 +304,23 @@ func (s *IncidentService) createIncident(ctx context.Context, req *dto.CreateInc
 	if incidentType == "" {
 		incidentType = "incident"
 	}
+
+	// SLA 计算是只读的，但内部走根 client 查询 SLA 定义与工作日历。必须在开启
+	// 事务之前完成：事务已占用一条连接池连接时再去申请根 client 连接，在受限池
+	// 下会自锁（池=1 时每次建单都永久阻塞，池=N 时 N 个并发建单耗死整个池）。
+	// 计算失败维持原有降级语义：仅告警，事件照常创建、不带 SLA 截止时间。
+	var slaResult *SLADeadlineResult
+	if s.slaSvc != nil {
+		s.logger.Infow("SLA binding start", "slaSvc_nil", s.slaSvc == nil, "priority", priority)
+		calculated, calcErr := s.slaSvc.CalculateSLADeadlineFromRequest(ctx, tenantID, "incident", priority)
+		if calcErr != nil {
+			s.logger.Warnw("Failed to calculate SLA for incident, continuing without SLA", "error", calcErr)
+		} else {
+			slaResult = calculated
+			s.logger.Infow("SLA calculated", "definition_id", slaResult.SLADefinitionID, "response_deadline", slaResult.ResponseDeadline, "resolution_deadline", slaResult.ResolutionDeadline)
+		}
+	}
+
 	tx, err := s.client.Tx(ctx)
 	if err != nil {
 		return nil, fmt.Errorf("failed to start incident transaction: %w", err)
@@ -364,35 +381,21 @@ func (s *IncidentService) createIncident(ctx context.Context, req *dto.CreateInc
 		return rollback(fmt.Errorf("failed to create incident: %w", err))
 	}
 
-	// 绑定SLA策略：创建 Incident 时自动匹配 SLA 并计算截止时间
-	if s.slaSvc != nil {
-		s.logger.Infow("SLA binding start", "slaSvc_nil", s.slaSvc == nil, "priority", priority)
-		slaResult, slaErr := s.slaSvc.CalculateSLADeadlineFromRequest(ctx, tenantID, "incident", priority)
-		s.logger.Infow("SLA calculated", "definition_id", slaResult.SLADefinitionID, "response_deadline", slaResult.ResponseDeadline, "resolution_deadline", slaResult.ResolutionDeadline, "err", slaErr)
-		if slaErr != nil {
-			s.logger.Warnw("Failed to calculate SLA for incident, continuing without SLA", "error", slaErr)
-		} else {
-			slaUpdater := tx.Incident.UpdateOne(incidentEntity)
-			if slaResult.SLADefinitionID > 0 {
-				slaUpdater.SetSLADefinitionID(slaResult.SLADefinitionID)
-			}
-			if slaResult.ResponseDeadline != nil {
-				slaUpdater.SetSLAResponseDeadline(*slaResult.ResponseDeadline)
-			}
-			if slaResult.ResolutionDeadline != nil {
-				slaUpdater.SetSLAResolutionDeadline(*slaResult.ResolutionDeadline)
-			}
-			if err := slaUpdater.Exec(ctx); err != nil {
-				s.logger.Warnw("Failed to set SLA deadlines on incident, continuing", "error", err)
-			}
-			s.logger.Infow("SLA update exec done", "err", err)
-
-			// 双写：内联字段之外同步写一份 sla_states，切读完成后内联字段才退役
-			if store := s.slaSvc.SLAStore(); store != nil {
-				if err := store.SaveDeadlines(ctx, tenantID, "incident", incidentEntity.ID, slaResult.SLADefinitionID, slaResult.ResponseDeadline, slaResult.ResolutionDeadline); err != nil {
-					s.logger.Warnw("Failed to dual-write SLA state for incident, continuing", "error", err)
-				}
-			}
+	// 绑定 SLA 策略：内联截止时间必须写进同一事务，保证事件与其 SLA 字段原子一致。
+	// 这里只用 tx 句柄，不触碰根 client。
+	if slaResult != nil {
+		slaUpdater := tx.Incident.UpdateOne(incidentEntity)
+		if slaResult.SLADefinitionID > 0 {
+			slaUpdater.SetSLADefinitionID(slaResult.SLADefinitionID)
+		}
+		if slaResult.ResponseDeadline != nil {
+			slaUpdater.SetSLAResponseDeadline(*slaResult.ResponseDeadline)
+		}
+		if slaResult.ResolutionDeadline != nil {
+			slaUpdater.SetSLAResolutionDeadline(*slaResult.ResolutionDeadline)
+		}
+		if err := slaUpdater.Exec(ctx); err != nil {
+			s.logger.Warnw("Failed to set SLA deadlines on incident, continuing", "error", err)
 		}
 	}
 
@@ -435,6 +438,17 @@ func (s *IncidentService) createIncident(ctx context.Context, req *dto.CreateInc
 	}
 	if err := tx.Commit(); err != nil {
 		return rollback(fmt.Errorf("failed to commit incident transaction: %w", err))
+	}
+
+	// 双写：内联字段之外同步写一份 sla_states，切读完成后内联字段才退役。
+	// 必须在 Commit 之后用根 client 独立连接完成；放在事务内会与上面的计算一样
+	// 形成自锁。失败仅告警，与原有降级语义一致。
+	if slaResult != nil {
+		if store := s.slaSvc.SLAStore(); store != nil {
+			if err := store.SaveDeadlines(ctx, tenantID, "incident", incidentEntity.ID, slaResult.SLADefinitionID, slaResult.ResponseDeadline, slaResult.ResolutionDeadline); err != nil {
+				s.logger.Warnw("Failed to dual-write SLA state for incident, continuing", "error", err)
+			}
+		}
 	}
 	incidentEntity.Edges.ConfigurationItems = configurationItems
 

@@ -60,6 +60,11 @@ const (
 	RoleSecAdmin   = domainrole.SecurityAdmin
 )
 
+// errApprovalChainBlocked 是「激活链存在但必需层无合格审批人且策略为阻断」的域内哨兵。
+// 调用方据此把它与「无激活链 / 解析异常」区分开：前者必须失败关闭（审批绕过防线），
+// 后者保留存量降级默认三级。用哨兵而非裸 error 文案比较，避免文案漂移导致防线失效。
+var errApprovalChainBlocked = errors.New("approval chain blocked: required level has no eligible approver")
+
 type workflowCommandCreator interface {
 	CreateWithWorkflowCommand(context.Context, *ServiceRequest, []*ServiceRequestApproval) (*ServiceRequest, error)
 }
@@ -325,7 +330,13 @@ func (s *Service) Create(ctx context.Context, tenantID, requesterID int, catalog
 		newReq.ApprovedAt = &approvedAt
 		totalLevels = 0
 	} else if s.approvalChain != nil {
-		if plan, perr := s.resolveServiceRequestChain(ctx, tenantID, requesterID); perr == nil && plan != nil && len(plan.Levels) > 0 {
+		if plan, perr := s.resolveServiceRequestChain(ctx, tenantID, requesterID); errors.Is(perr, errApprovalChainBlocked) {
+			// 激活链存在但必需层无合格审批人且策略为阻断：失败关闭，对齐 change 域 SubmitChange。
+			// 不能吞成 warning 后降级默认三级——那会绕过配置的审批层级/指定审批人/会签阈值/fallback，
+			// 构成实质性审批绕过。零写入（本分支位于 Save 之前）。
+			return nil, common.NewBusinessError(common.ConflictCode,
+				"审批链存在阻塞层级（必需层缺少审批人），请先配置审批人", "")
+		} else if perr == nil && plan != nil && len(plan.Levels) > 0 {
 			levels := plan.Levels
 			if len(levels) > 3 {
 				levels = levels[:3]
@@ -1149,7 +1160,8 @@ func (s *Service) enrichApprovalsWithApprovers(ctx context.Context, tenantID int
 }
 
 // resolveServiceRequestChain 解析租户内 service_request 类型的激活审批链并求值。
-// 返回 nil 表示应回退默认三级（无激活链 / 解析失败 / 链阻塞 / 无层级）。
+// 返回 (nil, nil) 或普通 error 表示可回退默认三级（无激活链 / 解析异常 / 无层级）；
+// 返回 errApprovalChainBlocked 表示链存在但必需层无审批人，调用方必须失败关闭（审批绕过防线）。
 // 注：当前按实体类型解析（租户级激活链），未绑定到具体服务目录项；
 // 若需按目录项维度绑定审批链，需为 ServiceCatalog 增加 approval_chain_id 字段
 // （schema 变更 + 迁移），列为后续独立重构项。
@@ -1168,7 +1180,9 @@ func (s *Service) resolveServiceRequestChain(ctx context.Context, tenantID, requ
 		return nil, err
 	}
 	if plan.Blocked {
-		return nil, fmt.Errorf("审批链存在阻塞层级（缺少审批人且策略为阻断）")
+		// 返回哨兵而非裸 error：Create 需把「链阻塞」与「无链/解析异常」区分开，
+		// 前者 fail-closed、后者保留存量默认三级降级。
+		return nil, errApprovalChainBlocked
 	}
 	return plan, nil
 }
