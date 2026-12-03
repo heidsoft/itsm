@@ -41,7 +41,11 @@ const aiAuditCreateSQL = `
 		useful BOOLEAN NOT NULL,
 		score INT,
 		notes TEXT,
- accepted BOOLEAN
+    accepted BOOLEAN,
+    decided_by INT,
+    decided_at TIMESTAMP,
+    suggestion_body TEXT,
+    suggestion_fingerprint VARCHAR(64)
 	);`
 
 func newAuditLogsTestDB(t *testing.T) *sql.DB {

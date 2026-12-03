@@ -620,7 +620,7 @@ type recordingAuditWriter struct {
 	}
 }
 
-func (r *recordingAuditWriter) RecordDecisionAudit(_ context.Context, tenantID, userID int, reqID, scenario, inputRef, promptVersion, model string, confidence float64, suggestion map[string]interface{}) (int64, error) {
+func (r *recordingAuditWriter) RecordDecisionAudit(_ context.Context, tenantID, userID int, reqID, scenario, inputRef, promptVersion, model string, confidence float64, suggestion map[string]interface{}, suggestionBody string) (int64, error) {
 	r.calls = append(r.calls, struct {
 		tenantID, userID int
 		reqID            string

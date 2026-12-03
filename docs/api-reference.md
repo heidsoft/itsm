@@ -75,6 +75,12 @@ POST /api/v1/ai/tickets/{id}/investigate
 
 审计列表的 `accepted` 为 `true`（采纳）、`false`（拒绝）或 `null`（未决）。`PATCH /api/v1/ai/audit-logs/{auditId}` 接收显式布尔值，拒绝缺字段或 `null`。
 
+**决策绑定（V3.0 §10）**：接受/拒绝是一次需要留痕的人工决策，因此决策者身份与决策时间随 `accepted` 一并落库（`decided_by` / `decided_at`）。`PATCH` 响应回显 `decidedBy`（决策发起人的用户 ID）；`GET` 列表的每项在已决策时携带 `decidedBy` 与 `decidedAt`，未决策行**不含**这两个键（不是 `0`、不是 `null`——「没有决策者」与「决策者是 0」是两种不同语义）。认证上下文缺决策者身份时 `PATCH` 返回 401 / `2001` 且**零写入**：宁可这次决策失败，也不落一条「不知道谁批的」审计行——那比没有这行更糟，它看起来完成了治理闭环而证据链实际断裂。迁移 024 之前的存量决策行没有绑定值，读面按「历史决策，决策者未记录」展示，不用行作者 `userId` 冒充决策者。
+
+**内容绑定（V3.0 §10）**：底账除元数据摘要（`suggestion`：场景级计数与类型）外，另存**被审批的建议本体**（`suggestionBody`，如摘要正文、分诊结论与理由、预测明细、调查建议动作）与该本体的稳定指纹（`suggestionFingerprint`）。审计据此能回答「批的是哪一份内容」，而不只是「这条记录是什么类型」。
+
+`PATCH` 可携带 `suggestionFingerprint`（决策方从 `GET` 读到的指纹）。服务端重算库内当前指纹并比对，**失配即返回 409 / `4090` 且零写入**——这正是「如果审批后操作参数发生变化，必须重新评估并重新审批」的落点：操作者看到的是旧内容却要批新内容时，必须先重新查看再重新决策。不携带指纹时跳过比对（兼容旧客户端），该路径**不提供**内容保护。存量行没有绑定值时 `suggestionBody` / `suggestionFingerprint` **缺失**（不是空串——「没有内容」与「内容是空串」是两种不同语义）。
+
 需要 `ai:read` 权限，租户范围只取认证上下文，查询参数中的同名字段不生效。
 
 ```http
@@ -83,7 +89,7 @@ GET /api/v1/ai/audit-logs?page=1&pageSize=20&days=90&kind=triage
 
 分页规则由 `common.GetPaginationFromQuery` 单点决定：缺省 `page=1`、`pageSize=20`，只采纳 `1–100`，越界或非数字回落 20，`page<=0` 归一为 1。响应 `data` 是标准五键列表信封 `{items,total,page,pageSize,totalPages}`，`page`/`pageSize` 回显的是**实际采纳值**而不是客户端原值。`days` 是回溯窗口天数（缺省及非正值均为 90），`kind` 为空时不加该过滤。
 
-`items` 为 `AIAuditEntry`：`id`、`createdAt`、`tenantId`、`userId`、`requestId`、`scenario`、`inputRef`、`promptVersion`、`model`、`confidence`、`accepted`、`suggestion`、`notes`。排序固定为 `created_at DESC, id DESC`；只统计 `item_type='ai_audit'` 的记录，空结果集序列化为 `[]`。缺少租户上下文返回 401 / `2001` 且响应体只有这一份 JSON。
+`items` 为 `AIAuditEntry`：`id`、`createdAt`、`tenantId`、`userId`、`requestId`、`scenario`、`inputRef`、`promptVersion`、`model`、`confidence`、`accepted`、`suggestion`、`notes`；已决策行另带 `decidedBy`、`decidedAt`（见上）；有被审批内容的行另带 `suggestionBody`、`suggestionFingerprint`（见上）。排序固定为 `created_at DESC, id DESC`；只统计 `item_type='ai_audit'` 的记录，空结果集序列化为 `[]`。缺少租户上下文返回 401 / `2001` 且响应体只有这一份 JSON。
 
 `POST /ai/audit`（客户端自报审计）的 `confidence` 契约统一 0-1：负值、大于 1 返回 400 / `1002`（`0` 与 `1` 边界合法）。此前服务端静默 clamp，非法值进入 evaluator 置信度校准分桶会把桶污染成"低置信"。
 

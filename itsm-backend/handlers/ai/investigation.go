@@ -461,12 +461,44 @@ func (s *Service) recordInvestigationAudit(ctx context.Context, tenantID, userID
 	auditID, err := s.auditLedger.RecordDecisionAudit(ctx, tenantID, userID,
 		ledgerRequestID(ctx, "investigation"),
 		"investigation", fmt.Sprintf("ticket:%d", brief.ID),
-		resp.PromptVersion, resp.Model, resp.Confidence, metadata)
+		resp.PromptVersion, resp.Model, resp.Confidence, metadata,
+		// 建议本体（V3.0 §10「绑定具体操作内容」）：调查的**结论与建议动作**
+		// 就是操作者审批的内容——尤其 suggestedActions 里的 action/tool/
+		// requiresApproval，它们描述的是「要对系统做什么、要不要审批」。
+		// 此前底账只存动作条数（actions: N），审计无从回答「批的是哪组动作」。
+		investigationSuggestionBody(resp))
 	if err != nil {
 		s.logger.Warnw("InvestigateTicket: audit ledger write failed (best-effort)", "error", err)
 		return 0
 	}
 	return auditID
+}
+
+// investigationSuggestionBody 提取调查的建议本体（V3.0 §10）。
+//
+// 覆盖四块：发现（findings）、疑似根因、影响面、建议动作。
+// 建议动作逐条保留 action / description / tool / requiresApproval——
+// requiresApproval 是「这条建议是否需要人工确认」的判据，审计必须能读到。
+func investigationSuggestionBody(resp *TicketInvestigationResponse) string {
+	if resp == nil {
+		return ""
+	}
+	actions := make([]map[string]interface{}, 0, len(resp.SuggestedActions))
+	for _, a := range resp.SuggestedActions {
+		actions = append(actions, map[string]interface{}{
+			"action":           a.Action,
+			"description":      a.Description,
+			"tool":             a.Tool,
+			"requiresApproval": a.RequiresApproval,
+		})
+	}
+	body := map[string]interface{}{
+		"findings":           resp.Findings,
+		"suspectedRootCause": resp.SuspectedRootCause,
+		"impactedServices":   resp.ImpactedServices,
+		"suggestedActions":   actions,
+	}
+	return marshalSuggestionBody(body)
 }
 
 // persistInvestigation 把调查结论落 ai_analysis_results（每次全量重跑都落

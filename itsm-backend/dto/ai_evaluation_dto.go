@@ -62,17 +62,28 @@ type LLMPlatformStats struct {
 }
 
 type AIAuditEntry struct {
-	ID            int64                  `json:"id"`
-	CreatedAt     string                 `json:"createdAt"`
-	TenantID      int                    `json:"tenantId"`
-	UserID        int                    `json:"userId"`
-	RequestID     string                 `json:"requestId"`
-	Scenario      string                 `json:"scenario"`
-	InputRef      string                 `json:"inputRef"`
-	PromptVersion string                 `json:"promptVersion"`
-	Model         string                 `json:"model"`
-	Confidence    float64                `json:"confidence"`
-	Accepted      *bool                  `json:"accepted"`
-	Suggestion    map[string]interface{} `json:"suggestion"`
-	Notes         string                 `json:"notes"`
+	ID            int64   `json:"id"`
+	CreatedAt     string  `json:"createdAt"`
+	TenantID      int     `json:"tenantId"`
+	UserID        int     `json:"userId"`
+	RequestID     string  `json:"requestId"`
+	Scenario      string  `json:"scenario"`
+	InputRef      string  `json:"inputRef"`
+	PromptVersion string  `json:"promptVersion"`
+	Model         string  `json:"model"`
+	Confidence    float64 `json:"confidence"`
+	Accepted      *bool   `json:"accepted"`
+	// DecidedBy / DecidedAt 是 accept/reject 决策的绑定字段（V3.0 §10）：
+	// 与 Accepted 同一次 PATCH 写入，回答「谁在何时批的」。
+	// NULL=尚未决策，与 Accepted 的 NULL 语义对齐。
+	DecidedBy *int   `json:"decidedBy,omitempty"`
+	DecidedAt string `json:"decidedAt,omitempty"`
+	// SuggestionBody 是被审批的**建议本体**（V3.0 §10「绑定具体操作内容」）：
+	// 审计据此能回答「批的是哪一份内容」，而不只是元数据摘要。
+	// SuggestionFingerprint 是该本体的稳定指纹，决策入口回传它即可在
+	// 「内容已变」时拒绝本次决策（重新评估后再批）。
+	SuggestionBody        string                 `json:"suggestionBody,omitempty"`
+	SuggestionFingerprint string                 `json:"suggestionFingerprint,omitempty"`
+	Suggestion            map[string]interface{} `json:"suggestion"`
+	Notes                 string                 `json:"notes"`
 }

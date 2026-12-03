@@ -3,6 +3,7 @@ package service
 import (
 	"context"
 	"database/sql"
+	"errors"
 	"fmt"
 	"time"
 
@@ -75,33 +76,68 @@ func (r *aiTelemetryRepository) SaveFeedback(ctx context.Context, tenantID, user
 // accepted 列保持 NULL 表示「尚未决策」，操作者后续经 PATCH /ai/audit-logs/:id
 // 翻转。RETURNING id 让响应能携带 auditId，前端采纳/拒绝直接翻转底账，
 // 不再需要伪造 model 字段二次 POST。
-func (r *aiTelemetryRepository) SaveAuditLedger(ctx context.Context, tenantID, userID int, requestID, kind, inputRef, notes string, score int) (int64, error) {
+//
+// V3.0 §10 内容绑定：suggestionBody 是**被审批的建议本体**（不是元数据摘要），
+// suggestionFingerprint 是它的稳定指纹。两者一并落库，使事后审计能回答
+// 「批的是哪一份内容」，并为「审批后内容变化须重新审批」提供可重复计算的判据。
+func (r *aiTelemetryRepository) SaveAuditLedger(ctx context.Context, tenantID, userID int, requestID, kind, inputRef, notes string, score int, suggestionBody string, suggestionFingerprint string) (int64, error) {
 	const sqlStr = `
-		INSERT INTO ai_feedbacks (tenant_id, user_id, request_id, kind, query, item_type, item_id, useful, score, notes, accepted)
-		VALUES ($1, $2, $3, $4, $5, 'ai_audit', NULL, false, $6, $7, NULL)
+		INSERT INTO ai_feedbacks (tenant_id, user_id, request_id, kind, query, item_type, item_id, useful, score, notes, accepted, suggestion_body, suggestion_fingerprint)
+		VALUES ($1, $2, $3, $4, $5, 'ai_audit', NULL, false, $6, $7, NULL, $8, $9)
 		RETURNING id
 	`
 	var id int64
-	if err := r.db.QueryRowContext(ctx, sqlStr, tenantID, userID, requestID, kind, inputRef, score, notes).Scan(&id); err != nil {
+	if err := r.db.QueryRowContext(ctx, sqlStr, tenantID, userID, requestID, kind, inputRef, score, notes, suggestionBody, suggestionFingerprint).Scan(&id); err != nil {
 		return 0, fmt.Errorf("save ai audit ledger: %w", err)
 	}
 	return id, nil
 }
 
 // UpdateFeedbackAccepted 翻转一条 ai_audit 记录的 accept/reject 决策。
-// 幂等：同值重复调用无副作用。仅对 item_type='ai_audit' 生效。
+// 幂等：同值重复调用无副作用（decided_by/decided_at 会刷新为最新一次，
+// 这是「最后一次决策」语义，与 accepted 列口径一致）。仅对
+// item_type='ai_audit' 生效。
+//
+// V3.0 §10 决策绑定：accepted 只回答「批没批」，decided_by / decided_at
+// 回答「谁在何时批的」。actorID<=0 拒绝写入——决策者身份缺失时宁可失败，
+// 也不能造出一条「不知道谁批的」的审计行（那比没有这行更糟：它看起来
+// 已完成治理闭环，实际上证据链断裂）。
+//
+// V3.0 §10 内容绑定：expectedFingerprint 是调用方（决策入口）读到的
+// 当前内容指纹。行内指纹与之失配时**拒绝决策**——这正是「如果审批后
+// 操作参数发生变化，必须重新评估并重新审批」的落点：操作者看到的是
+// 旧内容却要批新内容时，必须先重新查看再重新决策。
+// 失配返回 ErrFeedbackContentChanged，由上层映射为 409。
+// expectedFingerprint 为空串表示「调用方未提供指纹」（如客户端未携带），
+// 此时不做比对——不因为客户端没带就拒绝决策，那会让旧客户端全部不可用；
+// 但这也不等于「内容一定没变」，因此这条路径不提供内容保护。
 //
 // 占位符编号必须与它在 SQL 文本中的**首次出现顺序**一致：SQLite 按出现顺序
 // 分配参数索引，而 mattn/go-sqlite3 按位置序号绑定；两者不一致时参数会
 // 落到错误的占位符上（曾致 UPDATE 影响 0 行 → 误报 ErrFeedbackNotFound）。
 // PostgreSQL 按编号绑定，重排编号对生产语义等价。
-func (r *aiTelemetryRepository) UpdateFeedbackAccepted(ctx context.Context, tenantID int64, id int64, accepted bool) error {
+func (r *aiTelemetryRepository) UpdateFeedbackAccepted(ctx context.Context, tenantID int64, id int64, actorID int, accepted bool, expectedFingerprint string) error {
+	if actorID <= 0 {
+		return fmt.Errorf("decision actor id is required to record ai audit decision")
+	}
+	// 先读当前行的内容指纹并比对，再写决策：两步必须串行且在**同一次
+	// 决策语义内**完成。指纹比对放这里（而不是上层）是为了让「读-判-写」
+	// 共用同一组租户与 item_type 谓词，不会读到别的对象的内容。
+	if expectedFingerprint != "" {
+		current, readErr := r.readSuggestionFingerprint(ctx, tenantID, id)
+		if readErr != nil {
+			return readErr
+		}
+		if current != expectedFingerprint {
+			return ErrFeedbackContentChanged
+		}
+	}
 	const sqlStr = `
 		UPDATE ai_feedbacks
-		SET accepted = $1
-		WHERE id = $2 AND tenant_id = $3 AND item_type = 'ai_audit'
+		SET accepted = $1, decided_by = $2, decided_at = $3
+		WHERE id = $4 AND tenant_id = $5 AND item_type = 'ai_audit'
 	`
-	res, err := r.db.ExecContext(ctx, sqlStr, accepted, id, tenantID)
+	res, err := r.db.ExecContext(ctx, sqlStr, accepted, actorID, time.Now().UTC(), id, tenantID)
 	if err != nil {
 		return fmt.Errorf("update ai feedback accepted: %w", err)
 	}
@@ -115,6 +151,30 @@ func (r *aiTelemetryRepository) UpdateFeedbackAccepted(ctx context.Context, tena
 // ErrFeedbackNotFound 当 UpdateFeedbackAccepted 没找到匹配行（id 错、
 // 租户错、或 item_type 不是 ai_audit）。
 var ErrFeedbackNotFound = dto.ErrFeedbackNotFound
+
+// ErrFeedbackContentChanged 表示决策方读到的内容指纹与库内当前指纹不一致，
+// 即「审批后操作参数发生变化，必须重新评估并重新审批」（V3.0 §10）。
+var ErrFeedbackContentChanged = dto.ErrFeedbackContentChanged
+
+// readSuggestionFingerprint 读取一条 ai_audit 行当前的内容指纹。
+//
+// 租户与 item_type 谓词与 UPDATE 路径完全一致：读到的必须是「将被写入的
+// 那一行」的指纹，不能读到他行或非审计行——否则比对的是另一个对象的内容。
+// 行不存在时返回 ErrFeedbackNotFound（与 UPDATE 影响 0 行的语义一致）。
+func (r *aiTelemetryRepository) readSuggestionFingerprint(ctx context.Context, tenantID int64, id int64) (string, error) {
+	const sqlStr = `
+		SELECT COALESCE(suggestion_fingerprint, '') FROM ai_feedbacks
+		WHERE id = $1 AND tenant_id = $2 AND item_type = 'ai_audit'
+	`
+	var fingerprint string
+	if err := r.db.QueryRowContext(ctx, sqlStr, id, tenantID).Scan(&fingerprint); err != nil {
+		if errors.Is(err, sql.ErrNoRows) {
+			return "", ErrFeedbackNotFound
+		}
+		return "", fmt.Errorf("read ai feedback suggestion fingerprint: %w", err)
+	}
+	return fingerprint, nil
+}
 
 // FeedbackAggregate 是按租户聚合的反馈指标。
 type FeedbackAggregate struct {
