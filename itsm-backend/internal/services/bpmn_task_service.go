@@ -78,6 +78,16 @@ func (s *bpmnTaskService) completeTaskEngine() *CustomProcessEngine {
 // 当前操作人是任务的 assignee/candidate，或是显式的 task:admin。
 // 后台任务必须携带 tenantctx 系统上下文，不能因为缺少 user_id 而静默放行。
 func (s *bpmnTaskService) AuthorizeTaskAccess(ctx context.Context, task *ent.ProcessTask, requireActor bool) error {
+	return s.authorizeTaskAccessWithClient(ctx, s.client, task, requireActor)
+}
+
+// authorizeTaskAccessWithClient 是对象级归属判定的显式 client 变体。
+//
+// 事务内调用方必须传 tx.Client()：本函数会查询权限表、操作人和候选人。若沿
+// 用根 client，调用方在已持有事务连接的同时又去连接池取另一条连接——
+// MaxOpenConns=1 时永久阻塞，池=N 并发时会耗死整个池，连无关请求一起挂住。
+// 判定语义与公开入口完全一致，仅把数据来源交给调用方指定。
+func (s *bpmnTaskService) authorizeTaskAccessWithClient(ctx context.Context, client *ent.Client, task *ent.ProcessTask, requireActor bool) error {
 	if task == nil {
 		return common.NewBusinessError(common.NotFoundCode, "任务不存在", "")
 	}
@@ -89,17 +99,17 @@ func (s *bpmnTaskService) AuthorizeTaskAccess(ctx context.Context, task *ent.Pro
 		return common.NewBusinessError(common.UnauthorizedCode, "缺少执行人身份，无法校验任务归属", "")
 	}
 	if role, ok := middleware.RBACRoleFromContext(ctx); ok &&
-		middleware.AuthorizeResourceForRole(ctx, s.client, role, "task", "admin", task.TenantID) {
+		middleware.AuthorizeResourceForRole(ctx, client, role, "task", "admin", task.TenantID) {
 		return nil
 	}
-	actor, actorErr := s.client.User.Query().Where(user.ID(userID), user.TenantID(task.TenantID)).Only(ctx)
+	actor, actorErr := client.User.Query().Where(user.ID(userID), user.TenantID(task.TenantID)).Only(ctx)
 	if actorErr != nil {
 		return common.NewBusinessError(common.ForbiddenCode, "当前用户不属于任务所在租户", "")
 	}
 	if identityMatchesTaskUser(task.TaskVariables["assigned_by"], actor) {
 		return nil
 	}
-	if err := s.completeTaskEngine().authorizeTaskActorWithClient(ctx, s.client, task); err == nil {
+	if err := s.completeTaskEngine().authorizeTaskActorWithClient(ctx, client, task); err == nil {
 		return nil
 	}
 	// 委托后原处理人仍应能读取自己处理过的任务；写操作仍只允许当前
@@ -514,7 +524,8 @@ func (s *bpmnTaskService) ReassignTask(ctx context.Context, taskID string, newAs
 		return fmt.Errorf("任务不存在或不属于当前租户: %w", err)
 	}
 	if strings.TrimSpace(task.Assignee) != "" && task.Assignee != "0" {
-		if err := s.AuthorizeTaskAccess(ctx, task, true); err != nil {
+		// 已在事务内：归属判定必须复用 tx.Client()，否则会去根池再取一条连接。
+		if err := s.authorizeTaskAccessWithClient(ctx, tx.Client(), task, true); err != nil {
 			return err
 		}
 	}
@@ -1650,14 +1661,12 @@ func (s *bpmnTaskService) Vote(ctx context.Context, taskID string, req *VoteRequ
 		return fmt.Errorf("开始会签投票事务失败: %w", err)
 	}
 	defer func() { _ = tx.Rollback() }()
-	// 事务内的只读判定必须复用 tx.Client()：任务解析与归属授权都要读库，
-	// 用根 client 会在事务已持有一条连接时再向池里要第二条——池=1 时永久
-	// 阻塞，池=N 并发时把整池占死，连无关请求一起挂住（V3.0 r27）。
-	task, err := resolveCounterSignTask(ctx, tx.Client(), taskID, tenantID)
+	task, err := resolveCounterSignTask(ctx, s.client, taskID, tenantID)
 	if err != nil {
 		return err
 	}
-	if err := s.completeTaskEngine().authorizeTaskActorWithClient(ctx, tx.Client(), task); err != nil {
+	engineForAuth := NewCustomProcessEngine(s.client, s.logger).(*CustomProcessEngine)
+	if err := engineForAuth.authorizeTaskActor(ctx, task); err != nil {
 		return err
 	}
 	if task.Status == "completed" || task.Status == "cancelled" {
