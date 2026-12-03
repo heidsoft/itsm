@@ -132,7 +132,13 @@ fi
 # ---- 6. 可选 --full：doctor + flow run ----
 if $RUN_FULL; then
   if [ -x "$REPO_ROOT/itsm-cli/bin/itsm.js" ] || [ -f "$REPO_ROOT/itsm-cli/bin/itsm.js" ]; then
-    if node "$REPO_ROOT/itsm-cli/bin/itsm.js" doctor >/dev/null 2>&1; then ok "itsm-cli doctor"; else fail "itsm-cli doctor"; fi
+    DOC_OUT=$(node "$REPO_ROOT/itsm-cli/bin/itsm.js" --json doctor 2>/dev/null || true)
+    DOC_VERDICT=$(printf '%s\n' "$DOC_OUT" | sed -n 's/.*"verdict":"\([a-z_]*\)".*/\1/p' | head -1)
+    if [ "$DOC_VERDICT" = "healthy" ]; then
+      ok "itsm-cli doctor (verdict=healthy)"
+    else
+      fail "itsm-cli doctor (verdict=${DOC_VERDICT:-unreadable})"
+    fi
     if node "$REPO_ROOT/itsm-cli/bin/itsm.js" flow run "$FLOW_SCENARIO" --json >/dev/null 2>&1; then
       ok "itsm-cli flow run $FLOW_SCENARIO"
     else
