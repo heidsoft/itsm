@@ -69,6 +69,11 @@ func TestAIContBinding_ReadFaceReturnsSuggestionBody(t *testing.T) {
 	// 关键反例断言：suggestion（面向读面的元数据摘要）与 suggestionBody
 	// （被审批的本体）是两个不同语义，不能混为一谈。
 	assert.Contains(t, item, "suggestion")
+
+	// external fact：读面回显必须与底账落库值一致，不能只是 HTTP 层拼装。
+	storedBody, storedFP := readSuggestionBinding(t, db, id)
+	assert.Equal(t, body, storedBody, "建议本体必须真实落库")
+	assert.Equal(t, "fp-abc123", storedFP, "内容指纹必须真实落库")
 }
 
 // TestAIContBinding_DecisionWithMatchingFingerprintSucceeds 校验：
