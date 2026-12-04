@@ -1,0 +1,115 @@
+# 真实 PostgreSQL 连接池自锁守卫
+#
+# 为什么需要这个门禁（2026-12-04 实测得出）：
+#
+# `handlers/bpmn/bpmn_reassign_pool_postgres_test.go` 与
+# `handlers/bpmn/bpmn_vote_pool_postgres_test.go` 是 V3.0 第 26/27 轮加的
+# 连接池自锁守卫：它们用**真实 PG**、把 `MaxOpenConns` 压到 1（或 5 路并发
+# 耗尽），断言事务内的只读判定不会去根 client 再要一条连接。
+#
+# 但这两份用例都以 `os.Getenv("ITSM_BPMN_*_DSN")` 为前提，未设置即
+# `t.Skip`。而 `backend-ci.yml` 此前**既没有 PG 服务、也没有这两个变量**，
+# 于是它们在 CI 上**一律 skip——从未真正执行过**。守卫存在于仓库里却不
+# 生效，正是最隐蔽的一类假绿：CI 全绿，但自锁回归可以畅通无阻地合入。
+#
+# 本工作流把守卫接上真实 PG，使其成为真红/真绿的判据。
+#
+# 为什么单独成 job 而不是并入 backend-ci 的 Test job：
+#   - Test job 的 `go test $TESTABLE_PKGS` 跑全量包，额外起 PG 会拖慢主链路；
+#   - 守卫需要独占的库（enttest 建表 + 造夹具数据），与全量测试共库会互相
+#     污染表数据；
+#   - 职责分离后，守卫红了能一眼看出是「连接池自锁回归」而不是别的测试红了。
+#
+# 与 backend-ci 的关系：本 job 目前为**非必需检查**（不阻断合并），
+# 先让守卫在 CI 上真实跑起来并观察稳定性；确认稳定后再考虑升级为必需。
+name: pg-pool-guard
+
+on:
+  push:
+    branches: [main, develop]
+    paths:
+      - 'itsm-backend/internal/services/bpmn_task_service.go'
+      - 'itsm-backend/handlers/bpmn/bpmn_reassign_pool_postgres_test.go'
+      - 'itsm-backend/handlers/bpmn/bpmn_vote_pool_postgres_test.go'
+      - '.github/workflows/pg-pool-guard.yml'
+  pull_request:
+    paths:
+      - 'itsm-backend/internal/services/bpmn_task_service.go'
+      - 'itsm-backend/handlers/bpmn/bpmn_reassign_pool_postgres_test.go'
+      - 'itsm-backend/handlers/bpmn/bpmn_vote_pool_postgres_test.go'
+      - '.github/workflows/pg-pool-guard.yml'
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: pg-pool-guard-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  pg-pool-guard:
+    name: Real PostgreSQL pool self-lock guard
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    env:
+      # 与 rls-golden-path.yml 同款 PG 镜像（pgvector 扩展预装）。
+      POSTGRES_IMAGE: pgvector/pgvector:pg17
+      PGPASSWORD: postgres
+      # 两份守卫各自独立库：enttest 建表 + 造夹具数据，共库会互相污染。
+      ITSM_BPMN_REASSIGN_DSN: 'postgres://postgres:postgres@127.0.0.1:5432/itsm_bpmn_reassign_test?sslmode=disable'
+      ITSM_BPMN_VOTE_DSN: 'postgres://postgres:postgres@127.0.0.1:5432/itsm_bpmn_vote_test?sslmode=disable'
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v7
+
+      - name: Set up Go
+        uses: actions/setup-go@v7
+        with:
+          # 跟随 go.mod 的 go 指令，不在此硬编码版本号（与 backend-ci 一致）。
+          go-version-file: itsm-backend/go.mod
+          cache: true
+          cache-dependency-path: itsm-backend/go.sum
+
+      - name: Start PostgreSQL
+        run: |
+          docker run -d --name pg-pool-guard-pg \
+            -e POSTGRES_PASSWORD=postgres \
+            -e POSTGRES_USER=postgres \
+            -p 127.0.0.1:5432:5432 \
+            "${POSTGRES_IMAGE}"
+          # 两个守卫库各建一个（容器启动时只建默认库 postgres）。
+          for db in itsm_bpmn_reassign_test itsm_bpmn_vote_test; do
+            docker exec pg-pool-guard-pg psql -U postgres -d postgres \
+              -c "CREATE DATABASE ${db};" >/dev/null
+          done
+
+      - name: Wait for PostgreSQL
+        run: |
+          for i in $(seq 1 30); do
+            if docker exec pg-pool-guard-pg pg_isready -U postgres >/dev/null 2>&1 \
+               && docker exec pg-pool-guard-pg psql -U postgres -d itsm_bpmn_vote_test -Atc "SELECT 1;" >/dev/null 2>&1; then
+              echo "PostgreSQL ready after ${i} attempts"
+              exit 0
+            fi
+            sleep 2
+          done
+          echo "PostgreSQL failed to become ready"
+          exit 1
+
+      - name: Run connection-pool self-lock guards
+        working-directory: itsm-backend
+        # 用例自身带真实时钟看门狗：池=1 时若事务内仍走根 client，等待连接
+        # 会真的挂住（不是靠 ctx 超时伪装），看门狗到点即红并打印诊断。
+        run: |
+          go test ./handlers/bpmn/ \
+            -run 'TestPostgres_Pool1_ReassignTaskCompletesWithoutSelfLock|TestPostgres_Pool5_ConcurrentReassignsDoNotExhaustPool|TestPostgres_Pool1_CounterSignVoteCompletesWithoutSelfLock|TestPostgres_Pool1_CounterSignVoteRejectsNonAssignee|TestPostgres_Pool5_ConcurrentCounterSignVotesDoNotExhaustPool' \
+            -count=1 -timeout 10m -v
+
+      - name: Show guard results
+        if: always()
+        run: |
+          echo "=== 守卫说明 ==="
+          echo "池=1 用例超时即代表连接池自锁回归：事务已占用唯一连接，"
+          echo "事务内的只读判定仍去根 client 等连接（自锁）。"
+          echo "池=5 用例超时即代表并发投票/改派耗尽整池。"
