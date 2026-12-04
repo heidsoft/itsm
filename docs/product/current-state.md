@@ -42,7 +42,7 @@ CloudMesh 已不是早期原型，而是一个**工程底座显著强于商业�
 | CI 工作流 | 17 | `ls .github/workflows/*.yml \| wc -l` |
 | 能力登记表 registry key | **28**（GA 15 / Pilot 13） | `grep -o 'key: "[a-zA-Z.]*"' handlers/capability/handler.go \| wc -l`；成熟度逐行计数 |
 | 最新 tag / CHANGELOG 已发布版 | `v1.6.61` / `1.6.61`（2026-11-27） | `git tag --sort=-v:refname`、`CHANGELOG.md` |
-| `acceptanceVersion`（能力矩阵对账日） | `2026.11.27` | `handlers/capability/handler.go:17`（`830efdd98` 已修） |
+| `acceptanceVersion`（能力矩阵对账日） | `2026.12.04` | `handlers/capability/handler.go:17`（v1.6.72 发版复核） |
 
 > **测试口径分离（2026-11-27 晚复核）**：原表「前端测试文件 323」只数 `src/**/__tests__/`，不含 Playwright E2E。全口径 393 的构成已逐项对齐：**323**（`src/__tests__/` 单测）+ **68**（`tests/e2e/` 下 `*.test/spec.ts` 用例）+ **2**（`src/app/**/page.test.tsx` 与根级 `prod-button-test.spec.ts`）= 393。`tests/e2e/` 目录本身有 85 个文件，其中 17 个是 `fixtures/`、`harness.ts`、`auth-utils.ts`、`BEST_PRACTICES.md` 等辅助件，**不是用例**——直接 `grep -c tests/e2e` 会把它们计入而虚高。本表按「用例」而非「文件」分列出数。
 
@@ -306,6 +306,7 @@ itsm-backend/main.go
 - **根因**：发版只对齐了 10 个版本表面，没有同批复核能力矩阵。**这不是测试过严**——v1.6.60 发版时踩过完全一样的坑（CHANGELOG 记录：「v1.6.60 发版时未复核能力矩阵…基线停在 2026.11.08」），两版连踩。
 - **复核结论**：实测 `git diff 76616ac1d 87cf29416 -- itsm-backend/handlers/capability/ README.md` 在成熟度范围内**零差异**（README 只有 Go 徽章一行改动），即**矩阵内容仍然成立**，缺的只是「发版时重新确认」这一动作。因此修复是把基线推到 `2026.11.27`（复核后的确认），不是为了让测试变绿而改数字。
 - **修复**：`handler.go:17` 基线 → `2026.11.27`；`itsm-commercial-capability-contract.md`、`feishu-inbound-production-acceptance.md` 两处引用同批更新（后者若不同步，`TestAcceptanceVersionMatchesCommercialContract` 会红）。
+- **v1.6.72 发版复核（2026-12-04）**：`TestAcceptanceVersionIsNotBehindLatestRelease` 再次变红（基线 `2026.11.27` 早于新发布日 `2026-12-04`）。这是该守卫第三次拦下发版（v1.6.60、v1.6.61、v1.6.72），说明「发版必复核矩阵」必须固化为流程动作，不能靠记忆。复核实测 `git diff 87cf29416 HEAD -- itsm-backend/handlers/capability/ README.md README.en.md`：**成熟度等级零变化**（工单与事件、变更管理等仍为「可用」），仅说明文本扩写（工作台阶段筛选、部门级变更路由）；能力域其余 19 条守卫全绿（含 `TestDomainMappingCoversReadme`、`TestReadmeStateDerivedFromRegistry`、`TestPilotReasonsAreCurrentAndActionable`、`TestUnprovenCapabilitiesAreNotDeclaredGA`）。故基线推进到 `2026.12.04`，商业契约引用同批更新；**未改动任何成熟度等级**——不是为了让测试变绿而改数字。
 - **验证**：`go test ./handlers/capability/ -count=1` 全包绿（14 项守卫全过）；反向验证把日期改回 `2026.11.25` 后该用例立即红在断言、恢复即绿。
 
 ### 11.3 本轮修复：`Sync Labels` 四次全红——脚本执行位从未入库
