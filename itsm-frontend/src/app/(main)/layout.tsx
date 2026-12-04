@@ -16,6 +16,7 @@ import { AuthService } from '@/lib/services/auth-service';
 import { refreshSession } from '@/lib/api/session-api';
 import { useTheme } from '@/lib/design-system/theme';
 import { RecentVisitTracker } from '@/components/layout/RecentVisitTracker';
+import { MenuCacheInvalidationBridge } from '@/components/common/MenuCacheInvalidationBridge';
 
 const { Content } = Layout;
 
@@ -241,6 +242,10 @@ export default function MainLayout({
              auth/menus 401 → http-client 401 拦截器续签 → 无 refresh cookie → 400（QA-004）。
           全局根布局不满足 2)，故挂载点收敛到此处。 */}
       <RecentVisitTracker />
+      {/* 菜单缓存失效桥：监听菜单 CRUD 事件并 invalidate USER_MENUS_KEY，
+          放在这里同时满足 QueryProvider 子树内（QA-001）与仅认证态挂载（QA-004）。
+          与 RecentVisitTracker 同理，不得移到全局根布局。 */}
+      <MenuCacheInvalidationBridge />
       <AdminRouteGuard>
         <PageTransition>{children}</PageTransition>
       </AdminRouteGuard>
