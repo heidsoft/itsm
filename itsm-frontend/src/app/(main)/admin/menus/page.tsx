@@ -35,7 +35,6 @@ import {
   Alert,
   Tag,
   App,
-  AutoComplete,
   Popover,
 } from 'antd';
 import AppSelect from '@/components/ui/AppSelect';
@@ -44,7 +43,7 @@ import { MenuAdminAPI, notifyMenusUpdated, type MenuItem, type MenuRequest } fro
 import { RoleAPI } from '@/lib/api/role-api';
 import { iconMap, getIconByName } from '@/components/layout/sidebar/icons';
 import { useI18n } from '@/lib/i18n';
-import { buildMenuTree, collectMenuDescendantIds } from './menuTreeUtils';
+import { buildMenuTree, selectableParentIds } from './menuTreeUtils';
 
 const { Title, Text } = Typography;
 
@@ -72,6 +71,9 @@ export default function MenuManagementPage() {
   const [permissionOptions, setPermissionOptions] = useState<{ value: string }[]>([]);
   const [iconPickerOpen, setIconPickerOpen] = useState(false);
   const [form] = Form.useForm();
+  // 编辑已有菜单时，若当前权限码不在候选里（例如候选接口失败），也要把它保留在选项中，
+  // 否则表单重提交会把有效码静默清成空串 → 菜单变成对所有登录用户可见。
+  const watchedPermissionCode = Form.useWatch('permissionCode', form) as string | undefined;
   const iconValue = Form.useWatch('icon', form);
 
   // 加载列表
@@ -92,7 +94,7 @@ export default function MenuManagementPage() {
     loadMenus();
   }, []);
 
-  // 加载权限码候选（用于 AutoComplete 提示）
+  // 加载权限注册表中已登记的权限码：菜单权限码只能从闭集里选，不接受自由输入
   useEffect(() => {
     RoleAPI.getPermissions()
       .then(perms => setPermissionOptions((perms || []).map(p => ({ value: p }))))
@@ -237,12 +239,20 @@ export default function MenuManagementPage() {
     }
   };
 
-  // 父菜单候选（排除自身及全部后代，避免成环）
+  // 父菜单候选：侧栏只渲染两级，因此只能选顶级菜单；排除自身及后代避免成环。
+  // 已有子项的菜单不能再挂到别人下面，否则它的子项会变成第三级并在导航中消失。
   const parentOptions = useMemo(() => {
-    if (!editing) return menus;
-    const excluded = collectMenuDescendantIds(menus, editing.id);
-    return menus.filter(m => !excluded.has(m.id));
+    const selectable = selectableParentIds(menus, editing?.id);
+    return menus.filter(m => selectable.has(m.id));
   }, [menus, editing]);
+
+  const permissionSelectOptions = useMemo(() => {
+    const codes = permissionOptions.map(p => p.value);
+    if (watchedPermissionCode && !codes.includes(watchedPermissionCode)) {
+      codes.push(watchedPermissionCode);
+    }
+    return codes.map(code => ({ value: code, label: code }));
+  }, [permissionOptions, watchedPermissionCode]);
 
   const columns: ColumnsType<MenuItem> = [
     {
@@ -598,15 +608,10 @@ export default function MenuManagementPage() {
                 name="permissionCode"
                 tooltip={t('menus.permissionCodeTooltip', { name: '菜单关联的权限码，留空则对所有登录用户可见' })}
               >
-                <AutoComplete
-                  options={permissionOptions}
+                <AppSelect
+                  options={permissionSelectOptions}
                   allowClear
                   placeholder={t('menus.permissionCodePlaceholder')}
-                  filterOption={(input, option) =>
-                    String(option?.value ?? '')
-                      .toLowerCase()
-                      .includes(input.toLowerCase())
-                  }
                 />
               </Form.Item>
             </Col>

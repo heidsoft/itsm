@@ -797,15 +797,16 @@
 
 .accessibility-enhanced.keyboard-nav {
 
-  /* 键盘导航优化 - 移除蓝色边框，使用更柔和的样式 */
-  *:focus {
+  /* 键盘导航优化只抑制指针点击产生的焦点环；:focus-visible 必须保留。
+     旧写法把键盘用户的 outline 一起关掉，等于在“键盘导航模式”里禁止键盘导航。 */
+  *:focus:not(:focus-visible) {
     outline: none;
   }
 
-  button:focus,
-  input:focus,
-  textarea:focus,
-  select:focus {
+  button:focus:not(:focus-visible),
+  input:focus:not(:focus-visible),
+  textarea:focus:not(:focus-visible),
+  select:focus:not(:focus-visible) {
     outline: none;
     box-shadow: none;
   }
@@ -857,9 +858,31 @@
   }
 }
 
-/* 增强的焦点指示器 - 移除蓝色边框 */
-*:focus-within {
+/* 焦点指示器：只移除指针交互的轮廓，键盘焦点必须始终可见。
+   原 *:focus-within { outline: none } 会把键盘 focus 一并抹掉：
+   :focus-within 包含元素自身，因此它不是“后代聚焦时隐藏容器轮廓”，而是全局清环。 */
+*:focus:not(:focus-visible) {
   outline: none;
+}
+
+/* 键盘焦点环。
+
+   特异性说明（这里必须高于 Ant Design 的覆盖规则，否则键盘焦点环不可见）：
+   AntD 用 `:where(.css-dev-only-do-not-override-xxx)` 前缀把自身规则的类名
+   特异性归零，`:where()` 贡献 0，最终生效的选择器形如
+   `:where(...) .ant-alert .ant-alert-close-icon` —— 特异性 (0,2,0)，
+   且 AntD 的 <style> 在 globals.css 之后注入。
+   而裸的 `*:focus-visible` 只有 (0,1,0)，会被它压掉：实测登录页的
+   .ant-alert-close-icon 键盘 focus 时 computed outline 为 none，
+   焦点环完全不可见。
+
+   这里用 `:root body` 把特异性抬到 (0,2,1)——类数与 AntD 的最高档持平，
+   元素数多一层从而胜出，且仍低于需要动 ID 的程度；不用 !important。
+   `:root body` 的语义是「文档根下 body 的后代」，即全站作用域，
+   比 `html body` 更明确地表达「全局默认」意图。 */
+:root body *:focus-visible {
+  outline: 2px solid var(--color-primary, #1677ff);
+  outline-offset: 2px;
 }
 
 /* 改进的消息通知样式 */
@@ -1210,7 +1233,7 @@ html .ant-modal-body {
     color: #1d4ed8;
   }
 
-  a:focus {
+  a:focus:not(:focus-visible) {
     outline: none;
     box-shadow: 0 0 0 2px rgba(59, 130, 246, 0.5), 0 0 0 4px rgba(255, 255, 255, 1);
     border-radius: 0.125rem;
@@ -1225,20 +1248,19 @@ html .ant-modal-body {
     transition-duration: 200ms;
   }
 
-  input:focus,
-  textarea:focus,
-  select:focus {
+  input:focus:not(:focus-visible),
+  textarea:focus:not(:focus-visible),
+  select:focus:not(:focus-visible) {
     outline: none;
     box-shadow: 0 0 0 2px rgba(59, 130, 246, 0.5);
     border-color: #3b82f6;
   }
 
-  /* 按钮基础样式 */
+  /* 按钮基础样式：键盘焦点由全局 :focus-visible 规则提供，这里不预先清环 */
   button {
     transition-property: all;
     transition-timing-function: cubic-bezier(0.4, 0, 0.2, 1);
     transition-duration: 200ms;
-    outline: none;
   }
 }
 

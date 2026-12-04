@@ -140,7 +140,7 @@ const maskPlaceholder = "***"
 
 func isSensitiveConfigKey(key string) bool {
 	lk := strings.ToLower(key)
-	for _, fragment := range []string{"token", "secret", "password", "passwd", "apikey", "api_key", "credential", "encrypt"} {
+	for _, fragment := range []string{"token", "secret", "password", "passwd", "apikey", "api_key", "credential", "encrypt", "aes_key"} {
 		if strings.Contains(lk, fragment) {
 			return true
 		}

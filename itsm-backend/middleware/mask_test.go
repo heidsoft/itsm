@@ -42,21 +42,23 @@ func TestMaskSensitiveFields_MasksAllNamingVariants(t *testing.T) {
 
 func TestMaskSensitiveFields_MasksCredentialKeys(t *testing.T) {
 	values := map[string]string{
-		"accessToken":   "tok-a",
-		"refresh_token": "tok-r",
-		"csrfToken":     "csrf-v",
-		"idToken":       "id-v",
-		"clientSecret":  "sec-v",
-		"app_secret":    "sec-a",
-		"x-api-key":     "key-v",
-		"apiKey":        "key-a",
-		"privateKey":    "pk-v",
-		"authorization": "Bearer abc",
-		"session_token": "sess-v",
-		"bot_token":     "bot-v",
-		"db_password":   "db-v",
-		"encrypt_key":   "enc-v",
-		"feishu_token":  "fs-v",
+		"accessToken":      "tok-a",
+		"refresh_token":    "tok-r",
+		"csrfToken":        "csrf-v",
+		"idToken":          "id-v",
+		"clientSecret":     "sec-v",
+		"app_secret":       "sec-a",
+		"x-api-key":        "key-v",
+		"apiKey":           "key-a",
+		"privateKey":       "pk-v",
+		"authorization":    "Bearer abc",
+		"session_token":    "sess-v",
+		"bot_token":        "bot-v",
+		"db_password":      "db-v",
+		"encrypt_key":      "enc-v",
+		"encoding_aes_key": "aes-v",
+		"encodingAesKey":   "aes-camel-v",
+		"feishu_token":     "fs-v",
 	}
 	for key, value := range values {
 		t.Run(key, func(t *testing.T) {
