@@ -735,6 +735,23 @@ GET /api/v1/tickets/overdue?page=1&pageSize=20
 - 逾期判定以 `sla_states.resolution_deadline < now` 且 `status=active` 为准，与 `GET /api/v1/tickets/stats` 的 `overdue` 读数同源。
 - 权限：`ticket:read`。
 
+## 工单类型接口
+
+工单类型是建单页下拉与服务目录配置页的公共数据源。列表与详情的读取口径是 `ticket_type:read`（与权限目录「查看工单类型和预设」一致），写操作按动作分别授权；侧栏配置页 `/tickets/types` 的展示闸是 `ticket_type:manage`，与接口读取权限刻意分开。
+
+| 方法 | 路径 | 权限 |
+| --- | --- | --- |
+| `GET` | `/api/v1/ticket-types` | `ticket_type:read` |
+| `GET` | `/api/v1/ticket-types/{id}` | `ticket_type:read` |
+| `POST` | `/api/v1/ticket-types` | `ticket_type:manage` |
+| `PUT` | `/api/v1/ticket-types/{id}` | `ticket_type:manage` |
+| `DELETE` | `/api/v1/ticket-types/{id}` | `ticket_type:archive` |
+| `POST` | `/api/v1/ticket-types/{id}/enable`、`/disable`、`/clone`、`/restore` | `ticket_type:manage` |
+| `GET` | `/api/v1/ticket-type-presets` | `ticket_type:read` |
+| `POST` | `/api/v1/ticket-type-presets/{presetId}/install` | `ticket_type:install_preset` |
+
+**升级提示（破坏性）**：两条读取接口此前校验 `ticket:read`，自本版起校验 `ticket_type:read`。只持有 `ticket:read` 的自定义角色升级后会收到 403 / `code: 2003`；内置角色已由 seeder 补齐，自定义角色须由管理员按 `UPGRADE.md` 的 1.111 节显式补授 `ticket_type:read`。配置页展示另需 `ticket_type:manage`。
+
 ## 工单分类接口
 
 分类是工单的主数据，也是建单选路的一个真实输入：`workflowDefinitionKey` 决定该分类下工单默认启动哪个 BPMN 流程。

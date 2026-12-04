@@ -34,7 +34,7 @@ func TestTicketTypePresetRoutePermissions(t *testing.T) {
 		// 建单页下拉与工单详情的公共数据源。原挂 ticket:read 时，只有
 		// ticket_type:* 的服务目录管理员「菜单可见、接口 403」；按 read 收敛后
 		// 配置角色与建单角色都能读到类型，写操作仍分别由 manage/archive 把关。
-		"GET /api/v1/ticket-types":  {"ticket_type", "read"},
+		"GET /api/v1/ticket-types":   {"ticket_type", "read"},
 		"GET /api/v1/ticket-types/*": {"ticket_type", "read"},
 	}
 	keys := make([]string, 0, len(want))

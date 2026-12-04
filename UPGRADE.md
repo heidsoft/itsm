@@ -3995,6 +3995,17 @@ MSP 路由族是 `tenant-bypass`（不挂 `TenantMiddleware`），此前服务�
 **④ 多副本部署无需额外操作。**
 角色状态变更走既有写路径即失效并广播相关权限缓存（Redis 频道），其它副本同步生效。
 
+### 1.111 工单类型读取接口权限口径对齐（2026-12-05，破坏性：自定义角色需补授权）
+
+**① 读取权限从 `ticket:read` 改为 `ticket_type:read`。**
+`GET /api/v1/ticket-types` 与 `GET /api/v1/ticket-types/{id}` 此前校验 `ticket:read`，导致只持 `ticket_type:*` 的服务目录管理员「菜单可见、列表 403」；现按权限目录定义统一校验 `ticket_type:read`，与 `GET /api/v1/ticket-type-presets` 同口径。侧栏配置页 `/tickets/types` 的展示闸改为 `ticket_type:manage`，只读角色不再看到自己无法操作的配置页。
+
+**② 自定义角色必须手工补授。**
+`pkg/seeder` 的 `seedRolePermissions` 只对 `BuiltinRolePermissionCodes()` 中的内置角色幂等补齐授权，未定义的自定义角色会被跳过（只增不减，不会反向删除既有授权）。本次已给五个内置角色（变更/问题/知识经理、最终用户、技术员）补 `ticket_type:read`。**自建的建单角色**若只持有 `ticket:read`，升级前或升级后请通过角色管理接口 `PUT /api/v1/roles/:id` 的 `permissions` 字段补授 `ticket_type:read`，否则建单页类型下拉与详情读取会返回 403 / `code: 2003`。需要进入类型配置页的角色另需 `ticket_type:manage`。
+
+**③ 无数据库迁移、无历史菜单删除。**
+改动走既有 seeder 与权限缓存广播，零 DDL、零历史数据清理。回滚时请一并回滚路由权限码与菜单展示码，否则菜单可见性与接口鉴权会再次漂移。
+
 ## 2. 环境变量变更
 
 本次升级**移除了多个"幽灵配置项"**（在示例文件中声明但代码/Compose 从不读取，用户配置了也不生效），并修正了一个 Grafana 密码安全缺陷。
