@@ -1,5 +1,7 @@
 ## [Unreleased]
 
+- **Fix（通知实时推送 / WebSocket 协议）**：通知推送在生产环境一直不通，实测浏览器控制台每次导航都报 `Mixed Content: The page at 'https://itsm.cloudmesh.top' was loaded over HTTPS, but attempted to connect to the insecure WebSocket endpoint 'ws://itsm.cloudmesh.top/api/v1/ws/notifications' ... this endpoint must be available over WSS`。根因两层：① 前端 `notification-ws.ts` 把协议**硬编码**为 `ws://`，HTTPS 页面下浏览器按 Mixed Content 直接拦截，连接根本没发出去；② nginx 的通用 `/api/` 段**没有 `Upgrade`/`Connection` 头**（且 `proxy_read_timeout 120s`），即便前端改成 `wss://` 握手也完成不了——后端 `/api/v1/ws/notifications` 端点本身是好的（`/api/v1/ws/ticket` 凭一次性票据认证）。修复：前端按 `window.location.protocol` 选 `wss`/`ws`（`https:` → `wss`），不再硬编码；nginx 增加独立 `/api/v1/ws/` location，显式声明 `proxy_http_version 1.1` + `Upgrade`/`Connection` 头 + 3600s 长连接超时与 `proxy_buffering off`，并在 http 块声明 `$connection_upgrade` map（非 Upgrade 请求置 `close`，避免把普通请求也标成 upgrade）。实测：改造前 `curl --http1.1` 握手返回 400/HTTP2 下 Upgrade 头被丢弃，改造后返回 `HTTP/1.1 101 Switching Protocols` + `Connection: upgrade` + `Upgrade: websocket`；浏览器端 `WebSocket` readyState=1（OPEN），控制台零错误零警告。新增回归用例「uses wss:// when the page is served over https」（20/20 绿），**反向验证**把协议判定回退为硬编码 `ws://` 后该用例精确变红、其余 19 例仍绿——证明用例能区分两条路径、非假绿。同步 `deploy/nginx.itsm.cloudmesh.top.conf` 仓库副本（与线上一致）。零 schema / 零迁移 / 零权限码 / 零路由改动。
+
 ## [1.6.72] - 2026-12-04
 
 ### 发布说明
