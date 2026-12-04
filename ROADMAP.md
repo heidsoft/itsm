@@ -1,14 +1,14 @@
 # 🛣️ ITSM Roadmap
 
 > **Source of truth for what is shipping, what is shipping next, and
-> what is parked.** Updated as part of every release. Last synced: 2026-11-28（工作台阶段筛选；企业质量治理首轮登记，覆盖工单职责分离、流转权限和状态投影验收）。上次同步 2026-11-27（工作台工单生命周期映射）。上次同步 2026-11-27（v1.6.61 发布：本批合并 #131 AI 工具写路径行级范围、#132 Run Manifest 骨架、#135 CMDB 审计 13 项收口、#136 飞书入站 HITL 与商业边界记录；版本面同步至 v1.6.61，未部署生产）。上次同步 2026-11-25（本批能力—场景对应修复：能力域归属映射守卫接入、scenario8 正名；docs-gate 实测 8/8 通过。上次同步 2026-11-24 的版本口径对账：tag / CHANGELOG 最新发布 / 后端兜底 / 前端包 / 示例环境 / 治理文档 / GA readiness / swagger / MCP 兜底 / K8s 示例标签统一至 v1.6.60；RAG 评测阈值表述修正为 ≥0.8；README Go 版本对齐 go.mod 1.26.10）。上次同步 2026-11-15（F1 收口补全：关闭工单的收敛点从「详情页 handler」下移到工单域 service 层，`CloseTicket` / `UpdateStatus(closed)` 同事务终止 BPMN 实例；同时更正 2026-11-14 记录里「F1 已修复」的过宽结论——原修复只覆盖 `POST /tickets/workflow/close` 一条路径。飞书同步关闭与 F2 剩余一半（triage 缓存回放带 `accepted`）落在在途 connectors / AI 审计批次，未在本批修改，已登记为已知缺口）。上次同步 2026-11-08（事实漂移修正：「当前未发布改进」同步至 CHANGELOG [Unreleased] 最新口径；「当前收敛项」过期「剩余」改写为真实阻断；v1.7 两项提前收口在正文勾选。service/ 迁移收口条目仍待团队评审，本批不登记）。上次同步 2026-11-03：应用市场交付语义闭环并晋升「可用」，能力矩阵 `marketplace` 行同步摘除 pilotReason。此前 2026-10-29：v1.6.16–v1.6.20 五版本条目级回填完成——此前该区间只有 CHANGELOG 无 ROADMAP 条目；v1.6.21–v1.6.34 的增量以 `CHANGELOG.md` 为准，待下个发布节点统一回填。同日：v1.7 两项提前收口确认——AI Evaluator CI gate（v1.6.16 落地，四指标阈值已进 backend-ci）与 Skill Registry UI（v1.6.16 落地）。P0 数据库结构护栏迁移 `20261027_prod_schema_guards.sql` 落地 29 索引/唯一键）。>
+> what is parked.** Updated as part of every release. Last synced: 2026-12-04（v1.6.72 发布：V3.0 九项修复收口、AI 决策内容绑定、两个 BPMN 连接池自锁修复、产品加固与真实 PG 守卫接入 CI；版本面同步至 v1.6.72）。上次同步 2026-11-28（工作台阶段筛选；企业质量治理首轮登记，覆盖工单职责分离、流转权限和状态投影验收）。上次同步 2026-11-27（工作台工单生命周期映射）。上次同步 2026-11-27（v1.6.61 发布：本批合并 #131 AI 工具写路径行级范围、#132 Run Manifest 骨架、#135 CMDB 审计 13 项收口、#136 飞书入站 HITL 与商业边界记录；版本面同步至 v1.6.61，未部署生产）。上次同步 2026-11-25（本批能力—场景对应修复：能力域归属映射守卫接入、scenario8 正名；docs-gate 实测 8/8 通过。上次同步 2026-11-24 的版本口径对账：tag / CHANGELOG 最新发布 / 后端兜底 / 前端包 / 示例环境 / 治理文档 / GA readiness / swagger / MCP 兜底 / K8s 示例标签统一至 v1.6.60；RAG 评测阈值表述修正为 ≥0.8；README Go 版本对齐 go.mod 1.26.10）。上次同步 2026-11-15（F1 收口补全：关闭工单的收敛点从「详情页 handler」下移到工单域 service 层，`CloseTicket` / `UpdateStatus(closed)` 同事务终止 BPMN 实例；同时更正 2026-11-14 记录里「F1 已修复」的过宽结论——原修复只覆盖 `POST /tickets/workflow/close` 一条路径。飞书同步关闭与 F2 剩余一半（triage 缓存回放带 `accepted`）落在在途 connectors / AI 审计批次，未在本批修改，已登记为已知缺口）。上次同步 2026-11-08（事实漂移修正：「当前未发布改进」同步至 CHANGELOG [Unreleased] 最新口径；「当前收敛项」过期「剩余」改写为真实阻断；v1.7 两项提前收口在正文勾选。service/ 迁移收口条目仍待团队评审，本批不登记）。上次同步 2026-11-03：应用市场交付语义闭环并晋升「可用」，能力矩阵 `marketplace` 行同步摘除 pilotReason。此前 2026-10-29：v1.6.16–v1.6.20 五版本条目级回填完成——此前该区间只有 CHANGELOG 无 ROADMAP 条目；v1.6.21–v1.6.34 的增量以 `CHANGELOG.md` 为准，待下个发布节点统一回填。同日：v1.7 两项提前收口确认——AI Evaluator CI gate（v1.6.16 落地，四指标阈值已进 backend-ci）与 Skill Registry UI（v1.6.16 落地）。P0 数据库结构护栏迁移 `20261027_prod_schema_guards.sql` 落地 29 索引/唯一键）。>
 > Cross-references:
 > - Design outlines: [docs/prd/](./docs/prd)（当前仅 1 篇）+ [plans/](./plans)（专项计划与审计）
 > - v1.0 GA readiness: 历史验收文档已于 2026-10-12 移除（`Status: historical`，结论不得复用于当前版本）；当前发布判断见 [文档状态与事实源](./docs/documentation-governance.md)
 > - Architecture: [docs/architecture/](./docs/architecture)
 > - Open issues & milestones: GitHub [Issues](https://github.com/heidsoft/itsm/issues) and [Projects](https://github.com/heidsoft/itsm/projects)
 
-### 当前未发布改进（2026-11-08 同步）
+### 当前未发布改进（2026-12-04 复核：本段条目已随 v1.6.61 / v1.6.72 发布，仅作历史对照）
 
 - 应用市场：交付语义补齐后晋升「可用」。技能与连接器是可交付类型——技能安装按版本行 `skill://<技能码>` 激活本进程技能运行时，定位符缺失或运行时不可用即置 `failed` 并列出可用技能码，不再返回虚假安装成功；`POST /marketplace/items/:id/upgrade` 承担升级与回滚（目标版本可点名、更旧即回滚、按目标版本复核依赖、运行态起不来保持原版本并 `409`）；`PATCH /items/:id/auto-upgrade` 是 `*bool` 显式开关并落审计，由 worker 每 15 分钟的 `RunAutoUpgradePass` 真正执行；`GET /marketplace/dependency-status` 逐条复核存量安装前置，缺版本声明的存量商品单列 `declaration_missing` 而不并入健康。目录写入与上架拒绝 plugin（平台无宿主运行时，安装/升级 `501`），历史 `jira-sync-plugin` 种子行置 `deprecated` 以保留安装记录与审计引用；路由回归覆盖租户、权限与状态码，装配回归锁死后台升级 pass 的执行者来源。制品分发（下载、签名、沙箱执行）仍属 v3.0 Plugin marketplace v2，不在本承诺内。
 - AI 评测：摘要评分改为调用候选生成器，空摘要、无关摘要和混合质量输出均有回归测试；仍是离线评测基础，不作为生产模型验收。
@@ -28,7 +28,7 @@
 - 连接器与事件（2026-11-07）：飞书验签改官方拼接 SHA256（旧 HMAC 实现会拒绝全部真实回调）并支持 Encrypt Key AES 加密回调；BPMN 自动建事件收敛单一发号器（此前必失败），事件根因分析 Tab 接通权威契约；WS 通知推送真正接线（事务提交后单播、幂等不重推）；CMDB 异步导出补下载通道（租户/操作人/完成/过期四重校验）且截断显式告警。
 - 前端体验（2026-11-07/08）：70 个路由页首屏假空态与统计假 0 消除（listLoading/actionLoading 拆分、统计卡门控）；流程设计器节点搜索（Ctrl/Cmd+F）与只读流程图预览接入详情/版本/模板页。
 - CLI 与 MCP（2026-11-04/05）：marketplace 租户面 10 条命令接入，infra.api DELETE 统一确认门（dry-run/MCP preview 与执行同源）；MCP 精选只读工具补全至 32（每主域至少 list+get），tools/list 不再泄漏内部字段；TUI 改路由注册表 + 通用兜底，与 agent 命令注册表同源。
-- 部署验收（2026-11-09；历史记录，版本口径于 2026-11-24 对账）：prod 三镜像全新重建（v1.6.48）并从零部署验收——黑盒 81 PASS / 3 WARN / 0 FAIL，工作流 accept→resolve→close 全绿；当时 git tag 账本停在 v1.6.37 属既有漂移；截至 2026-11-24，tag 与 CHANGELOG 最新发布均为 v1.6.60，历史漂移已对账，生产部署标签仍由发布负责人按 `.env.prod` 人工确认。
+- 部署验收（2026-11-09 首建；2026-12-04 复核：本地 prod 栈已重建至 v1.6.71 运行目录 `~/itsm-prod-runtime-v8`，本版 v1.6.72 未部署本地 prod）：prod 三镜像全新重建并从零部署验收——黑盒 81 PASS / 3 WARN / 0 FAIL，工作流 accept→resolve→close 全绿；截至 2026-11-24，tag 与 CHANGELOG 最新发布均为 v1.6.60，历史漂移已对账，生产部署标签仍由发布负责人按 `.env.prod` 人工确认。
 
 ---
 
@@ -103,6 +103,11 @@ Concretely that means:
 
 ### 已落地
 
+- **[x] v1.6.72 版本收口** — V3.0 第 19–25 轮九项修复（交付回写源状态谓词、BPMN 终态改写阻断、审批链 `group:` 假就绪闭合、显式审批人 active 校验、链阻塞 fail-closed、`role:` 角色解析口径统一、租户最后管理员保护、事件创建期 SLA 移出事务、连接池自锁加固）一次性进主线。
+- **[x] BPMN 连接池自锁（r26–r28）** — 任务重新分配与会签投票的事务内只读判定复用 `tx.Client()`；真实 PostgreSQL 池=1 + 真实时钟看门狗验证（补丁前红、补丁后绿）。
+- **[x] AI 决策内容绑定（V3.0 §10）** — 底账存被审批的建议本体与内容指纹，内容变化即 409/4090 零写入，落实「审批后参数变化须重新审批」。
+- **[x] 产品加固** — 菜单权限码注册表校验与两级收敛、通知未读计数与筛选契约、键盘焦点可见性、企微/飞书按 provider 的配置字段契约与凭据脱敏白名单。
+- **[x] 真实 PG 守卫接入 CI** — 新增 `pg-pool-guard` 工作流，此前两份连接池守卫因缺 PG 服务与 DSN 而在 CI 上一律 skip（纸面防御），现已真实执行。
 - **部门级变更路由** — 创建变更时将创建人的同租户部门随 `workflow.start` 命令保存，Worker 校验后匹配部门绑定。定向用例 `TestWorkflowStart_ChangeRouting_DepartmentSnapshot` 覆盖两部门分流、跨租户和已删除部门兜底、旧命令兼容及重试去重。目标 QA 租户的审批验收待执行。
 - 工单审批职责分离（PQ-01）。流转审批拦截申请人自审，独立驳回校验审批任务归属或当前级别的待审资格。真实 Gin 路由与隔离 SQLite 回归验证拒绝无业务写入。
 - [x] **TicketType 平台化** — 类型持久化、动态字段、创建快照、Preset Library、归档恢复和管理 UI。
