@@ -2,12 +2,12 @@
 
 本目录提供 Docker Compose 之外的 Kubernetes 部署选项。清单为**起步脚手架**，生产落地前需按集群环境校验并调整：
 
-- 镜像标签 `ghcr.io/heidsoft/itsm-backend:1.6.60` / `itsm-frontend:1.6.60` —— 改为你的固定标签（不要用 `latest`）；本目录仍是起步脚手架，不是 HA 方案。
+- 镜像标签（如 `ghcr.io/heidsoft/itsm-backend:<version>` / `itsm-frontend:<version>`）—— 改为你的固定标签（不要用 `latest`）；清单中的版本仅为示例，本目录仍是起步脚手架，不是 HA 方案。
 - `02-secrets.yaml` 为占位符，**部署前必须替换**（推荐 sealed-secrets / external-secrets / vault）。
 - PVC 的 `storageClassName` 依赖集群默认；如需指定请显式设置。
 - 若后端镜像依赖 `config.yaml`，请将 `itsm-backend/config.yaml.example` 挂载为 ConfigMap 并挂到容器 `/app/config`（或对应路径）。
 - Ingress 示例用 `nginx` ingressClass，域名 `itsm.example.com` 改为真实域名，并自行配置 TLS（cert-manager 或手动 Secret）。
-- `22-migrate-job.yaml` 的迁移命令需与 `itsm-init` 入口一致；建议先用该 Job 完成迁移，再上线 backend/worker。
+- `22-migrate-job.yaml` 必须与 Compose 的 `itsm-init` **同入口**：`command: ["./main"]` + `ITSM_BOOTSTRAP_ONLY=true` + `ITSM_AUTO_MIGRATE=true`。后端没有 `migrate` 子命令，`ITSM_PROCESS_MODE=migrate` 也不是合法取值；写过这两者之一时 Job 不会执行迁移。该入口同时完成 ent Schema.Create 与版本化迁移，跑完即退出。建议先用该 Job 完成迁移，再上线 backend/worker。
 
 ## 部署顺序
 
