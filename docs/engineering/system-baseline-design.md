@@ -230,6 +230,6 @@ flowchart TD
 1. `SystemBaselineRecord` 与现有 `initialization_installations` 是否长期并存，还是最终合并为单一表——需在阶段 3 迁移计划中定稿；当前设计按「并存但单一写入方」处理。
 2. `ConfigOverride` 与 `system_configs` 的读写边界需要前端表单联动，属于阶段 3/4 的跨端改动。
 3. 旧 `sql/init_data.sql` 与退役 ACL 迁移是归档还是删除，属于历史数据治理，本方案不自动处理。
-4. K8s 迁移 Job 错线（`./main migrate`）属于现网缺陷，建议单独修复，不与基线改造混在一个提交。
+4. K8s 迁移 Job 错线（`./main migrate`）属于现网缺陷，已于 2026-12-04 单独修复（不在基线改造批次）：入口改为与 Compose `itsm-init` 一致，并由 `scripts/__tests__/k8s-migrate-job.test.js` 守护。
 
 > 本轮到此为止：仅新增本文档，未修改实现、未生成代码、未执行迁移。
