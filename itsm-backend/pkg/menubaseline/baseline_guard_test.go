@@ -612,3 +612,50 @@ func TestMenuBaseline_MajorIncidentNaming(t *testing.T) {
 		}
 	}
 }
+
+// 工单类型配置页的「菜单闸」与「接口闸」必须各归其位（AUDIT-010 回归）：
+//   - 菜单 /tickets/types 是配置面（新建/启停/归档），用 ticket_type:manage，
+//     只读角色不该看到一个写操作全 403 的空壳页；
+//   - 类型列表/详情 GET /ticket-types 用 ticket_type:read，服务目录管理员
+//     （有 manage 无 ticket:read）才能加载自己的配置页；
+//   - 持 ticket:read 的建单角色必须同时持 ticket_type:read，否则建单页
+//     类型下拉变空、保存时类型恒未选。
+//
+// 菜单隐藏与接口禁止是两件事：这里只对齐「谁能看到入口」与「谁能读到那份数据」，
+// 绝不通过放宽接口权限来迁就菜单，也不通过隐藏菜单来替代接口鉴权。
+func TestMenuBaseline_TicketTypeConfigMenuAndReadCodes(t *testing.T) {
+	var menuCode string
+	for _, spec := range menubaseline.MenuDefinitions() {
+		if spec.Path == "/tickets/types" {
+			menuCode = spec.PermissionCode
+		}
+	}
+	if menuCode != "ticket_type:manage" {
+		t.Errorf("菜单 /tickets/types 的权限码是 %q，应为配置面读写入口 ticket_type:manage", menuCode)
+	}
+
+	roles := authz.BuiltinRolePermissionCodes()
+	holds := func(role, code string) bool {
+		for _, c := range roles[role] {
+			if c == code {
+				return true
+			}
+		}
+		return false
+	}
+
+	if holds(string(domainrole.EndUser), "ticket_type:manage") {
+		t.Error("end_user 持有 ticket_type:manage：工单类型配置页会回到报障人侧边栏")
+	}
+	for role, codes := range roles {
+		hasManage := holds(role, "ticket_type:manage")
+		if hasManage && !holds(role, "ticket_type:read") {
+			t.Errorf("角色 %q 持 manage 却缺 read：配置页菜单可见但列表接口 403", role)
+		}
+		for _, c := range codes {
+			if c == "ticket:read" && !holds(role, "ticket_type:read") {
+				t.Errorf("角色 %q 持 ticket:read 却缺 ticket_type:read：建单页类型下拉会变空", role)
+			}
+		}
+	}
+}

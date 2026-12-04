@@ -32,6 +32,9 @@ func BuiltinRolePermissionCodes() map[string][]string {
 		// 变更经理：负责变更生命周期、审批协同和发布联动
 		domainrole.ChangeManager: {
 			"ticket:read",
+			// 建单页/工单详情的类型下拉走 GET /ticket-types（ticket_type:read）。
+			// 该读码不再由 ticket:read 代偿，缺码会让下拉空、保存时类型恒未选。
+			"ticket_type:read",
 			"change:read", "change:write", "change:delete", "change:approve", "change:rollback",
 			"approval:read", "approval:write",
 			"release:read", "release:write", "release:approve", "release:rollback",
@@ -65,7 +68,7 @@ func BuiltinRolePermissionCodes() map[string][]string {
 		},
 		// 问题经理：问题生命周期（根因、已知错误、变通方案）与关联事件分析
 		domainrole.ProblemManager: {
-			"ticket:read",
+			"ticket:read", "ticket_type:read",
 			"incident:read", "incident:write",
 			"problem:read", "problem:write", "problem:delete",
 			"change:read", "change:write",
@@ -78,7 +81,7 @@ func BuiltinRolePermissionCodes() map[string][]string {
 		// 知识管理员：文章生命周期、评审与发布，含 AI 检索面治理
 		domainrole.KnowledgeManager: {
 			"knowledge:read", "knowledge:write", "knowledge:delete", "knowledge:admin",
-			"ticket:read", "incident:read", "problem:read",
+			"ticket:read", "ticket_type:read", "incident:read", "problem:read",
 			"ai:read", "ai:write", "report:read", "ticket_category:read",
 		},
 		// 配置管理员（CMDB Steward）：CI 类型/实例/关系与对账，拓扑与影响分析
@@ -237,6 +240,8 @@ func BuiltinRolePermissionCodes() map[string][]string {
 		// 已登记到 RetiredRolePermissionCodes，播种器会从既有安装撤销。
 		domainrole.EndUser: {
 			"ticket:read", "ticket:write", "ticket:create", "ticket:update",
+			// 报障人建单页的类型下拉；只读元数据，配置页仍由 ticket_type:manage 闸住。
+			"ticket_type:read",
 			// 建单页分类下拉（/ticket-categories）与工单详情流转进度（state-v2）
 			// 属最终用户旅程，按需授予只读码。
 			// workflow:read 已退役（2026-11-17）：它闸的工作流子菜单页面消费
@@ -319,7 +324,7 @@ func BuiltinRolePermissionCodes() map[string][]string {
 		},
 		// 二线技术员（users.role=technician 对齐）；本条目即 technician 权限的唯一来源。
 		domainrole.Technician: {
-			"ticket:read", "ticket:write",
+			"ticket:read", "ticket:write", "ticket_type:read",
 			// 二线处理语义：接手升级单据并在团队内转派/继续升级。
 			// 与退役的 l2_support 权限面等价（ticket:write 由同义补齐展开为 create/update）。
 			"ticket:assign", "ticket:escalate",

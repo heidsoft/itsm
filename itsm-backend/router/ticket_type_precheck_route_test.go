@@ -24,7 +24,7 @@ import (
 )
 
 // TestTicketTypeRoutes_DBOnlyPathPrecheckForDeclaredRole 回归：挂在分组参数上的路由
-// 声明（tenant.GET("/ticket-types", RequirePermission("ticket","read"), ...)）必须进入
+// 声明（tenant.GET("/ticket-types", RequirePermission("ticket_type","read"), ...)）必须进入
 // RBACMiddleware 的路径预检映射。
 //
 // 扫描器解析不了函数参数分组的前缀时，这类声明会在 /api/v1 过滤处被静默丢弃，
@@ -49,11 +49,13 @@ func TestTicketTypeRoutes_DBOnlyPathPrecheckForDeclaredRole(t *testing.T) {
 	tenantA := client.Tenant.Create().SetName("Precheck A").SetCode("precheck-a").SetStatus("active").SaveX(ctx)
 	tenantB := client.Tenant.Create().SetName("Precheck B").SetCode("precheck-b").SetStatus("active").SaveX(ctx)
 
-	// 两个租户各自安装同一套基线：agent 持有 ticket:read，technician 一条权限都没有。
+	// 两个租户各自安装同一套基线：agent 持有路由声明的 ticket_type:read，
+	// technician 一条权限都没有。类型列表的口径已从 ticket:read 收敛为
+	// ticket_type:read（菜单配置页用 manage，类型下拉用 read），夹具同步跟进。
 	for _, tenant := range []*ent.Tenant{tenantA, tenantB} {
 		readPerm := client.Permission.Create().
-			SetCode("ticket:read").SetName("Read tickets").
-			SetResource("ticket").SetAction("read").
+			SetCode("ticket_type:read").SetName("Read ticket types").
+			SetResource("ticket_type").SetAction("read").
 			SetTenantID(tenant.ID).SaveX(ctx)
 		agent := client.Role.Create().SetCode("agent").SetName("Agent").
 			SetTenantID(tenant.ID).SetIsActive(true).SaveX(ctx)
