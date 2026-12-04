@@ -41,6 +41,9 @@ on:
       - 'scripts/test-coverage-guard.js'
       - 'scripts/generate-acl-manifest.js'
       - 'docker-compose.prod.yml'
+      # k8s-migrate-job.test.js reads these two files; edits to either must
+      # re-run the entrypoint contract guard (the Job was broken for releases).
+      - 'deploy/k8s/**'
       # gate-unit-tests also asserts CI workflow contracts (pipefail on the
       # AI-eval pipeline, script-test wiring, guard trigger paths). Editing
       # one of those workflows must re-run the assertions that read them.
@@ -94,6 +97,8 @@ on:
       - 'scripts/test-coverage-guard.js'
       - 'scripts/generate-acl-manifest.js'
       - 'docker-compose.prod.yml'
+      # k8s-migrate-job.test.js 读取这两个文件；清单变更必须重跑入口契约守卫。
+      - 'deploy/k8s/**'
       # gate-unit-tests 会断言这些 workflow 的契约（AI-eval 管道退出码、
       # 脚本自测接线、coverage guard 触发路径），改 workflow 必须重跑断言。
       - '.github/workflows/backend-ci.yml'

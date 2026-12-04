@@ -121,7 +121,7 @@
 4. **双轨 seed 源**：版本化引擎与无版本的手工 SQL 并存；`sql/init_data.sql` 自述执行方式为 psql（`:2`），且 Go 代码无引用。旧 RBAC ACL 迁移已退役但仍留在目录里。
 5. **两版本升级矩阵缺失**：蓝图 §6.1 要求「最近两个版本升级测试通过」（`:565`），仓库中未见对应测试。
 6. **RLS 生产默认关闭**：`docker-compose.prod.yml:144` 设 `RLS_MODE=off`；`config/config.go:302-310` 默认也是 off，三档 `off/shadow/enforce` 的生效仍需单独验证。
-7. **K8s 迁移 Job 错线**：`deploy/k8s/22-migrate-job.yaml:15-22` 用 `command: ["./main"]` + `args: ["migrate"]` + `ITSM_PROCESS_MODE=migrate`，但 `main.go:30-41` 只判断 `ITSM_BOOTSTRAP_ONLY`；生产镜像真正的迁移工具是 `/out/migrate-tool`（`Dockerfile.prod:71-79`）。该 Job 实际会走 Web 启动路径，不会执行迁移。
+7. **K8s 迁移 Job 错线（2026-12-04 已修）**：原写法 `args: ["migrate"]` + `ITSM_PROCESS_MODE=migrate` 不成立——`main.go` 只判断 `ITSM_BOOTSTRAP_ONLY`，`ParseProcessMode` 也不收 `migrate`。现改为与 Compose `itsm-init` 同入口：`command: ["./main"]` + `ITSM_BOOTSTRAP_ONLY/ITSM_AUTO_MIGRATE/ITSM_AUTO_SEED=true` + `RLS_MODE=off`，一次完成 Schema.Create 与版本化迁移后退出。注意只跑 `/out/migrate-tool -up` 会漏掉 Schema.Create（`Dockerfile.prod:71-79` 产出的工具仅覆盖版本化迁移）。回归守卫：`scripts/__tests__/k8s-migrate-job.test.js`（含 4 组反向注入）。
 
 ---
 
