@@ -36,7 +36,9 @@ var sensitiveKeySuffixes = []string{
 
 // sensitiveKeyContains 是不能只靠后缀覆盖的片段（前后都可能带前缀/后缀）。
 var sensitiveKeyContains = []string{
-	"encryptkey", "signingkey", "hmackey", "appkey", "accesskey", "secretkey",
+	// encoding_aes_key / encodingAesKey 归一是 encodingaeskey：企业微信回调
+	// 消息的解密密钥，与 appSecret 同级敏感，不能原样写进审计正文。
+	"encryptkey", "signingkey", "hmackey", "appkey", "accesskey", "secretkey", "aeskey",
 }
 
 // sensitiveKeyConfirms 是「密码类键名 + 确认后缀」的组合。

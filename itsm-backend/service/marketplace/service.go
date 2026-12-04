@@ -466,8 +466,12 @@ func (s *Service) UpdateInstallationConfig(ctx context.Context, tenantID, itemID
 		return nil, err
 	}
 
-	// 出站配置带掩码，前端可能原样回写；掩码叶子还原为库中现值，避免真实密钥被 "***" 覆盖。
-	config = RestoreMaskedConfig(config, installation.Config)
+	// 前端请求体经 httpClient 归一为 camelCase，而 provider 直接读 snake_case
+	// 动态键；先在服务边界归一，再还原掩码，否则掩码叶子按 camelCase 键找不到
+	// 库中现值，会把真实密钥写成 "***"。
+	config = NormalizeConnectorConfigKeys(config)
+	storedConfig := NormalizeConnectorConfigKeys(installation.Config)
+	config = RestoreMaskedConfig(config, storedConfig)
 
 	// 获取 item 用于 schema 验证和类型判断
 	item, err := s.db.MarketplaceItem.Get(ctx, itemID)

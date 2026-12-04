@@ -12,6 +12,7 @@
  */
 import {
   notificationTypeKey,
+  notificationFilterKey,
   isNotificationTypeToken,
   resolveNotificationTitle,
 } from '../notification-type';
@@ -152,6 +153,19 @@ describe('notification-type 词表', () => {
       expect(resolveNotificationTitle({ type: 'closed' }, label)).toBe('T:closed');
       expect(resolveNotificationTitle({ type: 'unknown_enum' }, label)).toBe('T:info');
       expect(resolveNotificationTitle({}, label)).toBe('T:info');
+    });
+  });
+
+  describe('notificationFilterKey（列表筛选口径）', () => {
+    it('事件枚举写在 title 而 type 恒为 info 时，按 title 解析出真实类型', () => {
+      expect(notificationFilterKey({ title: 'sla_warning', type: 'info' })).toBe('slaWarning');
+      expect(notificationFilterKey({ title: 'ticket_assigned', type: 'info' })).toBe('assigned');
+    });
+
+    it('人工标题不误判，按 type 兜底；两者都未知落到 info', () => {
+      expect(notificationFilterKey({ title: '变更审批已通过', type: 'closed' })).toBe('closed');
+      expect(notificationFilterKey({ title: '普通通知', type: 'unknown' })).toBe('info');
+      expect(notificationFilterKey(undefined)).toBe('info');
     });
   });
 });
