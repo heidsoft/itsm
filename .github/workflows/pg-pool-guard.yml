@@ -78,24 +78,34 @@ jobs:
             -e POSTGRES_USER=postgres \
             -p 127.0.0.1:5432:5432 \
             "${POSTGRES_IMAGE}"
-          # 两个守卫库各建一个（容器启动时只建默认库 postgres）。
-          for db in itsm_bpmn_reassign_test itsm_bpmn_vote_test; do
-            docker exec pg-pool-guard-pg psql -U postgres -d postgres \
-              -c "CREATE DATABASE ${db};" >/dev/null
-          done
 
       - name: Wait for PostgreSQL
+        # 必须先等 PG 完成初始化再做任何 psql 调用：镜像拉取完成 ≠ 容器内
+        # postgres 已就绪，初始化期间 socket 尚不存在（CI 实测：
+        # "connection to server on socket /var/run/postgresql/.s.PGSQL.5432
+        # failed: No such file or directory"）。
         run: |
-          for i in $(seq 1 30); do
-            if docker exec pg-pool-guard-pg pg_isready -U postgres >/dev/null 2>&1 \
-               && docker exec pg-pool-guard-pg psql -U postgres -d itsm_bpmn_vote_test -Atc "SELECT 1;" >/dev/null 2>&1; then
+          for i in $(seq 1 60); do
+            if docker exec pg-pool-guard-pg pg_isready -U postgres >/dev/null 2>&1; then
               echo "PostgreSQL ready after ${i} attempts"
               exit 0
             fi
             sleep 2
           done
           echo "PostgreSQL failed to become ready"
+          docker logs pg-pool-guard-pg || true
           exit 1
+
+      - name: Create guard databases
+        # 容器启动时只建默认库 postgres；两份守卫各需独立库（enttest 建表 +
+        # 造夹具数据，共库会互相污染表数据）。
+        run: |
+          for db in itsm_bpmn_reassign_test itsm_bpmn_vote_test; do
+            docker exec pg-pool-guard-pg psql -U postgres -d postgres \
+              -c "CREATE DATABASE ${db};" >/dev/null
+            docker exec pg-pool-guard-pg psql -U postgres -d "${db}" -Atc "SELECT 1;" >/dev/null
+            echo "database ${db} ready"
+          done
 
       - name: Run connection-pool self-lock guards
         working-directory: itsm-backend
