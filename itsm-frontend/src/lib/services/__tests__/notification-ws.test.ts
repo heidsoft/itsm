@@ -165,6 +165,40 @@ describe('NotificationWSService', () => {
       service.disconnect();
     });
 
+    it('uses wss:// when the page is served over https', async () => {
+      // 生产环境是 HTTPS 页面，浏览器会把 `ws://` 一律按 Mixed Content 拦截
+      // （实测控制台报 "insecure WebSocket endpoint ... must be available
+      // over WSS"，通知实时推送因此一直不通）。协议必须跟随页面协议。
+      delete process.env.NEXT_PUBLIC_WS_URL;
+      const originalLocation = window.location;
+      Object.defineProperty(window, 'location', {
+        value: { protocol: 'https:', host: 'itsm.cloudmesh.top' },
+        writable: true,
+        configurable: true,
+      });
+
+      try {
+        const service = new NotificationWSService();
+        const promise = service.connect(9);
+        await Promise.resolve();
+        FakeWebSocket.instances[0].triggerOpen();
+        await promise;
+
+        const url = FakeWebSocket.instances[0].url;
+        expect(url).toContain('wss://itsm.cloudmesh.top/api/v1/ws/notifications');
+        expect(url).not.toContain('ws://');
+        expect(url).toContain('ticket=test-ticket');
+
+        service.disconnect();
+      } finally {
+        Object.defineProperty(window, 'location', {
+          value: originalLocation,
+          writable: true,
+          configurable: true,
+        });
+      }
+    });
+
     it('falls back to localhost:8090 when NEXT_PUBLIC_WS_URL is not set', async () => {
       delete process.env.NEXT_PUBLIC_WS_URL;
       const service = new NotificationWSService();

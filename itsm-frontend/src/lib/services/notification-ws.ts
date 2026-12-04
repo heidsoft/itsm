@@ -118,7 +118,14 @@ class NotificationWSService {
     }
 
     // 2. 使用票据建立 WebSocket 连接
-    const wsUrl = process.env.NEXT_PUBLIC_WS_URL || `ws://${window.location.host}/api/v1/ws/notifications`;
+    //    协议必须跟随页面：HTTPS 页面连 ws:// 会被浏览器按 Mixed Content 拦截，
+    //    实测生产环境通知实时推送因此一直不通（控制台报 "insecure WebSocket
+    //    endpoint ... must be available over WSS"）。此处按 location.protocol
+    //    选 wss/ws，避免硬编码。
+    const defaultScheme = window.location.protocol === 'https:' ? 'wss' : 'ws';
+    const wsUrl =
+      process.env.NEXT_PUBLIC_WS_URL ||
+      `${defaultScheme}://${window.location.host}/api/v1/ws/notifications`;
     const url = `${wsUrl}?ticket=${encodeURIComponent(ticket)}`;
 
     this.cleanup();
