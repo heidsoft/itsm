@@ -184,7 +184,7 @@ func (h *ChangeServiceTaskHandler) approveChange(ctx context.Context, variables 
 	}
 
 	_, err = h.client.Change.UpdateOneID(changeID).
-		SetStatus("pending_approval").
+		SetStatus(change.Status(dto.ChangeStatusPending)).
 		Save(ctx)
 	if err != nil {
 		return nil, fmt.Errorf("更新变更状态失败: %w", err)
@@ -311,9 +311,12 @@ func (h *ChangeServiceTaskHandler) verifyChange(ctx context.Context, variables m
 		return nil, err
 	}
 
-	newStatus := "verification_passed"
+	// 目标状态必须落在 changes.status 的 CHECK 词表内：
+	// 旧字面量 verification_passed/verification_failed 不在词表，生产 PG 撞 23514
+	// 直接让验证服务任务失败，语义上用词表内的 completed/failed 表达。
+	newStatus := string(dto.ChangeStatusCompleted)
 	if verificationResult == "failed" {
-		newStatus = "verification_failed"
+		newStatus = string(dto.ChangeStatusFailed)
 	}
 
 	_, err = h.client.Change.UpdateOneID(changeID).
