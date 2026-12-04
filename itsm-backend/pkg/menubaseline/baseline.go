@@ -100,7 +100,10 @@ func MenuDefinitions() []MenuSpec {
 		{Name: "通知配置", Path: "/notifications", Icon: "Bell", ParentPath: "", PermissionCode: "notification:read", SortOrder: 212, Description: "通知配置"},
 
 		// ===== 子菜单：工单管理 =====
-		{Name: "工单类型", Path: "/tickets/types", Icon: "ClipboardList", ParentPath: "/tickets", PermissionCode: "ticket_type:read", SortOrder: 21},
+		// 这是工单类型**配置页**（新建/启停/归档），菜单闸必须是 manage：
+		// 早先用 read 会把只持 read 的坐席/最终用户也带进一个写操作全 403 的空壳页。
+		// 类型列表 GET /ticket-types 另按 read 授权（建单页下拉与配置页共用）。
+		{Name: "工单类型", Path: "/tickets/types", Icon: "ClipboardList", ParentPath: "/tickets", PermissionCode: "ticket_type:manage", SortOrder: 21},
 		// 页面主数据源是 GET /api/v1/tickets/stats（ticket:read，随登录者行级数据范围收窄），
 		// 但同页的「深度分析」与「导出」走 POST /tickets/analytics/{deep,export}（report:read /
 		// ticket:export）。菜单按最高要求的入口取 report:read：挂在 ticket:read 上时坐席
