@@ -1,0 +1,121 @@
+# 真实 PostgreSQL 节点瓶颈分析守卫
+#
+# 为什么需要这个门禁（2026-12-05 实测得出）：
+#
+# 「节点瓶颈分析恒空」缺陷的修复核心是**把 ProcessDefinitionKey 落到 SQL 查询上**。
+# 这是一类典型的「在 SQLite 上绿、在 PostgreSQL 上未必绿」的改动：
+# 谓词构造、NULL 语义、大小写折叠、索引选择都可能让「过滤生效」只在
+# 内存库成立。缺陷本体恰恰是「请求带了流程 Key 却没落到查询上」——
+# 这是 SQL 构造问题，必须在生产同款数据库上验证。
+#
+# 与 pg-pool-guard.yml 同款范式：
+#   - 独立 job、独立库（enttest 建表 + 造夹具数据，共库会互相污染）；
+#   - 必须先 `pg_isready` 轮询再做任何 psql 调用
+#     （镜像拉取完成 ≠ 容器内 postgres 已就绪，初始化期间 socket 尚不存在）；
+#   - 环境变量必须在本工作流内提供——守卫文件里 `os.Getenv` 未设置即 t.Skip，
+#     若只提交测试而不接上 CI 依赖与变量，就是纸面防御：CI 全绿，
+#     守卫从未执行过一次（2026-12-04 两份连接池守卫踩过这个坑）。
+#
+# 本 job 目前为**非必需检查**（不阻断合并），先让守卫在 CI 上真实跑起来
+# 并观察稳定性；确认稳定后再考虑升级为必需。
+name: pg-bottleneck-guard
+
+on:
+  push:
+    branches: [main, develop]
+    paths:
+      - 'itsm-backend/internal/services/bpmn_monitoring_service.go'
+      - 'itsm-backend/internal/services/bpmn_monitoring_bottleneck_pg_test.go'
+      - 'itsm-backend/internal/services/bpmn_monitoring_bottleneck_scope_test.go'
+      - '.github/workflows/pg-bottleneck-guard.yml'
+  pull_request:
+    paths:
+      - 'itsm-backend/internal/services/bpmn_monitoring_service.go'
+      - 'itsm-backend/internal/services/bpmn_monitoring_bottleneck_pg_test.go'
+      - 'itsm-backend/internal/services/bpmn_monitoring_bottleneck_scope_test.go'
+      - '.github/workflows/pg-bottleneck-guard.yml'
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: pg-bottleneck-guard-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  pg-bottleneck-guard:
+    name: Real PostgreSQL bottleneck scope guard
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    env:
+      # 与 rls-golden-path.yml / pg-pool-guard.yml 同款 PG 镜像（pgvector 扩展预装）。
+      POSTGRES_IMAGE: pgvector/pgvector:pg17
+      PGPASSWORD: postgres
+      ITSM_BPMN_BOTTLENECK_DSN: 'postgres://postgres:postgres@127.0.0.1:5432/itsm_bpmn_bottleneck_test?sslmode=disable'
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v7
+
+      - name: Set up Go
+        uses: actions/setup-go@v7
+        with:
+          # 跟随 go.mod 的 go 指令，不在此硬编码版本号（与 backend-ci 一致）。
+          go-version-file: itsm-backend/go.mod
+          cache: true
+          cache-dependency-path: itsm-backend/go.sum
+
+      - name: Start PostgreSQL
+        run: |
+          docker run -d --name pg-bottleneck-guard-pg \
+            -e POSTGRES_PASSWORD=postgres \
+            -e POSTGRES_USER=postgres \
+            -p 127.0.0.1:5432:5432 \
+            "${POSTGRES_IMAGE}"
+
+      - name: Wait for PostgreSQL
+        # 必须先等 PG 完成初始化再做任何 psql 调用：镜像拉取完成 ≠ 容器内
+        # postgres 已就绪，初始化期间 socket 尚不存在（CI 实测：
+        # "No such file or directory"）。
+        run: |
+          for i in $(seq 1 60); do
+            if docker exec pg-bottleneck-guard-pg pg_isready -U postgres >/dev/null 2>&1; then
+              echo "PostgreSQL ready after ${i} attempts"
+              exit 0
+            fi
+            sleep 2
+          done
+          echo "PostgreSQL failed to become ready"
+          docker logs pg-bottleneck-guard-pg || true
+          exit 1
+
+      - name: Create guard database
+        # 容器启动时只建默认库 postgres；本守卫需独立库（enttest 建表 +
+        # 造夹具数据，共库会互相污染表数据）。
+        run: |
+          docker exec pg-bottleneck-guard-pg psql -U postgres -d postgres \
+            -c "CREATE DATABASE itsm_bpmn_bottleneck_test;" >/dev/null
+          docker exec pg-bottleneck-guard-pg psql -U postgres -d itsm_bpmn_bottleneck_test -Atc "SELECT 1;" >/dev/null
+          echo "database itsm_bpmn_bottleneck_test ready"
+
+      - name: Run bottleneck scope guards
+        working-directory: itsm-backend
+        # -count=1 禁用测试缓存，确保每次都真跑（缓存命中会掩盖「守卫被 skip」）。
+        run: |
+          go test ./internal/services/ \
+            -run 'TestBPMNBottleneckPG_' \
+            -count=1 -timeout 10m -v
+
+      - name: Show guard results
+        if: always()
+        run: |
+          echo "=== 守卫说明 ==="
+          echo "TestBPMNBottleneckPG_ScopedToRequestedProcess：选流程 A 不得出现流程 B 的瓶颈。"
+          echo "  该用例红 = ProcessDefinitionKey 没落到 SQL 查询上（选 A 看 B 的瓶颈）。"
+          echo "TestBPMNBottleneckPG_RelativeBottleneckFoundInFastProcess：快流程也要给出相对最慢节点。"
+          echo "  该用例红 = 仍在用绝对阈值硬判（秒级流程永远无瓶颈）。"
+          echo "TestBPMNBottleneckPG_SmallSampleNotSilentlyDropped：小样本不得被静默丢弃。"
+          echo "  该用例红 = 样本数门槛仍在丢弃结果（用户误以为没有瓶颈）。"
+          echo "TestBPMNBottleneckPG_TenantIsolation：跨租户不得串数据。"
+          echo "  该用例红 = 租户谓词未生效。"
+          echo "若全部 SKIP，说明 ITSM_BPMN_BOTTLENECK_DSN 未注入——守卫从未执行，是纸面防御。"

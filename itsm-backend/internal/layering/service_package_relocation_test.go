@@ -226,14 +226,25 @@ func TestSPRGatesStayStrongAfterRelocation(t *testing.T) {
 		t.Error("C.6.4 缺少归位目录上界棘轮 measure（旧键归零后新目录将免检）")
 	}
 	pb := sprReadRepo(t, "scripts", "docs-gate", "product-surface-baseline.txt")
-	// 钉值随基线实测走：2026-12-01 交付异步回写源状态谓词守卫新增
+	// 钉值随基线实测走：2026-12-05 节点瓶颈分析 P0 回归锁批在
+	// internal/services/ 顶层新增 2 个 *_test.go（SQLite 内存库 7 例 +
+	// 真实 PostgreSQL 4 例，DSN 由 ITSM_BPMN_BOTTLENECK_DSN 注入、
+	// 已在 .github/workflows/pg-bottleneck-guard.yml 接线），零生产文件；
+	// 按 measure 口径（ls internal/services/*.go）实测 379→381，
+	// 基线已上调为 381，本钉值同 commit 同步，不留余量。
+	//
+	// 历史链条：2026-12-05 浏览器 QA 多租户/工作流域整改批（d96f4d960）
+	// 在 internal/services/ 顶层新增 3 个 *_test.go，实测 376→379，基线已上调为 379，
+	// 但该提交漏随 commit 同步本钉值（仍 376）→ C.6.4 守卫红。本次按基线实测值
+	// 379 补齐钉值，与基线文件同 commit 对齐，不留余量。
+	// 2026-12-01 交付异步回写源状态谓词守卫新增
 	// internal/services/provisioning_sr_writeback_guard_test.go 后基线为 376（集成分支含 #172+#175 两个新增测试文件，实测值）
 	//（measure=ls internal/services/*.go 同口径）；纯 HEAD@635eb9394 实测已为 374，
 	// 基线记录 373 有 1 个远端合并漏账（PR#153-160 并入时未同步基线），在本次补账中
 	// 一并登记到精确实测值，不留余量。此前 2026-11-28 空审批组发布守卫后为 373、
 	// 2026-11-25 权限批次补账后为 371、2026-11-27 CMDB 审计回归锁并集后为 372。
 	// 旧钉值 332（7063011e5 登记时的实测）已过期；改基线值须同 commit 同步本钉值。
-	for _, needle := range []string{"service_go_files=0", "shared_services_go_files=376"} {
+	for _, needle := range []string{"service_go_files=0", "shared_services_go_files=381"} {
 		if !strings.Contains(pb, needle) {
 			t.Errorf("C.6.4 基线缺少 %q（不得留旧上界或漏登记新目录）", needle)
 		}
