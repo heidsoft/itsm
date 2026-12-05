@@ -26,16 +26,8 @@ export default function ProblemDetailPage() {
   return (
     <App>
       <div style={{ padding: 24 }}>
-        <div style={{ marginBottom: 16 }}>
-          <Button
-            type="link"
-            icon={<ArrowLeft />}
-            onClick={() => router.back()}
-            style={{ paddingLeft: 0, color: '#666' }}
-          >
-            {t('common.back')}
-          </Button>
-        </div>
+        {/* 页面级「返回」已移除：ProblemDetail 自带「返回列表」（确定性跳 /problems），
+            两个返回按钮并列会让用户困惑（2026-12-05 实测）。 */}
         <ProblemDetail id={id} />
 
         {/* SLA 卡片：bound=false 如实显示「未绑定」，不伪装成正常 */}

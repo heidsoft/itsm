@@ -164,6 +164,28 @@ export const INCIDENT_STATUS_TRANSITIONS: Record<string, string[]> = {
 /**
  * 验证事件状态转换
  */
+/**
+ * 事件详情动作可见性（2026-12-05 实测整改）：
+ * - 「开始处理」：仅在状态机允许迁入 in_progress 且当前不是 resolved/closed 时可见。
+ *   resolved→in_progress 在状态机里是「重开」语义，由「重新打开」承担；
+ *   若仍渲染「开始处理」，已解决事件会被静默重开且与「重新打开」重复。
+ * - 「解决」：仅在状态机允许迁入 resolved 时可见。此前只要不是 resolved/closed
+ *   就渲染，new/acknowledged/assigned 下点击必然被后端拒绝。
+ * - 「重新打开」：resolved/closed 可见。
+ */
+export function getIncidentActionVisibility(status: string): {
+  canStartProcessing: boolean;
+  canResolve: boolean;
+  canReopen: boolean;
+} {
+  const isTerminal = status === 'resolved' || status === 'closed';
+  return {
+    canStartProcessing: !isTerminal && isValidIncidentTransition(status, 'in_progress'),
+    canResolve: isValidIncidentTransition(status, 'resolved'),
+    canReopen: isTerminal,
+  };
+}
+
 export function isValidIncidentTransition(
   currentStatus: string,
   targetStatus: string

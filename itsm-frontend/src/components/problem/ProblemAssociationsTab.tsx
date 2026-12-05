@@ -17,6 +17,7 @@ import {
 import { TicketApi } from '@/lib/api/ticket-api';
 import { IncidentAPI, type Incident } from '@/lib/api/incident-api';
 import { ChangeApi } from '@/lib/api/change-api';
+import { ASSOCIATED_STATUS_LABELS } from '@/constants/labels';
 
 interface ProblemAssociationsTabProps {
   problemId: number;
@@ -183,7 +184,7 @@ const ProblemAssociationsTab: React.FC<ProblemAssociationsTabProps> = ({ problem
         key: 'status',
         width: 100,
         render: (status: string) => (
-          <Tag color={STATUS_COLOR_MAP[status] || 'default'}>{status}</Tag>
+          <Tag color={STATUS_COLOR_MAP[status] || 'default'}>{ASSOCIATED_STATUS_LABELS[status] ?? status}</Tag>
         ),
       },
       {
@@ -296,7 +297,9 @@ const ProblemAssociationsTab: React.FC<ProblemAssociationsTabProps> = ({ problem
               title: '状态',
               dataIndex: 'status',
               width: 80,
-              render: (s: string) => <Tag color={STATUS_COLOR_MAP[s] || 'default'}>{s}</Tag>,
+              render: (s: string) => (
+                <Tag color={STATUS_COLOR_MAP[s] || 'default'}>{ASSOCIATED_STATUS_LABELS[s] ?? s}</Tag>
+              ),
             },
           ]}
           dataSource={filteredSearchResults}
