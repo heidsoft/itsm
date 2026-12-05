@@ -1,5 +1,6 @@
 'use client';
 
+import type { ProcessTimelineEntry } from '@/lib/api/bpmn-monitoring-api';
 import React, { useState, useEffect } from 'react';
 import {
   Card,
@@ -48,7 +49,7 @@ export default function AuditLogsPage() {
   const [pageSize, setPageSize] = useState(20);
   const [selectedLog, setSelectedLog] = useState<ProcessAuditLog | null>(null);
   const [timelineVisible, setTimelineVisible] = useState(false);
-  const [timeline, setTimeline] = useState<ProcessAuditLog[]>([]);
+  const [timeline, setTimeline] = useState<ProcessTimelineEntry[]>([]);
   const [timelineLoading, setTimelineLoading] = useState(false);
   // 流程定义 key → 中文显示名：详情弹窗不能直接甩英文工程标识
   const [definitionNames, setDefinitionNames] = useState<Record<string, string>>({});
@@ -389,11 +390,11 @@ export default function AuditLogsPage() {
         ) : (
           <Timeline
             items={timeline.map((log) => ({
-              color: getActionColor(log.action),
+              color: getActionColor(log.eventType),
               children: (
                 <div>
                   <Space>
-                    <Tag color={getActionColor(log.action)}>{log.action}</Tag>
+                    <Tag color={getActionColor(log.eventType)}>{log.eventType}</Tag>
                     <span>{log.activityName}</span>
                   </Space>
                   <div className="text-sm text-gray-500 mt-1">

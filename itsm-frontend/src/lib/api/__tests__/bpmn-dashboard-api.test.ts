@@ -59,16 +59,16 @@ describe('BPMNDashboardApi', () => {
   });
 
   describe('getProcessTimeline', () => {
-    it('should get timeline entries (array response)', async () => {
-      const entries = [{ id: 1, action: 'start' }];
-      mockGet.mockResolvedValue(entries);
+    it('should get timeline entries from the unwrapped API payload', async () => {
+      const entries = [{ id: '1', eventType: 'PROCESS_STARTED' }];
+      mockGet.mockResolvedValue({ processInstanceId: 'inst1', entries, total: 1 });
       const res = await BPMNDashboardApi.getProcessTimeline('inst1');
       expect(mockGet).toHaveBeenCalledWith('/api/v1/bpmn/monitoring/instances/inst1/timeline');
       expect(res).toEqual(entries);
     });
 
     it('should get timeline entries (wrapped response)', async () => {
-      const entries = [{ id: 1, action: 'start' }];
+      const entries = [{ id: '1', eventType: 'PROCESS_STARTED' }];
       mockGet.mockResolvedValue({ data: { entries } });
       const res = await BPMNDashboardApi.getProcessTimeline('inst1');
       expect(res).toEqual(entries);

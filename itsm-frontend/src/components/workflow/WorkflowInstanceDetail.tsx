@@ -18,7 +18,8 @@ import { ArrowLeft, Clock, ExternalLink, MessageSquare, RefreshCw, User } from '
 
 import { LoadingEmptyError } from '@/components/ui/LoadingEmptyError';
 import { WorkflowApi } from '@/lib/api/workflow-api';
-import BPMNDashboardApi, { type ProcessAuditLog } from '@/lib/api/bpmn-dashboard-api';
+import BPMNDashboardApi from '@/lib/api/bpmn-dashboard-api';
+import type { ProcessTimelineEntry } from '@/lib/api/bpmn-monitoring-api';
 import { formatDateTime } from '@/lib/formatters';
 import { parseBusinessKey } from '@/lib/workflow/business-key';
 import type { NodeInstance, WorkflowInstance } from '@/types/workflow';
@@ -210,7 +211,8 @@ export const WorkflowInstanceDetail: React.FC<WorkflowInstanceDetailProps> = ({
   const [loading, setLoading] = useState(false);
   const [summary, setSummary] = useState<InstanceSummary | undefined>(initialInstance);
   const [tasks, setTasks] = useState<NodeInstance[]>([]);
-  const [auditLogs, setAuditLogs] = useState<ProcessAuditLog[]>([]);
+  const [timelineFailed, setTimelineFailed] = useState(false);
+  const [auditLogs, setAuditLogs] = useState<ProcessTimelineEntry[]>([]);
   // 流程定义 XML 只在「流程进度」Tab 首次打开时拉取：定义体量大（prod 实测
   // ticket_general_flow 11.2KB），进详情页就加载会拖慢基本信息与任务表的首屏。
   const [definitionXml, setDefinitionXml] = useState<string | undefined>(undefined);
@@ -247,7 +249,7 @@ export const WorkflowInstanceDetail: React.FC<WorkflowInstanceDetailProps> = ({
       const [instance, fetchedTasks, timeline] = await Promise.all([
         reuseInitial ? Promise.resolve(null) : WorkflowApi.getInstance(instanceId).catch(() => null),
         WorkflowApi.getNodeInstances(instanceId).catch(() => [] as NodeInstance[]),
-        BPMNDashboardApi.getProcessTimeline(instanceId).catch(() => [] as ProcessAuditLog[]),
+        BPMNDashboardApi.getProcessTimeline(instanceId).catch(() => null),
       ]);
       // 乱序响应：更晚发起的请求已经接管，本次结果整体丢弃。
       if (seq !== requestSeqRef.current) return;
@@ -255,7 +257,8 @@ export const WorkflowInstanceDetail: React.FC<WorkflowInstanceDetailProps> = ({
         setSummary(toSummary(instance));
       }
       setTasks(fetchedTasks || []);
-      setAuditLogs(timeline || []);
+      setTimelineFailed(timeline === null);
+      setAuditLogs(timeline ?? []);
     } catch (error) {
       if (seq !== requestSeqRef.current) return;
       console.error('Failed to load instance detail:', error);
@@ -272,6 +275,7 @@ export const WorkflowInstanceDetail: React.FC<WorkflowInstanceDetailProps> = ({
     setSummary(initialInstance);
     setTasks([]);
     setAuditLogs([]);
+    setTimelineFailed(false);
     setDefinitionXml(undefined);
     setDefinitionError(undefined);
     loadedDefinitionKeyRef.current = undefined;
@@ -571,8 +575,9 @@ export const WorkflowInstanceDetail: React.FC<WorkflowInstanceDetailProps> = ({
         label: `执行历史 (${auditLogs.length})`,
         children: (
           <LoadingEmptyError
-            state={loading ? 'loading' : auditLogs.length === 0 ? 'empty' : 'success'}
+            state={loading ? 'loading' : timelineFailed ? 'error' : auditLogs.length === 0 ? 'empty' : 'success'}
             loadingText="正在加载执行历史..."
+            error={{ title: '执行历史加载失败', description: '请刷新实例详情后重试' }}
             empty={{
               title: '暂无执行历史',
               description: '该流程实例还没有执行记录',
@@ -581,7 +586,7 @@ export const WorkflowInstanceDetail: React.FC<WorkflowInstanceDetailProps> = ({
             <div className="max-h-[500px] overflow-y-auto pr-2">
               <Timeline
                 items={auditLogs.map((log, index) => {
-                  const actionColor = auditActionColorMap[(log.action || '').toUpperCase()] || 'gray';
+                  const actionColor = auditActionColorMap[(log.eventType || '').toUpperCase()] || 'gray';
                   return {
                     color: actionColor,
                     children: (
@@ -590,7 +595,7 @@ export const WorkflowInstanceDetail: React.FC<WorkflowInstanceDetailProps> = ({
                           <Space>
                             <Badge color={actionColor} />
                             <span className="font-medium text-sm">
-                              {getAuditActionText(log.action)}
+                              {getAuditActionText(log.eventType)}
                             </span>
                             {log.activityName && <Tag>{log.activityName}</Tag>}
                           </Space>
@@ -652,6 +657,7 @@ export const WorkflowInstanceDetail: React.FC<WorkflowInstanceDetailProps> = ({
       summary,
       tasks,
       auditLogs,
+      timelineFailed,
       taskColumns,
       businessKeyParsed,
       definitionXml,
