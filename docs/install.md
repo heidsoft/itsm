@@ -62,7 +62,7 @@ make dev-start-docker
 1. 拉取镜像（约 5-10 分钟，取决于网速）
 2. 初始化 PostgreSQL schema（[Ent migrations](../itsm-backend/ent/migrate)）
 3. 播种基础数据（角色、权限、菜单）
-4. 在本地开发模式创建开发管理员 `admin / admin123`
+4. 在本地开发模式创建开发管理员 `admin / dev12345678!`（`docker-compose.dev.yml` 的 `ADMIN_PASSWORD` 默认值）
 
 查看启动进度：
 
@@ -85,7 +85,7 @@ xdg-open http://localhost:3000  # Linux
 start http://localhost:3000  # Windows
 ```
 
-本地开发默认登录：`admin / admin123`。该凭据不得用于生产。
+本地开发默认登录：`admin / dev12345678!`。该凭据不得用于生产；若在 `.env` 中自定义了 `ADMIN_PASSWORD`，以你的值为准。
 
 ## 6. 生产部署
 

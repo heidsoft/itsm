@@ -104,7 +104,7 @@ go run -tags create_user main.go
 LOG_LEVEL=info
 DB_PASSWORD=your_password
 JWT_SECRET=your-jwt-secret
-ADMIN_PASSWORD=admin123
+ADMIN_PASSWORD=your-strong-admin-password
 ```
 
 ## Architecture
