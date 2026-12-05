@@ -104,13 +104,38 @@ describe('流程管理页详情预览', () => {
     renderPage();
     await openDetail(0);
 
-    expect(WorkflowAPI.getWorkflow).toHaveBeenCalledWith('flow_a');
+    // 必须带上该行的版本号：列表返回的是同一 key 的全部版本行，
+    // 不带 version 时后端只查 is_latest=true → 非最新版本必然 404。
+    expect(WorkflowAPI.getWorkflow).toHaveBeenCalledWith('flow_a', '1.0.0');
     await waitFor(() =>
       expect(screen.getByTestId('bpmn-preview')).toHaveAttribute(
         'data-xml',
         '<definitions>flow_a_current</definitions>'
       )
     );
+  });
+
+  // 回归锁：非最新版本的「查看详情」必然 404。
+  // 后端 GET /bpmn/definitions/:key 不带 version 时只按 is_latest=true 查，
+  // 而列表返回全部版本行 → 点非最新版本必然查不到。
+  it('打开非最新版本的详情时按该行的版本号请求，而不是取最新版本', async () => {
+    (WorkflowAPI.getWorkflows as jest.Mock).mockResolvedValue({
+      workflows: [
+        { ...listWorkflow('flow_a'), version: '2' },
+        { ...listWorkflow('flow_a'), version: '1' },
+      ],
+      total: 2,
+    });
+    (WorkflowAPI.getWorkflow as jest.Mock).mockResolvedValue({
+      id: 'flow_a',
+      bpmnXml: '<definitions>flow_a_v1</definitions>',
+    });
+
+    renderPage();
+    await openDetail(1);
+
+    expect(WorkflowAPI.getWorkflow).toHaveBeenCalledWith('flow_a', '1');
+    expect(WorkflowAPI.getWorkflow).not.toHaveBeenCalledWith('flow_a', '2');
   });
 
   it('加载中显示加载态，而不是空预览', async () => {

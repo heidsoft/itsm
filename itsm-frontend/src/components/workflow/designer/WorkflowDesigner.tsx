@@ -3,6 +3,7 @@
 
 'use client';
 
+import { getDefaultBPMNXML } from '@/lib/workflow/default-bpmn-xml';
 import React, { useState, useEffect, useCallback, useMemo, useRef } from 'react';
 import { Layout, Tabs, Form, Modal, Tag, Button, Space, Typography, Switch, App } from 'antd';
 import { useRouter, useSearchParams } from 'next/navigation';
@@ -13,7 +14,7 @@ import { UserApi } from '@/lib/api/user-api';
 import { BACKEND_MAX_PAGE_SIZE } from '@/lib/api/pagination';
 import { RoleAPI } from '@/lib/api/role-api';
 import { GroupAPI } from '@/lib/api/group-api';
-import { httpClient } from '@/lib/api/http-client';
+import { ApiRequestError, httpClient } from '@/lib/api/http-client';
 import { useI18n } from '@/lib/i18n/useI18n';
 
 import { WorkflowDesignerContext } from './WorkflowContext';
@@ -40,60 +41,28 @@ import {
 const { Content } = Layout;
 const { Text, Title } = Typography;
 
+// 版本预览弹窗标题（本地双语常量，只此组件使用，不入全局 translations——
+// 后者被并行会话高频认领，零散词条易造成共享文件冲突）。
+const VERSION_PREVIEW_TITLE: Record<string, (v: string) => string> = {
+  'zh-CN': (v) => `版本 ${v} 预览`,
+  'en-US': (v) => `Version ${v} preview`,
+};
+const VERSION_PREVIEW_TITLE_EMPTY: Record<string, string> = {
+  'zh-CN': '版本预览',
+  'en-US': 'Version preview',
+};
+
 interface WorkflowDesignerProps {
   workflowId?: string;
   initialXML?: string;
 }
-
-// 默认 BPMN XML：真正的空白流程（开始 → 结束）
-// 预置无受理人的用户任务会让新建流程立刻产生「未配置执行人 / 未声明 taskPurpose」等校验告警，
-// 空白模板应当能直接存为草稿，由用户按需拖入节点。
-const getDefaultBPMNXML = () => {
-  return `<?xml version="1.0" encoding="UTF-8"?>
-<bpmn:definitions xmlns:bpmn="http://www.omg.org/spec/BPMN/20100524/MODEL"
-                  xmlns:bpmndi="http://www.omg.org/spec/BPMN/20100524/DI"
-                  xmlns:dc="http://www.omg.org/spec/DD/20100524/DC"
-                  xmlns:di="http://www.omg.org/spec/DD/20100524/DI"
-                  id="Definitions_1"
-                  targetNamespace="http://bpmn.io/schema/bpmn">
-  <bpmn:process id="Process_1" name="服务流程" isExecutable="true">
-    <bpmn:startEvent id="StartEvent_1" name="开始">
-      <bpmn:outgoing>Flow_1</bpmn:outgoing>
-    </bpmn:startEvent>
-    <bpmn:endEvent id="EndEvent_1" name="结束">
-      <bpmn:incoming>Flow_1</bpmn:incoming>
-    </bpmn:endEvent>
-    <bpmn:sequenceFlow id="Flow_1" sourceRef="StartEvent_1" targetRef="EndEvent_1" />
-  </bpmn:process>
-  <bpmndi:BPMNDiagram id="BPMNDiagram_1">
-    <bpmndi:BPMNPlane id="BPMNPlane_1" bpmnElement="Process_1">
-      <bpmndi:BPMNShape id="StartEvent_1_di" bpmnElement="StartEvent_1">
-        <dc:Bounds x="180" y="160" width="36" height="36" />
-        <bpmndi:BPMNLabel>
-          <dc:Bounds x="186" y="203" width="24" height="14" />
-        </bpmndi:BPMNLabel>
-      </bpmndi:BPMNShape>
-      <bpmndi:BPMNShape id="EndEvent_1_di" bpmnElement="EndEvent_1">
-        <dc:Bounds x="432" y="160" width="36" height="36" />
-        <bpmndi:BPMNLabel>
-          <dc:Bounds x="439" y="203" width="24" height="14" />
-        </bpmndi:BPMNLabel>
-      </bpmndi:BPMNShape>
-      <bpmndi:BPMNEdge id="Flow_1_di" bpmnElement="Flow_1">
-        <di:waypoint x="216" y="178" />
-        <di:waypoint x="432" y="178" />
-      </bpmndi:BPMNEdge>
-    </bpmndi:BPMNPlane>
-  </bpmndi:BPMNDiagram>
-</bpmn:definitions>`;
-};
 
 // 内部组件
 function WorkflowDesignerInner({ workflowId }: { workflowId?: string }) {
   const router = useRouter();
   const searchParams = useSearchParams();
   const { message, modal } = App.useApp();
-  const { t } = useI18n();
+  const { t, language } = useI18n();
 
   const [form] = Form.useForm();
   const [metadataForm] = Form.useForm();
@@ -144,6 +113,10 @@ function WorkflowDesignerInner({ workflowId }: { workflowId?: string }) {
   // 版本对比相关状态
   const [showVersionCompare, setShowVersionCompare] = useState(false);
   const [compareVersions, setCompareVersions] = useState<{ version1?: WorkflowVersion; version2?: WorkflowVersion }>({});
+
+  // 版本只读预览（「查看」按钮专用）。与「切换到此版本」分离：
+  // 切换会改动画布（currentXML），预览不动画布，只展示该版本的历史内容。
+  const [previewVersion, setPreviewVersion] = useState<WorkflowVersion | null>(null);
 
   // AI模态框状态
   const [showAIModal, setShowAIModal] = useState(false);
@@ -321,8 +294,13 @@ function WorkflowDesignerInner({ workflowId }: { workflowId?: string }) {
 
       // 二次校验：XML 解码等同步步骤后仍需确认请求未过期。
       if (seq !== workflowSeqRef.current) return;
+      if (!xmlContent.trim()) {
+        message.error(t('workflow.designer.loadWorkflowFailed'));
+        router.push('/admin/workflows');
+        return;
+      }
       setWorkflow(workflowData);
-      setCurrentXML(xmlContent || getDefaultBPMNXML());
+      setCurrentXML(xmlContent);
     } catch (error) {
       if (seq !== workflowSeqRef.current) return;
       console.error('加载工作流失败:', error);
@@ -471,10 +449,14 @@ function WorkflowDesignerInner({ workflowId }: { workflowId?: string }) {
             console.error('后端流程校验失败:', error);
             // 语义规则由后端唯一裁决；后端不可用时不能仅提示 info 就放行部署，
             // 必须升级为阻断性 error，否则 taskPurpose 等违规流程可绕过门禁。
-            unavailable = true;
+            const rejectedInput = error instanceof ApiRequestError &&
+              [400, 401, 403, 422].includes(error.status ?? 0);
+            unavailable = !rejectedInput;
             issues = [
               ...localIssues,
-              validationUnavailableIssue(t('workflow.designer.validationBackendUnavailableBlocked')),
+              rejectedInput
+                ? { type: 'error', category: 'backend', message: error.message }
+                : validationUnavailableIssue(t('workflow.designer.validationBackendUnavailableBlocked')),
             ];
           }
         }
@@ -748,6 +730,13 @@ function WorkflowDesignerInner({ workflowId }: { workflowId?: string }) {
   };
 
   // 切换版本
+  // 只读预览某个版本：不改动画布，只打开预览弹窗。
+  // 「查看」按钮必须走这里——若复用切换逻辑，点当前版本时 XML 相同，
+  // 用户看不到任何变化（零反馈）；且查看历史版本会意外把画布换掉。
+  const handlePreviewVersion = (version: WorkflowVersion) => {
+    setPreviewVersion(version);
+  };
+
   const handleSwitchVersion = async (versionId: string) => {
     try {
       const version = workflowVersions.find(v => v.id === versionId);
@@ -979,6 +968,7 @@ function WorkflowDesignerInner({ workflowId }: { workflowId?: string }) {
                     loadingRoles={loadingRoles}
                     loadingGroups={loadingGroups}
                     onSwitchVersion={handleSwitchVersion}
+                    onPreviewVersion={handlePreviewVersion}
                     onShowVersionModal={() => setShowVersionModal(true)}
                   />
                 ),
@@ -1179,6 +1169,35 @@ function WorkflowDesignerInner({ workflowId }: { workflowId?: string }) {
           }}
           form={metadataForm}
         />
+
+        {/* 版本只读预览弹窗（「查看」按钮） */}
+        <Modal
+          title={
+            previewVersion
+              ? (VERSION_PREVIEW_TITLE[language] ?? VERSION_PREVIEW_TITLE['zh-CN'])(previewVersion.version)
+              : (VERSION_PREVIEW_TITLE_EMPTY[language] ?? VERSION_PREVIEW_TITLE_EMPTY['zh-CN'])
+          }
+          open={previewVersion !== null}
+          onCancel={() => setPreviewVersion(null)}
+          width={900}
+          footer={null}
+        >
+          {previewVersion && (
+            <div>
+              <div className="mb-4 flex flex-wrap gap-2">
+                <Tag color="blue">
+                  {t('workflow.designer.versionCompareVersion', { version: previewVersion.version })}
+                </Tag>
+                <Tag>{previewVersion.status}</Tag>
+                {previewVersion.changeLog && <Tag color="green">{previewVersion.changeLog}</Tag>}
+              </div>
+              <BPMNDiagramPreview xml={previewVersion.xml} height={320} />
+              <div className="mt-4 h-[200px] overflow-y-auto rounded-lg border border-gray-200 bg-gray-50 p-4 font-mono text-xs whitespace-pre-wrap">
+                {previewVersion.xml}
+              </div>
+            </div>
+          )}
+        </Modal>
 
         {/* 版本对比弹窗 */}
         <Modal

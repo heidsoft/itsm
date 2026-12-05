@@ -412,7 +412,7 @@ func NewSeeder(client *ent.Client, sugar *zap.SugaredLogger, appConfig *config.C
 		sugar:                   sugar,
 		config:                  loadSeedConfig(sugar),
 		appConfig:               appConfig,
-		bpmnTemplateService:     service.NewBPMNTemplateService(client),
+		bpmnTemplateService:     service.NewBPMNTemplateService(client, sugar.Desugar()),
 		expectedPermissions:     permissions,
 		expectedMenus:           menus,
 		expectedRolePermissions: rolePermissions,

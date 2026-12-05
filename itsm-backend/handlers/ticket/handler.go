@@ -654,7 +654,9 @@ func (h *Handler) AssignTicket(c *gin.Context) {
 	actorID := c.GetInt("user_id")
 	ticket, err := h.service.AssignTicketWithActor(c.Request.Context(), id, req.AssigneeID, tenantID, actorID)
 	if err != nil {
-		common.FailWithErr(c, err, "操作失败")
+		// RespondError 走 classifyError 的领域安全文案：任务认领冲突（403）会如实
+		// 返回「该任务已被他人认领…」，而不是被兜底文案吞成「操作失败」。
+		common.RespondError(c, err, "分配失败，请刷新后重试")
 		return
 	}
 

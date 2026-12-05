@@ -3,13 +3,15 @@
 import React, { useState, useEffect, useCallback, useRef } from 'react';
 import { Input, Modal, List, Spin } from 'antd';
 import type { InputRef } from 'antd';
-import { Search, Ticket } from 'lucide-react';
+import { Search, Ticket, Menu } from 'lucide-react';
 import { useRouter } from 'next/navigation';
 import {
   globalSearch,
   type GlobalSearchResponse,
   type SearchResult,
 } from '@/lib/api/global-search-api';
+import { useUserMenusQuery } from '@/lib/hooks/useUserMenusQuery';
+import { flattenMenuItems, searchMenus, type MenuSearchHit } from '@/lib/search/menu-search';
 import { DESIGN } from '@/design-system/tokens';
 import styles from './Header.module.css';
 import { useRecentVisitStore } from '@/lib/store/recent-visit-store';
@@ -33,6 +35,15 @@ export const GlobalSearch: React.FC<GlobalSearchProps> = ({
   const [searchResults, setSearchResults] = useState<GlobalSearchResponse | null>(initialResults);
   const [isSearching, setIsSearching] = useState(false);
 
+  // 菜单页名索引：后端搜索只覆盖五个业务域，页面名搜不到。
+  // 复用 /api/v1/auth/menus 的权限过滤结果（服务端已完成权限码过滤、
+  // MSP 门控与父项回填），前端不再二次判定，避免两套权限逻辑漂移。
+  const { data: userMenus } = useUserMenusQuery();
+  const menuHits = React.useMemo(() => {
+    if (!userMenus) return [];
+    return flattenMenuItems([...(userMenus.main ?? []), ...(userMenus.admin ?? [])]);
+  }, [userMenus]);
+
   const handleSearch = useCallback(async (value: string) => {
     const keyword = value.trim();
     if (!keyword) {
@@ -51,6 +62,15 @@ export const GlobalSearch: React.FC<GlobalSearchProps> = ({
       setIsSearching(false);
     }
   }, []);
+
+  // 菜单命中与业务命中分开算：两者的跳转目标不同
+  // （菜单跳页面，业务对象跳 /域/详情）。
+  const matchedMenus = React.useMemo(
+    () => searchMenus(menuHits, searchValue),
+    [menuHits, searchValue]
+  );
+  const businessResults = searchResults?.results ?? [];
+  const hasAnyResult = matchedMenus.length > 0 || businessResults.length > 0;
 
   useEffect(() => {
     if (!open) {
@@ -105,6 +125,12 @@ export const GlobalSearch: React.FC<GlobalSearchProps> = ({
     onClose();
   };
 
+  // 菜单命中跳转：菜单 path 已是站内路径，直接 push。
+  const handleMenuClick = (hit: MenuSearchHit) => {
+    router.push(hit.path);
+    onClose();
+  };
+
   return (
     <Modal
       title={
@@ -141,21 +167,38 @@ export const GlobalSearch: React.FC<GlobalSearchProps> = ({
         />
       </div>
 
-      {searchResults && searchResults.results.length > 0 ? (
+      {hasAnyResult ? (
         <div style={{ padding: '0 20px' }}>
-          <List
-            header={<strong>搜索结果</strong>}
-            dataSource={searchResults.results}
-            renderItem={(item: SearchResult) => (
-              <List.Item>
-                <List.Item.Meta
-                  avatar={<Ticket size={16} style={{ color: DESIGN.colors.accent }} />}
-                  title={<a onClick={() => handleItemClick(item)}>{item.title}</a>}
-                  description={item.status}
-                />
-              </List.Item>
-            )}
-          />
+          {matchedMenus.length > 0 && (
+            <List
+              header={<strong>页面</strong>}
+              dataSource={matchedMenus}
+              renderItem={(hit: MenuSearchHit) => (
+                <List.Item>
+                  <List.Item.Meta
+                    avatar={<Menu size={16} style={{ color: DESIGN.colors.accent }} />}
+                    title={<a onClick={() => handleMenuClick(hit)}>{hit.title}</a>}
+                    description={hit.breadcrumb}
+                  />
+                </List.Item>
+              )}
+            />
+          )}
+          {businessResults.length > 0 && (
+            <List
+              header={<strong>业务数据</strong>}
+              dataSource={businessResults}
+              renderItem={(item: SearchResult) => (
+                <List.Item>
+                  <List.Item.Meta
+                    avatar={<Ticket size={16} style={{ color: DESIGN.colors.accent }} />}
+                    title={<a onClick={() => handleItemClick(item)}>{item.title}</a>}
+                    description={item.status}
+                  />
+                </List.Item>
+              )}
+            />
+          )}
         </div>
       ) : searchResults && !isSearching ? (
         <div style={{ padding: 40, textAlign: 'center', color: DESIGN.colors.textMuted }}>

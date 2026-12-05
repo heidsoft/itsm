@@ -105,10 +105,10 @@ func TestHandler_AcceptTicket_TicketNotFound(t *testing.T) {
 	r.ServeHTTP(w, req)
 	// service 用 common.NewBusinessError(NotFoundCode,"工单不存在") 表达「工单不存在」，
 	// handler 必须按 404/4004 出去；压成 500 时客户端无法区分「工单不存在」和「数据库挂了」。
-	// 消息仍是 handler 的 publicMsg：FailWithErr 只统一分类，文案权威要透出领域消息时用 RespondError。
+	// 接单响应保留领域安全文案，便于界面区分资源缺失和操作冲突。
 	assert.Equal(t, http.StatusNotFound, w.Code, "body=%s", w.Body.String())
 	assert.Equal(t, common.NotFoundCode, decodeWorkflowCode(t, w), "body=%s", w.Body.String())
-	assert.Equal(t, "操作失败", decodeWorkflowMessage(t, w), "body=%s", w.Body.String())
+	assert.Equal(t, "工单不存在", decodeWorkflowMessage(t, w), "body=%s", w.Body.String())
 }
 
 func decodeWorkflowCode(t *testing.T, w *httptest.ResponseRecorder) int {

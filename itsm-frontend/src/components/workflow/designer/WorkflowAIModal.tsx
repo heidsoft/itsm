@@ -227,13 +227,27 @@ export default function WorkflowAIModal({
   };
 
   // 应用生成的流程
-  const handleApplyGeneratedProcess = () => {
+  const handleApplyGeneratedProcess = async () => {
     if (!generatedProcess) {
       message.error(t('workflow.aiModal.applyFailedNoXml'));
       return;
     }
 
-    onApplyGeneratedProcess?.(generatedProcess);
+    // 直接命令画布换图：父组件改 currentXML 再靠 [xml] effect 导入的中间回环判定
+    // 曾让「应用成功」变成画布不变。命令式入口对已初始化的 modeler 立即换图，
+    // 并且只在真正导入成功时才提示成功、关闭弹窗。
+    const api = getBpmnDesignerApi();
+    if (api?.importXML) {
+      const imported = await api.importXML(generatedProcess);
+      if (!imported) {
+        message.error(t('workflow.aiModal.applyFailedImport'));
+        return;
+      }
+    } else {
+      // 画布尚未就绪时退回 prop 路径，由设计器 setCurrentXML 触发导入。
+      onApplyGeneratedProcess?.(generatedProcess);
+    }
+
     message.success(t('workflow.aiModal.appliedToCanvas'));
     onClose();
   };

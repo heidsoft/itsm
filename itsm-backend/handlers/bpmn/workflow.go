@@ -86,6 +86,11 @@ func (c *WorkflowHandler) RegisterRoutes(r *gin.RouterGroup) {
 		bpmn.GET("/process-instances", middleware.RequirePermission("bpmn", "read"), c.ListProcessInstances)
 		bpmn.GET("/process-instances/:id", middleware.RequirePermission("bpmn", "read"), c.GetProcessInstance)
 		bpmn.GET("/process-instances/:id/approval-history", middleware.RequirePermission("bpmn", "read"), c.GetApprovalHistory)
+		// 实例详情的「节点任务」读面：按实例全量返回（含已完成/已取消），与
+		// 「执行历史」口径一致。此前前端复用 /bpmn/tasks（“我的任务”语义，按
+		// 当前用户过滤）导致管理员恒见 0 条并与执行历史自相矛盾（2026-12-05 实测）。
+		// 闸门用 bpmn:read（与实例详情同权限），不放宽到 task:admin。
+		bpmn.GET("/process-instances/:id/tasks", middleware.RequirePermission("bpmn", "read"), c.ListInstanceTasks)
 		bpmn.PUT("/process-instances/:id/variables", middleware.RequirePermission("bpmn", "write"), c.SetProcessInstanceVariables)
 		bpmn.PUT("/process-instances/:id/suspend", middleware.RequirePermission("bpmn", "write"), c.SuspendProcess)
 		bpmn.PUT("/process-instances/:id/resume", middleware.RequirePermission("bpmn", "write"), c.ResumeProcess)
@@ -559,6 +564,20 @@ func (c *WorkflowHandler) StartProcess(ctx *gin.Context) {
 		return
 	}
 
+	// 手动起流的归属兜底：把发起人写进 triggered_by，引擎在无静态 assignee/
+	// 候选池/分配规则时会回落到它，首个用户任务因此有受理人。
+	// 此前不写该变量时首个任务 assignee 为空（待指派），任何角色都看不到，
+	// 实例启动即成为无人可推进的“空洞”（2026-12-05 实测）。
+	// 调用方显式传入的 triggered_by 优先，不覆盖。
+	if userID := ctx.GetInt("user_id"); userID > 0 {
+		if req.Variables == nil {
+			req.Variables = make(map[string]interface{})
+		}
+		if _, exists := req.Variables["triggered_by"]; !exists {
+			req.Variables["triggered_by"] = userID
+		}
+	}
+
 	instance, err := c.processEngine.StartProcess(workflowCtx, req.ProcessDefinitionKey, req.BusinessKey, req.Variables)
 	if err != nil {
 		common.RespondError(ctx, err, "启动流程实例失败")
@@ -826,6 +845,37 @@ func (c *WorkflowHandler) ListAllTasks(ctx *gin.Context) {
 	tasks, total, err := c.processEngine.TaskService().ListUserTaskViews(ctx.Request.Context(), &req)
 	if err != nil {
 		common.RespondError(ctx, err, "获取全部任务列表失败")
+		return
+	}
+	common.Success(ctx, common.NewListResponse(tasks, common.NewPaginationResponse(req.Page, req.PageSize, int64(total))))
+}
+
+// ListInstanceTasks 获取指定流程实例的全部节点任务（含已完成/已取消）。
+// 与 ListAllTasks 的区别：只读单实例、不要求 task:admin，闸门是 bpmn:read
+// （与实例详情同权限）。租户收口由 service 层按实例键 + 租户谓词保证。
+func (c *WorkflowHandler) ListInstanceTasks(ctx *gin.Context) {
+	var req dto.ListUserTasksRequest
+	if err := ctx.ShouldBindQuery(&req); err != nil {
+		common.ParamErrorWithErr(ctx, err, "请求参数错误")
+		return
+	}
+
+	tenantID := ctx.GetInt("tenant_id")
+	if tenantID <= 0 {
+		common.AuthFailed(ctx, "未授权访问：缺少有效租户上下文")
+		return
+	}
+	req.TenantID = tenantID
+	req.UserID = 0
+	req.AllTasks = true
+	req.ProcessInstanceKey = ctx.Param("id")
+	pg := common.GetPaginationFromQuery(ctx)
+	req.Page = pg.Page
+	req.PageSize = pg.PageSize
+
+	tasks, total, err := c.processEngine.TaskService().ListUserTaskViews(ctx.Request.Context(), &req)
+	if err != nil {
+		common.RespondError(ctx, err, "获取实例任务列表失败")
 		return
 	}
 	common.Success(ctx, common.NewListResponse(tasks, common.NewPaginationResponse(req.Page, req.PageSize, int64(total))))

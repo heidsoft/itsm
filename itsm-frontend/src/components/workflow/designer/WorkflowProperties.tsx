@@ -50,6 +50,14 @@ interface WorkflowPropertiesProps {
   /** 显示模式：versions=版本管理, config=流程配置 */
   mode?: 'versions' | 'config';
   onSwitchVersion?: (versionId: string) => void;
+  /**
+   * 只读预览某个版本。
+   *
+   * 「查看」与「切换到此版本」必须分开：查看是**只读预览**，
+   * 不应改动设计器画布；而两者都调 onSwitchVersion 时，
+   * 点「查看」当前版本因 XML 相同而看不到任何变化（零反馈）。
+   */
+  onPreviewVersion?: (version: WorkflowVersion) => void;
   onShowVersionModal?: () => void;
   onUpdateSLA?: (config: Partial<SLAConfig>) => void;
 }
@@ -67,6 +75,7 @@ export default function WorkflowProperties({
   loadingGroups = false,
   mode = 'config',
   onSwitchVersion,
+  onPreviewVersion,
   onShowVersionModal,
   onUpdateSLA,
 }: WorkflowPropertiesProps) {
@@ -171,7 +180,15 @@ export default function WorkflowProperties({
                       <Button
                         size="small"
                         icon={<Eye className="w-3 h-3" />}
-                        onClick={() => onSwitchVersion?.(version.id)}
+                        onClick={() => {
+                          // 「查看」= 只读预览。不改画布，
+                          // 否则点当前版本时 XML 相同 → 用户看不到任何变化。
+                          if (onPreviewVersion) {
+                            onPreviewVersion(version);
+                          } else {
+                            onSwitchVersion?.(version.id);
+                          }
+                        }}
                       >
                         查看
                       </Button>

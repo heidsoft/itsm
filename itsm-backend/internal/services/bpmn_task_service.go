@@ -1679,11 +1679,11 @@ func (s *bpmnTaskService) Vote(ctx context.Context, taskID string, req *VoteRequ
 	}
 
 	// 更新任务状态为完成
-	updated, err := tx.ProcessTask.Update().Where(
+	updated, err := backfillStartedTime(tx.ProcessTask.Update().Where(
 		processtask.ID(task.ID), processtask.TenantID(tenantID), processtask.StatusEQ(common.ProcessTaskStatusAssigned),
 	).
 		SetStatus("completed").
-		SetCompletedTime(time.Now()).
+		SetCompletedTime(time.Now()), task).
 		SetTaskVariables(map[string]interface{}{
 			"approved": req.Approved,
 			"comment":  req.Comment,
@@ -1819,4 +1819,35 @@ func (s *bpmnTaskService) Vote(ctx context.Context, taskID string, req *VoteRequ
 	}
 
 	return nil
+}
+
+// backfillStartedTime 为任务完成时回填 process_tasks.started_time。
+//
+// 背景（真实库实测得出，非推测）：`process_tasks.started_time` 在生产写路径上
+// **从未被写过**——ent 生成代码之外零 `SetStartedTime` 调用点。任务完成时只写
+// `completed_time`，于是该列在真实库里全为 NULL。
+//
+// 后果：任何依赖「开始处理时点」的统计口径都取不到样本。节点瓶颈分析的处理
+// 时长样本恒为空 → completedCount 恒为 0 → 整个节点组被跳过 → 瓶颈分析对
+// 任何真实流程恒空，用户看到「暂无瓶颈任务」却并非「没有瓶颈」。真实库实测：
+// tenant 1 的 ticket_general_flow 有 17 条任务、3 个节点、6 条 completed，
+// 接口仍返回空 bottleneckAnalysis。
+//
+// 回填口径：started_time 为空时用 assigned_time（任务被分配给处理人的时刻）
+// 回填，再无 assigned_time 则用 created_time（任务创建时刻）。这是**近似**——
+// assigned_time 到 completed_time 混入了「领取后未立即开始」的等待，但好过完全
+// 没有该列。精确口径需要任务开始时单独打点，属后续演进项。
+//
+// 幂等：started_time 已有值时不覆盖（保留真实打点）。
+func backfillStartedTime(update *ent.ProcessTaskUpdate, task *ent.ProcessTask) *ent.ProcessTaskUpdate {
+	if task == nil || !task.StartedTime.IsZero() {
+		return update
+	}
+	if !task.AssignedTime.IsZero() {
+		return update.SetStartedTime(task.AssignedTime)
+	}
+	if !task.CreatedTime.IsZero() {
+		return update.SetStartedTime(task.CreatedTime)
+	}
+	return update
 }

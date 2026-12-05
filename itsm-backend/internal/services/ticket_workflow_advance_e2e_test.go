@@ -233,6 +233,28 @@ func TestAcceptTicketHonoursTriggeredByFallback(t *testing.T) {
 	assert.Equal(t, "handle", updated.CurrentActivityID)
 }
 
+func TestAcceptTicketHonoursRequesterFallback(t *testing.T) {
+	f := newTicketWorkflowAdvanceFixture(t)
+	tk := f.createTicket(t, "TKT-ADVANCE-REQUESTER")
+	requester, err := f.client.User.Create().SetUsername("ticket_advance_requester").
+		SetEmail("requester@example.com").SetName("申请人").SetPasswordHash("hash").
+		SetRole("end_user").SetActive(true).SetTenantID(f.tenantID).Save(f.ctx)
+	require.NoError(t, err)
+	_, err = tk.Update().SetRequesterID(requester.ID).Save(f.ctx)
+	require.NoError(t, err)
+	instance := f.startProcess(t, "ticket_advance_e2e", tk.ID)
+	f.assignTaskTo(t, instance.ID, strconv.Itoa(requester.ID), "requester_id")
+
+	require.NoError(t, f.workflowSvc.AcceptTicket(f.ctx, &dto.AcceptTicketRequest{TicketID: tk.ID}, f.actorID, f.tenantID))
+	updated, err := f.client.Ticket.Get(f.ctx, tk.ID)
+	require.NoError(t, err)
+	assert.Equal(t, "in_progress", updated.Status)
+	assert.Equal(t, f.actorID, updated.AssigneeID)
+	active, err := f.client.ProcessInstance.Get(f.ctx, instance.ID)
+	require.NoError(t, err)
+	assert.Equal(t, "handle", active.CurrentActivityID)
+}
+
 // TestAcceptTicketDoesNotOverrideClaimedTask 被他人主动认领的任务仍严格校验归属：
 // 新增的「未指派」兜底不得扩大成「任何任务都能推进」。
 func TestAcceptTicketDoesNotOverrideClaimedTask(t *testing.T) {

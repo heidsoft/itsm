@@ -494,7 +494,7 @@ export interface NodeExecutionStats {
  */
 export interface CreateWorkflowRequest {
   name: string;
-  code: string;
+  code?: string;
   type: WorkflowType;
   description?: string;
   category?: string;

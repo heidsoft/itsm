@@ -6,6 +6,7 @@ import (
 	"itsm-backend/common"
 	domainrole "itsm-backend/domain/role"
 	"itsm-backend/dto"
+	"itsm-backend/ent"
 
 	"github.com/gin-gonic/gin"
 	"go.uber.org/zap"
@@ -244,6 +245,12 @@ func (h *Handler) GetTenant(c *gin.Context) {
 		return
 	}
 
+	// 与写路径同一道租户收口：租户详情含计费/套餐等经营元数据，
+	// 非平台超管读他租户详情必须 fail-closed（2026-12-05 多租户实测泄漏）。
+	if h.ensureTenantScope(c, id) {
+		return
+	}
+
 	tenant, err := h.svc.GetTenant(c.Request.Context(), id)
 	if err != nil {
 		h.logger.Errorf("获取租户详情失败: %v", err)
@@ -376,11 +383,32 @@ func (h *Handler) listTenants(c *gin.Context) {
 	}
 
 	ctx := c.Request.Context()
-	tenants, total, err := h.svc.ListTenants(ctx, &req)
-	if err != nil {
-		h.logger.Errorf("获取租户列表失败: %v", err)
-		common.FailWithErr(c, err, "操作失败")
-		return
+	var tenants []*ent.Tenant
+	var total int
+	if domainrole.IsSuperAdmin(c.GetString("role")) {
+		var err error
+		tenants, total, err = h.svc.ListTenants(ctx, &req)
+		if err != nil {
+			h.logger.Errorf("获取租户列表失败: %v", err)
+			common.FailWithErr(c, err, "操作失败")
+			return
+		}
+	} else {
+		// 非平台超管只能看到本租户：租户列表带他租户的计费/套餐等经营元数据，
+		// 列表读面必须与 GetTenant 同一口径收口（2026-12-05 多租户实测泄漏）。
+		callerTenantID := c.GetInt("tenant_id")
+		own, err := h.svc.GetTenant(ctx, callerTenantID)
+		if err != nil {
+			h.logger.Errorf("获取本租户失败: %v", err)
+			common.FailWithErr(c, err, "操作失败")
+			return
+		}
+		tenants = []*ent.Tenant{own}
+		total = 1
+		req.Page = 1
+		if req.PageSize <= 0 {
+			req.PageSize = 1
+		}
 	}
 
 	tenantResponses := make([]dto.TenantResponse, len(tenants))
@@ -413,13 +441,26 @@ func (h *Handler) listTenants(c *gin.Context) {
 	}
 
 	response := &dto.TenantListResponse{
-		Items:    tenantResponses,
-		Total:    total,
-		Page:     req.Page,
-		PageSize: req.PageSize,
+		Items:      tenantResponses,
+		Total:      total,
+		Page:       req.Page,
+		PageSize:   req.PageSize,
+		TotalPages: computeTotalPages(total, req.PageSize),
 	}
 
 	common.Success(c, response)
+}
+
+// computeTotalPages 与 users 域同一分页口径：ceil(total/pageSize)。
+// 此前该字段从未被赋值，租户管理页的响应恒为 totalPages=0。
+func computeTotalPages(total, pageSize int) int {
+	if pageSize <= 0 {
+		if total > 0 {
+			return 1
+		}
+		return 0
+	}
+	return (total + pageSize - 1) / pageSize
 }
 
 // GetTenantSettings returns settings for the current tenant (from JWT context)

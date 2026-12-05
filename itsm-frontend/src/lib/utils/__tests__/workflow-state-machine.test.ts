@@ -6,6 +6,7 @@ import {
   isFinalStatus,
   isActiveStatus,
   isValidIncidentTransition,
+  getIncidentActionVisibility,
   isValidChangeTransition,
   InvalidStateTransitionError,
 } from '../workflow-state-machine';
@@ -112,5 +113,50 @@ describe('isValidChangeTransition', () => {
   });
   it('disallows completed -> draft', () => {
     expect(isValidChangeTransition('completed', 'draft')).toBe(false);
+  });
+});
+
+// 2026-12-05 事件详情实测整改（I1/I2）：
+// - 新建态不得出现「解决」（后端必然拒绝的入口）
+// - 已解决态不得出现「开始处理」（状态机把 resolved→in_progress 当重开语义，
+//   该场景由「重新打开」承担；否则已解决事件会被静默重开且语义重复）
+describe('getIncidentActionVisibility', () => {
+  it('新建态：可开始处理，不可解决，不可重新打开', () => {
+    expect(getIncidentActionVisibility('new')).toEqual({
+      canStartProcessing: true,
+      canResolve: false,
+      canReopen: false,
+    });
+  });
+
+  it('处理中：可解决，不可开始处理', () => {
+    expect(getIncidentActionVisibility('in_progress')).toEqual({
+      canStartProcessing: false,
+      canResolve: true,
+      canReopen: false,
+    });
+  });
+
+  it('已解决：只允许重新打开，不得出现开始处理/解决', () => {
+    expect(getIncidentActionVisibility('resolved')).toEqual({
+      canStartProcessing: false,
+      canResolve: false,
+      canReopen: true,
+    });
+  });
+
+  it('已关闭：只允许重新打开', () => {
+    expect(getIncidentActionVisibility('closed')).toEqual({
+      canStartProcessing: false,
+      canResolve: false,
+      canReopen: true,
+    });
+  });
+
+  it('非法/未知状态：一律不可操作', () => {
+    const v = getIncidentActionVisibility('unknown_status');
+    expect(v.canStartProcessing).toBe(false);
+    expect(v.canResolve).toBe(false);
+    expect(v.canReopen).toBe(false);
   });
 });

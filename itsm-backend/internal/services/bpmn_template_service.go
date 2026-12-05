@@ -53,9 +53,17 @@ type BPMNTemplateService struct {
 	deployTemplateFn func(context.Context, *TemplateInfo, int, string, []byte) error
 }
 
-// NewBPMNTemplateService 创建BPMN模板服务
-func NewBPMNTemplateService(client *ent.Client) *BPMNTemplateService {
+// NewBPMNTemplateService 创建BPMN模板服务。
+//
+// logger 可选传入：不传时使用 Nop（单元测试）。生产装配（bootstrap 模板升级
+// 协程、seeder）必须传入真实 logger——此前模板部署的失败只经 Nop 丢弃，
+// 「存量租户模板漂移未升级」在生产完全静默（2026-12-05 实测：v1.6.70 镜像
+// 里的 ticket_general_flow 是旧网关拓扑，升级未发生且零日志）。
+func NewBPMNTemplateService(client *ent.Client, logger ...*zap.Logger) *BPMNTemplateService {
 	s := &BPMNTemplateService{client: client, logger: zap.NewNop()}
+	if len(logger) > 0 && logger[0] != nil {
+		s.logger = logger[0]
+	}
 	s.deployTemplateFn = s.deployTemplate
 	return s
 }

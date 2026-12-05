@@ -1,0 +1,102 @@
+package bpmn
+
+import (
+	"context"
+	"net/http"
+	"testing"
+
+	"itsm-backend/ent/enttest"
+	"itsm-backend/ent/processinstance"
+	"itsm-backend/ent/processtask"
+
+	_ "github.com/mattn/go-sqlite3"
+	"github.com/stretchr/testify/assert"
+	"github.com/stretchr/testify/require"
+)
+
+// 2026-12-05 工作流域实测回归锁（W6）：
+// 手动「发起流程」创建实例时必须把发起人写进 triggered_by，
+// 否则首个用户任务 assignee 为空（待指派），任何角色都看不到，
+// 实例启动即成为无人可推进的空洞。
+// 调用方显式传入的 triggered_by 不得被覆盖。
+func TestStartProcess_AssignsFirstTaskToStarter(t *testing.T) {
+	client := enttest.Open(t, "sqlite3", "file:bpmn_start_triggered_by?mode=memory&cache=shared&_fk=1")
+	t.Cleanup(func() { client.Close() })
+	ctx := context.Background()
+	// 认证上下文 user_id = 7（newTaskActorTestRouter 固定注入）。
+	r := newTaskActorTestRouter(t, client, 7)
+	seedStartableDefinition(t, client, "start-owner", instanceStartWireBPMN)
+
+	status, env := doInstanceAction(t, r, http.MethodPost, "/api/v1/bpmn/process-instances",
+		`{"processDefinitionKey":"start-owner","businessKey":"wf-owner"}`, "1")
+	require.Equal(t, http.StatusOK, status, "%v", env)
+	data, ok := env["data"].(map[string]interface{})
+	require.True(t, ok, "%v", env)
+	key, _ := data["instanceId"].(string)
+	require.NotEmpty(t, key)
+
+	instance := client.ProcessInstance.Query().
+		Where(processinstance.ProcessInstanceID(key)).OnlyX(ctx)
+	assert.EqualValues(t, 7, instance.Variables["triggered_by"],
+		"起流必须写入 triggered_by=发起人")
+
+	tasks := client.ProcessTask.Query().
+		Where(processtask.ProcessInstanceID(instance.ID)).AllX(ctx)
+	require.Len(t, tasks, 1, "首个用户任务必须创建")
+	assert.Equal(t, "7", tasks[0].Assignee,
+		"首个任务必须回落给发起人，而不是 assignee 为空的待指派黑洞")
+}
+
+// 显式传入的 triggered_by 优先：平台代发起场景不能被认证身份覆盖。
+func TestStartProcess_KeepsExplicitTriggeredBy(t *testing.T) {
+	client := enttest.Open(t, "sqlite3", "file:bpmn_start_triggered_by_explicit?mode=memory&cache=shared&_fk=1")
+	t.Cleanup(func() { client.Close() })
+	ctx := context.Background()
+	r := newTaskActorTestRouter(t, client, 7)
+	seedStartableDefinition(t, client, "start-owner-explicit", instanceStartWireBPMN)
+
+	status, env := doInstanceAction(t, r, http.MethodPost, "/api/v1/bpmn/process-instances",
+		`{"processDefinitionKey":"start-owner-explicit","businessKey":"wf-explicit","variables":{"triggered_by":42}}`, "1")
+	require.Equal(t, http.StatusOK, status, "%v", env)
+	data := env["data"].(map[string]interface{})
+	key, _ := data["instanceId"].(string)
+
+	instance := client.ProcessInstance.Query().
+		Where(processinstance.ProcessInstanceID(key)).OnlyX(ctx)
+	assert.EqualValues(t, 42, instance.Variables["triggered_by"],
+		"调用方显式传入的 triggered_by 不得被认证身份覆盖")
+}
+
+// W5 回归锁：实例详情「节点任务」端点必须返回该实例的全部任务
+// （含已完成/已取消），而不是按当前用户过滤的「我的任务」。
+// 旧实现（/bpmn/tasks?processInstanceKey=）对非受理人恒返回空，
+// 与「执行历史」自相矛盾。
+func TestListInstanceTasks_ReturnsAllTasksRegardlessOfAssignee(t *testing.T) {
+	client := enttest.Open(t, "sqlite3", "file:bpmn_instance_tasks_all?mode=memory&cache=shared&_fk=1")
+	t.Cleanup(func() { client.Close() })
+	// 认证身份是 7，但任务受理人是 42：验证读面不按当前用户过滤。
+	r := newTaskActorTestRouter(t, client, 7)
+	seedStartableDefinition(t, client, "instance-tasks", instanceStartWireBPMN)
+
+	status, env := doInstanceAction(t, r, http.MethodPost, "/api/v1/bpmn/process-instances",
+		`{"processDefinitionKey":"instance-tasks","businessKey":"wf-tasks","variables":{"triggered_by":42}}`, "1")
+	require.Equal(t, http.StatusOK, status, "%v", env)
+	key, _ := env["data"].(map[string]interface{})["instanceId"].(string)
+	require.NotEmpty(t, key)
+
+	// 另一租户（tenant=2）读同一实例键：必须为空，不越权。
+	status, env = doInstanceAction(t, r, http.MethodGet,
+		"/api/v1/bpmn/process-instances/"+key+"/tasks", "", "2")
+	require.Equal(t, http.StatusOK, status, "%v", env)
+	items, _ := env["data"].(map[string]interface{})["items"].([]interface{})
+	assert.Empty(t, items, "跨租户读实例任务必须为空")
+
+	status, env = doInstanceAction(t, r, http.MethodGet,
+		"/api/v1/bpmn/process-instances/"+key+"/tasks", "", "1")
+	require.Equal(t, http.StatusOK, status, "%v", env)
+	items, _ = env["data"].(map[string]interface{})["items"].([]interface{})
+	require.Len(t, items, 1, "实例任务端点必须返回该实例的全部节点任务（含非本人受理）")
+	first := items[0].(map[string]interface{})
+	assert.Equal(t, "Task_Approve", first["taskDefinitionKey"])
+	assert.Equal(t, "42", first["assignee"], "受理人必须是任务真实归属人（发起人回落），不是调用者")
+}

@@ -14,6 +14,7 @@ import (
 	"go.uber.org/zap"
 
 	"itsm-backend/dto"
+	"itsm-backend/handlers/ai"
 	"itsm-backend/handlers/skill"
 	"itsm-backend/middleware"
 )
@@ -165,4 +166,20 @@ func TestInvoke_InputSchemaValidatedBeforeIdentityInjection(t *testing.T) {
 	w := f.invoke(t, map[string]any{"query": "x"})
 	require.Equal(t, http.StatusBadRequest, w.Code, w.Body.String())
 	assert.Equal(t, 0, f.probe.calls, "身份字段注入不得掩盖调用方缺失的必填字段")
+}
+
+// Built-in tool inputs must pass the production handler's public schema check
+// using just the tool name and arguments.
+func TestInvoke_AgentToolPublicSchemaDoesNotRequireIdentity(t *testing.T) {
+	schema, ok := ai.NewAgentToolSkill(nil).Manifest().InputSchema.(map[string]any)
+	require.True(t, ok)
+	f := newSchemaFixture(t, schema)
+
+	w := f.invoke(t, map[string]any{"name": "link_ticket_ci", "args": map[string]any{}})
+	require.Equal(t, http.StatusOK, w.Code, w.Body.String())
+	assert.Equal(t, 1, f.probe.calls)
+
+	w = f.invoke(t, map[string]any{"args": map[string]any{}})
+	require.Equal(t, http.StatusBadRequest, w.Code, w.Body.String())
+	assert.Equal(t, 1, f.probe.calls)
 }

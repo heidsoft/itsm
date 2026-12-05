@@ -138,7 +138,8 @@ export function useUpdateWorkflowMutation() {
 export function useDeleteWorkflowMutation() {
   const queryClient = useQueryClient();
   return useMutation({
-    mutationFn: (id: string) => WorkflowApi.deleteWorkflow(id),
+    mutationFn: ({ id, version }: { id: string; version: string }) =>
+      WorkflowApi.deleteWorkflow(id, version),
     onSuccess: () => {
       message.success('工作流已删除');
       queryClient.invalidateQueries({ queryKey: WORKFLOW_KEYS.lists() });

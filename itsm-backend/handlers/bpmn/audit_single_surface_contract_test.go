@@ -123,3 +123,34 @@ func TestUserActivityRoute_PermissionGate(t *testing.T) {
 	status, _, _ = doAuditGet(t, newEnvelopeTestRouterWithRole(t, client, "msp_viewer"), path, "1")
 	assert.Equal(t, http.StatusForbidden, status)
 }
+
+func TestProcessTimeline_PermissionGate(t *testing.T) {
+	client := enttest.Open(t, "sqlite3", "file:bpmn_timeline_gate?mode=memory&cache=shared&_fk=1")
+	t.Cleanup(func() { client.Close() })
+	const path = "/api/v1/bpmn/monitoring/instances/PI-example/timeline"
+	seedAuditLog(t, client, 1, 11, "PI-example", time.Now().UTC())
+	admin := newEnvelopeTestRouterWithRole(t, client, "admin")
+
+	status, code, data := doAuditGet(t, admin, path, "1")
+	require.Equal(t, http.StatusOK, status)
+	require.Zero(t, code)
+	entries, ok := data["entries"].([]interface{})
+	require.True(t, ok)
+	require.Len(t, entries, 1)
+	row, ok := entries[0].(map[string]interface{})
+	require.True(t, ok)
+	assert.Equal(t, "completed", row["eventType"])
+
+	status, code, data = doAuditGet(t, admin, path, "2")
+	require.Equal(t, http.StatusOK, status)
+	require.Zero(t, code)
+	assert.Empty(t, data["entries"])
+
+	status, code, _ = doAuditGet(t, newEnvelopeTestRouterWithRole(t, client, "msp_viewer"), path, "1")
+	assert.Equal(t, http.StatusForbidden, status)
+	assert.Equal(t, common.ForbiddenCode, code)
+
+	status, code, _ = doAuditGet(t, newEnvelopeTestRouterWithRole(t, client, ""), path, "1")
+	assert.Equal(t, http.StatusUnauthorized, status)
+	assert.Equal(t, common.AuthFailedCode, code)
+}

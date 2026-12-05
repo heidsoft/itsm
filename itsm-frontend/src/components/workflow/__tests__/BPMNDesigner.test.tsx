@@ -180,6 +180,17 @@ describe('BPMNDesigner', () => {
       jest.useRealTimers();
     });
 
+    it('imports the loaded definition when XML arrives before the canvas initializes', async () => {
+      const loadedXML = '<definitions id="persisted-definition" />';
+      const { rerender } = render(<BPMNDesigner xml="" onSave={mockOnSave} />);
+      rerender(<BPMNDesigner xml={loadedXML} onSave={mockOnSave} />);
+      await act(async () => { jest.advanceTimersByTime(300); });
+
+      const modeler = (BpmnModeler.default as unknown as jest.Mock).mock.results[0].value;
+      expect(modeler.importXML).toHaveBeenCalledWith(loadedXML);
+      expect(modeler.createDiagram).not.toHaveBeenCalled();
+    });
+
     it('should register import.parse.complete listener with priority 1500 on mount', () => {
       act(() => {
         render(<BPMNDesigner xml="" onSave={mockOnSave} />);

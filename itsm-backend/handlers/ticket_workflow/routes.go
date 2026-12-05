@@ -46,7 +46,7 @@ func (h *Handler) AcceptTicket(c *gin.Context) {
 	err := h.workflowService.AcceptTicket(c.Request.Context(), &req, userID, tenantID)
 	if err != nil {
 		h.logger.Errorw("Failed to accept ticket", "error", err, "ticket_id", req.TicketID)
-		common.FailWithErr(c, err, "操作失败")
+		common.RespondError(c, err, "接单失败，请刷新后重试")
 		return
 	}
 
@@ -92,7 +92,7 @@ func (h *Handler) WithdrawTicket(c *gin.Context) {
 	err := h.workflowService.WithdrawTicket(c.Request.Context(), &req, userID, tenantID)
 	if err != nil {
 		h.logger.Errorw("Failed to withdraw ticket", "error", err, "ticket_id", req.TicketID)
-		common.FailWithErr(c, err, "操作失败")
+		common.RespondError(c, err, "撤回失败，请刷新后重试")
 		return
 	}
 
@@ -115,7 +115,7 @@ func (h *Handler) ForwardTicket(c *gin.Context) {
 	err := h.workflowService.ForwardTicket(c.Request.Context(), &req, userID, tenantID)
 	if err != nil {
 		h.logger.Errorw("Failed to forward ticket", "error", err, "ticket_id", req.TicketID)
-		common.FailWithErr(c, err, "操作失败")
+		common.RespondError(c, err, "转发失败，请刷新后重试")
 		return
 	}
 
@@ -138,7 +138,7 @@ func (h *Handler) CCTicket(c *gin.Context) {
 	err := h.workflowService.CCTicket(c.Request.Context(), &req, userID, tenantID)
 	if err != nil {
 		h.logger.Errorw("Failed to cc ticket", "error", err, "ticket_id", req.TicketID)
-		common.FailWithErr(c, err, "操作失败")
+		common.RespondError(c, err, "抄送失败，请刷新后重试")
 		return
 	}
 

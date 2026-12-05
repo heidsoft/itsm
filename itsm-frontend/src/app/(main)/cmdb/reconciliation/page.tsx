@@ -21,6 +21,8 @@ import type { ColumnsType } from 'antd/es/table';
 import CISearchSelect, { type CISelectOption } from '@/components/cmdb/CISearchSelect';
 import { CMDBApi } from '@/lib/api/cmdb-api';
 import { CMDB_KEYS, useCloudServicesQuery, useReconciliationQuery } from '@/lib/hooks/useCMDB';
+import { usePermissions } from '@/lib/hooks/use-permissions';
+import { PERM } from '@/lib/permissions';
 import { serverErrorMessage } from '@/lib/api/http-client';
 import type { CloudResource, ConfigurationItem } from '@/types/biz/cmdb';
 
@@ -36,6 +38,8 @@ export default function ReconciliationPage() {
   const router = useRouter();
   const queryClient = useQueryClient();
   const { message } = App.useApp();
+  const { hasPermission } = usePermissions();
+  const canWrite = hasPermission(PERM.cmdb.write);
 
   // React Query：对账结果 + 云服务目录（替代手写 loadData + setState）
   const reconQuery = useReconciliationQuery();
@@ -74,11 +78,12 @@ export default function ReconciliationPage() {
       queryClient.invalidateQueries({ queryKey: CMDB_KEYS.cis() });
     },
     onError: error => {
-      message.error(error instanceof Error ? error.message || '绑定失败' : '绑定失败');
+      message.error(serverErrorMessage(error, '绑定失败，请重试'));
     },
   });
 
   const handleBindExisting = () => {
+    if (!canWrite || reconError || bindMutation.isPending) return;
     if (!bindResource || !bindCIID) {
       message.warning('请先选择要绑定的配置项');
       return;
@@ -143,7 +148,7 @@ export default function ReconciliationPage() {
       title: '操作',
       key: 'action',
       width: 160,
-      render: (_: unknown, record: CloudResource) => (
+      render: (_: unknown, record: CloudResource) => canWrite && !reconError ? (
         <Space>
           <Button
             type="link"
@@ -163,7 +168,7 @@ export default function ReconciliationPage() {
             绑定已有
           </Button>
         </Space>
-      ),
+      ) : null,
     },
   ];
 
@@ -275,10 +280,10 @@ export default function ReconciliationPage() {
 
       <Modal
         title="绑定已有配置项"
-        open={bindOpen}
+        open={bindOpen && canWrite}
         onCancel={() => setBindOpen(false)}
         onOk={handleBindExisting}
-        okButtonProps={{ disabled: !bindCIID }}
+        okButtonProps={{ disabled: !bindCIID || reconError }}
         confirmLoading={bindMutation.isPending}
         okText="绑定"
         destroyOnHidden

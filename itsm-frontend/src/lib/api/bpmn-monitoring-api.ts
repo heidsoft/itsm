@@ -61,17 +61,24 @@ export interface ProcessInstanceStatusListResponse {
 
 // ─── 流程实例完整时间线（任务 3） ──────────────────────────
 export interface ProcessTimelineEntry {
-  eventType: string; // start | task_assigned | task_completed | gateway | end ...
+  id: string;
+  sequence: number;
+  timestamp: string;
+  eventType: string;
   activityId: string;
   activityName: string;
   activityType: string;
-  assigneeId?: number;
-  assigneeName?: string;
-  startTime?: string;
-  endTime?: string;
-  durationSeconds?: number;
+  userId: number;
+  userName: string;
+  assigneeId: number;
+  assigneeName: string;
+  tenantId: number;
+  variablesBefore?: Record<string, unknown>;
+  variablesAfter?: Record<string, unknown>;
   comment?: string;
-  variables?: Record<string, unknown>;
+  durationMs: number;
+  nodeDurationMs: number;
+  metadata?: Record<string, unknown>;
 }
 
 export interface ProcessTimelineResponse {

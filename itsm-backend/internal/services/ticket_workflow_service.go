@@ -69,6 +69,14 @@ func (s *TicketWorkflowService) AcceptTicket(ctx context.Context, req *dto.Accep
 		return common.NewBusinessError(common.ConflictCode, "工单当前状态不允许接单", fmt.Sprintf("当前状态 '%s'", tk.Status))
 	}
 
+	if tk.AssigneeID > 0 && tk.AssigneeID != userID {
+		return common.NewStateConflictError("工单已分配给其他处理人，请刷新后查看最新分配", "")
+	}
+	requesterFallbackID := 0
+	if tk.AssigneeID == 0 {
+		requesterFallbackID = tk.RequesterID
+	}
+
 	// 开启事务，保证原子性
 	tx, err := s.client.Tx(ctx)
 	if err != nil {
@@ -116,7 +124,7 @@ func (s *TicketWorkflowService) AcceptTicket(ctx context.Context, req *dto.Accep
 	// 工单接单与流程节点推进同一事务：流程停在「任务分配」时推进到「工单处理」，
 	// 任一侧失败整体回滚，避免工单已 in_progress 而实例仍停在分配节点。
 	if err := advanceTicketWorkflowTx(ctx, txClient, s.logger, tenantID, userID,
-		req.TicketID, string(dto.WorkflowActionAccept), req.Comment, "in_progress"); err != nil {
+		req.TicketID, string(dto.WorkflowActionAccept), req.Comment, "in_progress", requesterFallbackID); err != nil {
 		txErr = err
 		return txErr
 	}
@@ -1004,7 +1012,7 @@ func (s *TicketWorkflowService) ResolveTicket(ctx context.Context, req *dto.Reso
 
 	// 解决动作同事务推进流程待办（引擎自动求值网关，落到「解决工单」节点）。
 	if err := advanceTicketWorkflowTx(ctx, txClient, s.logger, tenantID, userID,
-		req.TicketID, string(dto.WorkflowActionResolve), req.Resolution, "resolved"); err != nil {
+		req.TicketID, string(dto.WorkflowActionResolve), req.Resolution, "resolved", 0); err != nil {
 		txErr = err
 		return txErr
 	}
@@ -2117,6 +2125,22 @@ func advanceTicketWorkflowTx(
 	logger *zap.SugaredLogger,
 	tenantID, actorUserID, ticketID int,
 	action, comment, status string,
+	requesterFallbackID int,
+) error {
+	return advanceTicketWorkflowSteer(ctx, txc, logger, tenantID, actorUserID, ticketID,
+		action, comment, status, requesterFallbackID, 0)
+}
+
+// advanceTicketWorkflowSteer 在 advanceTicketWorkflowTx 之上增加 steerUserID：
+// 分配类动作把「后续任务归属」引导到新处理人（而非操作人）。
+// steerUserID<=0 时与原函数完全等价（引导到操作人）。
+func advanceTicketWorkflowSteer(
+	ctx context.Context,
+	txc *ent.Client,
+	logger *zap.SugaredLogger,
+	tenantID, actorUserID, ticketID int,
+	action, comment, status string,
+	requesterFallbackID, steerUserID int,
 ) error {
 	if txc == nil || tenantID <= 0 || ticketID <= 0 {
 		return nil
@@ -2136,13 +2160,20 @@ func advanceTicketWorkflowTx(
 			fmt.Sprintf("ticketId=%d taskId=%s", ticketID, task.TaskID))
 	}
 
+	// 分配动作的归属引导目标：新处理人优先于操作人。管理员把工单分配给坐席时，
+	// 后续「工单处理」等任务必须落在坐席名下；仍写操作人会让待办回到管理员手里。
+	steer := actorUserID
+	if steerUserID > 0 {
+		steer = steerUserID
+	}
+
 	// P0-2：接受事务内把流程实例变量 requester_id 写成接受人（服务台）。
 	// 引擎认领语义（bpmn_process_executor.go resolveTaskAssignment）回退顺序是
 	// requester_id/triggered_by/assignee_id：不写这份变量，推进出来的活跃待办
 	// （工单处理）会落在发起人名下，与 ticket.assignee_id 不一致。
 	// 与ticket域的「发起人」是否分离：ticket.requester_id 仍是发起人，这里只改
 	// 进程实例变量（待办认领维度），不回写 ticket 域。
-	if actorUserID > 0 {
+	if steer > 0 {
 		if inst, ierr := txc.ProcessInstance.Get(ctx, task.ProcessInstanceID); ierr == nil && inst != nil {
 			// P1-04：接受人写入必须走 version 条件更新。原实现 Get 后无条件
 			// SetVariables 全量写回，与并行 ServiceTask/人工完成/变量 PATCH
@@ -2150,7 +2181,7 @@ func advanceTicketWorkflowTx(
 			// 且不增加 version，其他写者的 CAS 也察觉不到这次覆盖）。CAS 冲突
 			// 时该写入仅告警不阻断推进，与原「非阻断」语义一致。
 			if _, uerr := updateProcessInstanceVariablesCAS(ctx, txc, inst.ID, inst.TenantID, func(vars map[string]interface{}) error {
-				vars["requester_id"] = actorUserID
+				vars["requester_id"] = steer
 				return nil
 			}); uerr != nil {
 				logger.Warnw("写入接受人流程变量失败（非阻断，继续推进）",
@@ -2174,11 +2205,38 @@ func advanceTicketWorkflowTx(
 	// 与审批桥接同一受控信任：只放开「triggered_by 回落认领态」，
 	// 用户主动认领 / 静态指派的任务仍严格按 assignee 校验。
 	workflowCtx = withBusinessApprovalTrust(workflowCtx)
+
+	// The requester fallback is an engine default, not an operator claim.
+	// accept（接单人接管）与 assign（管理员派给新处理人）都可能回收这份默认归属；
+	// 回收走 CAS（命中即回收、并发变更即冲突），显式指派/主动认领的任务不受影响。
+	reassignedFallback := false
+	isFallbackOwned := task.TaskVariables["assignmentSource"] == "requester_id" &&
+		task.TaskVariables["assigned_by"] == nil && task.TaskVariables["delegated_from"] == nil
+	switch {
+	case action == string(dto.WorkflowActionAccept) && requesterFallbackID > 0 &&
+		isFallbackOwned &&
+		task.Assignee == strconv.Itoa(requesterFallbackID):
+		if err := reassignWorkflowTask(ctx, txc, tenantID, task, strconv.Itoa(actorUserID), "ticket_accept"); err != nil {
+			return err
+		}
+		reassignedFallback = true
+	case action == "assign" && steerUserID > 0 && isFallbackOwned:
+		// 2026-12-05 多租户实测：管理员给「任务分配」节点（发起人回落持有）分配
+		// 处理人时，认领校验按原持有人（发起人）拒绝 403，分配动作被死锁。
+		// 分配是 ticket:assign 路由闸门之后的显式业务动作，回收发起人回落归属
+		// 并把任务改派给新处理人，与接单路径同一 CAS 口径。
+		if err := reassignWorkflowTask(ctx, txc, tenantID, task, strconv.Itoa(steerUserID), "ticket_assign"); err != nil {
+			return err
+		}
+		reassignedFallback = true
+	}
+
 	// 未指派任务是模板没有候选人、也没有 triggered_by 回落时的形态（生产日志
 	// assignmentSource=none）。业务侧已过 ticket:assign/resolve/close 路由闸门，
 	// 此处若继续按个人归属校验会恒 403，把已经可用的工单动作整体堵死。
-	// 仅对「无人认领」放开，且保留 actorUserID 供审计；已指派给他人的任务不受影响。
-	if strings.TrimSpace(task.Assignee) == "" && strings.TrimSpace(task.CandidateUsers) == "" {
+	// 仅对「无人认领」与「业务动作已回收回落归属」放开，且保留 actorUserID 供审计；
+	// 已指派给他人的任务不受影响。
+	if (strings.TrimSpace(task.Assignee) == "" && strings.TrimSpace(task.CandidateUsers) == "") || reassignedFallback {
 		workflowCtx = bpmn.WithBPMNSystemAdvance(workflowCtx)
 	}
 
@@ -2192,7 +2250,35 @@ func advanceTicketWorkflowTx(
 	}
 	logger.Infow("工单生命周期动作已同事务推进BPMN待办",
 		"ticket_id", ticketID, "tenant_id", tenantID, "action", action,
-		"task_id", task.TaskID, "actor_user_id", actorUserID)
+		"task_id", task.TaskID, "actor_user_id", actorUserID, "steer_user_id", steer)
+	return nil
+}
+
+// reassignWorkflowTask 以 CAS 把「发起人回落持有」的流程任务改派给新归属人，
+// 并把 assignmentSource 改写为业务来源（ticket_accept / ticket_assign）。
+// 命中 0 行说明归属已被并发变更，按 409 冲突上抛（调用方事务整体回滚）。
+func reassignWorkflowTask(
+	ctx context.Context,
+	txc *ent.Client,
+	tenantID int,
+	task *ent.ProcessTask,
+	newAssignee, source string,
+) error {
+	task.TaskVariables["assignmentSource"] = source
+	updated, err := txc.ProcessTask.Update().
+		Where(processtask.ID(task.ID), processtask.TenantIDEQ(tenantID),
+			processtask.AssigneeEQ(task.Assignee), processtask.StatusEQ(task.Status),
+			processtask.UpdatedAtEQ(task.UpdatedAt)).
+		SetAssignee(newAssignee).
+		SetAssignedTime(time.Now()).
+		SetTaskVariables(task.TaskVariables).
+		Save(ctx)
+	if err != nil {
+		return fmt.Errorf("更新流程任务归属失败: %w", err)
+	}
+	if updated != 1 {
+		return common.NewStateConflictError("流程任务归属已变化，请刷新后重试", "")
+	}
 	return nil
 }
 
@@ -2345,8 +2431,11 @@ func (s *TicketService) AssignTicketWithWorkflowAdvance(
 				}
 			}
 			// 流程推进是业务一致性的一部分，失败必须 fail-closed 让整个事务回滚。
-			return advanceTicketWorkflowTx(ctx, tx.Client(), s.logger, tenantID, actorUserID,
-				ticketID, "assign", "", string(updatedTicket.Status))
+			// steerUserID=assigneeID：把「任务分配」节点的发起人回落归属回收给
+			// 新处理人，并引导后续任务落到 assignee 名下（此前写操作人，管理员
+			// 分配后待办会回到管理员自己手里）。
+			return advanceTicketWorkflowSteer(ctx, tx.Client(), s.logger, tenantID, actorUserID,
+				ticketID, "assign", "", string(updatedTicket.Status), 0, assigneeID)
 		})
 	if err != nil {
 		return nil, err

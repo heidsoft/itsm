@@ -193,6 +193,12 @@ func (s *BPMNMonitoringService) getTaskMetrics(ctx context.Context, req *Process
 	taskQuery := s.client.ProcessTask.Query().
 		Where(processtask.TenantID(req.TenantID))
 
+	// 与 identifyBottleneckTasks 同口径：按流程定义 Key 过滤。
+	// 此前只按租户过滤，任务指标同样会混入其它流程的任务。
+	if req.ProcessDefinitionKey != "" {
+		taskQuery = taskQuery.Where(processtask.ProcessDefinitionKey(req.ProcessDefinitionKey))
+	}
+
 	if req.StartTime != nil && req.EndTime != nil {
 		taskQuery = taskQuery.Where(processtask.CreatedAtGTE(*req.StartTime)).
 			Where(processtask.CreatedAtLTE(*req.EndTime))
@@ -601,13 +607,23 @@ func (s *BPMNMonitoringService) analyzeBottlenecks(ctx context.Context, req *Pro
 //  2. 正确计算处理时间：task.CompletedTime - task.StartedTime
 //  3. 使用 P95 而非平均值判断瓶颈
 //  4. 输出 waitTimeSeconds, processingTimeSeconds, totalDurationSeconds 三个指标
+//  5. 按流程定义 Key 过滤任务（此前只按租户过滤，导致选流程 A 会看到流程 B 的瓶颈）
 func (s *BPMNMonitoringService) identifyBottleneckTasks(ctx context.Context, req *ProcessMetricsRequest) ([]*BottleneckTask, error) {
 	bottlenecks := []*BottleneckTask{}
+	// 先收集各节点的统计量，再统一判定：相对阈值需要同流程内的横向基准。
+	candidates := []bottleneckCandidate{}
 
-	// 查询任务执行数据
-	tasks, err := s.client.ProcessTask.Query().
-		Where(processtask.TenantID(req.TenantID)).
-		All(ctx)
+	// 查询任务执行数据。
+	// 必须按流程定义 Key 过滤：请求里带了 ProcessDefinitionKey 却没落到查询上，
+	// 等于把租户内所有流程的任务混在一起算瓶颈——用户选中流程 A，页面却展示
+	// 流程 B 的瓶颈节点，且样本量被无关流程摊薄后更容易整组被丢弃。
+	// 空 Key 表示租户级聚合（不限流程），保持原有语义。
+	taskQuery := s.client.ProcessTask.Query().
+		Where(processtask.TenantID(req.TenantID))
+	if req.ProcessDefinitionKey != "" {
+		taskQuery = taskQuery.Where(processtask.ProcessDefinitionKey(req.ProcessDefinitionKey))
+	}
+	tasks, err := taskQuery.All(ctx)
 	if err != nil {
 		return nil, err
 	}
@@ -619,10 +635,6 @@ func (s *BPMNMonitoringService) identifyBottleneckTasks(ctx context.Context, req
 	}
 
 	for taskKey, taskList := range taskGroups {
-		if len(taskList) < 5 { // 至少需要5个样本
-			continue
-		}
-
 		// 计算指标：等待时间、处理时间、总时长
 		var waitTimes, processingTimes, totalDurations []time.Duration
 		queueLength := 0
@@ -637,12 +649,23 @@ func (s *BPMNMonitoringService) identifyBottleneckTasks(ctx context.Context, req
 				}
 			}
 			// 处理时间：CompletedTime - StartedTime（任务从开始到完成）
-			if task.Status == "completed" && !task.StartedTime.IsZero() && !task.CompletedTime.IsZero() {
-				processing := task.CompletedTime.Sub(task.StartedTime)
-				if processing >= 0 {
-					processingTimes = append(processingTimes, processing)
+			//
+			// startedTime() 兜底是必需的，不是防御性冗余：生产写路径从未写过
+			// process_tasks.started_time（ent 生成代码之外零写入点），于是历史
+			// 数据该列全为 NULL。此前此处要求 started_time 非空，
+			// completedCount 恒为 0 → 整个节点组被 continue 跳过 →
+			// 瓶颈分析对**任何**真实流程恒空。真实库实测：tenant 1 的
+			// ticket_general_flow 有 17 条任务、3 个节点、6 条 completed，
+			// 接口仍返回空 bottleneckAnalysis。
+			if task.Status == "completed" && !task.CompletedTime.IsZero() {
+				started := effectiveStartedTime(task)
+				if !started.IsZero() {
+					processing := task.CompletedTime.Sub(started)
+					if processing >= 0 {
+						processingTimes = append(processingTimes, processing)
+					}
+					completedCount++
 				}
-				completedCount++
 			}
 			// 总时长：CompletedTime - CreatedTime
 			if task.Status == "completed" && !task.CompletedTime.IsZero() && !task.CreatedTime.IsZero() {
@@ -669,28 +692,88 @@ func (s *BPMNMonitoringService) identifyBottleneckTasks(ctx context.Context, req
 		avgProcessing := avgDuration(processingTimes)
 		avgTotal := avgDuration(totalDurations)
 
-		// 判断是否为瓶颈任务（使用 P95）
-		if p95Processing > time.Minute*30 || p95Wait > time.Minute*15 || queueLength > 10 {
-			bottleneck := &BottleneckTask{
-				TaskID:                   taskKey,
-				TaskName:                 taskList[0].TaskName,
-				BottleneckType:           s.determineBottleneckType(p95Processing, p95Wait, queueLength),
-				ImpactScore:              s.calculateImpactScore(p95Processing, p95Wait, queueLength),
-				AverageDuration:          avgTotal,
-				WaitTime:                 p95Wait,
-				QueueLength:              queueLength,
-				Assignee:                 taskList[0].Assignee,
-				Recommendation:           s.generateTaskRecommendation(p95Processing, p95Wait, queueLength),
-				WaitTimeSeconds:          int(avgWait.Seconds()),
-				ProcessingTimeSeconds:    int(avgProcessing.Seconds()),
-				TotalDurationSeconds:     int(avgTotal.Seconds()),
-				P95WaitTimeSeconds:       int(p95Wait.Seconds()),
-				P95ProcessingTimeSeconds: int(p95Processing.Seconds()),
-				P95TotalDurationSeconds:  int(p95Total.Seconds()),
-				SampleCount:              len(taskList),
-			}
-			bottlenecks = append(bottlenecks, bottleneck)
+		candidates = append(candidates, bottleneckCandidate{
+			taskKey:       taskKey,
+			taskName:      taskList[0].TaskName,
+			assignee:      taskList[0].Assignee,
+			sampleCount:   len(taskList),
+			queueLength:   queueLength,
+			p95Wait:       p95Wait,
+			p95Processing: p95Processing,
+			p95Total:      p95Total,
+			avgWait:       avgWait,
+			avgProcessing: avgProcessing,
+			avgTotal:      avgTotal,
+		})
+	}
+
+	// 相对判定需要同流程内的横向基准：取各节点 P95 总耗时的中位数。
+	// 没有这一步，秒级完成的流程永远为空——绝对阈值（30 分钟）对快流程
+	// 毫无意义，用户看到的「暂无瓶颈任务」并非「没有瓶颈」，而是「没有
+	// 一个节点慢到 30 分钟」。页面承诺的是「节点停留时间分析」，就该给出
+	// 「哪个节点最慢」的相对结论。
+	medianTotal := time.Duration(0)
+	if len(candidates) > 0 {
+		totals := make([]time.Duration, 0, len(candidates))
+		for _, c := range candidates {
+			totals = append(totals, c.p95Total)
 		}
+		medianTotal = medianDuration(totals)
+	}
+
+	for _, c := range candidates {
+		// 判定分两路：
+		//  1) 绝对阈值：处理 P95 > 30 分钟 / 等待 P95 > 15 分钟 / 排队 > 10；
+		//  2) 相对阈值：该节点 P95 总耗时 ≥ 同流程中位数的 3 倍，且 ≥ 1 分钟，
+		//     用来在快流程里挑出「相对最慢」的节点。
+		isAbsolute := c.p95Processing > time.Minute*30 || c.p95Wait > time.Minute*15 || c.queueLength > 10
+		isRelative := medianTotal > 0 &&
+			c.p95Total >= time.Minute &&
+			c.p95Total >= medianTotal*3
+
+		if !isAbsolute && !isRelative {
+			continue
+		}
+
+		bottleneckType := s.determineBottleneckType(c.p95Processing, c.p95Wait, c.queueLength)
+		impactScore := s.calculateImpactScore(c.p95Processing, c.p95Wait, c.queueLength)
+		if bottleneckType == "unknown" && isRelative {
+			// 相对瓶颈：绝对耗时没超标，但在本流程里明显拖后腿。
+			// 影响分按「超出中位数的倍数」给，避免相对瓶颈一律 0 分。
+			bottleneckType = "relative"
+			impactScore = relativeImpactScore(c.p95Total, medianTotal)
+		}
+
+		recommendation := s.generateTaskRecommendation(c.p95Processing, c.p95Wait, c.queueLength)
+		if bottleneckType == "relative" {
+			// 绝对耗时没超标时「任务性能正常」是误导：它在本流程里确实是
+			// 最拖后腿的节点，只是没到全局阈值。
+			recommendation = fmt.Sprintf("该节点耗时明显高于本流程中位数（%s），建议优先排查其处理环节", formatDuration(c.p95Total))
+		}
+		// 样本不足时结论不可靠，必须让用户看见样本量，不能把 2 个样本的
+		// 观测当成统计结论。
+		if c.sampleCount < minBottleneckSampleCount {
+			recommendation = fmt.Sprintf("（低置信度：仅 %d 个样本）%s", c.sampleCount, recommendation)
+		}
+
+		bottlenecks = append(bottlenecks, &BottleneckTask{
+			TaskID:                   c.taskKey,
+			TaskName:                 c.taskName,
+			BottleneckType:           bottleneckType,
+			ImpactScore:              impactScore,
+			AverageDuration:          c.avgTotal,
+			WaitTime:                 c.p95Wait,
+			QueueLength:              c.queueLength,
+			Assignee:                 c.assignee,
+			Recommendation:           recommendation,
+			WaitTimeSeconds:          int(c.avgWait.Seconds()),
+			ProcessingTimeSeconds:    int(c.avgProcessing.Seconds()),
+			TotalDurationSeconds:     int(c.avgTotal.Seconds()),
+			P95WaitTimeSeconds:       int(c.p95Wait.Seconds()),
+			P95ProcessingTimeSeconds: int(c.p95Processing.Seconds()),
+			P95TotalDurationSeconds:  int(c.p95Total.Seconds()),
+			SampleCount:              c.sampleCount,
+		})
 	}
 
 	// 按影响分数排序
@@ -699,6 +782,92 @@ func (s *BPMNMonitoringService) identifyBottleneckTasks(ctx context.Context, req
 	})
 
 	return bottlenecks, nil
+}
+
+// effectiveStartedTime 返回任务的有效「开始处理」时点。
+//
+// 优先用 process_tasks.started_time；该列为空时回退 assigned_time（任务被分配
+// 给处理人的时刻），再回退 created_time（任务创建时刻）。
+//
+// 为什么必须回退：生产写路径从未写过 started_time（ent 生成代码之外零写入点），
+// 历史数据该列全为 NULL。若严格只认 started_time，处理时长样本恒为空，
+// completedCount 恒为 0，节点组被整组跳过——瓶颈分析对任何真实流程恒空，
+// 用户看到「暂无瓶颈任务」却并非「没有瓶颈」。
+//
+// 回退是**近似**口径：assigned_time 到 completed_time 混入了「领取后未立即
+// 开始」的等待。因此它只在 started_time 缺失时使用，且不参与「等待时间」
+// 指标（等待时间另有 assigned_time - created_time 的独立口径）。
+//
+// 写入侧用 backfillStartedTime 把 started_time 真正落库，让后续数据精确；
+// 本函数服务于「历史数据 + 未来尚未回填的数据」的读取侧兜底。
+func effectiveStartedTime(task *ent.ProcessTask) time.Time {
+	if !task.StartedTime.IsZero() {
+		return task.StartedTime
+	}
+	if !task.AssignedTime.IsZero() {
+		return task.AssignedTime
+	}
+	return task.CreatedTime
+}
+
+// minBottleneckSampleCount 判定为「统计可信」所需的最小样本数。
+// 低于该值不丢弃结果，但必须在建议文案里标注低置信度——
+// 小样本的观测是事实，不能因为样本少就假装没有，也不能当成结论。
+const minBottleneckSampleCount = 5
+
+// relativeBottleneckRatio 相对瓶颈判定倍数：某节点 P95 总耗时达到同流程
+// 中位数的该倍数即视为相对最慢的节点。
+const relativeBottleneckRatio = 3
+
+// bottleneckCandidate 单个任务节点的统计中间结果。
+// 单独抽出来是为了让「统计」与「判定」分离：判定需要跨节点的横向基准，
+// 统计阶段拿不到，必须先全部算完再统一判定。
+type bottleneckCandidate struct {
+	taskKey       string
+	taskName      string
+	assignee      string
+	sampleCount   int
+	queueLength   int
+	p95Wait       time.Duration
+	p95Processing time.Duration
+	p95Total      time.Duration
+	avgWait       time.Duration
+	avgProcessing time.Duration
+	avgTotal      time.Duration
+}
+
+// medianDuration 计算时长中位数。
+// 偶数个样本取中间两个的平均，奇数个取正中那个。
+func medianDuration(samples []time.Duration) time.Duration {
+	if len(samples) == 0 {
+		return 0
+	}
+	sorted := make([]time.Duration, len(samples))
+	copy(sorted, samples)
+	sort.Slice(sorted, func(i, j int) bool { return sorted[i] < sorted[j] })
+	mid := len(sorted) / 2
+	if len(sorted)%2 == 1 {
+		return sorted[mid]
+	}
+	return (sorted[mid-1] + sorted[mid]) / 2
+}
+
+// relativeImpactScore 相对瓶颈的影响分：按超出中位数的倍数折算到 0-100。
+// 倍数达到 relativeBottleneckRatio 时给满分区间，之后线性递减到 30 分下限，
+// 保证相对瓶颈不会被渲染成「影响分 0」而看着像没有影响。
+func relativeImpactScore(p95Total, medianTotal time.Duration) float64 {
+	if medianTotal <= 0 || p95Total <= medianTotal {
+		return 0
+	}
+	ratio := float64(p95Total) / float64(medianTotal)
+	score := (ratio - relativeBottleneckRatio) / relativeBottleneckRatio * 70
+	if score < 30 {
+		score = 30
+	}
+	if score > 100 {
+		score = 100
+	}
+	return math.Round(score*10) / 10
 }
 
 // percentile 计算分位数（预先排序的 slice）

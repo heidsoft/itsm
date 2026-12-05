@@ -7,6 +7,7 @@ import (
 	"time"
 
 	"itsm-backend/common"
+	"itsm-backend/common/tenantctx"
 	domainrole "itsm-backend/domain/role"
 	"itsm-backend/dto"
 	"itsm-backend/ent"
@@ -77,7 +78,23 @@ func (s *UserService) guardRemoveAdministrator(ctx context.Context, target *ent.
 // CreateUser 创建用户
 func (s *UserService) CreateUser(ctx context.Context, req *dto.CreateUserRequest, tenantID int) (*ent.User, error) {
 	s.logger.Infof("创建用户: %s", req.Username)
+	return s.createUser(ctx, req, tenantID)
+}
 
+// withCrossTenantProvisioningCtx 为 super_admin 跨租户开户提供审计型系统上下文。
+// 写路径租户守卫（database/security.go）按「上下文租户 == 实体租户」判跨租户写入，
+// 而 handler 层的有意设计是允许 super_admin 携带 req.TenantID 给其他租户开户
+// （MSP/SaaS 开通场景）；两者此前互相矛盾，开户恒 5001。仅当目标租户与上下文
+// 租户不一致时绕过，绕过原因落审计日志（SystemContext）。
+func withCrossTenantProvisioningCtx(ctx context.Context, targetTenantID int) context.Context {
+	if ctxTid, ok := tenantctx.TenantID(ctx); ok && ctxTid != targetTenantID {
+		return tenantctx.SystemContext(ctx, "user_service:create",
+			fmt.Sprintf("super_admin cross-tenant user provisioning targetTenant=%d", targetTenantID))
+	}
+	return ctx
+}
+
+func (s *UserService) createUser(ctx context.Context, req *dto.CreateUserRequest, tenantID int) (*ent.User, error) {
 	// 用户名按租户查重：唯一键是 (tenant_id, username)，每个租户都可以有自己的 admin。
 	// 邮箱仍按全局查重，因为找回密码只按 email 定位账号（handlers/auth/service.go）。
 	exists, err := s.client.User.Query().
@@ -144,7 +161,7 @@ func (s *UserService) CreateUser(ctx context.Context, req *dto.CreateUserRequest
 	if strings.TrimSpace(req.MSPRole) != "" {
 		uc = uc.SetMspRole(user.MspRole(strings.ToLower(strings.TrimSpace(req.MSPRole))))
 	}
-	userEntity, err := uc.Save(ctx)
+	userEntity, err := uc.Save(withCrossTenantProvisioningCtx(ctx, tenantID))
 	if err != nil {
 		return nil, fmt.Errorf("创建用户失败: %w", err)
 	}

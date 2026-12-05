@@ -433,6 +433,10 @@ func BuiltinRolePermissionCodes() map[string][]string {
 		"department":      {"create", "update", "delete"},
 		"notification":    {"create"},
 		"system":          {"read"},
+		// 审批链配置页：菜单闸 approval:write、列表/统计接口闸 approval:read，
+		// 只授 write 的租户管理员会「菜单可见、页面 403」（2026-12-05 实测）。
+		// 能配置审批链的角色必然要能读审批链，write⇒read 不放大能力边界。
+		"approval": {"read"},
 	}
 	for role, codes := range m {
 		has := func(code string) bool {

@@ -43,6 +43,9 @@ func SetupCommonSystemRoutes(r *gin.Engine, tenant *gin.RouterGroup, config *Rou
 			{
 				users.GET("", middleware.RequirePermission("user", "read"), config.UserHandler.ListUsers)
 				users.POST("", middleware.RequirePermission("user", "write"), config.UserHandler.CreateUser)
+				// 静态段 export 必须先于 /:id 语义被前端契约锁定：前端 UserApi.exportUsers
+				// 调 GET /users/export，缺失时 Gin 落入 /users/:id 返回「用户ID格式错误」。
+				users.GET("/export", middleware.RequirePermission("user", "read"), config.UserHandler.ExportUsers)
 				users.GET("/profile", middleware.AuthMiddleware(config.JWTSecret), config.CommonHandler.GetMe) // 获取当前用户信息（需认证）
 				users.GET("/me", middleware.AuthMiddleware(config.JWTSecret), config.CommonHandler.GetMe)      // alias of /profile
 				users.GET("/:id", middleware.RequirePermission("user", "read"), config.UserHandler.GetUser)

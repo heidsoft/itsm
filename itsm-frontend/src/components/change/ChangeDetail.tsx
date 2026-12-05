@@ -82,7 +82,7 @@ function isNoEligibleApproverError(error: unknown): boolean {
   return (error.message || '').includes('没有可用的变更审批人');
 }
 
-const ChangeDetail: React.FC = () => {
+const ChangeDetail: React.FC<{ onApprovalsChanged?: () => void }> = ({ onApprovalsChanged }) => {
   const { id } = useParams() as { id: string };
   const router = useRouter();
   const { t } = useI18n();
@@ -213,6 +213,7 @@ const ChangeDetail: React.FC = () => {
       await submitForApproval();
       message.success(t('changeDetail.submitSuccess'));
       loadDetail();
+      onApprovalsChanged?.();
     } catch (error) {
       // 409 + 「没有可用的变更审批人」：租户内没有合格审批人，改走选人重提。
       if (isNoEligibleApproverError(error)) {
@@ -242,6 +243,7 @@ const ChangeDetail: React.FC = () => {
       setApproverModalVisible(false);
       setSelectedApproverIds([]);
       loadDetail();
+      onApprovalsChanged?.();
     } catch (error) {
       message.error(serverErrorMessage(error, t('changeDetail.submitFailed')));
     } finally {
@@ -401,6 +403,7 @@ const ChangeDetail: React.FC = () => {
       setApprovalModalVisible(false);
       setApprovalComment('');
       loadDetail();
+      onApprovalsChanged?.();
     } catch (error) {
       message.error(serverErrorMessage(error, t('changeDetail.approveFailed')));
     } finally {
@@ -420,6 +423,7 @@ const ChangeDetail: React.FC = () => {
       setRejectModalVisible(false);
       setApprovalComment('');
       loadDetail();
+      onApprovalsChanged?.();
     } catch (error) {
       message.error(serverErrorMessage(error, t('changeDetail.rejectFailed')));
     } finally {

@@ -40,6 +40,8 @@ import {
   ChevronRight,
   Sparkles,
 } from 'lucide-react';
+import { usePermissions } from '@/lib/hooks/use-permissions';
+import { PERM } from '@/lib/permissions';
 import { TicketApi } from '@/lib/api/ticket-api';
 import { TicketCategoryApi } from '@/lib/api/ticket-category-api';
 import { useI18n } from '@/lib/i18n';
@@ -125,6 +127,10 @@ function CreateTicketPageContent() {
   const searchParams = useSearchParams();
   const { message } = App.useApp();
   const { t } = useI18n();
+  const { hasPermission } = usePermissions();
+  const canReadUsers = hasPermission(PERM.user.read);
+  const canReadDepartments = hasPermission(PERM.department.read);
+  const canReadCIs = hasPermission(PERM.cmdb.read);
   const [form] = Form.useForm();
   // 与 CMDB 新建/编辑页同一套守卫：站内链接、浏览器后退、关闭标签页三通道拦截。
   // 工单表单字段多（类型切换还会重置一部分），误关一次的成本很高。
@@ -194,36 +200,30 @@ function CreateTicketPageContent() {
   }, []);
 
   useEffect(() => {
-    Promise.allSettled([
-      // 走 UserApi 而不是裸 httpClient.get('/api/v1/users')：用户列表在本项目里
-      // 曾有三种取法（裸 httpClient / UserApi / useUserListQuery），端点路径与
-      // 分页上限各写各的。统一到 UserApi 后，路径与分页常量只有一处定义。
-      UserApi.getUsers({ page: 1, pageSize: BACKEND_MAX_PAGE_SIZE, status: 'active' }),
-      httpClient.get<DepartmentOption[]>('/api/v1/departments', { page: 1, pageSize: BACKEND_MAX_PAGE_SIZE }),
-      CMDBApi.getAllCIs({}, 200),
-    ]).then(([users, departments, cis]) =>
+    let active = true;
+    setReferenceOptions({ user: [], department: [], ci: [] });
+    void Promise.allSettled([
+      canReadUsers ? UserApi.getUsers({ page: 1, pageSize: BACKEND_MAX_PAGE_SIZE, status: 'active' }) : null,
+      canReadDepartments
+        ? httpClient.get<DepartmentOption[]>('/api/v1/departments', { page: 1, pageSize: BACKEND_MAX_PAGE_SIZE })
+        : null,
+      canReadCIs ? CMDBApi.getAllCIs({}, 200) : null,
+    ]).then(([users, departments, cis]) => {
+      if (!active) return;
       setReferenceOptions({
-        user:
-          users.status === 'fulfilled'
-            ? (users.value.items ?? []).map((item) => ({
-                label: item.name ?? item.username,
-                value: item.id,
-              }))
-            : [],
-        department:
-          departments.status === 'fulfilled'
-            ? (Array.isArray(departments.value) ? departments.value : []).map((item) => ({
-                label: item.name,
-                value: item.id,
-              }))
-            : [],
-        ci:
-          cis.status === 'fulfilled'
-            ? cis.value.map(item => ({ label: item.name, value: item.id }))
-            : [],
-      })
-    );
-  }, []);
+        user: users.status === 'fulfilled'
+          ? (users.value?.items ?? []).map(item => ({ label: item.name ?? item.username, value: item.id }))
+          : [],
+        department: departments.status === 'fulfilled' && Array.isArray(departments.value)
+          ? departments.value.map(item => ({ label: item.name, value: item.id }))
+          : [],
+        ci: cis.status === 'fulfilled'
+          ? (cis.value ?? []).map(item => ({ label: item.name, value: item.id }))
+          : [],
+      });
+    });
+    return () => { active = false; };
+  }, [canReadUsers, canReadDepartments, canReadCIs]);
 
   // 分类是建单旅程的主数据依赖：读取失败（含 403）必须让用户看见。
   // 只 console.error 会让下拉静默变空，用户以为系统里没有分类。

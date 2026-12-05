@@ -42,6 +42,8 @@ import type { Incident } from '@/types/biz/incident';
 import { useErrorHandler } from '@/lib/hooks/useErrorHandler';
 import { SafeContent, SafeTextBlock } from '@/components/common/SafeContent';
 import { isValidIncidentTransition } from '@/lib/utils/workflow-state-machine';
+import { INCIDENT_SOURCE_LABELS } from '@/constants/labels';
+import { getIncidentActionVisibility } from '@/lib/utils/workflow-state-machine';
 
 // 事件分类弹窗表单值：incidentId 由当前事件决定，置信度与自动分类标记由前端固定填充。
 type IncidentClassificationFormValues = Omit<
@@ -302,6 +304,8 @@ const IncidentDetail: React.FC<{ id?: string }> = ({ id: propId }) => {
       setResolving(false);
     }
   };
+
+  const actionVisibility = getIncidentActionVisibility(data?.status ?? '');
 
   const handleReopen = async () => {
     if (!data) return;
@@ -574,13 +578,19 @@ const IncidentDetail: React.FC<{ id?: string }> = ({ id: propId }) => {
                     升级为重大事件
                   </Button>
                 )}
-              {/* 开始处理：new/acknowledged/assigned/on_hold → in_progress（解决前置步骤） */}
-              {isValidIncidentTransition(data.status, IncidentStatus.IN_PROGRESS) && (
+              {/* 开始处理：new/acknowledged/assigned/on_hold → in_progress（解决前置步骤）。
+                  resolved/closed 虽有 in_progress 迁移（状态机把它当重开语义），
+                  但该场景由「重新打开」承担；此处若仍渲染「开始处理」，已解决事件会被
+                  静默重开且与「重新打开」语义重复（2026-12-05 实测）。 */}
+              {actionVisibility.canStartProcessing && (
                 <Button icon={<Play />} onClick={handleStartProcessing} loading={starting}>
                   开始处理
                 </Button>
               )}
-              {data.status !== IncidentStatus.RESOLVED && data.status !== IncidentStatus.CLOSED && (
+              {/* 解决：仅在状态机允许迁入 resolved 时渲染。此前只要不是 resolved/closed
+                  就渲染，new/acknowledged/assigned 状态下点击必然被后端拒绝
+                  （“当前状态不允许直接解决”），属于必然失败的入口（2026-12-05 实测）。 */}
+              {actionVisibility.canResolve && (
                 <Button
                   type="primary"
                   icon={<CheckCircle />}
@@ -590,7 +600,7 @@ const IncidentDetail: React.FC<{ id?: string }> = ({ id: propId }) => {
                   解决
                 </Button>
               )}
-              {(data.status === IncidentStatus.RESOLVED || data.status === IncidentStatus.CLOSED) && (
+              {actionVisibility.canReopen && (
                 <Button onClick={handleReopen} loading={reopening}>
                   重新打开
                 </Button>
@@ -619,7 +629,7 @@ const IncidentDetail: React.FC<{ id?: string }> = ({ id: propId }) => {
             <Descriptions.Item label="检测时间">
               {data.detectedAt ? dayjs(data.detectedAt).format('YYYY-MM-DD HH:mm:ss') : '-'}
             </Descriptions.Item>
-            <Descriptions.Item label="来源">{data.source}</Descriptions.Item>
+            <Descriptions.Item label="来源">{INCIDENT_SOURCE_LABELS[data.source] ?? data.source}</Descriptions.Item>
             {data.problemId && (
               <Descriptions.Item label="关联问题">
                 <Button type="link" className="h-auto p-0" onClick={() => router.push(`/problems/${data.problemId}`)}>

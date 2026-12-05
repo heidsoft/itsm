@@ -588,6 +588,8 @@ POST /tickets/workflow/reopen
 工单 id 在请求体 `ticketId` 中，不在路径里。权限码按工单动作而非流程定义管理授予：
 accept/forward/cc 需 `ticket:assign`，approve/reject 需 `ticket:approve`，resolve 需
 `ticket:resolve`，close/reopen 需 `ticket:close`，withdraw 需 `ticket:update`。
+接单时若工单已分配给其他处理人，返回 HTTP 409、业务码 4090。未分配工单接单时可同步转移由申请人兜底指派的流程任务，人工指派和委托继续校验任务归属。
+
 申请人调用 approve 或 reject 返回 HTTP 403、业务码 2003。独立 reject 在绑定流程时校验当前审批任务归属，已有认领人时仅允许该人操作；未绑定流程时按当前级别的待审记录判断。绑定流程缺少可操作审批任务时返回 409。拒绝请求不修改工单、审批记录或流转历史。
 
 `workflow:read`/`workflow:write` 的目录语义是流程定义管理（含发布流程模板），不再守这组路由。
@@ -2477,7 +2479,7 @@ Authorization: Bearer <accessToken>
 - 该家族（`audit-logs` 与 `audit-logs/user/{userId}`）挂 `RequirePermission("bpmn","read")`，无此权限返回 403 / code 2003，缺认证上下文 fail-closed 401 / code 2001；
 - 响应项为 camelCase DTO `ProcessAuditLogResponse`（`processInstanceKey`、`activityId`、`userName`、`assigneeId` 等），**不再包含 `tenant_id`/`tenantId`**，租户只来自认证上下文；
 - `dashboard/audit-logs` 的 `startTime`/`endTime` 沿用既有口径：按 `2006-01-02` 日期解析、非法值静默忽略（`/workflow/audit`、`/workflow/sla` 等页面按日期发送）；
-- 时间线唯一表面为 `GET /api/v1/bpmn/monitoring/instances/{instanceId}/timeline`。
+- 时间线唯一表面为 `GET /api/v1/bpmn/monitoring/instances/{instanceId}/timeline`，需要 `bpmn:read` 权限。
 
 ## 用户管理接口
 
@@ -2768,8 +2770,14 @@ Authorization: Bearer <accessToken>
 `minApprovals`（按 `toolName` → 权限码实时从目录解析；目录不可读时降级为
 `"unknown"`/`0`，安全判定不受影响，仍以执行时 Gate 2.5 的严格路径为准）。
 `approvalState` 取值含 `pending_agent`（AI 发起单人审批）、`pending_agent_two`
-（AI 发起双人审批）、`awaiting_second`（首审已过待二审）；AI 发起的调用
-**发起人不可自批**，二审必须来自不同审批人。
+（AI 发起双人审批）、`awaiting_second`（首审已过待二审）、`expired`（审批已过
+有效期）；AI 发起的调用**发起人不可自批**，二审必须来自不同审批人。
+
+审批有效期 24h（`internal/toolapproval.TTL`）：待决调用以 `createdAt` 为基准，
+`awaiting_second` 以首审 `approvedAt` 为基准，已批准待执行以最终 `approvedAt`
+为基准。超期后 `POST /api/v1/agent/tools/{id}/approve` 返回 `409 / 4090`，记录落
+`expired` 且不产生执行命令；已批准但超期的调用在 worker 执行前被拦截并落
+`expired/failed`，不产生工具副作用。拒绝票不受有效期限制。
 
 **AI 工具审批的权限与资格（Phase A，2026-11-17）**：`POST /api/v1/agent/tools/{id}/approve`
 要求 `ai:approve` 权限码（自 `ai:write` 拆出；`end_user` 不再默认持有）。
@@ -5260,3 +5268,7 @@ GET    /api/v1/on-call/current?groupId=5&at=2026-10-20T02:00:00Z
 ## 联系支持
 
 如有问题，请联系技术支持团队。
+
+### 系统状态
+
+`GET /api/v1/system/config` 需要 `system_config:read` 权限，返回标准响应信封，`data` 包含 `status`、`version` 和 `timestamp`。

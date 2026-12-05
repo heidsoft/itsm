@@ -2465,6 +2465,7 @@ export const translations = {
         noMatchingTemplates: '未找到匹配的模板',
         loadTemplatesFailed: '加载模板失败：{message}',
         applyFailedNoXml: '应用失败：没有可用的流程 XML',
+        applyFailedImport: '应用失败：画布导入流程失败，请重试',
         appliedToCanvas: '已成功应用到画布',
         analyzing: 'AI 正在分析当前流程...',
         suggestionCount: '已发现 {count} 条优化建议',
@@ -2505,6 +2506,7 @@ export const translations = {
         alertDesc: '创建新版本将保存当前的设计状态，不会影响已部署的版本。',
         currentVersion: '当前版本',
         newVersion: '新版本号',
+        newVersionAssigned: '由系统自动分配',
       },
       designer: {
         tabDesigner: '设计器',
@@ -3927,6 +3929,7 @@ export const translations = {
         coverage: '权限覆盖率',
       },
       loading: '加载权限数据...',
+      noMatchingPermissions: '未找到匹配的权限，请调整搜索条件。',
     },
     // 菜单管理
     menus: {
@@ -5315,8 +5318,8 @@ export const translations = {
       basicInfo: '基本信息',
       problemId: '问题ID',
       status: '状态',
-      reporterId: '创建人ID',
-      assigneeId: '负责人ID',
+      reporterId: '创建人',
+      assigneeId: '负责人',
       priority: '优先级',
       category: '分类',
       createdAt: '创建时间',
@@ -7635,6 +7638,7 @@ export const translations = {
         noMatchingTemplates: 'No matching templates found',
         loadTemplatesFailed: 'Failed to load templates: {message}',
         applyFailedNoXml: 'Apply failed: no process XML available',
+        applyFailedImport: 'Apply failed: could not import the process into the canvas. Please retry.',
         appliedToCanvas: 'Successfully applied to canvas',
         analyzing: 'AI is analyzing the current process...',
         suggestionCount: 'Found {count} optimization suggestions',
@@ -7675,6 +7679,7 @@ export const translations = {
         alertDesc: 'Creating a new version will save the current design state without affecting deployed versions.',
         currentVersion: 'Current Version',
         newVersion: 'New Version',
+        newVersionAssigned: 'Assigned by the system',
       },
       designer: {
         tabDesigner: 'Designer',
@@ -9101,6 +9106,7 @@ export const translations = {
         coverage: 'Permission Coverage',
       },
       loading: 'Loading permission data...',
+      noMatchingPermissions: 'No permissions match your search. Try another term or filter.',
     },
     // 菜单管理
     menus: {
@@ -10489,8 +10495,8 @@ export const translations = {
       basicInfo: 'Basic Info',
       problemId: 'Problem ID',
       status: 'Status',
-      reporterId: 'Reporter ID',
-      assigneeId: 'Assignee ID',
+      reporterId: 'Reporter',
+      assigneeId: 'Assignee',
       priority: 'Priority',
       category: 'Category',
       createdAt: 'Created At',

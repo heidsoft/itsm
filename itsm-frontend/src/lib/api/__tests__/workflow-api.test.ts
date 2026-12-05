@@ -126,6 +126,57 @@ describe('WorkflowApi', () => {
 
       await expect(WorkflowApi.getWorkflow('nonexistent')).rejects.toBeDefined();
     });
+
+    // 回归锁：非最新版本的「查看详情」必然 404 的根因是详情请求不带 version。
+    // 后端 GET /bpmn/definitions/:key 无 version 参数时只按 is_latest=true 查，
+    // 而列表返回的是同一 key 的全部版本行 → 点非最新版本必然查不到。
+    it('should append version query when version is provided', async () => {
+      (httpClient.get as jest.Mock).mockResolvedValueOnce({
+        id: 2, key: 'wf_multi', name: 'WF v2', version: 2,
+        createdAt: '2024-01-01T10:00:00Z', updatedAt: '2024-01-01T10:00:00Z',
+      });
+
+      await WorkflowApi.getWorkflow('wf_multi', '2');
+
+      expect(httpClient.get).toHaveBeenCalledWith(
+        '/api/v1/bpmn/process-definitions/wf_multi?version=2'
+      );
+    });
+
+    it('should omit version query when version is empty or undefined', async () => {
+      (httpClient.get as jest.Mock).mockResolvedValue({
+        id: 1, key: 'wf1', name: 'WF', version: 1,
+        createdAt: '2024-01-01T10:00:00Z', updatedAt: '2024-01-01T10:00:00Z',
+      });
+
+      await WorkflowApi.getWorkflow('wf1');
+      expect(httpClient.get).toHaveBeenLastCalledWith(
+        '/api/v1/bpmn/process-definitions/wf1'
+      );
+
+      await WorkflowApi.getWorkflow('wf1', '');
+      expect(httpClient.get).toHaveBeenLastCalledWith(
+        '/api/v1/bpmn/process-definitions/wf1'
+      );
+
+      await WorkflowApi.getWorkflow('wf1', undefined);
+      expect(httpClient.get).toHaveBeenLastCalledWith(
+        '/api/v1/bpmn/process-definitions/wf1'
+      );
+    });
+
+    it('should encode version value safely', async () => {
+      (httpClient.get as jest.Mock).mockResolvedValue({
+        id: 1, key: 'wf1', name: 'WF', version: 1,
+        createdAt: '2024-01-01T10:00:00Z', updatedAt: '2024-01-01T10:00:00Z',
+      });
+
+      await WorkflowApi.getWorkflow('wf1', '1.0.0 beta');
+
+      expect(httpClient.get).toHaveBeenLastCalledWith(
+        '/api/v1/bpmn/process-definitions/wf1?version=1.0.0%20beta'
+      );
+    });
   });
 
   describe('getProcessDefinition (backward compatible)', () => {
@@ -400,14 +451,21 @@ describe('WorkflowApi', () => {
   });
 
   describe('deleteWorkflow', () => {
-    it('should delete a workflow', async () => {
+    it('should delete a workflow with the real version', async () => {
       (httpClient.delete as jest.Mock).mockResolvedValueOnce(undefined);
 
-      await WorkflowApi.deleteWorkflow('approval_workflow');
+      await WorkflowApi.deleteWorkflow('approval_workflow', '2');
 
       expect(httpClient.delete).toHaveBeenCalledWith(
-        expect.stringContaining('/api/v1/bpmn/process-definitions/approval_workflow')
+        '/api/v1/bpmn/process-definitions/approval_workflow?version=2'
       );
+    });
+
+    it('refuses to delete without a version (backend locates by key+version)', async () => {
+      await expect(WorkflowApi.deleteWorkflow('approval_workflow', '')).rejects.toThrow(
+        '删除工作流必须传入列表返回的真实版本号'
+      );
+      expect(httpClient.delete).not.toHaveBeenCalled();
     });
   });
 
@@ -419,6 +477,7 @@ describe('WorkflowApi', () => {
         '/api/v1/bpmn/process-definitions',
         expect.objectContaining({ key: 'new_wf', name: 'New', category: 'ticket' })
       );
+      expect(result).toMatchObject({ id: 'new_wf', code: 'new_wf' });
       // Tenant is injected by the backend from the JWT context; the frontend must
       // NOT forge it, so the payload must stay tenant-free (see createWorkflow in workflow-api.ts).
       expect(httpClient.post).toHaveBeenCalledWith(
@@ -829,8 +888,7 @@ describe('WorkflowApi', () => {
       (httpClient.get as jest.Mock).mockResolvedValueOnce({ items: [{ id: '1', taskName: 'Step 1', status: 'completed' }] });
       const result = await WorkflowApi.listWorkflowTasks('inst1');
       expect(result).toHaveLength(1);
-      expect(httpClient.get).toHaveBeenCalledWith('/api/v1/bpmn/tasks', {
-        processInstanceKey: 'inst1',
+      expect(httpClient.get).toHaveBeenCalledWith('/api/v1/bpmn/process-instances/inst1/tasks', {
         page: 1,
         pageSize: 100,
       });
@@ -868,8 +926,7 @@ describe('WorkflowApi', () => {
       const result = await WorkflowApi.getNodeInstances('inst1');
       expect(result).toHaveLength(1);
       expect(result[0].nodeName).toBe('Review');
-      expect(httpClient.get).toHaveBeenCalledWith('/api/v1/bpmn/tasks', {
-        processInstanceKey: 'inst1',
+      expect(httpClient.get).toHaveBeenCalledWith('/api/v1/bpmn/process-instances/inst1/tasks', {
         page: 1,
         pageSize: 100,
       });

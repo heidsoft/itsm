@@ -300,12 +300,14 @@ export default function WorkflowVersionsPage() {
 
       <StatsOverview
         items={[
-          { key: 'count', title: '总版本数', value: versions.length, accentColor: '#1677ff' },
-          { key: 'active', title: '激活版本', value: activeCount, accentColor: '#52c41a' },
+          // 未选流程时 versions 恒为空：显示 0 会被读成「系统里没有版本」，
+          // 实际是「尚未选择流程」。用占位符表达真实语义（2026-12-05 实测）。
+          { key: 'count', title: '总版本数', value: processKey ? versions.length : '—', accentColor: '#1677ff' },
+          { key: 'active', title: '激活版本', value: processKey ? activeCount : '—', accentColor: '#52c41a' },
           {
             key: 'inactive',
             title: '未激活',
-            value: versions.length - activeCount,
+            value: processKey ? versions.length - activeCount : '—',
             accentColor: '#faad14',
           },
         ]}
