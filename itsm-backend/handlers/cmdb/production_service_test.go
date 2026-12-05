@@ -369,7 +369,7 @@ func TestCMDBAuditBusinessReadScope(t *testing.T) {
 func TestCMDBAuditGovernanceIncludesRetiredWithSecurity(t *testing.T) {
 	_, production, client := setupTestProductionService(t)
 	defer client.Close()
-	database.RegisterSecurityInterceptors(client, "off")
+	database.RegisterSoftDeleteInterceptors(client)
 	ctx := context.Background()
 	typ := client.CIType.Create().SetName("audit-governance").SetTenantID(1).SaveX(ctx)
 	active := client.ConfigurationItem.Create().SetName("active").SetCiTypeID(typ.ID).SetTenantID(1).SaveX(ctx)

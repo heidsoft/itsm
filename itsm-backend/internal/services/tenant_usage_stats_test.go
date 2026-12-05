@@ -28,11 +28,9 @@ import (
 func TestTenantUsageStats_CountsPerTenant(t *testing.T) {
 	client := enttest.Open(t, "sqlite3", testDSN())
 	defer client.Close()
-	// 与生产装配同款（两个注册点都要，覆盖是并集）：
-	//   - database.InitDatabaseWithRLS → RegisterSecurityInterceptors（租户写护栏）
-	//   - internal/bootstrap/app.go   → RegisterSoftDeleteInterceptors（User/Change 软删）
-	// 只注册其中一个会让「软删不计入」这条断言锁住测试夹具而非产品行为。
-	database.RegisterSecurityInterceptors(client, "off")
+	// 与生产 web 运行时同款：读面显式装软删过滤（连接层只装写守卫）。
+	// 不要在测试里伪造第二份实体清单——历史上正是两套清单让 User/Change
+	// 只在其中一处生效，测试也锁住了错误装配。
 	database.RegisterSoftDeleteInterceptors(client)
 	ctx := t.Context()
 	svc := NewTenantService(client, zaptest.NewLogger(t).Sugar())
@@ -89,11 +87,9 @@ func TestTenantUsageStats_CountsPerTenant(t *testing.T) {
 func TestTenantUsageStats_ExcludesSoftDeleted(t *testing.T) {
 	client := enttest.Open(t, "sqlite3", testDSN())
 	defer client.Close()
-	// 与生产装配同款（两个注册点都要，覆盖是并集）：
-	//   - database.InitDatabaseWithRLS → RegisterSecurityInterceptors（租户写护栏）
-	//   - internal/bootstrap/app.go   → RegisterSoftDeleteInterceptors（User/Change 软删）
-	// 只注册其中一个会让「软删不计入」这条断言锁住测试夹具而非产品行为。
-	database.RegisterSecurityInterceptors(client, "off")
+	// 与生产 web 运行时同款：读面显式装软删过滤（连接层只装写守卫）。
+	// 不要在测试里伪造第二份实体清单——历史上正是两套清单让 User/Change
+	// 只在其中一处生效，测试也锁住了错误装配。
 	database.RegisterSoftDeleteInterceptors(client)
 	ctx := t.Context()
 	svc := NewTenantService(client, zaptest.NewLogger(t).Sugar())
@@ -154,11 +150,9 @@ func TestTenantUsageStats_ExcludesSoftDeleted(t *testing.T) {
 func TestTenantUsageStats_EmptyInput(t *testing.T) {
 	client := enttest.Open(t, "sqlite3", testDSN())
 	defer client.Close()
-	// 与生产装配同款（两个注册点都要，覆盖是并集）：
-	//   - database.InitDatabaseWithRLS → RegisterSecurityInterceptors（租户写护栏）
-	//   - internal/bootstrap/app.go   → RegisterSoftDeleteInterceptors（User/Change 软删）
-	// 只注册其中一个会让「软删不计入」这条断言锁住测试夹具而非产品行为。
-	database.RegisterSecurityInterceptors(client, "off")
+	// 与生产 web 运行时同款：读面显式装软删过滤（连接层只装写守卫）。
+	// 不要在测试里伪造第二份实体清单——历史上正是两套清单让 User/Change
+	// 只在其中一处生效，测试也锁住了错误装配。
 	database.RegisterSoftDeleteInterceptors(client)
 	ctx := t.Context()
 	svc := NewTenantService(client, zaptest.NewLogger(t).Sugar())
@@ -177,11 +171,9 @@ func TestTenantUsageStats_EmptyInput(t *testing.T) {
 func TestTenantUsageStats_AbsentTenantNotZeroFilled(t *testing.T) {
 	client := enttest.Open(t, "sqlite3", testDSN())
 	defer client.Close()
-	// 与生产装配同款（两个注册点都要，覆盖是并集）：
-	//   - database.InitDatabaseWithRLS → RegisterSecurityInterceptors（租户写护栏）
-	//   - internal/bootstrap/app.go   → RegisterSoftDeleteInterceptors（User/Change 软删）
-	// 只注册其中一个会让「软删不计入」这条断言锁住测试夹具而非产品行为。
-	database.RegisterSecurityInterceptors(client, "off")
+	// 与生产 web 运行时同款：读面显式装软删过滤（连接层只装写守卫）。
+	// 不要在测试里伪造第二份实体清单——历史上正是两套清单让 User/Change
+	// 只在其中一处生效，测试也锁住了错误装配。
 	database.RegisterSoftDeleteInterceptors(client)
 	ctx := t.Context()
 	svc := NewTenantService(client, zaptest.NewLogger(t).Sugar())
