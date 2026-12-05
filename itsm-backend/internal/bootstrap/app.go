@@ -381,11 +381,9 @@ func NewApplication() *Application {
 		log.Fatalf("Failed to connect to database: %v", err)
 	}
 
-	// 软删读屏蔽（ticket/incident/problem/service_request/change）：运行时服务端
-	// 统一注册查询拦截器，软删记录不再出现在列表/详情/统计。此前该拦截器
-	// 已定义但从未接线，导致 change 域（唯一没有显式 DeletedAtIsNil 的域）
-	// 软删后仍在列表可见。init/种子工具（InitializeStorage、provision_tenant）
-	// 刻意不注册——迁移与巡检需要全量可见。
+	// Web 运行时读面：软删过滤显式注册一次（11 个 deleted_at 实体 + CI 的 scrapped）。
+	// 清单只在 database/softdelete.go 维护，由 softdelete_test.go 校验覆盖度与单点装配；
+	// init/seed/provision/migrate 不经过这里，保持全量可见。
 	database.RegisterSoftDeleteInterceptors(client)
 
 	// 6. 初始化服务层 & 控制器

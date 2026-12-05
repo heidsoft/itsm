@@ -51,7 +51,7 @@ func newCITypeDeleteHandlerFixture(t *testing.T) *ciTypeDeleteHandlerFixture {
 	client := enttest.Open(t, "sqlite3", dsn)
 	t.Cleanup(func() { _ = client.Close() })
 	// 与生产同口径：读拦截器会让 Ent 看不到 scrapped 行。
-	database.RegisterSecurityInterceptors(client, "off")
+	database.RegisterSoftDeleteInterceptors(client)
 
 	ctx := t.Context()
 	tenant, err := client.Tenant.Create().SetName("类型删除租户").SetCode("ci-type-del").

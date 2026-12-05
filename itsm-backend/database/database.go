@@ -371,8 +371,10 @@ func InitDatabase(cfg *config.DatabaseConfig) (*ent.Client, error) {
 	// ent.Driver(drv) 设置数据库驱动
 	rawDB = db
 	client := ent.NewClient(ent.Driver(drv))
-	// 注册全局安全拦截器：软删除读透明 + 写路径租户守卫（fail-closed）
-	RegisterSecurityInterceptors(client, "")
+	// 写路径租户守卫（fail-closed）。软删读过滤不在连接层隐式注册：
+	// 运行时读面由 web 入口显式调用 RegisterSoftDeleteInterceptors，init/seed/
+	// migrate 等工具保持全量可见。详见 database/security.go 与 softdelete.go。
+	RegisterTenantWriteGuard(client)
 	return client, nil
 }
 
@@ -469,8 +471,10 @@ func InitDatabaseWithRLS(cfg *config.DatabaseConfig, rlsCfg *config.RLSConfig, l
 			"readiness", ready.String(),
 		)
 	}
+	// 同 InitDatabase：这里只装写守卫。软删读过滤是 web 运行时的显式决定，
+	// 不能由连接层无条件施加——否则 init/seed 会看不到自己刚写过的墓碑行。
 	rlsClient := ent.NewClient(ent.Driver(deco))
-	RegisterSecurityInterceptors(rlsClient, string(mode))
+	RegisterTenantWriteGuard(rlsClient)
 	return rlsClient, nil
 }
 

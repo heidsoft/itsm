@@ -32,7 +32,9 @@ import (
 func setupTenantTest(t *testing.T) (*ent.Client, *TenantService, context.Context) {
 	t.Helper()
 	client := enttest.Open(t, "sqlite3", testDSN())
-	database.RegisterSecurityInterceptors(client, "off")
+	// 生产 web 运行时同款：连接层装写守卫，web 入口显式装软删过滤。
+	database.RegisterTenantWriteGuard(client)
+	database.RegisterSoftDeleteInterceptors(client)
 	logger := zaptest.NewLogger(t).Sugar()
 	service := NewTenantService(client, logger)
 	ctx := context.Background()

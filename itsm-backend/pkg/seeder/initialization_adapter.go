@@ -300,7 +300,8 @@ func (i *productionComponentInitializer) Apply(
 			return value, err
 		})
 	})
-	database.RegisterSecurityInterceptors(client, mode)
+	// 初始化只装写守卫：seed 必须能看到自己创建过的墓碑行，保持全量可见。
+	database.RegisterTenantWriteGuard(client)
 	transactional := target.withClient(client)
 	transactional.sqlDriver = driver
 	applyErr := i.apply(ctx, transactional)

@@ -143,7 +143,8 @@ func (i *industrialTemplate) Apply(ctx context.Context, scope initialization.Sco
 		return initialization.Result{}, err
 	}
 	client := ent.NewClient(ent.Driver(secureDriver))
-	database.RegisterSecurityInterceptors(client, mode)
+	// 初始化只装写守卫：seed 必须能看到自己创建过的墓碑行，保持全量可见。
+	database.RegisterTenantWriteGuard(client)
 	tenantID := int(scope.ID)
 	if _, err := client.Tenant.Get(ctx, tenantID); err != nil {
 		return initialization.Result{}, fmt.Errorf("load industrial template tenant: %w", err)
