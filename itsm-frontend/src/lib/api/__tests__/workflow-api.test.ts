@@ -419,6 +419,7 @@ describe('WorkflowApi', () => {
         '/api/v1/bpmn/process-definitions',
         expect.objectContaining({ key: 'new_wf', name: 'New', category: 'ticket' })
       );
+      expect(result).toMatchObject({ id: 'new_wf', code: 'new_wf' });
       // Tenant is injected by the backend from the JWT context; the frontend must
       // NOT forge it, so the payload must stay tenant-free (see createWorkflow in workflow-api.ts).
       expect(httpClient.post).toHaveBeenCalledWith(

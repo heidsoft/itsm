@@ -517,11 +517,14 @@ const PermissionConfiguration = () => {
   };
 
   // 过滤模块
+  const normalizedSearch = searchTerm.trim().toLowerCase();
   const filteredModuleKeys = Object.entries(moduleConfig)
     .filter(([key, config]) => {
       const matchesSearch =
-        config.label.toLowerCase().includes(searchTerm.toLowerCase()) ||
-        config.description.toLowerCase().includes(searchTerm.toLowerCase());
+        config.label.toLowerCase().includes(normalizedSearch) ||
+        config.description.toLowerCase().includes(normalizedSearch) ||
+        key.toLowerCase().includes(normalizedSearch) ||
+        config.actions.some(action => `${key}:${action}`.toLowerCase().includes(normalizedSearch));
       // 筛选值存稳定的 categoryKey，而不是翻译后的名称：切换语言后
       // 旧字符串会失配，导致分类筛选瞬间返回空列表。
       const matchesCategory = categoryFilter === 'all' || config.categoryKey === categoryFilter;
@@ -1010,6 +1013,8 @@ const PermissionConfiguration = () => {
             <Spin size="large" />
             <Text type="secondary">{t('permissions.loading')}</Text>
           </div>
+        ) : selectedRoleId && filteredModuleKeys.length === 0 ? (
+          <Alert type="info" title={t('permissions.noMatchingPermissions')} />
         ) : viewMode === 'card' ? (
           renderCardView()
         ) : (

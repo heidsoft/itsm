@@ -113,7 +113,7 @@ export default function ChangeDetailPage() {
 
   return (
     <App>
-      <ChangeDetail />
+      <ChangeDetail onApprovalsChanged={loadApprovals} />
 
       {/* 追加：审批链 + 历史 Tabs */}
       {Number.isFinite(numericId) && numericId > 0 && (

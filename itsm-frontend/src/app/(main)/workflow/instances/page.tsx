@@ -1,5 +1,7 @@
 'use client';
 
+import { usePermissions } from '@/lib/hooks/use-permissions';
+import { PERM } from '@/lib/permissions';
 import React, { Suspense, useEffect, useMemo, useState } from 'react';
 import { App, Button, Card, Form, Input, Modal, Select, Space, Table, Tag, Typography } from 'antd';
 import { Eye, PauseCircle, PlayCircle, RefreshCw, StopCircle, Rocket } from 'lucide-react';
@@ -57,6 +59,8 @@ export default function WorkflowInstancesPage() {
 
 function WorkflowInstancesContent() {
   const { message, modal } = App.useApp();
+  const { hasPermission } = usePermissions();
+  const canWrite = hasPermission(PERM.bpmn.write);
   const searchParams = useSearchParams();
   const urlWorkflowId = searchParams.get('workflowId') || searchParams.get('processDefinitionKey') || '';
   // 「查看流程实例」从业务详情跳转时会带 businessKey（如 ticket:42）+ instanceId，
@@ -303,7 +307,7 @@ function WorkflowInstancesContent() {
             >
               详情
             </Button>
-            {record.status === 'running' && (
+            {canWrite && record.status === 'running' && (
               <>
                 <Button
                   type="text"
@@ -359,7 +363,7 @@ function WorkflowInstancesContent() {
                 </Button>
               </>
             )}
-            {record.status === 'suspended' && (
+            {canWrite && record.status === 'suspended' && (
               <Button
                 type="text"
                 icon={<PlayCircle className="h-4 w-4" />}
@@ -389,7 +393,7 @@ function WorkflowInstancesContent() {
         ),
       },
     ],
-    [message, modal]
+    [message, modal, canWrite]
   );
 
   return (
@@ -441,9 +445,11 @@ function WorkflowInstancesContent() {
         }
         actions={
           <Space>
-            <Button type="primary" icon={<Rocket className="h-4 w-4" />} onClick={openStartModal}>
-              发起流程
-            </Button>
+            {canWrite && (
+              <Button type="primary" icon={<Rocket className="h-4 w-4" />} onClick={openStartModal}>
+                发起流程
+              </Button>
+            )}
             <Button icon={<RefreshCw className="h-4 w-4" />} onClick={loadData}>
               刷新
             </Button>

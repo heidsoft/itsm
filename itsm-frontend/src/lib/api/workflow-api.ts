@@ -716,14 +716,17 @@ export class WorkflowApi {
   static async createWorkflow(request: CreateWorkflowRequest): Promise<WorkflowDefinition> {
     // 租户归属由后端从 JWT 上下文强制注入，前端不得伪造 tenantId
     const payload = {
-      key: request.code || `process_${Date.now()}`,
+      key: request.code || `process_${globalThis.crypto?.randomUUID?.() ?? Date.now()}`,
       name: request.name,
       description: request.description,
       category: request.category ?? request.type,
       bpmnXml: request.bpmnXml,
       publish: request.publish ?? false,
     };
-    return httpClient.post('/api/v1/bpmn/process-definitions', payload);
+    const created = await httpClient.post<WorkflowDefinition & { key: string }>(
+      '/api/v1/bpmn/process-definitions', payload
+    );
+    return { ...created, id: created.key, code: created.key };
   }
 
   /**

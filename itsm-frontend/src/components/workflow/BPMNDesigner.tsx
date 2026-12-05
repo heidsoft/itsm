@@ -190,6 +190,7 @@ const BPMNDesigner: React.FC<BPMNDesignerProps> = ({
   const showGridRef = useRef(showGrid);
   const selectedElementsRef = useRef<string[]>([]);
   const currentXMLRef = useRef(currentXML);
+  const latestPropXMLRef = useRef(xml);
   const [serializeError, setSerializeError] = useState<string | null>(null);
   const serializeErrorRef = useRef<string | null>(null);
 
@@ -356,8 +357,10 @@ const BPMNDesigner: React.FC<BPMNDesignerProps> = ({
       // 加载初始 XML（仅挂载时使用当时的 prop，后续变化由 [xml] effect 处理）
       const importInitial = async () => {
         try {
-          if (xml) {
-            await modeler.importXML(xml);
+          const initialXML = latestPropXMLRef.current;
+          if (initialXML) {
+            await modeler.importXML(initialXML);
+            setCurrentXML(initialXML);
           } else {
             await modeler.createDiagram();
           }
@@ -475,6 +478,7 @@ const BPMNDesigner: React.FC<BPMNDesignerProps> = ({
   // 否则每次编辑都会触发 importXML 导致视口重置、选中丢失、命令栈被清空。
   const lastPropXmlRef = useRef(xml);
   useEffect(() => {
+    latestPropXMLRef.current = xml;
     if (xml === lastPropXmlRef.current) return;
     lastPropXmlRef.current = xml;
     if (xml && xml === emittedXmlRef.current) return;

@@ -1,5 +1,7 @@
 'use client';
 
+import { getDefaultBPMNXML } from '@/lib/workflow/default-bpmn-xml';
+import { serverErrorMessage } from '@/lib/api/http-client';
 import {
   Pause,
   Play,
@@ -335,7 +337,7 @@ const WorkflowManagement = () => {
         message.success('工作流更新成功');
       } else {
         const created = await WorkflowAPI.createWorkflow({
-          code: values.name,
+          bpmnXml: getDefaultBPMNXML(),
           name: values.name,
           description: values.description,
           type: (values.type as WorkflowType) ?? WorkflowType.APPROVAL,
@@ -349,7 +351,7 @@ const WorkflowManagement = () => {
             okText: '进入设计器',
             cancelText: '稍后再说',
             onOk: () => {
-              router.push(`/workflow/designer?id=${created.id}`);
+              router.push(`/workflow/designer?id=${encodeURIComponent(created.id)}`);
             },
           });
         }
@@ -360,8 +362,7 @@ const WorkflowManagement = () => {
       form.resetFields();
       loadWorkflows();
     } catch (error) {
-      console.error('Failed to save workflow:', error);
-      message.error('保存失败，请检查必填项或后端可用性');
+      message.error(serverErrorMessage(error, '保存工作流失败，请重试'));
     } finally {
       setActionLoading(false);
     }

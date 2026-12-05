@@ -3927,6 +3927,7 @@ export const translations = {
         coverage: '权限覆盖率',
       },
       loading: '加载权限数据...',
+      noMatchingPermissions: '未找到匹配的权限，请调整搜索条件。',
     },
     // 菜单管理
     menus: {
@@ -9101,6 +9102,7 @@ export const translations = {
         coverage: 'Permission Coverage',
       },
       loading: 'Loading permission data...',
+      noMatchingPermissions: 'No permissions match your search. Try another term or filter.',
     },
     // 菜单管理
     menus: {
