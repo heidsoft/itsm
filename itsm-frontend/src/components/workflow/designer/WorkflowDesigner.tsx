@@ -41,6 +41,17 @@ import {
 const { Content } = Layout;
 const { Text, Title } = Typography;
 
+// 版本预览弹窗标题（本地双语常量，只此组件使用，不入全局 translations——
+// 后者被并行会话高频认领，零散词条易造成共享文件冲突）。
+const VERSION_PREVIEW_TITLE: Record<string, (v: string) => string> = {
+  'zh-CN': (v) => `版本 ${v} 预览`,
+  'en-US': (v) => `Version ${v} preview`,
+};
+const VERSION_PREVIEW_TITLE_EMPTY: Record<string, string> = {
+  'zh-CN': '版本预览',
+  'en-US': 'Version preview',
+};
+
 interface WorkflowDesignerProps {
   workflowId?: string;
   initialXML?: string;
@@ -51,7 +62,7 @@ function WorkflowDesignerInner({ workflowId }: { workflowId?: string }) {
   const router = useRouter();
   const searchParams = useSearchParams();
   const { message, modal } = App.useApp();
-  const { t } = useI18n();
+  const { t, language } = useI18n();
 
   const [form] = Form.useForm();
   const [metadataForm] = Form.useForm();
@@ -102,6 +113,10 @@ function WorkflowDesignerInner({ workflowId }: { workflowId?: string }) {
   // 版本对比相关状态
   const [showVersionCompare, setShowVersionCompare] = useState(false);
   const [compareVersions, setCompareVersions] = useState<{ version1?: WorkflowVersion; version2?: WorkflowVersion }>({});
+
+  // 版本只读预览（「查看」按钮专用）。与「切换到此版本」分离：
+  // 切换会改动画布（currentXML），预览不动画布，只展示该版本的历史内容。
+  const [previewVersion, setPreviewVersion] = useState<WorkflowVersion | null>(null);
 
   // AI模态框状态
   const [showAIModal, setShowAIModal] = useState(false);
@@ -715,6 +730,13 @@ function WorkflowDesignerInner({ workflowId }: { workflowId?: string }) {
   };
 
   // 切换版本
+  // 只读预览某个版本：不改动画布，只打开预览弹窗。
+  // 「查看」按钮必须走这里——若复用切换逻辑，点当前版本时 XML 相同，
+  // 用户看不到任何变化（零反馈）；且查看历史版本会意外把画布换掉。
+  const handlePreviewVersion = (version: WorkflowVersion) => {
+    setPreviewVersion(version);
+  };
+
   const handleSwitchVersion = async (versionId: string) => {
     try {
       const version = workflowVersions.find(v => v.id === versionId);
@@ -946,6 +968,7 @@ function WorkflowDesignerInner({ workflowId }: { workflowId?: string }) {
                     loadingRoles={loadingRoles}
                     loadingGroups={loadingGroups}
                     onSwitchVersion={handleSwitchVersion}
+                    onPreviewVersion={handlePreviewVersion}
                     onShowVersionModal={() => setShowVersionModal(true)}
                   />
                 ),
@@ -1146,6 +1169,35 @@ function WorkflowDesignerInner({ workflowId }: { workflowId?: string }) {
           }}
           form={metadataForm}
         />
+
+        {/* 版本只读预览弹窗（「查看」按钮） */}
+        <Modal
+          title={
+            previewVersion
+              ? (VERSION_PREVIEW_TITLE[language] ?? VERSION_PREVIEW_TITLE['zh-CN'])(previewVersion.version)
+              : (VERSION_PREVIEW_TITLE_EMPTY[language] ?? VERSION_PREVIEW_TITLE_EMPTY['zh-CN'])
+          }
+          open={previewVersion !== null}
+          onCancel={() => setPreviewVersion(null)}
+          width={900}
+          footer={null}
+        >
+          {previewVersion && (
+            <div>
+              <div className="mb-4 flex flex-wrap gap-2">
+                <Tag color="blue">
+                  {t('workflow.designer.versionCompareVersion', { version: previewVersion.version })}
+                </Tag>
+                <Tag>{previewVersion.status}</Tag>
+                {previewVersion.changeLog && <Tag color="green">{previewVersion.changeLog}</Tag>}
+              </div>
+              <BPMNDiagramPreview xml={previewVersion.xml} height={320} />
+              <div className="mt-4 h-[200px] overflow-y-auto rounded-lg border border-gray-200 bg-gray-50 p-4 font-mono text-xs whitespace-pre-wrap">
+                {previewVersion.xml}
+              </div>
+            </div>
+          )}
+        </Modal>
 
         {/* 版本对比弹窗 */}
         <Modal

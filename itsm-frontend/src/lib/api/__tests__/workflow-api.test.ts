@@ -126,6 +126,57 @@ describe('WorkflowApi', () => {
 
       await expect(WorkflowApi.getWorkflow('nonexistent')).rejects.toBeDefined();
     });
+
+    // 回归锁：非最新版本的「查看详情」必然 404 的根因是详情请求不带 version。
+    // 后端 GET /bpmn/definitions/:key 无 version 参数时只按 is_latest=true 查，
+    // 而列表返回的是同一 key 的全部版本行 → 点非最新版本必然查不到。
+    it('should append version query when version is provided', async () => {
+      (httpClient.get as jest.Mock).mockResolvedValueOnce({
+        id: 2, key: 'wf_multi', name: 'WF v2', version: 2,
+        createdAt: '2024-01-01T10:00:00Z', updatedAt: '2024-01-01T10:00:00Z',
+      });
+
+      await WorkflowApi.getWorkflow('wf_multi', '2');
+
+      expect(httpClient.get).toHaveBeenCalledWith(
+        '/api/v1/bpmn/process-definitions/wf_multi?version=2'
+      );
+    });
+
+    it('should omit version query when version is empty or undefined', async () => {
+      (httpClient.get as jest.Mock).mockResolvedValue({
+        id: 1, key: 'wf1', name: 'WF', version: 1,
+        createdAt: '2024-01-01T10:00:00Z', updatedAt: '2024-01-01T10:00:00Z',
+      });
+
+      await WorkflowApi.getWorkflow('wf1');
+      expect(httpClient.get).toHaveBeenLastCalledWith(
+        '/api/v1/bpmn/process-definitions/wf1'
+      );
+
+      await WorkflowApi.getWorkflow('wf1', '');
+      expect(httpClient.get).toHaveBeenLastCalledWith(
+        '/api/v1/bpmn/process-definitions/wf1'
+      );
+
+      await WorkflowApi.getWorkflow('wf1', undefined);
+      expect(httpClient.get).toHaveBeenLastCalledWith(
+        '/api/v1/bpmn/process-definitions/wf1'
+      );
+    });
+
+    it('should encode version value safely', async () => {
+      (httpClient.get as jest.Mock).mockResolvedValue({
+        id: 1, key: 'wf1', name: 'WF', version: 1,
+        createdAt: '2024-01-01T10:00:00Z', updatedAt: '2024-01-01T10:00:00Z',
+      });
+
+      await WorkflowApi.getWorkflow('wf1', '1.0.0 beta');
+
+      expect(httpClient.get).toHaveBeenLastCalledWith(
+        '/api/v1/bpmn/process-definitions/wf1?version=1.0.0%20beta'
+      );
+    });
   });
 
   describe('getProcessDefinition (backward compatible)', () => {

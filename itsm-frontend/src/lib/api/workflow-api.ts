@@ -441,10 +441,19 @@ export class WorkflowApi {
 
   /**
    * 获取单个工作流
+   *
+   * version 必须显式传入，否则后端只按 is_latest=true 查。
+   * 列表接口返回的是**全部版本行**（同一 key 的多个版本各占一行），
+   * 不带 version 去取详情必然命中「查不到该版本」→ 404。
+   * 这正是「查看详情」对非最新版本必然 404 的根因：
+   * 详情请求必须带上与该行一致的版本号。
    */
-  static async getWorkflow(id: string): Promise<WorkflowDefinition> {
+  static async getWorkflow(id: string, version?: string | number): Promise<WorkflowDefinition> {
     // Assuming id is the key for BPMN controller which uses key
     // 修正: 确保路径与后端一致
+    const versionParam = version !== undefined && version !== null && String(version) !== ''
+      ? `?version=${encodeURIComponent(String(version))}`
+      : '';
     const res = await httpClient.get<{
       id: number;
       key: string;
@@ -460,7 +469,7 @@ export class WorkflowApi {
       slaConfig?: Record<string, unknown>;
       createdAt: string;
       updatedAt: string;
-    }>(`/api/v1/bpmn/process-definitions/${id}`);
+    }>(`/api/v1/bpmn/process-definitions/${id}${versionParam}`);
 
     const item = res;
     return {

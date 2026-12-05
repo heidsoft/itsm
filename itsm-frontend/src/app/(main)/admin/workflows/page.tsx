@@ -301,11 +301,14 @@ const WorkflowManagement = () => {
 
     // 列表接口不返回 BPMN XML，预览按需用详情接口取当前定义；
     // 快速连续打开两个详情时只接受最后一次请求的结果。
+    //
+    // 必须带上该行的版本号：列表返回的是同一 key 的**全部版本行**，
+    // 不带 version 时后端只查 is_latest=true → 非最新版本必然 404。
     const requestId = ++detailXmlRequestRef.current;
     setDetailXml('');
     setDetailXmlError('');
     setDetailXmlLoading(true);
-    WorkflowAPI.getWorkflow(workflow.id)
+    WorkflowAPI.getWorkflow(workflow.id, workflow.version)
       .then(definition => {
         if (requestId !== detailXmlRequestRef.current) return;
         setDetailXml(definition.bpmnXml || '');
@@ -515,7 +518,17 @@ const WorkflowManagement = () => {
                 onClick={() => router.push(`/workflow/designer?id=${encodeURIComponent(record.id)}`)}
               />
             </Tooltip>
-            <Tooltip title={record.status === WORKFLOW_STATUS.ACTIVE ? '停用' : '启用'}>
+            <Tooltip
+              // 置灰必须说明原因：草稿行不能启用是有前置条件的
+              // （要先在设计器里编排节点），只写「启用」会让用户以为按钮坏了。
+              title={
+                record.status === WORKFLOW_STATUS.ACTIVE
+                  ? '停用'
+                  : isDraft
+                    ? '草稿需先在设计器中编排节点后才能启用'
+                    : '启用'
+              }
+            >
               <Button
                 aria-label={record.status === WORKFLOW_STATUS.ACTIVE ? '停用' : '启用'}
                 type="text"
