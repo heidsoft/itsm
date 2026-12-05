@@ -649,12 +649,23 @@ func (s *BPMNMonitoringService) identifyBottleneckTasks(ctx context.Context, req
 				}
 			}
 			// 处理时间：CompletedTime - StartedTime（任务从开始到完成）
-			if task.Status == "completed" && !task.StartedTime.IsZero() && !task.CompletedTime.IsZero() {
-				processing := task.CompletedTime.Sub(task.StartedTime)
-				if processing >= 0 {
-					processingTimes = append(processingTimes, processing)
+			//
+			// startedTime() 兜底是必需的，不是防御性冗余：生产写路径从未写过
+			// process_tasks.started_time（ent 生成代码之外零写入点），于是历史
+			// 数据该列全为 NULL。此前此处要求 started_time 非空，
+			// completedCount 恒为 0 → 整个节点组被 continue 跳过 →
+			// 瓶颈分析对**任何**真实流程恒空。真实库实测：tenant 1 的
+			// ticket_general_flow 有 17 条任务、3 个节点、6 条 completed，
+			// 接口仍返回空 bottleneckAnalysis。
+			if task.Status == "completed" && !task.CompletedTime.IsZero() {
+				started := effectiveStartedTime(task)
+				if !started.IsZero() {
+					processing := task.CompletedTime.Sub(started)
+					if processing >= 0 {
+						processingTimes = append(processingTimes, processing)
+					}
+					completedCount++
 				}
-				completedCount++
 			}
 			// 总时长：CompletedTime - CreatedTime
 			if task.Status == "completed" && !task.CompletedTime.IsZero() && !task.CreatedTime.IsZero() {
@@ -771,6 +782,32 @@ func (s *BPMNMonitoringService) identifyBottleneckTasks(ctx context.Context, req
 	})
 
 	return bottlenecks, nil
+}
+
+// effectiveStartedTime 返回任务的有效「开始处理」时点。
+//
+// 优先用 process_tasks.started_time；该列为空时回退 assigned_time（任务被分配
+// 给处理人的时刻），再回退 created_time（任务创建时刻）。
+//
+// 为什么必须回退：生产写路径从未写过 started_time（ent 生成代码之外零写入点），
+// 历史数据该列全为 NULL。若严格只认 started_time，处理时长样本恒为空，
+// completedCount 恒为 0，节点组被整组跳过——瓶颈分析对任何真实流程恒空，
+// 用户看到「暂无瓶颈任务」却并非「没有瓶颈」。
+//
+// 回退是**近似**口径：assigned_time 到 completed_time 混入了「领取后未立即
+// 开始」的等待。因此它只在 started_time 缺失时使用，且不参与「等待时间」
+// 指标（等待时间另有 assigned_time - created_time 的独立口径）。
+//
+// 写入侧用 backfillStartedTime 把 started_time 真正落库，让后续数据精确；
+// 本函数服务于「历史数据 + 未来尚未回填的数据」的读取侧兜底。
+func effectiveStartedTime(task *ent.ProcessTask) time.Time {
+	if !task.StartedTime.IsZero() {
+		return task.StartedTime
+	}
+	if !task.AssignedTime.IsZero() {
+		return task.AssignedTime
+	}
+	return task.CreatedTime
 }
 
 // minBottleneckSampleCount 判定为「统计可信」所需的最小样本数。

@@ -308,6 +308,154 @@ func TestBPMNBottleneck_TenantIsolation(t *testing.T) {
 	}
 }
 
+// seedBPMNTaskWithoutStartedTime 建一条已完成任务，**不写 started_time**。
+// 这复现真实库形态：process_tasks.started_time 在生产写路径上从未被写过。
+func seedBPMNTaskWithoutStartedTime(t *testing.T, svc *BPMNMonitoringService, tenantID int, defKey, instID, taskDefKey string, totalDur, waitDur, procDur time.Duration) {
+	t.Helper()
+	ctx := context.Background()
+
+	inst, err := svc.client.ProcessInstance.Query().
+		Where(processinstance.ProcessInstanceID(instID)).
+		Only(ctx)
+	require.NoError(t, err, "查流程实例主键失败")
+
+	now := time.Now()
+	created := now.Add(-totalDur)
+	assigned := created.Add(waitDur)
+	completed := assigned.Add(procDur)
+	_, err = svc.client.ProcessTask.Create().
+		SetTaskID(fmt.Sprintf("%s-%s-%d", instID, taskDefKey, now.UnixNano())).
+		SetProcessInstanceID(inst.ID).
+		SetProcessDefinitionKey(defKey).
+		SetTaskDefinitionKey(taskDefKey).
+		SetTaskName(taskDefKey).
+		SetAssignee("tester").
+		SetStatus("completed").
+		SetCreatedTime(created).
+		SetAssignedTime(assigned).
+		SetCompletedTime(completed).
+		SetTenantID(tenantID).
+		Save(ctx)
+	require.NoError(t, err, "建流程任务失败")
+}
+
+// seedBPMNTaskWithExplicitStartedTime 建一条已完成任务，并显式写 started_time。
+// startedAtAfterCreated 为「created_time 之后多久开始处理」。
+func seedBPMNTaskWithExplicitStartedTime(t *testing.T, svc *BPMNMonitoringService, tenantID int, defKey, instID, taskDefKey string, totalDur, waitDur, startedAtAfterCreated, procDur time.Duration) {
+	t.Helper()
+	ctx := context.Background()
+
+	inst, err := svc.client.ProcessInstance.Query().
+		Where(processinstance.ProcessInstanceID(instID)).
+		Only(ctx)
+	require.NoError(t, err, "查流程实例主键失败")
+
+	now := time.Now()
+	created := now.Add(-totalDur)
+	assigned := created.Add(waitDur)
+	started := created.Add(startedAtAfterCreated)
+	completed := started.Add(procDur)
+	_, err = svc.client.ProcessTask.Create().
+		SetTaskID(fmt.Sprintf("%s-%s-%d", instID, taskDefKey, now.UnixNano())).
+		SetProcessInstanceID(inst.ID).
+		SetProcessDefinitionKey(defKey).
+		SetTaskDefinitionKey(taskDefKey).
+		SetTaskName(taskDefKey).
+		SetAssignee("tester").
+		SetStatus("completed").
+		SetCreatedTime(created).
+		SetAssignedTime(assigned).
+		SetStartedTime(started).
+		SetCompletedTime(completed).
+		SetTenantID(tenantID).
+		Save(ctx)
+	require.NoError(t, err, "建流程任务失败")
+}
+
+// TestBPMNBottleneck_StartedTimeNullStillAnalyzed 锁死第 4 层根因：
+// process_tasks.started_time 在生产写路径上从未被写过（ent 生成代码之外零
+// SetStartedTime 调用点），真实库该列全为 NULL。此前统计要求
+// started_time 非空 → completedCount 恒为 0 → 整个节点组被跳过 →
+// 瓶颈分析对**任何**真实流程恒空。
+//
+// 真实库实测：tenant 1 的 ticket_general_flow 有 17 条任务、3 个节点、
+// 6 条 completed，接口仍返回空 bottleneckAnalysis。
+//
+// 判据：started_time 全为 NULL 的数据仍须产出瓶颈结果，且总时长口径正确。
+func TestBPMNBottleneck_StartedTimeNullStillAnalyzed(t *testing.T) {
+	svc := newBPMNBottleneckClient(t)
+	ctx := context.Background()
+	const tenantID = 17
+
+	seedBPMNDefinitionChain(t, svc, tenantID, "null-start-flow", "inst-null-start")
+
+	// 三个 2 分钟的快节点 + 一个 20 分钟的慢节点。
+	// started_time 全部留空（复现真实库）。
+	for _, key := range []string{"task-ns-1", "task-ns-2", "task-ns-3"} {
+		seedBPMNTaskWithoutStartedTime(t, svc, tenantID, "null-start-flow", "inst-null-start", key,
+			2*time.Minute, 30*time.Second, 90*time.Second)
+	}
+	seedBPMNTaskWithoutStartedTime(t, svc, tenantID, "null-start-flow", "inst-null-start", "task-ns-slow",
+		20*time.Minute, time.Minute, 19*time.Minute)
+
+	result, err := svc.identifyBottleneckTasks(ctx, &dto.ProcessMetricsRequest{
+		ProcessDefinitionKey: "null-start-flow",
+		TenantID:             tenantID,
+	})
+	require.NoError(t, err)
+
+	var slow *BottleneckTask
+	for _, b := range result {
+		if b.TaskID == "task-ns-slow" {
+			slow = b
+		}
+	}
+	require.NotNil(t, slow,
+		"started_time 全为 NULL 时仍应产出瓶颈结果；为空说明统计又退回到「必须非空」的老口径")
+	require.Equal(t, "relative", slow.BottleneckType,
+		"started_time 缺失场景下相对瓶颈判定仍应生效")
+	// 总时长口径 = completed_time - created_time，与 started_time 无关。
+	require.Equal(t, int((20 * time.Minute).Seconds()), slow.TotalDurationSeconds,
+		"总时长应按 completed_time - created_time 计算")
+}
+
+// TestBPMNBottleneck_StartedTimePresentPreferred 锁死：started_time 有真实值时
+// 必须优先采用它，而不是被回退口径覆盖。
+func TestBPMNBottleneck_StartedTimePresentPreferred(t *testing.T) {
+	svc := newBPMNBottleneckClient(t)
+	ctx := context.Background()
+	const tenantID = 18
+
+	seedBPMNDefinitionChain(t, svc, tenantID, "has-start-flow", "inst-has-start")
+
+	// 对照组：两个 2 分钟的快节点（提供横向基准，让相对判定能触发）。
+	for _, key := range []string{"task-hs-fast1", "task-hs-fast2"} {
+		seedBPMNTaskWithoutStartedTime(t, svc, tenantID, "has-start-flow", "inst-has-start", key,
+			2*time.Minute, 30*time.Second, 90*time.Second)
+	}
+
+	// started_time = created_time + 1 分钟，completed_time = created + 10 分钟。
+	// 处理时间应为 9 分钟（用 started_time），而非 10 分钟（回退口径会算 created→completed）。
+	seedBPMNTaskWithExplicitStartedTime(t, svc, tenantID, "has-start-flow", "inst-has-start",
+		"task-hs", 10*time.Minute, time.Minute, time.Minute, 9*time.Minute)
+
+	result, err := svc.identifyBottleneckTasks(ctx, &dto.ProcessMetricsRequest{
+		ProcessDefinitionKey: "has-start-flow",
+		TenantID:             tenantID,
+	})
+	require.NoError(t, err)
+
+	var target *BottleneckTask
+	for _, b := range result {
+		if b.TaskID == "task-hs" {
+			target = b
+		}
+	}
+	require.NotNil(t, target, "应产出该节点的结果")
+	require.Equal(t, int((9 * time.Minute).Seconds()), target.ProcessingTimeSeconds,
+		"started_time 有值时处理时间必须用它算（completed-started），不得被回退口径覆盖")
+}
+
 // TestMedianDuration 单元锁死中位数计算（偶数取中间两个平均）。
 func TestMedianDuration(t *testing.T) {
 	require.Equal(t, time.Duration(0), medianDuration(nil), "空输入应返 0")

@@ -335,7 +335,7 @@ func (e *CustomProcessEngine) completeTaskWithClient(ctx context.Context, txc *e
 			fmt.Sprintf("task_id=%s status=%s", task.TaskID, task.Status))
 	}
 
-	updated, err := txc.ProcessTask.Update().
+	updated, err := backfillStartedTime(txc.ProcessTask.Update().
 		Where(
 			processtask.ID(task.ID),
 			processtask.TenantID(instance.TenantID),
@@ -343,7 +343,7 @@ func (e *CustomProcessEngine) completeTaskWithClient(ctx context.Context, txc *e
 			processtask.StatusNEQ("cancelled"),
 		).
 		SetStatus("completed").
-		SetCompletedTime(time.Now()).
+		SetCompletedTime(time.Now()), task).
 		SetTaskVariables(variables).
 		Save(ctx)
 	if err != nil {

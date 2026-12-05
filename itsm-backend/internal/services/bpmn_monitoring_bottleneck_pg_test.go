@@ -252,6 +252,86 @@ func TestBPMNBottleneckPG_SmallSampleNotSilentlyDropped(t *testing.T) {
 		"真实 PG 上小样本结论仍须标注低置信度")
 }
 
+// pgSeedTaskWithoutStartedTime 在真实 PG 上建一条已完成任务，**不写 started_time**。
+// 这复现真实库形态：process_tasks.started_time 在生产写路径上从未被写过。
+func pgSeedTaskWithoutStartedTime(t *testing.T, svc *BPMNMonitoringService, tenantID int, defKey, taskDefKey string, instancePK int, totalDur, waitDur, procDur time.Duration) {
+	t.Helper()
+	ctx := context.Background()
+	now := time.Now()
+	created := now.Add(-totalDur)
+	assigned := created.Add(waitDur)
+	completed := assigned.Add(procDur)
+
+	_, err := svc.client.ProcessTask.Create().
+		SetTaskID(fmt.Sprintf("%s-%s-%d", defKey, taskDefKey, now.UnixNano())).
+		SetProcessInstanceID(instancePK).
+		SetProcessDefinitionKey(defKey).
+		SetTaskDefinitionKey(taskDefKey).
+		SetTaskName(taskDefKey).
+		SetAssignee("tester").
+		SetStatus("completed").
+		SetCreatedTime(created).
+		SetAssignedTime(assigned).
+		SetCompletedTime(completed).
+		SetTenantID(tenantID).
+		Save(ctx)
+	require.NoError(t, err)
+}
+
+// TestBPMNBottleneckPG_StartedTimeNullStillAnalyzed 在**真实 PostgreSQL** 上
+// 验证第 4 层根因：process_tasks.started_time 在生产写路径上从未被写过
+// （ent 生成代码之外零 SetStartedTime 调用点），真实库该列全为 NULL。
+// 此前统计要求 started_time 非空 → completedCount 恒为 0 → 节点组整组跳过
+// → 瓶颈分析对任何真实流程恒空。
+//
+// 真实库实测证据：tenant 1 的 ticket_general_flow 有 17 条任务、3 个节点、
+// 6 条 completed，接口仍返回空 bottleneckAnalysis。
+func TestBPMNBottleneckPG_StartedTimeNullStillAnalyzed(t *testing.T) {
+	svc := openBottleneckPG(t)
+	ctx := context.Background()
+	tenantID := pgNextTenant()
+
+	inst := pgSeedFlow(t, svc, tenantID, "pg-null-start-flow", "pg-inst-null-start")
+
+	// 三个 2 分钟快节点 + 一个 20 分钟慢节点，started_time 全部留空。
+	for _, key := range []string{"task-ns-1", "task-ns-2", "task-ns-3"} {
+		pgSeedTaskWithoutStartedTime(t, svc, tenantID, "pg-null-start-flow", key, inst,
+			2*time.Minute, 30*time.Second, 90*time.Second)
+	}
+	pgSeedTaskWithoutStartedTime(t, svc, tenantID, "pg-null-start-flow", "task-ns-slow", inst,
+		20*time.Minute, time.Minute, 19*time.Minute)
+
+	// 先核对真实库里 started_time 确实全为 NULL（否则本用例失去前提）。
+	nullCount, err := svc.client.ProcessTask.Query().
+		Where(
+			processtask.ProcessDefinitionKey("pg-null-start-flow"),
+			processtask.TenantID(tenantID),
+			processtask.StartedTimeIsNil(),
+		).
+		Count(ctx)
+	require.NoError(t, err)
+	require.Equal(t, 4, nullCount, "夹具前提：4 条任务的 started_time 应全为 NULL")
+
+	result, err := svc.identifyBottleneckTasks(ctx, &dto.ProcessMetricsRequest{
+		ProcessDefinitionKey: "pg-null-start-flow",
+		TenantID:             tenantID,
+	})
+	require.NoError(t, err)
+
+	var slow *BottleneckTask
+	for _, b := range result {
+		if b.TaskID == "task-ns-slow" {
+			slow = b
+		}
+	}
+	require.NotNil(t, slow,
+		"真实 PG 上 started_time 全为 NULL 时仍应产出瓶颈结果；为空说明统计又退回「必须非空」的老口径")
+	require.Equal(t, "relative", slow.BottleneckType,
+		"真实 PG 上相对瓶颈判定仍应生效")
+	require.Equal(t, int((20 * time.Minute).Seconds()), slow.TotalDurationSeconds,
+		"真实 PG 上总时长应按 completed_time - created_time 计算")
+}
+
 // TestBPMNBottleneckPG_TenantIsolation 在真实 PG 上验证跨租户不串数据。
 func TestBPMNBottleneckPG_TenantIsolation(t *testing.T) {
 	svc := openBottleneckPG(t)
