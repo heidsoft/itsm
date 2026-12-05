@@ -160,10 +160,10 @@ make dev-start-docker
 
 ```text
 用户名：admin
-密码：admin123
+密码：dev12345678!
 ```
 
-该账号只用于本地开发。生产环境的管理员密码由 `.env.prod` 中的 `ADMIN_PASSWORD` 决定（初始化容器 `itsm-init` 首次启动时写入），请以你自己的 `.env.prod` 为准，不要使用任何文档示例密码。任何可被其他人访问的部署都必须先修改管理员密码、`JWT_SECRET`、数据库、Redis 和对象存储凭据。
+该账号只用于本地开发，口令是 `docker-compose.dev.yml` 中 `ADMIN_PASSWORD` 的默认值；若你在 `.env` 里自定义了 `ADMIN_PASSWORD`，以你的值为准。生产环境的管理员密码由 `.env.prod` 中的 `ADMIN_PASSWORD` 决定（初始化容器 `itsm-init` 首次启动时写入），请以你自己的 `.env.prod` 为准，不要使用任何文档示例密码。任何可被其他人访问的部署都必须先修改管理员密码、`JWT_SECRET`、数据库、Redis 和对象存储凭据。
 
 ### （可选）一键填充演示数据
 
@@ -238,7 +238,7 @@ docker compose --env-file .env -f docker-compose.dev.yml \
 curl -X POST http://localhost:8090/api/v1/auth/login \
   -H "Content-Type: application/json" \
   -c /tmp/itsm-cookies.txt \
-  -d '{"username":"admin","password":"admin123"}'
+  -d '{"username":"admin","password":"dev12345678!"}'
 
 # 登录响应不向 JavaScript 暴露 access token。
 # 写操作还需要双提交 CSRF token；以下示例需要 jq。
