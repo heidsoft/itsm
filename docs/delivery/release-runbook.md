@@ -200,6 +200,55 @@ gh workflow run release.yml -f tag=v1.6.12
 
 确认输入的 tag 格式为 `v*`（如 `v1.6.12`），不带前缀空格或多余字符。
 
+### 隐式门禁：CI 全绿 ≠ 能发
+
+下面三道门禁**不会**在常规 CI 里报红，但漏掉任何一道都会让发布出去的东西与仓库事实不符。
+v1.6.60 / v1.6.61 / v1.6.72 连续三个版本都撞过其中之一。
+
+#### ① 能力矩阵复核（连续三次拦下发版）
+
+守卫：`handlers/capability/handler.go:17` 的 `acceptanceVersion`，
+测试 `handlers/capability/handler_test.go:83` 的 `TestAcceptanceVersionIsNotBehindLatestRelease`
+——`acceptanceVersion`（能力矩阵最近一次对账日）早于 CHANGELOG 最新发布日即 FAIL。
+
+**判据**：必须**实核实测成熟度等级零变化**后才能推进基线，不能为了让测试变绿而改数字。
+
+```bash
+# 1) 对比上次发版提交，确认成熟度等级没变（只扩写说明文本不算变化）
+git diff <上次发版提交> HEAD -- itsm-backend/handlers/capability/ README.md README.en.md
+
+# 2) 跑能力域全包：除 acceptance 那条外，其余守卫应全绿
+cd itsm-backend && go test ./handlers/capability/ -count=1 -v 2>&1 | grep -E "^(--- PASS|--- FAIL)"
+```
+
+关键守卫：`TestDomainMappingCoversReadme`、`TestReadmeStateDerivedFromRegistry`、
+`TestPilotReasonsAreCurrentAndActionable`、`TestUnprovenCapabilitiesAreNotDeclaredGA`、
+`TestAcceptanceVersionMatchesCommercialContract`。
+
+推进基线时**三处同批更新**（漏任一处会有测试红）：
+`handlers/capability/handler.go`、
+`docs/product/itsm-commercial-capability-contract.md`、
+`docs/product/current-state.md`。
+
+#### ② `Version Truth` 的时序（tag 必须先推）
+
+作业在 `.github/workflows/docs.yml:91`，canonical 版本取自
+`git describe --tags --abbrev=0`（同文件第 103 行）。
+
+**tag 必须先于版本对齐提交推 main**，否则该作业取到旧 tag，
+把 10 个受控表面全部判 FAIL——此时**不要改版本号**，tag 推上去后重跑该作业即可。
+
+实证：v1.6.61 发版时 attempt 1 红、attempt 2 绿；v1.6.72 同样在 tag 创建前触发，重跑即绿。
+
+#### ③ CHANGELOG 同锚点冲突
+
+两个分支都在 `## [Unreleased]` 的**同一位置**插入条目 → GitHub 判 dirty / merge conflict。
+此前有 9 个 PR 因此被判 dirty。
+
+**处置**：新条目插在 `[Unreleased]` 段**末尾**（段内有多个条目时尤其如此）。
+若已被判 dirty，正确做法是**只挪 CHANGELOG 条目位置、代码零改动**，
+再用 `--force-with-lease` 重推——不要整体覆盖生产文件（会回退其他 PR 已合入的修复）。
+
 ---
 
 ## 6. 发布后
@@ -207,6 +256,39 @@ gh workflow run release.yml -f tag=v1.6.12
 1. 更新 `CHANGELOG.md` 的 `[Unreleased]` 小节为空（为下个版本准备）
 2. 若需要发布报告，按 `docs/delivery/release-guide.md` 创建认证报告
 3. 通知相关方 Release 链接与镜像地址
+
+### 6.1 线上环境发布（演示系统 / 官网）
+
+发版 ≠ 上线。GitHub Release 只发布**产物**，线上环境另有变更纪律。
+本节纪律由 v1.6.72（2026-12-04）实跑固化。
+
+#### 演示系统（ECS + docker compose）
+
+1. **先备份**：数据库 `pg_dump`、`.env`、compose 文件 → 落到带日期的备份目录；
+   旧镜像保留（回滚路径见 [rollback-guide.md](./rollback-guide.md)）。
+2. 改 `.env` 的 `VERSION`（`FRONTEND_VERSION` 可单独走前端热修，不动后端版本）。
+3. **先跑 init 容器执行迁移**，再核验迁移真的落地——查 `schema_migrations`
+   与新增列，**不能只看退出码**（Exited 0 不代表每条迁移都执行了）。
+4. 再重建 backend / worker，最后前端（前端换错只影响 UI，后端换错影响数据）。
+5. 验收：版本接口 + 全部容器 `healthy` + 核心读接口 `code=0` + 新迁移的列齐备。
+
+#### 官网（cloudmesh-website → ECS）
+
+1. 备份目标文件到 `/root/cloudmesh-backups/<日期-任务>/`。
+2. tar 传输 → 解压 → **逐文件 sha256 比对**（不接受"看着一样"）。
+3. 线上 curl 核对状态码 + 版本号命中。
+4. **真实视口验收**：用 CDP `setDeviceMetricsOverride` 强制 1440/768/390 三视口。
+   macOS Chrome 的 `--window-size` / `resize_page` 会谎报宽度（请求 390 实得 500）。
+5. **历史快照不静默改写**：带日期的叙述段落原样保留，只改「当前事实位」
+   （版本徽标、meta、标题、当前 Release 声明）。
+
+#### 两个通用坑
+
+- **`docker COPY` 是合并语义**：往已有镜像覆盖产物时，旧文件会**残留**——
+  同一页面出现两份互相矛盾的配置（旧 chunk 与新 chunk 并存）。
+  必须先 `rm -rf` 目标路径再 COPY。
+- **构建期烘焙进 bundle 的 `NEXT_PUBLIC_*` 运行时不可覆盖**：
+  改这类值（如 `NEXT_PUBLIC_DEMO_ENABLED`）必须**重新构建**，改环境变量无效。
 
 ---
 

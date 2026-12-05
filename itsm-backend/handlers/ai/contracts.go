@@ -60,8 +60,8 @@ type AITelemetryFacade interface {
 	GetMetrics(ctx context.Context, tenantID int, lookbackDays int) (*dto.AIMetrics, error)
 	ListAuditLogs(ctx context.Context, tenantID int, page, pageSize int, kind string, lookbackDays int) ([]dto.AIAuditEntry, int, error)
 	SaveFeedback(ctx context.Context, tenantID, userID int, reqID, kind, query, itemType string, itemID *int, useful bool, score *int, notes *string, accepted *bool) error
-	UpdateAuditAccepted(ctx context.Context, tenantID int, id int64, accepted bool) error
-	RecordDecisionAudit(ctx context.Context, tenantID, userID int, reqID, scenario, inputRef, promptVersion, model string, confidence float64, suggestion map[string]interface{}) (int64, error)
+	UpdateAuditAccepted(ctx context.Context, tenantID int, id int64, actorID int, accepted bool, expectedFingerprint string) error
+	RecordDecisionAudit(ctx context.Context, tenantID, userID int, reqID, scenario, inputRef, promptVersion, model string, confidence float64, suggestion map[string]interface{}, suggestionBody string) (int64, error)
 }
 
 // Summarizer 是 AI 域工单摘要所需的窄契约（带溯源元数据）。

@@ -78,7 +78,7 @@ type Handler struct {
 // 与 handlers/ai 的决策底账共用同一张表、同一写入口；包内定义接口，
 // 避免 handlers/skill 直接依赖 handlers/ai 或 internal/services。
 type DecisionAuditWriter interface {
-	RecordDecisionAudit(ctx context.Context, tenantID, userID int, reqID, scenario, inputRef, promptVersion, model string, confidence float64, suggestion map[string]interface{}) (int64, error)
+	RecordDecisionAudit(ctx context.Context, tenantID, userID int, reqID, scenario, inputRef, promptVersion, model string, confidence float64, suggestion map[string]interface{}, suggestionBody string) (int64, error)
 }
 
 // SetDecisionAuditWriter 注入决策底账写口。见 Handler.audits。
@@ -766,10 +766,16 @@ func (h *Handler) recordInvokeAudit(ctx context.Context, tenantID, userID int, c
 	if errClass != "" {
 		suggestion["errorClass"] = errClass
 	}
+	// V3.0 §10 内容绑定：suggestion 本身就是这次调用的结果摘要（技能码、
+	// 成败、耗时、错误分类），是「被决策的内容」而非元数据计数。
+	body, bodyErr := json.Marshal(suggestion)
+	if bodyErr != nil {
+		body = nil
+	}
 	_, err := h.audits.RecordDecisionAudit(ctx, tenantID, userID,
 		invokeRequestID(ctx, code),
 		"skill:"+code, "skill:"+code,
-		version, "", 0, suggestion)
+		version, "", 0, suggestion, string(body))
 	if err != nil {
 		h.logger.Warnw("skill invoke audit write failed (best-effort)",
 			"skill", code, "tenant_id", tenantID, "error", err)

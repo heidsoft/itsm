@@ -14,6 +14,7 @@ type ServiceRequest struct {
 	TenantID           int
 	CatalogID          int
 	RequesterID        int
+	RequestKey         *string
 	CiID               int
 	Status             string
 	Title              string
@@ -80,6 +81,9 @@ type ListFilters struct {
 // Repository defines the interface for data persistence
 type Repository interface {
 	Create(ctx context.Context, req *ServiceRequest, approvals []*ServiceRequestApproval) (*ServiceRequest, error)
+	// GetByRequestKey 按提交幂等键回查既有申请；未命中返回 (nil, nil)。
+	// 严格限定 tenant_id + requester_id + request_key，空 key 不查。
+	GetByRequestKey(ctx context.Context, tenantID, requesterID int, requestKey string) (*ServiceRequest, error)
 	Get(ctx context.Context, id, tenantID int) (*ServiceRequest, error)
 	GetWithApprovals(ctx context.Context, id, tenantID int) (*ServiceRequest, []*ServiceRequestApproval, error)
 	List(ctx context.Context, tenantID int, filters ListFilters) ([]*ServiceRequest, int, error)

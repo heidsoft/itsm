@@ -797,15 +797,16 @@
 
 .accessibility-enhanced.keyboard-nav {
 
-  /* 键盘导航优化 - 移除蓝色边框，使用更柔和的样式 */
-  *:focus {
+  /* 键盘导航优化只抑制指针点击产生的焦点环；:focus-visible 必须保留。
+     旧写法把键盘用户的 outline 一起关掉，等于在“键盘导航模式”里禁止键盘导航。 */
+  *:focus:not(:focus-visible) {
     outline: none;
   }
 
-  button:focus,
-  input:focus,
-  textarea:focus,
-  select:focus {
+  button:focus:not(:focus-visible),
+  input:focus:not(:focus-visible),
+  textarea:focus:not(:focus-visible),
+  select:focus:not(:focus-visible) {
     outline: none;
     box-shadow: none;
   }
@@ -857,9 +858,31 @@
   }
 }
 
-/* 增强的焦点指示器 - 移除蓝色边框 */
-*:focus-within {
+/* 焦点指示器：只移除指针交互的轮廓，键盘焦点必须始终可见。
+   原 *:focus-within { outline: none } 会把键盘 focus 一并抹掉：
+   :focus-within 包含元素自身，因此它不是“后代聚焦时隐藏容器轮廓”，而是全局清环。 */
+*:focus:not(:focus-visible) {
   outline: none;
+}
+
+/* 键盘焦点环。
+
+   特异性说明（这里必须高于 Ant Design 的覆盖规则，否则键盘焦点环不可见）：
+   AntD 用 `:where(.css-dev-only-do-not-override-xxx)` 前缀把自身规则的类名
+   特异性归零，`:where()` 贡献 0，最终生效的选择器形如
+   `:where(...) .ant-alert .ant-alert-close-icon` —— 特异性 (0,2,0)，
+   且 AntD 的 <style> 在 globals.css 之后注入。
+   而裸的 `*:focus-visible` 只有 (0,1,0)，会被它压掉：实测登录页的
+   .ant-alert-close-icon 键盘 focus 时 computed outline 为 none，
+   焦点环完全不可见。
+
+   这里用 `:root body` 把特异性抬到 (0,2,1)——类数与 AntD 的最高档持平，
+   元素数多一层从而胜出，且仍低于需要动 ID 的程度；不用 !important。
+   `:root body` 的语义是「文档根下 body 的后代」，即全站作用域，
+   比 `html body` 更明确地表达「全局默认」意图。 */
+:root body *:focus-visible {
+  outline: 2px solid var(--color-primary, #1677ff);
+  outline-offset: 2px;
 }
 
 /* 改进的消息通知样式 */
@@ -884,6 +907,48 @@
 .ant-modal-content {
   border-radius: 12px;
   box-shadow: var(--shadow-xl);
+}
+
+/* 弹窗高度边界（共享 shell）：
+   Ant Design v6 默认 top:100px 且不限制高度，1280x720 下内容稍高的表单会把
+   底部操作区推到视口外。这里只约束 shell 高度：header/footer 固定，body 滚动。 */
+/* 用 `html` 前缀提高一层特异性，保证覆盖 antd 运行时注入的
+   `:where(.css-*).ant-modal-*` 规则；不使用 !important。 */
+html .ant-modal {
+  max-height: calc(100vh - 128px);
+  max-height: calc(100dvh - 128px);
+}
+
+html .ant-modal-container {
+  display: flex;
+  flex-direction: column;
+  max-height: calc(100vh - 128px);
+  max-height: calc(100dvh - 128px);
+}
+
+html .ant-modal-header,
+html .ant-modal-footer {
+  flex: 0 0 auto;
+}
+
+html .ant-modal-body {
+  flex: 1 1 auto;
+  min-height: 0;
+  overflow-y: auto;
+  overscroll-behavior: contain;
+}
+
+@media (max-height: 640px) {
+  html .ant-modal {
+    top: 16px;
+    max-height: calc(100vh - 32px);
+    max-height: calc(100dvh - 32px);
+  }
+
+  html .ant-modal-container {
+    max-height: calc(100vh - 32px);
+    max-height: calc(100dvh - 32px);
+  }
 }
 
 /* 增强的表格样式 */
@@ -1168,7 +1233,7 @@
     color: #1d4ed8;
   }
 
-  a:focus {
+  a:focus:not(:focus-visible) {
     outline: none;
     box-shadow: 0 0 0 2px rgba(59, 130, 246, 0.5), 0 0 0 4px rgba(255, 255, 255, 1);
     border-radius: 0.125rem;
@@ -1183,20 +1248,19 @@
     transition-duration: 200ms;
   }
 
-  input:focus,
-  textarea:focus,
-  select:focus {
+  input:focus:not(:focus-visible),
+  textarea:focus:not(:focus-visible),
+  select:focus:not(:focus-visible) {
     outline: none;
     box-shadow: 0 0 0 2px rgba(59, 130, 246, 0.5);
     border-color: #3b82f6;
   }
 
-  /* 按钮基础样式 */
+  /* 按钮基础样式：键盘焦点由全局 :focus-visible 规则提供，这里不预先清环 */
   button {
     transition-property: all;
     transition-timing-function: cubic-bezier(0.4, 0, 0.2, 1);
     transition-duration: 200ms;
-    outline: none;
   }
 }
 

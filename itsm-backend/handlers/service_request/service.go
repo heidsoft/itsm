@@ -9,10 +9,12 @@ import (
 	"time"
 
 	"itsm-backend/common"
+	domainProvisioning "itsm-backend/domain/provisioning"
 	domainrole "itsm-backend/domain/role"
 	domainServiceRequest "itsm-backend/domain/servicerequest"
 	"itsm-backend/dto"
 	"itsm-backend/ent"
+	"itsm-backend/ent/provisioningtask"
 	"itsm-backend/handlers/cmdb"
 	"itsm-backend/handlers/service_catalog"
 	"itsm-backend/internal/datascope"
@@ -57,6 +59,11 @@ const (
 	RoleITAdmin    = domainrole.ITAdmin
 	RoleSecAdmin   = domainrole.SecurityAdmin
 )
+
+// errApprovalChainBlocked 是「激活链存在但必需层无合格审批人且策略为阻断」的域内哨兵。
+// 调用方据此把它与「无激活链 / 解析异常」区分开：前者必须失败关闭（审批绕过防线），
+// 后者保留存量降级默认三级。用哨兵而非裸 error 文案比较，避免文案漂移导致防线失效。
+var errApprovalChainBlocked = errors.New("approval chain blocked: required level has no eligible approver")
 
 type workflowCommandCreator interface {
 	CreateWithWorkflowCommand(context.Context, *ServiceRequest, []*ServiceRequestApproval) (*ServiceRequest, error)
@@ -264,11 +271,25 @@ func (s *Service) Create(ctx context.Context, tenantID, requesterID int, catalog
 		return nil, common.NewBadRequestError("Invalid data classification", nil)
 	}
 
+	// 2.5 提交幂等快速路径：同一 (tenant, requester, requestId) 已落库则直接返回既有申请。
+	// 构建审批链之前命中，零审批链构建、零 SLA 重绑定、零 outbox 副作用。
+	// 并发竞态由 repository 的唯一约束兜底（见 Create/CreateWithWorkflowCommand）。
+	if reqData.RequestKey != nil && *reqData.RequestKey != "" {
+		existing, err := s.repo.GetByRequestKey(ctx, tenantID, requesterID, *reqData.RequestKey)
+		if err != nil {
+			return nil, common.NewInternalError("Failed to check request idempotency", err)
+		}
+		if existing != nil {
+			return existing, nil
+		}
+	}
+
 	// 3. Prepare Service Request
 	newReq := &ServiceRequest{
 		TenantID:           tenantID,
 		CatalogID:          catalogID,
 		RequesterID:        requesterID,
+		RequestKey:         reqData.RequestKey,
 		Status:             SRStatusSubmitted,
 		CurrentLevel:       1,
 		TotalLevels:        3,
@@ -309,7 +330,13 @@ func (s *Service) Create(ctx context.Context, tenantID, requesterID int, catalog
 		newReq.ApprovedAt = &approvedAt
 		totalLevels = 0
 	} else if s.approvalChain != nil {
-		if plan, perr := s.resolveServiceRequestChain(ctx, tenantID, requesterID); perr == nil && plan != nil && len(plan.Levels) > 0 {
+		if plan, perr := s.resolveServiceRequestChain(ctx, tenantID, requesterID); errors.Is(perr, errApprovalChainBlocked) {
+			// 激活链存在但必需层无合格审批人且策略为阻断：失败关闭，对齐 change 域 SubmitChange。
+			// 不能吞成 warning 后降级默认三级——那会绕过配置的审批层级/指定审批人/会签阈值/fallback，
+			// 构成实质性审批绕过。零写入（本分支位于 Save 之前）。
+			return nil, common.NewBusinessError(common.ConflictCode,
+				"审批链存在阻塞层级（必需层缺少审批人），请先配置审批人", "")
+		} else if perr == nil && plan != nil && len(plan.Levels) > 0 {
 			levels := plan.Levels
 			if len(levels) > 3 {
 				levels = levels[:3]
@@ -894,16 +921,10 @@ func (s *Service) checkEligibility(actorID int, actorRole, actorDept, requesterD
 }
 
 // srLevelApprovedStatus 返回第 level 级审批通过后的请求状态。
-// 末级统一为 security_approved（履约门禁），保证与状态机/前端/履约一致；
-// 中间级为 manager_approved / it_approved，与遗留三级语义对齐。
+// 委托 domain/servicerequest.LevelApprovedStatus 单一事实源，避免与 BPMN
+// 服务任务处理器各写一份映射导致状态漂移。
 func srLevelApprovedStatus(level, total int) string {
-	if level >= total {
-		return SRStatusSecurityApproved
-	}
-	if level == 1 {
-		return SRStatusManagerApproved
-	}
-	return SRStatusITApproved
+	return domainServiceRequest.LevelApprovedStatus(level, total)
 }
 
 // srApprovalStageStatus 返回「第 level 级待审时」请求应处的状态。
@@ -1139,7 +1160,8 @@ func (s *Service) enrichApprovalsWithApprovers(ctx context.Context, tenantID int
 }
 
 // resolveServiceRequestChain 解析租户内 service_request 类型的激活审批链并求值。
-// 返回 nil 表示应回退默认三级（无激活链 / 解析失败 / 链阻塞 / 无层级）。
+// 返回 (nil, nil) 或普通 error 表示可回退默认三级（无激活链 / 解析异常 / 无层级）；
+// 返回 errApprovalChainBlocked 表示链存在但必需层无审批人，调用方必须失败关闭（审批绕过防线）。
 // 注：当前按实体类型解析（租户级激活链），未绑定到具体服务目录项；
 // 若需按目录项维度绑定审批链，需为 ServiceCatalog 增加 approval_chain_id 字段
 // （schema 变更 + 迁移），列为后续独立重构项。
@@ -1158,7 +1180,9 @@ func (s *Service) resolveServiceRequestChain(ctx context.Context, tenantID, requ
 		return nil, err
 	}
 	if plan.Blocked {
-		return nil, fmt.Errorf("审批链存在阻塞层级（缺少审批人且策略为阻断）")
+		// 返回哨兵而非裸 error：Create 需把「链阻塞」与「无链/解析异常」区分开，
+		// 前者 fail-closed、后者保留存量默认三级降级。
+		return nil, errApprovalChainBlocked
 	}
 	return plan, nil
 }
@@ -1314,6 +1338,14 @@ func (s *Service) UpdateStatus(ctx context.Context, id, tenantID, actorID int, a
 	} else if !isServiceRequestOperator(actorRole) {
 		return common.NewForbiddenError("Only service operators can update fulfillment status")
 	}
+	// 手工置为已交付必须有交付证据：有交付任务的申请须存在一条 succeeded 任务，
+	// 否则 operator 可以凭空制造「已交付」并污染 SLA resolution 与 BPMN 交付节点
+	// （delivered 是不可逆终态，无法事后纠错）。零任务的人工履约形态不受影响。
+	if status == SRStatusDelivered && req.Status != SRStatusDelivered {
+		if err := s.assertManualDeliveryBacked(ctx, req); err != nil {
+			return err
+		}
+	}
 	if err := s.repo.UpdateStatus(ctx, req, status, actorID); err != nil {
 		return s.classifyWriteFailure(ctx, req, err, "Failed to update service request status")
 	}
@@ -1327,6 +1359,52 @@ func (s *Service) UpdateStatus(ctx context.Context, id, tenantID, actorID int, a
 		s.markSLAFirstResponse(ctx, tenantID, id)
 		s.markSLAResolved(ctx, tenantID, id)
 		s.advanceDeliveryWorkflow(ctx, tenantID, actorID, id)
+	}
+	return nil
+}
+
+// assertManualDeliveryBacked 校验手工交付（provisioning→delivered）有交付证据。
+//
+// 交付存在两种合法形态：自动交付目录项会建 provisioning_task（成功后 task=succeeded、
+// SR 被回写为 delivered）；人工履约目录项在设计上不建任务，手工推进是唯一交付路径。
+// 因此零任务放行；有任务则要求至少一条 succeeded——否则交付任务可能还在排队/执行中，
+// 或已失败且从未成功，手工置为 delivered 会制造与任务事实矛盾的假交付，并连带把
+// SLA resolution 与 BPMN 交付节点一起污染。
+//
+// fail-closed：任务查询失败时拒绝交付，不得把「查不到」当「零任务」放行。
+func (s *Service) assertManualDeliveryBacked(ctx context.Context, req *ServiceRequest) error {
+	tasks, err := s.client.ProvisioningTask.Query().
+		Where(
+			provisioningtask.ServiceRequestIDEQ(req.ID),
+			provisioningtask.TenantIDEQ(req.TenantID),
+		).
+		All(ctx)
+	if err != nil {
+		return common.NewStateConflictError(
+			fmt.Sprintf("无法确认服务请求 %d 的交付任务状态，拒绝手工交付", req.ID),
+			fmt.Sprintf("delivery task lookup failed: %v", err))
+	}
+	if len(tasks) == 0 {
+		// 人工履约形态：目录项不支持自动交付，无任务即事实，手工交付合法。
+		return nil
+	}
+	hasSucceeded := false
+	for _, task := range tasks {
+		switch domainProvisioning.TaskStatus(task.Status) {
+		case domainProvisioning.TaskSucceeded:
+			hasSucceeded = true
+		case domainProvisioning.TaskPending, domainProvisioning.TaskRunning:
+			return common.NewStateConflictError(
+				fmt.Sprintf("服务请求 %d 的交付任务尚未收口（%s），不得手工置为已交付；请等待执行完成或人工判定",
+					req.ID, task.Status),
+				fmt.Sprintf("delivery task %d still %s", task.ID, task.Status))
+		}
+	}
+	if !hasSucceeded {
+		return common.NewStateConflictError(
+			fmt.Sprintf("服务请求 %d 存在交付任务但无成功记录，不得凭空交付；请执行、重试或人工判定任务",
+				req.ID),
+			fmt.Sprintf("delivery tasks exist but none succeeded for request %d", req.ID))
 	}
 	return nil
 }

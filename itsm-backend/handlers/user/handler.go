@@ -41,6 +41,17 @@ func mapUserServiceError(c *gin.Context, err error) bool {
 	return true
 }
 
+// mapLastAdminError 把「租户最后管理员保护」哨兵映射为 403 + 可行动文案。
+// 必须放在通用 FailWithErr 之前：后者会把领域文案折叠成「操作失败」，
+// 管理员无从知道应先新增或提升另一名管理员。
+func mapLastAdminError(c *gin.Context, err error) bool {
+	if errors.Is(err, dto.ErrTenantLastAdministrator) {
+		common.Fail(c, common.ForbiddenCode, dto.ErrTenantLastAdministrator.Error())
+		return true
+	}
+	return false
+}
+
 // mainRoleVocabulary 是 users.role 接受的主角色词表，与 dto.CreateUserRequest 的
 // oneof 校验保持一致；文案用它告诉调用方到底能填什么。
 const mainRoleVocabulary = "super_admin/admin/sysadmin/security_admin/audit_admin/it_admin/manager/agent/technician/end_user"
@@ -287,6 +298,9 @@ func (h *UserHandler) UpdateUser(c *gin.Context) {
 	user, err := h.userService.UpdateUser(c.Request.Context(), id, &req, tenantID)
 	if err != nil {
 		h.logger.Errorf("更新用户失败: %v", err)
+		if mapLastAdminError(c, err) {
+			return
+		}
 		if strings.Contains(err.Error(), "用户不存在") {
 			common.NotFound(c, "用户不存在")
 			return
@@ -331,6 +345,19 @@ func (h *UserHandler) ensureTargetRankNotAboveCaller(c *gin.Context, targetID, t
 	return false
 }
 
+// ensureBatchTargetsRankNotAboveCaller 批量越权防护：逐个目标复用单用户秩守卫，
+// 任一目标层级高于调用者即整批拒绝（fail-closed，service 零写入）。
+// 目标不存在时单用户守卫放行，交由 BatchUpdateUsers service 按既有语义报
+// 「部分用户不存在或不属于当前租户」，错误契约不变。
+func (h *UserHandler) ensureBatchTargetsRankNotAboveCaller(c *gin.Context, ids []int, tenantID int) bool {
+	for _, id := range ids {
+		if h.ensureTargetRankNotAboveCaller(c, id, tenantID) {
+			return true
+		}
+	}
+	return false
+}
+
 func (h *UserHandler) DeleteUser(c *gin.Context) {
 	idStr := c.Param("id")
 	id, err := strconv.Atoi(idStr)
@@ -352,6 +379,9 @@ func (h *UserHandler) DeleteUser(c *gin.Context) {
 	err = h.userService.DeleteUser(c.Request.Context(), id, tenantID)
 	if err != nil {
 		h.logger.Errorf("删除用户失败: %v", err)
+		if mapLastAdminError(c, err) {
+			return
+		}
 		if strings.Contains(err.Error(), "用户不存在") {
 			common.NotFound(c, "用户不存在")
 			return
@@ -405,6 +435,9 @@ func (h *UserHandler) ChangeUserStatus(c *gin.Context) {
 	err = h.userService.ChangeUserStatus(c.Request.Context(), id, req.Active, currentUserID, tenantID)
 	if err != nil {
 		h.logger.Errorf("更改用户状态失败: %v", err)
+		if mapLastAdminError(c, err) {
+			return
+		}
 		if strings.Contains(err.Error(), "用户不存在") {
 			common.NotFound(c, "用户不存在")
 			return
@@ -446,6 +479,12 @@ func (h *UserHandler) ResetPassword(c *gin.Context) {
 	tenantID := c.GetInt("tenant_id")
 	if tenantID == 0 {
 		common.Fail(c, common.UnauthorizedCode, "租户信息缺失")
+		return
+	}
+
+	// 与 DeleteUser / ChangeUserStatus 同源的越权防护：禁止重置角色层级高于自身的账号密码。
+	// 缺失此守卫时，admin 可重置同租户 sysadmin/super_admin 的密码并登录接管其权限。
+	if h.ensureTargetRankNotAboveCaller(c, id, tenantID) {
 		return
 	}
 
@@ -517,9 +556,18 @@ func (h *UserHandler) BatchUpdateUsers(c *gin.Context) {
 	}
 	req.OperatorID = c.GetInt("user_id")
 
+	// 与单用户 Delete/Status/ResetPassword 同源的越权防护：批量操作不得包含层级高于自身的用户。
+	// 缺失此守卫时，admin 可批量停用/调部门同租户 sysadmin/super_admin，绕过单用户路径的秩守卫。
+	if h.ensureBatchTargetsRankNotAboveCaller(c, req.UserIDs, tenantID) {
+		return
+	}
+
 	err := h.userService.BatchUpdateUsers(c.Request.Context(), &req, tenantID)
 	if err != nil {
 		h.logger.Errorf("批量更新用户失败: %v", err)
+		if mapLastAdminError(c, err) {
+			return
+		}
 		common.FailWithErr(c, err, "操作失败")
 		return
 	}

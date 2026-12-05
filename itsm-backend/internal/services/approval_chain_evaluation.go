@@ -12,6 +12,7 @@ import (
 	"itsm-backend/ent"
 	"itsm-backend/ent/approvalchain"
 	"itsm-backend/ent/changereviewmember"
+	entrole "itsm-backend/ent/role"
 	"itsm-backend/ent/schema"
 	"itsm-backend/ent/user"
 	"itsm-backend/service/approver"
@@ -295,11 +296,13 @@ func (s *ApprovalChainService) ResolveApprovalPlan(ctx context.Context, tenantID
 // 全程按 tenantID 过滤，显式 ApproverID 也校验租户归属。
 func resolveChainApprovers(ctx context.Context, client *ent.Client, logger *zap.SugaredLogger, step schema.ApprovalChainStep, evalCtx ApprovalEvalContext) ([]int, []string, error) {
 	if step.ApproverID > 0 {
+		// 显式 ID 与 usersByRole / ActiveGroupMembers 同口径：停用用户不得作为审批人。
+		// 停用账号无法登录，指派给它会造成永久无人可批的死锁 + 抬高会签阈值。
 		u, err := client.User.Query().
-			Where(user.ID(step.ApproverID), user.TenantIDEQ(evalCtx.TenantID)).
+			Where(user.ID(step.ApproverID), user.TenantIDEQ(evalCtx.TenantID), user.Active(true)).
 			Only(ctx)
 		if err != nil || u == nil {
-			return nil, nil, fmt.Errorf("审批人 %d 不属于租户 %d", step.ApproverID, evalCtx.TenantID)
+			return nil, nil, fmt.Errorf("审批人 %d 不可用（不属于租户 %d 或已停用）", step.ApproverID, evalCtx.TenantID)
 		}
 		return []int{u.ID}, []string{u.Name}, nil
 	}
@@ -393,9 +396,25 @@ func resolveReviewMembers(ctx context.Context, client *ent.Client, tenantID int,
 }
 
 // usersByRole 返回租户内某角色的全部有效用户（会签需要全量）。
+//
+// 角色解析口径 = M2M 边 ∪ 主角色枚举，与 group: 前缀的角色回退
+// （ExpandGroupsToUsers → resolveRoleUsers）、发布/写守卫（approversForGroupName）
+// 保持同一判据。Tier 2 实践角色（change_manager 等）与 Tier 3 MSP 角色只通过
+// user_roles M2M 边授予、不进 users.role 枚举（domain/role 词表分层），
+// 此前仅 RoleEQ 主角色会把 role:<实践角色> 恒解析为 0 审批人（V3.0 第 22 轮）。
 func usersByRole(client *ent.Client, tenantID int, role string) ([]int, []string, error) {
 	users, err := client.User.Query().
-		Where(user.RoleEQ(user.Role(role)), user.TenantIDEQ(tenantID), user.Active(true)).
+		Where(
+			user.TenantIDEQ(tenantID),
+			user.Active(true),
+			user.Or(
+				user.RoleEQ(user.Role(role)),
+				user.HasRolesWith(
+					entrole.TenantIDEQ(tenantID),
+					entrole.CodeEQ(role),
+				),
+			),
+		).
 		All(context.Background())
 	if err != nil {
 		return nil, nil, err
@@ -412,8 +431,9 @@ func usersByRole(client *ent.Client, tenantID int, role string) ([]int, []string
 // resolveFallbackApprovers escalate 时解析兜底审批人。
 func resolveFallbackApprovers(ctx context.Context, client *ent.Client, logger *zap.SugaredLogger, fallbackApproverID int, fallbackRole string, evalCtx ApprovalEvalContext) ([]int, []string, error) {
 	if fallbackApproverID > 0 {
+		// 与主审批人同口径：停用的兜底审批人不得作为审批人。
 		u, err := client.User.Query().
-			Where(user.ID(fallbackApproverID), user.TenantIDEQ(evalCtx.TenantID)).
+			Where(user.ID(fallbackApproverID), user.TenantIDEQ(evalCtx.TenantID), user.Active(true)).
 			Only(ctx)
 		if err == nil && u != nil {
 			return []int{u.ID}, []string{u.Name}, nil

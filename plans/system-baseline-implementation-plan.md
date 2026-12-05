@@ -240,7 +240,7 @@ for _, code := range codes {
 1. **是否接受"并存"方案**：`SystemBaselineRecord` 与 `initialization_installations` 长期并存（前者存期望状态与所有权，后者存执行历史与租约），还是合并为单表？设计文档按"并存但单一写入方"处理，合并方案会改动 `sql_store.go` 全部租约 SQL，风险显著更高。
 2. **约束 4 的审批载体**：新增权限授权改为"进 `ConfigAuditEvent` 待授权清单 + CLI 查询"，不引入新表。是否接受？
 3. **`smtpPassword` 迁移方式**：保留键名、值改为 `secret_ref:ENV:SMTP_PASSWORD` 形式，还是新增独立键？前者前端表单需小改（显示引用而非明文）。
-4. **K8s 迁移 Job 错线**（`deploy/k8s/22-migrate-job.yaml` 用 `./main migrate`，而 `main.go` 只认 `ITSM_BOOTSTRAP_ONLY`，镜像真实迁移工具是 `/out/migrate-tool`）：建议单独提交修复，不混入基线改造。
+4. **K8s 迁移 Job 错线**：已于 2026-12-04 单独修复，不混入基线改造。入口改为与 Compose `itsm-init` 一致（`./main` + `ITSM_BOOTSTRAP_ONLY/ITSM_AUTO_MIGRATE/ITSM_AUTO_SEED=true`），一次覆盖 Schema.Create 与版本化迁移；`scripts/__tests__/k8s-migrate-job.test.js` 防回归。原先建议的 `/out/migrate-tool -up` 只覆盖版本化迁移，不能替代该入口。
 
 ---
 

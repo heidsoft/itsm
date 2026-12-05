@@ -2857,8 +2857,6 @@ definitions:
         type: string
       description:
         type: string
-      isSystem:
-        type: boolean
       name:
         type: string
       permissions:
@@ -2976,6 +2974,12 @@ definitions:
         type: boolean
       reason:
         maxLength: 500
+        type: string
+      requestId:
+        description: |-
+          RequestID 提交幂等键：客户端在提交时生成并复用，同一 (租户,申请人,requestId) 只落一条申请。
+          兼容期可选；空串按未提交处理。最长 128 与 ent schema request_key 字段一致。
+        maxLength: 128
         type: string
       sourceIpWhitelist:
         items:
@@ -3671,6 +3675,26 @@ definitions:
       total:
         type: integer
       totalPages:
+        type: integer
+    type: object
+  dto.GroupReferenceDTO:
+    properties:
+      kind:
+        type: string
+      nodeId:
+        type: string
+      refId:
+        type: integer
+      refKey:
+        type: string
+    type: object
+  dto.GroupReferencesResponse:
+    properties:
+      items:
+        items:
+          $ref: '#/definitions/dto.GroupReferenceDTO'
+        type: array
+      total:
         type: integer
     type: object
   dto.GroupResponse:
@@ -8016,7 +8040,7 @@ info:
   description: AI-Native ITSM 平台 API：ITIL v4 核心流程（工单/事件/问题/变更/发布/服务请求）、CMDB、BPMN 工作流、知识库
     RAG、SLA、RBAC 与多租户隔离。
   title: ITSM API
-  version: 1.6.60
+  version: 1.6.72
 paths:
   /api/dashboard:
     get:
@@ -13092,6 +13116,10 @@ paths:
           description: Not Found
           schema:
             $ref: '#/definitions/common.Response'
+        "409":
+          description: Conflict
+          schema:
+            $ref: '#/definitions/common.Response'
       summary: 删除组
       tags:
       - 组管理
@@ -13162,6 +13190,10 @@ paths:
             $ref: '#/definitions/common.Response'
         "404":
           description: Not Found
+          schema:
+            $ref: '#/definitions/common.Response'
+        "409":
+          description: Conflict
           schema:
             $ref: '#/definitions/common.Response'
       summary: 更新组
@@ -13273,6 +13305,48 @@ paths:
           schema:
             $ref: '#/definitions/common.Response'
       summary: 添加用户到组
+      tags:
+      - 组管理
+  /api/v1/groups/{id}/references:
+    get:
+      consumes:
+      - application/json
+      description: 只读查询该组名在本租户内被哪些生效流程定义或审批链引用，供改名/删除前评估影响。严格限定当前租户。
+      parameters:
+      - description: 组ID
+        in: path
+        name: id
+        required: true
+        type: integer
+      produces:
+      - application/json
+      responses:
+        "200":
+          description: OK
+          schema:
+            allOf:
+            - $ref: '#/definitions/common.Response'
+            - properties:
+                data:
+                  $ref: '#/definitions/dto.GroupReferencesResponse'
+              type: object
+        "400":
+          description: Bad Request
+          schema:
+            $ref: '#/definitions/common.Response'
+        "401":
+          description: Unauthorized
+          schema:
+            $ref: '#/definitions/common.Response'
+        "404":
+          description: Not Found
+          schema:
+            $ref: '#/definitions/common.Response'
+        "500":
+          description: Internal Server Error
+          schema:
+            $ref: '#/definitions/common.Response'
+      summary: 查询组的审批引用关系
       tags:
       - 组管理
   /api/v1/incidents:

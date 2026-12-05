@@ -40,6 +40,26 @@ func TestMaskSensitiveConfigRedactsNestedSecretsAndKeepsStructure(t *testing.T) 
 	require.NotContains(t, string(serialized), "real-refresh")
 }
 
+func TestMaskSensitiveConfigRedactsWeComEncodingAESKey(t *testing.T) {
+	config := map[string]interface{}{
+		"credentials": map[string]interface{}{
+			"corp_id":          "ww_1",
+			"corp_secret":      "real-secret",
+			"encoding_aes_key": "real-aes-key",
+		},
+	}
+
+	masked := MaskSensitiveConfig(config)
+	credentials := masked["credentials"].(map[string]interface{})
+
+	require.Equal(t, "ww_1", credentials["corp_id"])
+	require.Equal(t, "***", credentials["corp_secret"])
+	require.Equal(t, "***", credentials["encoding_aes_key"], "回调解密密钥不能随配置接口回传明文")
+
+	serialized, _ := json.Marshal(masked)
+	require.NotContains(t, string(serialized), "real-aes-key")
+}
+
 func TestMaskSensitiveConfigHandlesNilAndNonMapValues(t *testing.T) {
 	require.Nil(t, MaskSensitiveConfig(nil))
 	masked := MaskSensitiveConfig(map[string]interface{}{"count": float64(3)})

@@ -71,6 +71,16 @@ POST /api/v1/ai/tickets/{id}/investigate
 
 ## AI 审计记录
 
+`GET /api/v1/ai/evaluation?days=30` 返回总体、场景（`byScenario`）和技能（`bySkill`）的 `acceptedCount`、`rejectedCount`、`pendingCount`。采纳率 `acceptedRate` 为采纳数除以采纳与拒绝数之和。没有已决审计时返回 `null`。普通反馈仅参与反馈指标。总体和每项技能分别达到 `minHealthDecisions`（当前 10 条人工已决记录）后才给出 `healthScore`，样本不足返回 `null`。
+
+审计列表的 `accepted` 为 `true`（采纳）、`false`（拒绝）或 `null`（未决）。`PATCH /api/v1/ai/audit-logs/{auditId}` 接收显式布尔值，拒绝缺字段或 `null`。
+
+**决策绑定（V3.0 §10）**：接受/拒绝是一次需要留痕的人工决策，因此决策者身份与决策时间随 `accepted` 一并落库（`decided_by` / `decided_at`）。`PATCH` 响应回显 `decidedBy`（决策发起人的用户 ID）；`GET` 列表的每项在已决策时携带 `decidedBy` 与 `decidedAt`，未决策行**不含**这两个键（不是 `0`、不是 `null`——「没有决策者」与「决策者是 0」是两种不同语义）。认证上下文缺决策者身份时 `PATCH` 返回 401 / `2001` 且**零写入**：宁可这次决策失败，也不落一条「不知道谁批的」审计行——那比没有这行更糟，它看起来完成了治理闭环而证据链实际断裂。迁移 024 之前的存量决策行没有绑定值，读面按「历史决策，决策者未记录」展示，不用行作者 `userId` 冒充决策者。
+
+**内容绑定（V3.0 §10）**：底账除元数据摘要（`suggestion`：场景级计数与类型）外，另存**被审批的建议本体**（`suggestionBody`，如摘要正文、分诊结论与理由、预测明细、调查建议动作）与该本体的稳定指纹（`suggestionFingerprint`）。审计据此能回答「批的是哪一份内容」，而不只是「这条记录是什么类型」。
+
+`PATCH` 可携带 `suggestionFingerprint`（决策方从 `GET` 读到的指纹）。服务端重算库内当前指纹并比对，**失配即返回 409 / `4090` 且零写入**——这正是「如果审批后操作参数发生变化，必须重新评估并重新审批」的落点：操作者看到的是旧内容却要批新内容时，必须先重新查看再重新决策。不携带指纹时跳过比对（兼容旧客户端），该路径**不提供**内容保护。存量行没有绑定值时 `suggestionBody` / `suggestionFingerprint` **缺失**（不是空串——「没有内容」与「内容是空串」是两种不同语义）。
+
 需要 `ai:read` 权限，租户范围只取认证上下文，查询参数中的同名字段不生效。
 
 ```http
@@ -79,7 +89,7 @@ GET /api/v1/ai/audit-logs?page=1&pageSize=20&days=90&kind=triage
 
 分页规则由 `common.GetPaginationFromQuery` 单点决定：缺省 `page=1`、`pageSize=20`，只采纳 `1–100`，越界或非数字回落 20，`page<=0` 归一为 1。响应 `data` 是标准五键列表信封 `{items,total,page,pageSize,totalPages}`，`page`/`pageSize` 回显的是**实际采纳值**而不是客户端原值。`days` 是回溯窗口天数（缺省及非正值均为 90），`kind` 为空时不加该过滤。
 
-`items` 为 `AIAuditEntry`：`id`、`createdAt`、`tenantId`、`userId`、`requestId`、`scenario`、`inputRef`、`promptVersion`、`model`、`confidence`、`accepted`、`suggestion`、`notes`。排序固定为 `created_at DESC, id DESC`；只统计 `item_type='ai_audit'` 的记录，空结果集序列化为 `[]`。缺少租户上下文返回 401 / `2001` 且响应体只有这一份 JSON。
+`items` 为 `AIAuditEntry`：`id`、`createdAt`、`tenantId`、`userId`、`requestId`、`scenario`、`inputRef`、`promptVersion`、`model`、`confidence`、`accepted`、`suggestion`、`notes`；已决策行另带 `decidedBy`、`decidedAt`（见上）；有被审批内容的行另带 `suggestionBody`、`suggestionFingerprint`（见上）。排序固定为 `created_at DESC, id DESC`；只统计 `item_type='ai_audit'` 的记录，空结果集序列化为 `[]`。缺少租户上下文返回 401 / `2001` 且响应体只有这一份 JSON。
 
 `POST /ai/audit`（客户端自报审计）的 `confidence` 契约统一 0-1：负值、大于 1 返回 400 / `1002`（`0` 与 `1` 边界合法）。此前服务端静默 clamp，非法值进入 evaluator 置信度校准分桶会把桶污染成"低置信"。
 
@@ -578,6 +588,8 @@ POST /tickets/workflow/reopen
 工单 id 在请求体 `ticketId` 中，不在路径里。权限码按工单动作而非流程定义管理授予：
 accept/forward/cc 需 `ticket:assign`，approve/reject 需 `ticket:approve`，resolve 需
 `ticket:resolve`，close/reopen 需 `ticket:close`，withdraw 需 `ticket:update`。
+申请人调用 approve 或 reject 返回 HTTP 403、业务码 2003。独立 reject 在绑定流程时校验当前审批任务归属，已有认领人时仅允许该人操作；未绑定流程时按当前级别的待审记录判断。绑定流程缺少可操作审批任务时返回 409。拒绝请求不修改工单、审批记录或流转历史。
+
 `workflow:read`/`workflow:write` 的目录语义是流程定义管理（含发布流程模板），不再守这组路由。
 
 ### 获取工单评论
@@ -722,6 +734,23 @@ GET /api/v1/tickets/overdue?page=1&pageSize=20
 - `total` 是全部逾期工单数，不是当前页条数；排序固定为 `created_at ASC, id ASC`，翻页稳定。
 - 逾期判定以 `sla_states.resolution_deadline < now` 且 `status=active` 为准，与 `GET /api/v1/tickets/stats` 的 `overdue` 读数同源。
 - 权限：`ticket:read`。
+
+## 工单类型接口
+
+工单类型是建单页下拉与服务目录配置页的公共数据源。列表与详情的读取口径是 `ticket_type:read`（与权限目录「查看工单类型和预设」一致），写操作按动作分别授权；侧栏配置页 `/tickets/types` 的展示闸是 `ticket_type:manage`，与接口读取权限刻意分开。
+
+| 方法 | 路径 | 权限 |
+| --- | --- | --- |
+| `GET` | `/api/v1/ticket-types` | `ticket_type:read` |
+| `GET` | `/api/v1/ticket-types/{id}` | `ticket_type:read` |
+| `POST` | `/api/v1/ticket-types` | `ticket_type:manage` |
+| `PUT` | `/api/v1/ticket-types/{id}` | `ticket_type:manage` |
+| `DELETE` | `/api/v1/ticket-types/{id}` | `ticket_type:archive` |
+| `POST` | `/api/v1/ticket-types/{id}/enable`、`/disable`、`/clone`、`/restore` | `ticket_type:manage` |
+| `GET` | `/api/v1/ticket-type-presets` | `ticket_type:read` |
+| `POST` | `/api/v1/ticket-type-presets/{presetId}/install` | `ticket_type:install_preset` |
+
+**升级提示（破坏性）**：两条读取接口此前校验 `ticket:read`，自本版起校验 `ticket_type:read`。只持有 `ticket:read` 的自定义角色升级后会收到 403 / `code: 2003`；内置角色已由 seeder 补齐，自定义角色须由管理员按 `UPGRADE.md` 的 1.111 节显式补授 `ticket_type:read`。配置页展示另需 `ticket_type:manage`。
 
 ## 工单分类接口
 
@@ -1857,6 +1886,17 @@ Query Parameters:
 `{action, comment}`。⚠️ 实测 `/:id/approval` 与 `/:id/approvals` 两条路径注册到同一个
 handler，而前端两个客户端各用其中一条（台账 E4-19）；新代码统一使用复数形式 `/:id/approvals`。
 
+#### 提交幂等：`requestId`（2026-11-30 新增）
+
+`POST /service-requests` 的请求体新增可选字段 `requestId`（字符串，最长 128，空串等同未提交）：
+
+- 客户端在一次提交会话内生成并复用同一个 `requestId`（如双击、网络超时重试）。
+- 服务端按 `(tenant_id, requester_id, request_key)` 唯一键去重：重复提交只落一条申请，
+  **返回第一次创建的同一条申请（HTTP 200 / code 0）**，不新建审批链、不入第二条流程启动命令、
+  不会产生第二个交付任务。租户与申请人取自认证上下文，客户端无法借 `requestId` 跨租户或跨申请人命中他人申请。
+- 未提交 `requestId` 的旧客户端行为完全不变（每次调用新建一条申请）。
+- 适用范围：仅 HTTP 创建入口。BPMN 内部 `create_request` 任务不走此幂等键。
+
 #### 审批入口资格：`canApprove`（2026-11-04 新增）
 
 `GET /service-requests/{id}` 的响应（以及列表项）新增 `canApprove` 布尔字段：
@@ -2579,9 +2619,48 @@ DELETE /api/v1/groups/{id}                        # 删除组，权限 group:wri
 GET    /api/v1/groups/{id}/members?page&pageSize  # 组成员分页，权限 group:read
 POST   /api/v1/groups/{id}/members                # 添加成员，权限 group:write，body {userId}
 DELETE /api/v1/groups/{id}/members                # 移除成员，权限 group:write，body {userId}
+GET    /api/v1/groups/{id}/references             # 引用关系只读查询，权限 group:read
 ```
 
 `GET /groups` 与 `GET /groups/{id}/members` 的 `data` 均为 `{items,total,page,pageSize,totalPages}`：列表元素分别是 `GroupResponse`（`id`/`name`/`description`/`tenantId`/`memberCount`/`createdAt`/`updatedAt`）与 `UserDTO`。`memberCount` 是该组成员的真实总数；列表接口不返回 `members[]`（只有 `GET /groups/{id}` 详情带成员数组），前端成员数徽标应读 `memberCount`。不存在 `groups`、`members`、`pagination` 键——旧形状已在 [UPGRADE §1.84](../UPGRADE.md) 中退役。
+
+### 组名引用完整性
+
+组名不是展示名，而是**审批人解析键**：BPMN `userTask` 的 `candidateGroups` 与审批链 `chain[].role` 的 `group:<name>` 形式都以精确组名匹配审批组成员。改名或删除被引用的组会让候选审批人静默变空——流程仍可发布、任务仍可创建，只是永远无人可审批。因此：
+
+| 场景 | 状态码 | 应用码 | 说明 |
+|:---|:---|:---|:---|
+| 改名/删除的组被本租户生效中的流程定义或审批链引用 | 409 | `4090` | `message` 列出引用来源（`process_definition:<流程key>(节点 <userTask id>)` / `approval_chain:<审批链名>(节点 level-N)`） |
+| 无法确认引用面（流程定义 XML 解析失败） | 409 | `4090` | 失败关闭：拒绝变更，避免坏 XML 绕过引用检查 |
+
+引用扫描范围限于**当前租户**，且只覆盖两条运行时真实消费组名的路径：生效中（`is_active=true`）流程定义 XML 的 `candidateGroups`，以及审批链 `chain[].role` 的 `group:` 前缀。`candidateGroups` 按逗号切分后**整 token 相等**匹配（`approvers-l` 不会命中 `approvers-l1`）。
+
+#### 引用关系只读查询
+
+`GET /api/v1/groups/{id}/references` 让管理员在改名/删除前先看清楚「谁在用这个组」。它与上面拦截写的守卫复用**同一个** `findGroupReferences` 扫描器，因此视图所见即守卫所拦，不会出现「视图说没引用、保存却被 409 拒绝」。权限 `group:read`，租户只从认证上下文取，不接受查询参数覆盖。
+
+`data` 是 `{items,total}`：
+
+| 字段 | 含义 |
+|:---|:---|
+| `items[].kind` | `process_definition`（BPMN userTask）或 `approval_chain`（审批链 step） |
+| `items[].refId` / `refKey` | 引用来源实体 ID / 可读标识（流程 key 或审批链名） |
+| `items[].nodeId` | 引用位置（BPMN userTask id / 审批链 `level-N`） |
+| `total` | 引用条数 |
+
+`items` 恒为数组，无引用时返回 `[]` 而非 `null`。
+
+| 场景 | 状态码 | 应用码 |
+|:---|:---|:---|
+| 正常（含零引用） | 200 | `0` |
+| 组 ID 非数字 | 400 | `1001` |
+| 组不存在或属于他租户 | 404 | `4004` |
+| 缺少租户上下文 | 401 | `2002` |
+| 流程 XML 损坏、无法确认引用面 | 500 | `5001` |
+
+只读接口同样失败关闭：扫描不确定时返回 500 而不是空列表，避免把「未知」误读为「可以安全改名」。
+
+注意：本组接口的 `PUT`/`DELETE` 错误响应使用 `common.RespondError`，会把上述领域文案原样透出到 `message` 字段；客户端应直接展示 `message`，不要折叠成通用「操作失败」。
 
 ## 角色接口
 
@@ -4228,12 +4307,13 @@ GET /api/v1/workbench?phase=active,submitted&priority=critical&recordType=incide
 Authorization: Bearer <accessToken>
 ```
 
-- `phase` 取值 `draft|submitted|active|resolved|closed`，逗号分隔。阶段到各域 `status` 的映射由 `service/lifecycle` 单点提供并展开成 SQL 谓词，因此 `total`、分页与过滤同口径（不是在分页之后于内存里过滤）。
+- `phase` 取值 `draft|submitted|active|resolved|closed`，逗号分隔。阶段到各域 `status` 的映射由 `service/lifecycle` 单点提供并展开成 SQL 谓词，因此 `total`、分页与过滤同口径（不是在分页之后于内存里过滤）。显式指定阶段时，没有匹配状态的业务域不参与聚合。例如 `recordType=ticket&phase=draft` 返回 `items: []`、`total: 0`、`totalPages: 0`。
 - `excludePhase` 取值同 `phase`，逗号分隔，是「未关闭」语义的反向过滤：按域把被排除的阶段映射回 `status` 集合后用 `NOT IN` 排除，其余阶段一律保留。与 `phase`（白名单）互斥使用——前端未显式勾选阶段时默认传 `excludePhase=closed,resolved`，而不是枚举 `draft,submitted,active` 白名单：白名单会漏掉状态无法映射到已知阶段的 `unknown` 单据以及未来新增的阶段；`unknown` 不在任何排除集内，因此天然保留。
+- 工单返回原始 `status`。`new` 映射到 `submitted`，`pending` 和 `approved` 映射到 `active`，`rejected` 映射到 `closed`。新阶段映射同时用于筛选和总数，已驳回工单从默认「未关闭」视图排除。
 - `recordType` 取值 `incident|change|problem|ticket`；`priority`、`assigneeId` 为可选过滤，`assigneeId` 非法值当前被忽略。
 - `keyword` 可选，标题模糊搜索：`LOWER(title) LIKE` 大小写不敏感，用户输入中的 `%`/`_`/`\` 按 LIKE 元字符转义后**字面匹配**（`ESCAPE '\'`），与其他过滤条件为 AND 组合。
 - `page` 缺省 1，`pageSize` 缺省 20 且只采纳 `1..100`，越界回落默认值而不是报错。
-- 租户上下文取自认证会话，缺失返回 2001 / HTTP 401；该路由实测没有 `RequirePermission` 声明。
+- 租户上下文取自认证会话，缺失返回 2001 / HTTP 401；该路由要求 `dashboard:read`，服务层另按各业务域的读取权限和数据范围限制结果。
 - 响应 `data` 为平台列表信封 `{items,total,page,pageSize,totalPages}`，空结果序列化为 `[]`。
 
 ## 租户管理接口
@@ -4919,6 +4999,8 @@ provider，可让所有租户的安装按钮全部失败。因此目录写独立
 
 ## 入站回调的安全与去重（飞书 / 企微 / 钉钉）
 
+三个渠道的 POST 回调均限制原始请求体为 1 MiB（1,048,576 字节）。超出上限返回 HTTP 413，读取失败返回 HTTP 400，响应使用参数错误业务码 `1001`。只有完整读取的请求体才进入验签、解析和去重。
+
 三家 IM 的外部回调都在 `public` 分组（无本系统鉴权），因此安全性完全由「验签 +
 时间窗 + 一次性 nonce」决定，业务安全由「持久化去重」保证。三家走同一套语义：
 
@@ -4965,11 +5047,18 @@ provider，可让所有租户的安装按钮全部失败。因此目录写独立
    同一个 `ent.Tx` 提交；命令幂等键为
    `feishu-inbound-ticket:<tenant>:<messageId>:<ticketId>`。审计只写不可变标识，
    不写消息正文；provider 原始错误不进入响应。
+6. **分诊建议（决策支持，非自动执行）**：事务提交后、在事务外调用 Guidance → LLM → keyword
+   降级链生成 `triageSuggestion`（category / priority / confidence / explanation /
+   model / promptVersion / degraded），并把服务端决策底账写入 `ai_feedbacks`
+   （`item_type='ai_audit'`，`accepted=NULL`），响应携带 `triageAuditId`。
+   操作者经 `PATCH /api/v1/ai/audit-logs/:id`（`ai:write`）翻转 `accepted`，
+   再由工单详情采纳 category/priority（带 `version` 乐观锁）。
+   **建议绝不自动改写工单字段**； advisor / auditor 未装配或落账失败时工单照常创建，仅缺建议字段。
 
 成功响应（统一 `{code,message,data}` 信封）：
 
 ```json
-{"code":0,"message":"success","data":{"eventType":"im.message.receive_v1","action":"ticket_created","ticketId":123,"ticketNumber":"TKT-FS-3-2147483647"}}
+{"code":0,"message":"success","data":{"eventType":"im.message.receive_v1","action":"ticket_created","ticketId":123,"ticketNumber":"TKT-FS-3-2147483647","triageSuggestion":{"category":"network","priority":"high","confidence":0.91,"model":"keyword","promptVersion":"triage-v1"},"triageAuditId":88}}
 ```
 
 该能力仍为 **Preview**：已完成单测与真实路由 E2E，但未与真实飞书租户做生产收发验收，

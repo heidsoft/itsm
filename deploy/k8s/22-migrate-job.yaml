@@ -1,5 +1,15 @@
 # 一次性数据库迁移 Job。升级前修改镜像标签并重新应用即可触发。
-# 注意：镜像命令需与 itsm-init 入口一致；如后端支持 `ITSM_PROCESS_MODE=migrate` 则直接用。
+#
+# 入口必须与 docker-compose 的 itsm-init 一致（`command: ["./main"]` +
+# ITSM_BOOTSTRAP_ONLY=true + ITSM_AUTO_MIGRATE=true）：后端二进制**没有** `migrate`
+# 子命令（main.go 只识别 ITSM_BOOTSTRAP_ONLY），此前写成 `args: ["migrate"]` 会让本 Job
+# 走进 Web 启动路径，且 `ITSM_PROCESS_MODE=migrate` 不是合法取值（ParseProcessMode 只收
+# api/worker/all），Job 直接失败退出——迁移从未执行，升级链路是断的。
+#
+# 该入口同时做两件事，缺一不可：
+#   1. ent Schema.Create：补齐新表/新列/索引（只存在于 schema 的变更）；
+#   2. 版本化迁移：把 migrations/*.sql 应用到账本 schema_migrations。
+# 只跑 `migrate-tool -up` 会漏掉第 1 步，只跑 Schema.Create 会漏掉第 2 步。
 apiVersion: batch/v1
 kind: Job
 metadata:
@@ -12,13 +22,17 @@ spec:
       restartPolicy: Never
       containers:
         - name: migrate
-          image: ghcr.io/heidsoft/itsm-backend:1.6.60
+          image: ghcr.io/heidsoft/itsm-backend:1.6.72
           command: ["./main"]
-          args: ["migrate"]
           envFrom:
             - configMapRef: { name: itsm-config }
             - secretRef: { name: itsm-secrets }
           env:
-            - { name: ITSM_PROCESS_MODE, value: "migrate" }
+            # bootstrap 入口：跑完初始化即退出，不起 HTTP 服务。
+            - { name: ITSM_BOOTSTRAP_ONLY, value: "true" }
+            - { name: ITSM_AUTO_MIGRATE, value: "true" }
+            - { name: ITSM_AUTO_SEED, value: "true" }
+            # DDL/seed 属跨租户操作，与 itsm-init 一致显式声明 system bypass。
+            - { name: RLS_MODE, value: "off" }
             - { name: DB_HOST, value: "itsm-postgres" }
             - { name: REDIS_HOST, value: "itsm-redis" }

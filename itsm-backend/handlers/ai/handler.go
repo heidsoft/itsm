@@ -919,7 +919,18 @@ func (h *Handler) GetAuditLogs(c *gin.Context) {
 // 操作者在 Audit Console 详情 Drawer 里点 Accept/Revoke 翻转
 // 已记录的决策。原 ai_feedbacks 表写时即终态（append-only），
 // 现在允许 PATCH 翻 accepted 列；用 usecase / version 不变量校验
-// 不在此层（粗粒度足够，本提交只解决数据通路）。
+// 不在此层（粗粒度足够）。
+//
+// V3.0 §10 决策绑定：决策者身份（认证上下文的 user_id）随 accepted
+// 一并落库（decided_by/decided_at）。此前 handler 根本不取 user_id，
+// 「谁批的」在整条链路上无处可查——审计行看起来闭环，证据链实际断裂。
+// 身份缺失直接 401 拒绝：宁可失败也不落「不知道谁批的」决策行。
+//
+// V3.0 §10 内容绑定：请求可携带 suggestionFingerprint（决策方读到的内容
+// 指纹）。服务端重算库内当前指纹并比对，失配即 409 拒绝本次决策——
+// 这正是「如果审批后操作参数发生变化，必须重新评估并重新审批」的落点：
+// 操作者看到的是旧内容却要批新内容时，必须先重新查看再重新决策。
+// 未携带指纹时不阻断（旧客户端兼容），但那条路径不提供内容保护。
 func (h *Handler) UpdateAuditAccepted(c *gin.Context) {
 	idStr := c.Param("id")
 	id, err := strconv.ParseInt(idStr, 10, 64)
@@ -928,7 +939,10 @@ func (h *Handler) UpdateAuditAccepted(c *gin.Context) {
 		return
 	}
 	var req struct {
-		Accepted bool `json:"accepted" binding:"required"`
+		Accepted *bool `json:"accepted" binding:"required"`
+		// SuggestionFingerprint 是**可选**的：携带则强制比对，失配 409；
+		// 不携带则跳过比对（客户端未升级时的兼容路径）。
+		SuggestionFingerprint string `json:"suggestionFingerprint"`
 	}
 	if err := c.ShouldBindJSON(&req); err != nil {
 		common.ParamErrorWithErr(c, err, "请求参数错误")
@@ -939,16 +953,28 @@ func (h *Handler) UpdateAuditAccepted(c *gin.Context) {
 	if !ok {
 		return
 	}
+	actorID := c.GetInt("user_id")
+	if actorID <= 0 {
+		common.Fail(c, common.AuthFailedCode, "决策者身份缺失，无法记录审计决策")
+		return
+	}
 
-	if err := h.svc.UpdateAuditAccepted(c.Request.Context(), tenantID, id, req.Accepted); err != nil {
-		if errors.Is(err, dto.ErrFeedbackNotFound) {
+	if err := h.svc.UpdateAuditAccepted(c.Request.Context(), tenantID, id, actorID, *req.Accepted, req.SuggestionFingerprint); err != nil {
+		switch {
+		case errors.Is(err, dto.ErrFeedbackNotFound):
 			common.NotFoundWithErr(c, err, "audit-logs 行不存在或非 ai_audit")
+			return
+		case errors.Is(err, dto.ErrFeedbackContentChanged):
+			// 409 而不是 400：请求本身合法，是被审内容的状态变了。
+			// 文案要给出可行动的下一步——重新查看内容后再决策。
+			common.Fail(c, common.ConflictCode,
+				"该 AI 建议的内容已变更，请重新查看后再决策")
 			return
 		}
 		common.FailWithErr(c, err, "更新 accepted 失败")
 		return
 	}
-	common.Success(c, gin.H{"id": id, "accepted": req.Accepted})
+	common.Success(c, gin.H{"id": id, "accepted": *req.Accepted, "decidedBy": actorID})
 }
 
 // queryInt 解析正整数查询参数，非法/缺失时回退到默认值。

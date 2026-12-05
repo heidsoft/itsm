@@ -29,6 +29,8 @@ type ledgerCall struct {
 	Model         string
 	Confidence    float64
 	Suggestion    map[string]interface{}
+	// SuggestionBody 是被审批的建议本体（V3.0 §10 内容绑定）。
+	SuggestionBody string
 }
 
 // mockAuditLedger 服务端 AI 决策底账的测试替身：记录调用并返回固定行 ID。
@@ -38,10 +40,11 @@ type mockAuditLedger struct {
 	err   error
 }
 
-func (m *mockAuditLedger) RecordDecisionAudit(_ context.Context, tenantID, userID int, _, scenario, inputRef, promptVersion, model string, confidence float64, suggestion map[string]interface{}) (int64, error) {
+func (m *mockAuditLedger) RecordDecisionAudit(_ context.Context, tenantID, userID int, _, scenario, inputRef, promptVersion, model string, confidence float64, suggestion map[string]interface{}, suggestionBody string) (int64, error) {
 	m.calls = append(m.calls, ledgerCall{
 		TenantID: tenantID, UserID: userID, Scenario: scenario, InputRef: inputRef,
 		PromptVersion: promptVersion, Model: model, Confidence: confidence, Suggestion: suggestion,
+		SuggestionBody: suggestionBody,
 	})
 	if m.err != nil {
 		return 0, m.err
@@ -115,6 +118,24 @@ func TestTriage_ServerSideAuditLedger(t *testing.T) {
 	assert.NotContains(t, []string{"", "triage"}, call.Model, "底账 model 必须是真实决策链路，不得是前端伪造的 'triage'")
 	assert.Contains(t, call.Suggestion, "category")
 	assert.Contains(t, call.Suggestion, "priority")
+
+	// 内容绑定（V3.0 §10）：底账必须承载**被审批的建议本体**。
+	// call.Suggestion 只是面向读面的元数据摘要（category/priority/degraded）；
+	// 本体必须含 reasoning 与 confidence——操作者审批的就是这份结论，
+	// 审计据此才能回答「批的是哪份分诊结果」。
+	//
+	// 断言验**值**而非仅 key 存在：若本体只写了空串的 reasoning，
+	// 「Contains reasoning」仍会命中，断言就失去区分能力。
+	require.NotEmpty(t, call.SuggestionBody, "底账不得只存元数据摘要，必须存建议本体")
+	var parsedBody map[string]interface{}
+	require.NoError(t, json.Unmarshal([]byte(call.SuggestionBody), &parsedBody),
+		"本体必须是可解析的 JSON：%s", call.SuggestionBody)
+	require.Contains(t, parsedBody, "reasoning")
+	assert.NotEmpty(t, parsedBody["reasoning"], "本体的 reasoning 不得是空串：%s", call.SuggestionBody)
+	require.Contains(t, parsedBody, "confidence")
+	assert.NotZero(t, parsedBody["confidence"], "本体的 confidence 不得缺失：%s", call.SuggestionBody)
+	require.Contains(t, parsedBody, "urgency")
+	assert.NotEmpty(t, parsedBody["urgency"], "本体的 urgency 不得是空串：%s", call.SuggestionBody)
 }
 
 // 底账写失败不阻塞建议返回（best-effort），只是响应不携带 auditId。

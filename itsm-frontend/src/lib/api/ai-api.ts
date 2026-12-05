@@ -260,24 +260,41 @@ export interface AICalibrationBucket {
   calibrationError: number;
 }
 
-export interface AIScenarioEval {
+interface AIDecisionMetrics {
+  acceptedCount: number;
+  rejectedCount: number;
+  pendingCount: number;
+  acceptedRate: number | null;
+}
+
+export interface AIScenarioEval extends AIDecisionMetrics {
   kind: string;
   count: number;
   usefulRate: number;
-  acceptedRate: number;
   avgConfidence: number;
 }
 
-export interface AIEvaluationReport {
+export interface AISkillEval extends AIDecisionMetrics {
+  skillCode: string;
+  skillName?: string;
+  count: number;
+  usefulRate: number;
+  avgConfidence: number;
+  healthScore: number | null;
+  isPilot: boolean;
+}
+
+export interface AIEvaluationReport extends AIDecisionMetrics {
   generatedAt: string;
   lookbackDays: number;
   totalFeedback: number;
   usefulRate: number;
-  acceptedRate: number;
   avgConfidence: number;
-  healthScore: number;
+  healthScore: number | null;
+  minHealthDecisions: number;
   hasData: boolean;
   byScenario: AIScenarioEval[];
+  bySkill: AISkillEval[];
   confidenceCalibration: AICalibrationBucket[];
   platform: {
     llmCallCount: number;
@@ -297,7 +314,24 @@ export interface AIAuditEntry {
   promptVersion: string;
   model: string;
   confidence: number;
-  accepted: boolean;
+  accepted: boolean | null;
+  /**
+   * 决策绑定（V3.0 §10）：accepted 回答「批没批」，decidedBy/decidedAt 回答
+   * 「谁在何时批的」。未决策行这两个字段缺失（不是 0）——「没有决策者」
+   * 与「决策者是 0」是两种不同语义。
+   */
+  decidedBy?: number;
+  decidedAt?: string;
+  /**
+   * 内容绑定（V3.0 §10）：suggestionBody 是**被审批的建议本体**，
+   * suggestion 是面向读面的元数据摘要——两者是不同语义，不可混用。
+   * suggestionFingerprint 是本体的稳定指纹，决策时回传即可在「内容已变」
+   * 时被服务端拒绝（须重新查看后再决策）。
+   * 存量行没有绑定值时这两个字段缺失（不是空串）——「没有内容」与
+   * 「内容是空串」是两种不同语义。
+   */
+  suggestionBody?: string;
+  suggestionFingerprint?: string;
   suggestion: Record<string, unknown> | null;
   notes: string;
 }
@@ -332,10 +366,21 @@ export async function aiGetAuditLogs(params: {
 
 // Audit Console 的 Accept/Revoke：翻转单条 ai_feedbacks 行的 accepted 列，
 // 仅 item_type='ai_audit' 的行可改。
-export async function aiUpdateAuditAccepted(id: number, accepted: boolean): Promise<{ id: number; accepted: boolean }> {
-  return httpClient.patch<{ id: number; accepted: boolean }>(
+//
+// 决策绑定（V3.0 §10）：后端会一并落 decided_by/decided_at 并在响应里
+// 回显 decidedBy。缺身份的请求会被后端拒绝（401），不会产生空心决策行。
+export async function aiUpdateAuditAccepted(
+  id: number,
+  accepted: boolean,
+  suggestionFingerprint?: string,
+): Promise<{ id: number; accepted: boolean; decidedBy?: number }> {
+  const payload: { accepted: boolean; suggestionFingerprint?: string } = { accepted };
+  if (suggestionFingerprint) {
+    payload.suggestionFingerprint = suggestionFingerprint;
+  }
+  return httpClient.patch<{ id: number; accepted: boolean; decidedBy?: number }>(
     `/api/v1/ai/audit-logs/${id}`,
-    { accepted },
+    payload,
   );
 }
 

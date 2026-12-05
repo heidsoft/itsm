@@ -257,6 +257,11 @@ func TestProvisioningCrossTenant_HTTP(t *testing.T) {
 	t.Run("跨租户执行 fail closed 且状态不被推进；同租户执行到 succeeded", func(t *testing.T) {
 		srE := fx.newApprovedSR(t, "SR 交付执行隔离")
 		taskE := fx.newPendingTask(t, srE)
+		// 真实链路 CreateTaskFromServiceRequest 在同事务把 SR 推到 provisioning；
+		// 本用例手工建了 pending task，须同步 SR 状态，否则构造出「task 已建但 SR
+		// 仍待审批」的不真实组合，会被交付前置守卫正确拒绝（V3.0 第 12 轮）。
+		fx.client.ServiceRequest.UpdateOneID(srE.ID).
+			SetStatus(domainServiceRequest.StatusProvisioning).SaveX(context.Background())
 		beforeCmds := nCommands(t, fx)
 
 		w := fx.do(t, http.MethodPost, fmt.Sprintf("/api/v1/provisioning-tasks/%d/execute", taskE.ID), fx.stranger, nil)
@@ -270,7 +275,7 @@ func TestProvisioningCrossTenant_HTTP(t *testing.T) {
 		assert.Equal(t, "pending", task.Status, "跨租户执行不得把任务推进到 running/succeeded")
 		sr, err := fx.client.ServiceRequest.Get(ctx, srE.ID)
 		require.NoError(t, err)
-		assert.Equal(t, domainServiceRequest.StatusSecurityApproved, sr.Status, "SR 状态不得被跨租户执行推进")
+		assert.Equal(t, domainServiceRequest.StatusProvisioning, sr.Status, "SR 状态不得被跨租户执行推进")
 
 		// 与不存在的任务同形态
 		w2 := fx.do(t, http.MethodPost, "/api/v1/provisioning-tasks/999999/execute", fx.stranger, nil)

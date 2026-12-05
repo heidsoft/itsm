@@ -135,6 +135,26 @@ var RegisteredMigrations = []Migration{
 		Description: "Add skill_definitions table for AI skill metadata persistence (builtin idempotent seed + tenant custom skill restore)",
 		RollbackSQL: "DROP TABLE IF EXISTS skill_definitions;",
 	},
+	{
+		// V3.0 §10：审批记录必须绑定执行身份。accepted 只记录「批没批」，
+		// decided_by / decided_at 记录「谁在何时批的」。此前 PATCH
+		// /ai/audit-logs/:id 只 SET accepted 一列，决策者身份完全不落库，
+		// 事后审计无法回答「这条采纳是谁做的」。
+		Version:     "024_add_ai_feedback_decision_binding",
+		Description: "Add decided_by/decided_at columns to ai_feedbacks so accept/reject decisions record who decided and when (V3.0 §10 decision binding)",
+		RollbackSQL: "ALTER TABLE ai_feedbacks DROP COLUMN IF EXISTS decided_by; ALTER TABLE ai_feedbacks DROP COLUMN IF EXISTS decided_at;",
+	},
+	{
+		// V3.0 §10「审批记录必须绑定具体操作内容」+「如果审批后操作参数发生变化，
+		// 必须重新评估并重新审批」：底账此前只存建议的元数据摘要（摘要长度、
+		// 分类、计数），不存操作者实际审批的建议本体——审计无法回答「批的
+		// 是哪一份内容」。suggestion_body 存建议本体，suggestion_fingerprint
+		// 存该本体的稳定指纹（键序无关的规范化 JSON + SHA-256 截断），
+		// 为「内容变化须重新审批」提供可重复计算的判据。
+		Version:     "025_add_ai_feedback_suggestion_binding",
+		Description: "Add suggestion_body/suggestion_fingerprint columns to ai_feedbacks so decisions bind the reviewed content itself, not only metadata (V3.0 §10 content binding)",
+		RollbackSQL: "ALTER TABLE ai_feedbacks DROP COLUMN IF EXISTS suggestion_body; ALTER TABLE ai_feedbacks DROP COLUMN IF EXISTS suggestion_fingerprint;",
+	},
 }
 
 // PostSchemaMigrations returns a defensive copy of the canonical active stream.
@@ -914,6 +934,16 @@ CREATE TABLE IF NOT EXISTS skill_definitions (
 );
 CREATE INDEX IF NOT EXISTS idx_skill_definitions_tenant ON skill_definitions(tenant_id);
 CREATE INDEX IF NOT EXISTS idx_skill_definitions_checksum ON skill_definitions(checksum);
+`
+	case "024_add_ai_feedback_decision_binding":
+		return `
+ALTER TABLE ai_feedbacks ADD COLUMN IF NOT EXISTS decided_by INT;
+ALTER TABLE ai_feedbacks ADD COLUMN IF NOT EXISTS decided_at TIMESTAMPTZ;
+`
+	case "025_add_ai_feedback_suggestion_binding":
+		return `
+ALTER TABLE ai_feedbacks ADD COLUMN IF NOT EXISTS suggestion_body TEXT;
+ALTER TABLE ai_feedbacks ADD COLUMN IF NOT EXISTS suggestion_fingerprint VARCHAR(64);
 `
 	default:
 		return ""

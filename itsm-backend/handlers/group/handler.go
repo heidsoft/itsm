@@ -195,6 +195,7 @@ func (h *Handler) GetGroup(c *gin.Context) {
 // @Success 200 {object} common.Response{data=dto.GroupResponse}
 // @Failure 400 {object} common.Response
 // @Failure 404 {object} common.Response
+// @Failure 409 {object} common.Response
 // @Router /api/v1/groups/{id} [put]
 func (h *Handler) UpdateGroup(c *gin.Context) {
 	idStr := c.Param("id")
@@ -219,7 +220,10 @@ func (h *Handler) UpdateGroup(c *gin.Context) {
 	group, err := h.svc.UpdateGroup(c.Request.Context(), id, &req, tenantID)
 	if err != nil {
 		h.logger.Errorf("更新组失败: %v", err)
-		common.FailWithErr(c, err, "操作失败")
+		// 用 RespondError 而不是 FailWithErr：后者会把 AppError 的领域文案替换成
+		// 兜底串，而「该组已被哪些流程引用、不能改名」的诊断正是使用者
+		// 需要看到的那句话——否则守卫在用户侧只表现为「操作失败」。
+		common.RespondError(c, err, "更新组失败")
 		return
 	}
 
@@ -236,6 +240,7 @@ func (h *Handler) UpdateGroup(c *gin.Context) {
 // @Success 200 {object} common.Response
 // @Failure 400 {object} common.Response
 // @Failure 404 {object} common.Response
+// @Failure 409 {object} common.Response
 // @Router /api/v1/groups/{id} [delete]
 func (h *Handler) DeleteGroup(c *gin.Context) {
 	idStr := c.Param("id")
@@ -253,7 +258,8 @@ func (h *Handler) DeleteGroup(c *gin.Context) {
 	err = h.svc.DeleteGroup(c.Request.Context(), id, tenantID)
 	if err != nil {
 		h.logger.Errorf("删除组失败: %v", err)
-		common.FailWithErr(c, err, "操作失败")
+		// 同 UpdateGroup：必须透出引用诊断，不能退化成通用兜底文案。
+		common.RespondError(c, err, "删除组失败")
 		return
 	}
 
@@ -402,4 +408,50 @@ func (h *Handler) GetGroupMembers(c *gin.Context) {
 	}
 
 	common.Success(c, response)
+}
+
+// GetGroupReferences 查询组的审批引用关系
+// @Summary 查询组的审批引用关系
+// @Description 只读查询该组名在本租户内被哪些生效流程定义或审批链引用，供改名/删除前评估影响。严格限定当前租户。
+// @Tags 组管理
+// @Accept json
+// @Produce json
+// @Param id path int true "组ID"
+// @Success 200 {object} common.Response{data=dto.GroupReferencesResponse}
+// @Failure 400 {object} common.Response
+// @Failure 401 {object} common.Response
+// @Failure 404 {object} common.Response
+// @Failure 500 {object} common.Response
+// @Router /api/v1/groups/{id}/references [get]
+func (h *Handler) GetGroupReferences(c *gin.Context) {
+	idStr := c.Param("id")
+	id, err := strconv.Atoi(idStr)
+	if err != nil {
+		common.Fail(c, common.ParamErrorCode, "无效的组ID")
+		return
+	}
+
+	// 租户只能来自认证上下文，不接受任何查询参数覆盖（防跨租户 IDOR）。
+	tenantID, ok := middleware.TenantIDOrUnauthorized(c)
+	if !ok {
+		return
+	}
+
+	refs, err := h.svc.GetGroupReferences(c.Request.Context(), id, tenantID)
+	if err != nil {
+		common.RespondError(c, err, "查询组引用关系失败")
+		return
+	}
+
+	// Items 初始化为空切片：无引用返回 [] 而不是 null。
+	items := make([]*dto.GroupReferenceDTO, 0, len(refs))
+	for _, r := range refs {
+		items = append(items, &dto.GroupReferenceDTO{
+			Kind:   r.Kind,
+			RefID:  r.RefID,
+			RefKey: r.RefKey,
+			NodeID: r.NodeID,
+		})
+	}
+	common.Success(c, &dto.GroupReferencesResponse{Items: items, Total: int64(len(refs))})
 }

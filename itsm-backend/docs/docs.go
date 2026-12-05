@@ -8318,6 +8318,12 @@ const docTemplate = `{
                         "schema": {
                             "$ref": "#/definitions/common.Response"
                         }
+                    },
+                    "409": {
+                        "description": "Conflict",
+                        "schema": {
+                            "$ref": "#/definitions/common.Response"
+                        }
                     }
                 }
             },
@@ -8357,6 +8363,12 @@ const docTemplate = `{
                     },
                     "404": {
                         "description": "Not Found",
+                        "schema": {
+                            "$ref": "#/definitions/common.Response"
+                        }
+                    },
+                    "409": {
+                        "description": "Conflict",
                         "schema": {
                             "$ref": "#/definitions/common.Response"
                         }
@@ -8523,6 +8535,74 @@ const docTemplate = `{
                     },
                     "404": {
                         "description": "Not Found",
+                        "schema": {
+                            "$ref": "#/definitions/common.Response"
+                        }
+                    }
+                }
+            }
+        },
+        "/api/v1/groups/{id}/references": {
+            "get": {
+                "description": "只读查询该组名在本租户内被哪些生效流程定义或审批链引用，供改名/删除前评估影响。严格限定当前租户。",
+                "consumes": [
+                    "application/json"
+                ],
+                "produces": [
+                    "application/json"
+                ],
+                "tags": [
+                    "组管理"
+                ],
+                "summary": "查询组的审批引用关系",
+                "parameters": [
+                    {
+                        "type": "integer",
+                        "description": "组ID",
+                        "name": "id",
+                        "in": "path",
+                        "required": true
+                    }
+                ],
+                "responses": {
+                    "200": {
+                        "description": "OK",
+                        "schema": {
+                            "allOf": [
+                                {
+                                    "$ref": "#/definitions/common.Response"
+                                },
+                                {
+                                    "type": "object",
+                                    "properties": {
+                                        "data": {
+                                            "$ref": "#/definitions/dto.GroupReferencesResponse"
+                                        }
+                                    }
+                                }
+                            ]
+                        }
+                    },
+                    "400": {
+                        "description": "Bad Request",
+                        "schema": {
+                            "$ref": "#/definitions/common.Response"
+                        }
+                    },
+                    "401": {
+                        "description": "Unauthorized",
+                        "schema": {
+                            "$ref": "#/definitions/common.Response"
+                        }
+                    },
+                    "404": {
+                        "description": "Not Found",
+                        "schema": {
+                            "$ref": "#/definitions/common.Response"
+                        }
+                    },
+                    "500": {
+                        "description": "Internal Server Error",
                         "schema": {
                             "$ref": "#/definitions/common.Response"
                         }
@@ -26879,9 +26959,6 @@ const docTemplate = `{
                 "description": {
                     "type": "string"
                 },
-                "isSystem": {
-                    "type": "boolean"
-                },
                 "name": {
                     "type": "string"
                 },
@@ -27043,6 +27120,11 @@ const docTemplate = `{
                 "reason": {
                     "type": "string",
                     "maxLength": 500
+                },
+                "requestId": {
+                    "description": "RequestID 提交幂等键：客户端在提交时生成并复用，同一 (租户,申请人,requestId) 只落一条申请。\n兼容期可选；空串按未提交处理。最长 128 与 ent schema request_key 字段一致。",
+                    "type": "string",
+                    "maxLength": 128
                 },
                 "sourceIpWhitelist": {
                     "type": "array",
@@ -27989,6 +28071,37 @@ const docTemplate = `{
                     "type": "integer"
                 },
                 "totalPages": {
+                    "type": "integer"
+                }
+            }
+        },
+        "dto.GroupReferenceDTO": {
+            "type": "object",
+            "properties": {
+                "kind": {
+                    "type": "string"
+                },
+                "nodeId": {
+                    "type": "string"
+                },
+                "refId": {
+                    "type": "integer"
+                },
+                "refKey": {
+                    "type": "string"
+                }
+            }
+        },
+        "dto.GroupReferencesResponse": {
+            "type": "object",
+            "properties": {
+                "items": {
+                    "type": "array",
+                    "items": {
+                        "$ref": "#/definitions/dto.GroupReferenceDTO"
+                    }
+                },
+                "total": {
                     "type": "integer"
                 }
             }
@@ -34179,7 +34292,7 @@ const docTemplate = `{
 
 // SwaggerInfo holds exported Swagger Info so clients can modify it
 var SwaggerInfo = &swag.Spec{
-	Version:          "1.6.60",
+	Version:          "1.6.72",
 	Host:             "",
 	BasePath:         "/api/v1",
 	Schemes:          []string{},

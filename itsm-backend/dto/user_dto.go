@@ -1,8 +1,13 @@
 package dto
 
 import (
+	"errors"
 	"time"
 )
+
+// ErrTenantLastAdministrator 租户内已无其他存活管理员，不允许删除/停用/降级
+// 最后一名管理员。handler 统一映射为 403 + 可行动文案（先新增或提升管理员）。
+var ErrTenantLastAdministrator = errors.New("租户必须至少保留一名启用的管理员，请先新增或提升其他用户")
 
 // CreateUserRequest 创建用户请求
 type CreateUserRequest struct {

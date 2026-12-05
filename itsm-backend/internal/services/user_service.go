@@ -30,6 +30,50 @@ func NewUserService(client *ent.Client, logger *zap.SugaredLogger) *UserService 
 	}
 }
 
+// lastAdministratorRoles 是「谁能在租户失去管理员后恢复管理面」的 ent 谓词口径，
+// 与 domain/role.IsUserAdministrator 同源，禁止在这里另写角色列表。
+var lastAdministratorRoles = []user.Role{
+	user.Role(domainrole.SuperAdmin),
+	user.Role(domainrole.SysAdmin),
+	user.Role(domainrole.Admin),
+}
+
+// ensureTenantRetainsAdministrator 校验排除本次受影响用户后，租户仍有至少一名
+// active、未软删、主角色为管理员的用户。已停用/已软删管理员不计入，避免把
+// 「名义上还有管理员」当成「还能恢复」。
+//
+// 采用与既有 rank 守卫同级的「先查后写」口径：并发窗口是已知残余，设计文档记录。
+// 查询失败返回普通错误，调用方直接拒绝写入，不把「未知」当「安全」。
+func (s *UserService) ensureTenantRetainsAdministrator(ctx context.Context, tenantID int, affectedIDs ...int) error {
+	query := s.client.User.Query().Where(
+		user.TenantIDEQ(tenantID),
+		user.ActiveEQ(true),
+		user.DeletedAtIsNil(),
+		user.RoleIn(lastAdministratorRoles...),
+	)
+	if len(affectedIDs) > 0 {
+		query = query.Where(user.IDNotIn(affectedIDs...))
+	}
+	count, err := query.Count(ctx)
+	if err != nil {
+		return fmt.Errorf("校验租户管理员数量失败: %w", err)
+	}
+	if count == 0 {
+		return dto.ErrTenantLastAdministrator
+	}
+	return nil
+}
+
+// guardRemoveAdministrator 在写操作前调用：目标当前是管理员且本次会移除其管理员
+// 资格（删除/停用/降级）时，必须保证租户还有其他存活管理员。
+func (s *UserService) guardRemoveAdministrator(ctx context.Context, target *ent.User, tenantID int, additionalAffected ...int) error {
+	if target == nil || !domainrole.IsUserAdministrator(string(target.Role)) {
+		return nil
+	}
+	ids := append([]int{target.ID}, additionalAffected...)
+	return s.ensureTenantRetainsAdministrator(ctx, tenantID, ids...)
+}
+
 // CreateUser 创建用户
 func (s *UserService) CreateUser(ctx context.Context, req *dto.CreateUserRequest, tenantID int) (*ent.User, error) {
 	s.logger.Infof("创建用户: %s", req.Username)
@@ -372,6 +416,13 @@ func (s *UserService) UpdateUser(ctx context.Context, id int, req *dto.UpdateUse
 			return nil, fmt.Errorf("无效的用户角色: %s", role)
 		}
 		if role != string(existingUser.Role) {
+			// 降级最后一名管理员会锁死租户（没人能再创建/提升管理员）。
+			// 必须在角色写入和 token 吊销这两个副作用之前守卫；管理员之间转换不移除资格。
+			if !domainrole.IsUserAdministrator(role) {
+				if guardErr := s.guardRemoveAdministrator(ctx, existingUser, tenantID); guardErr != nil {
+					return nil, guardErr
+				}
+			}
 			update = update.SetRole(user.Role(role))
 			// 角色变更后立即吊销该用户全部存量 access token，
 			// 防止旧角色权限在 token 有效期内（15 分钟）继续生效。
@@ -445,9 +496,14 @@ func (s *UserService) DeleteUser(ctx context.Context, id int, tenantID int) erro
 	s.logger.Infof("删除用户: ID=%d", id)
 
 	// 检查用户是否存在
-	_, err := s.GetUserByID(ctx, id, tenantID)
+	target, err := s.GetUserByID(ctx, id, tenantID)
 	if err != nil {
 		return err
+	}
+
+	// 删除最后一名管理员会锁死租户：软删后该用户不可复活、无法再提升他人。
+	if guardErr := s.guardRemoveAdministrator(ctx, target, tenantID); guardErr != nil {
+		return guardErr
 	}
 
 	// 软删语义（2026-10-29）：deleted_at 与「停用」分离。
@@ -485,7 +541,7 @@ func (s *UserService) ChangeUserStatus(ctx context.Context, id int, active bool,
 	s.logger.Infof("更改用户状态: ID=%d, active=%t, currentUserID=%d", id, active, currentUserID)
 
 	// 检查用户是否存在
-	_, err := s.GetUserByID(ctx, id, tenantID)
+	target, err := s.GetUserByID(ctx, id, tenantID)
 	if err != nil {
 		return err
 	}
@@ -493,6 +549,13 @@ func (s *UserService) ChangeUserStatus(ctx context.Context, id int, active bool,
 	// 防止用户停用自己
 	if id == currentUserID && !active {
 		return fmt.Errorf("不能停用当前登录用户")
+	}
+
+	// 停用最后一名管理员同样锁死租户（token 还会被吊销，无法再用原账号恢复）。
+	if !active {
+		if guardErr := s.guardRemoveAdministrator(ctx, target, tenantID); guardErr != nil {
+			return guardErr
+		}
 	}
 
 	err = s.client.User.UpdateOneID(id).
@@ -619,6 +682,26 @@ func (s *UserService) BatchUpdateUsers(ctx context.Context, req *dto.BatchUpdate
 	}
 	if matched != len(ids) {
 		return fmt.Errorf("部分用户不存在或不属于当前租户，请刷新列表后重试")
+	}
+
+	// 批量停用是单次请求里唯一能「一次清空全部管理员」的入口。
+	// 只要批次中有任一存活管理员，就按整批排除后再计数——批次外必须仍有人能恢复管理面。
+	if req.Action == "deactivate" {
+		adminCount, err := s.client.User.Query().Where(
+			user.IDIn(ids...),
+			user.TenantIDEQ(tenantID),
+			user.ActiveEQ(true),
+			user.DeletedAtIsNil(),
+			user.RoleIn(lastAdministratorRoles...),
+		).Count(ctx)
+		if err != nil {
+			return fmt.Errorf("校验批量管理员数量失败: %w", err)
+		}
+		if adminCount > 0 {
+			if guardErr := s.ensureTenantRetainsAdministrator(ctx, tenantID, ids...); guardErr != nil {
+				return guardErr
+			}
+		}
 	}
 
 	update := s.client.User.Update().

@@ -50,7 +50,7 @@ type Service struct {
 // item_type='ai_audit' 行（accepted=NULL 未决策），返回行 ID 供操作者经
 // PATCH /ai/audit-logs/:id 翻转采纳/拒绝。生产实现是共享层 AI 遥测服务。
 type AuditLedgerWriter interface {
-	RecordDecisionAudit(ctx context.Context, tenantID, userID int, reqID, scenario, inputRef, promptVersion, model string, confidence float64, suggestion map[string]interface{}) (int64, error)
+	RecordDecisionAudit(ctx context.Context, tenantID, userID int, reqID, scenario, inputRef, promptVersion, model string, confidence float64, suggestion map[string]interface{}, suggestionBody string) (int64, error)
 }
 
 // ragStreamer 是流式问答的可选能力接口，与 RAGChatService 分开声明。
@@ -977,6 +977,9 @@ func (s *Service) ChatWithTrace(ctx context.Context, tenantID, userID int, query
 			"retrievalMode": mode,
 			"hitCount":      hitCount(answers),
 		},
+		// 建议本体（V3.0 §10）：检索命中的知识片段就是被交付给用户的答案
+		// 依据。此前底账只存命中数，审计无从回答「当时检索到了什么」。
+		chatSuggestionBody(answers),
 	)
 	if ledgerErr != nil {
 		s.logger.Warnw("Chat: audit ledger write failed (best-effort)", "error", ledgerErr)
@@ -1007,6 +1010,116 @@ func hitCount(answers interface{}) int {
 		return len(items)
 	}
 	return 0
+}
+
+// marshalSuggestionBody 把建议本体序列化成底账存储与指纹计算用的文本。
+//
+// 为什么是**稳定的 JSON 文本**而不是 Go 结构体指针：底账要在进程重启、
+// 跨版本升级后仍能被读回与比对，存文本是唯一稳妥形态。序列化失败
+// （如含不可 JSON 化的值）返回空串——空串表示「本行没有可比对的内容」，
+// 与「有内容且指纹相同」是两种不同语义，决策入口据此区分。
+//
+// 用 json.Marshal 而非手拼字符串：Go 的 json.Marshal 对 map 键按字典序
+// 输出，键序确定；内容指纹再对合法 JSON 做规范化，同一语义内容恒得同指纹。
+func marshalSuggestionBody(body map[string]interface{}) string {
+	if body == nil {
+		return ""
+	}
+	raw, err := json.Marshal(body)
+	if err != nil {
+		return ""
+	}
+	return string(raw)
+}
+
+// chatSuggestionBody 提取检索命中的建议本体（V3.0 §10）。
+//
+// 每条命中取「内容 + 得分 + 来源」三要素：内容是被交付给用户的答案依据，
+// 得分是检索置信度的来源，来源让审计能追到知识库的具体条目。
+// 命中正文可能很长，逐条截断到 200 字符——审计需要能辨认「是哪一段」，
+// 不需要把整篇知识库文章复制进底账。
+func chatSuggestionBody(answers interface{}) string {
+	items, ok := answers.([]map[string]any)
+	if !ok || len(items) == 0 {
+		return ""
+	}
+	hits := make([]map[string]interface{}, 0, len(items))
+	for _, item := range items {
+		entry := map[string]interface{}{}
+		for _, key := range []string{"content", "text", "title", "source", "id", "score"} {
+			if value, exists := item[key]; exists {
+				if text, isText := value.(string); isText {
+					entry[key] = truncateForRef(text, 200)
+					continue
+				}
+				entry[key] = value
+			}
+		}
+		if len(entry) > 0 {
+			hits = append(hits, entry)
+		}
+	}
+	if len(hits) == 0 {
+		return ""
+	}
+	return marshalSuggestionBody(map[string]interface{}{"hits": hits})
+}
+
+// forecastSuggestionBody 提取 SLA 预测的建议本体（V3.0 §10）。
+//
+// 本体是「洞察正文 + 趋势 + 季节性 + 异常日期 + 预测点」——这些就是被
+// 拿去支撑容量/风险决策的内容，也是操作者在审批时应当看到的东西。
+// 只取模型与置信度是不够的：那两个是「这条记录是什么类型」，不是「内容」。
+func forecastSuggestionBody(output *dto.ForecastOutput) string {
+	if output == nil {
+		return ""
+	}
+	points := make([]map[string]interface{}, 0, len(output.Predictions))
+	for _, p := range output.Predictions {
+		points = append(points, map[string]interface{}{
+			"date":           p.Date.Format("2006-01-02"),
+			"predictedValue": p.Predicted,
+			"lowerBound":     p.LowerBound,
+			"upperBound":     p.UpperBound,
+			"confidence":     p.Confidence,
+			"anomaly":        p.Anomaly,
+		})
+	}
+	return marshalSuggestionBody(map[string]interface{}{
+		"insights":     output.Insights,
+		"trend":        output.Trend,
+		"seasonality":  output.Seasonality,
+		"anomalyDates": output.AnomalyDates,
+		"predictions":  points,
+	})
+}
+
+// legacyForecastSuggestionBody 提取 legacy 预测服务的建议本体。
+//
+// 与 forecastSuggestionBody 分开而非硬塞进一个函数：两条路的产出结构
+// 不同（legacy 无 insights/seasonality/anomalyDates），但「审批必须绑定
+// 内容」的要求一视同仁——legacy 兜底路同样会被拿去决策，同样不得只留
+// 一个 model 字段。
+func legacyForecastSuggestionBody(res *dto.TrendPredictionResponse) string {
+	if res == nil {
+		return ""
+	}
+	points := make([]map[string]interface{}, 0, len(res.Predictions))
+	for _, p := range res.Predictions {
+		points = append(points, map[string]interface{}{
+			"date":           p.Date,
+			"predictedValue": p.PredictedValue,
+			"lowerBound":     p.LowerBound,
+			"upperBound":     p.UpperBound,
+			"confidence":     p.Confidence,
+			"category":       p.Category,
+			"priority":       p.Priority,
+		})
+	}
+	return marshalSuggestionBody(map[string]interface{}{
+		"predictions": points,
+		"scope":       res.Scope,
+	})
 }
 
 // truncateForRef 把用户输入截断后作为底账的 inputRef：原样入库会让一条超长
@@ -1466,6 +1579,13 @@ func (s *Service) withSummaryAudit(ctx context.Context, ticketID, tenantID, user
 			"confidenceNotApplicable": true,
 			"summaryChars":            len([]rune(summary)),
 		},
+		// 建议本体（V3.0 §10）：摘要正文就是操作者审批的内容。此前底账只存
+		// summaryChars（长度），审计据此无法回答「批的是哪一段摘要」——
+		// 内容变了（重新摘要）也完全无从察觉。
+		marshalSuggestionBody(map[string]interface{}{
+			"summary": summary,
+			"method":  method,
+		}),
 	)
 	if err != nil {
 		s.logger.Warnw("SummarizeTicket: audit ledger write failed (best-effort)", "error", err)
@@ -1540,7 +1660,8 @@ func (s *Service) GetTrendPrediction(ctx context.Context, req *dto.TrendPredicti
 				model, confidence = output.Model, output.Confidence
 			}
 			auditID := s.recordForecastAudit(ctx, tenantID, userID,
-				fmt.Sprintf("trend:%s", req.PredictionType), model, confidence)
+				fmt.Sprintf("trend:%s", req.PredictionType), model, confidence,
+				forecastSuggestionBody(output))
 			return normalizeForecastOutput(output, slaForecastPromptVersion, auditID), nil
 		}
 		// Fall back to legacy prediction service on error
@@ -1556,7 +1677,8 @@ func (s *Service) GetTrendPrediction(ctx context.Context, req *dto.TrendPredicti
 	if res != nil {
 		res.PromptVersion = slaForecastPromptVersion
 		res.AuditID = s.recordForecastAudit(ctx, tenantID, userID,
-			fmt.Sprintf("trend:%s", req.PredictionType), res.Model, res.Confidence)
+			fmt.Sprintf("trend:%s", req.PredictionType), res.Model, res.Confidence,
+			legacyForecastSuggestionBody(res))
 	}
 	return res, nil
 }
@@ -1567,7 +1689,7 @@ func (s *Service) GetTrendPrediction(ctx context.Context, req *dto.TrendPredicti
 // 预测与分诊同源地落 ai_audit：采纳/拒绝统一走 PATCH /ai/audit-logs/:id，
 // 不再由前端自报。confidence 直接取 ForecastOutput 的真实计算值——它与分诊
 // 不同，预测本来就有可计算的置信度（不是生成类产出）。
-func (s *Service) recordForecastAudit(ctx context.Context, tenantID, userID int, inputRef, model string, confidence float64) int64 {
+func (s *Service) recordForecastAudit(ctx context.Context, tenantID, userID int, inputRef, model string, confidence float64, suggestionBody string) int64 {
 	if s.auditLedger == nil {
 		return 0
 	}
@@ -1575,6 +1697,7 @@ func (s *Service) recordForecastAudit(ctx context.Context, tenantID, userID int,
 		ledgerRequestID(ctx, "forecast"),
 		"forecast", inputRef, slaForecastPromptVersion, model, confidence,
 		map[string]interface{}{"model": model},
+		suggestionBody,
 	)
 	if err != nil {
 		s.logger.Warnw("forecast: audit ledger write failed (best-effort)", "error", err)
@@ -1659,7 +1782,8 @@ func (s *Service) GetForecastInsights(ctx context.Context, req *dto.TrendPredict
 	// 管理者并据此做决策，没有口径版本就没有办法解释「为什么上个月这么说、
 	// 这个月又那么说」）。
 	auditID := s.recordForecastAudit(ctx, tenantID, userID,
-		fmt.Sprintf("insights:%s", req.PredictionType), output.Model, output.Confidence)
+		fmt.Sprintf("insights:%s", req.PredictionType), output.Model, output.Confidence,
+		forecastSuggestionBody(output))
 	return map[string]interface{}{
 		"confidence":    output.Confidence,
 		"model":         output.Model,
@@ -1687,11 +1811,15 @@ func (s *Service) SaveFeedback(ctx context.Context, tenantID, userID int, reques
 // UpdateAuditAccepted flips accepted on an ai_feedbacks row whose item_type
 // is 'ai_audit'. Returns ErrFeedbackNotFound (dto sentinel) when the row is
 // missing, belongs to another tenant, or is not an audit row.
-func (s *Service) UpdateAuditAccepted(ctx context.Context, tenantID int, id int64, accepted bool) error {
+//
+// actorID 是做出 accept/reject 决策的用户：与行原作者（user_id，建议的
+// 服务端落账触发者）不是同一个人——操作者审批他人或自己触发的 AI 建议
+// 都是合法场景，但「谁批的」必须如实记录（V3.0 §10 决策绑定）。
+func (s *Service) UpdateAuditAccepted(ctx context.Context, tenantID int, id int64, actorID int, accepted bool, expectedFingerprint string) error {
 	if s.aiTelemetryService == nil {
 		return fmt.Errorf("AI telemetry service not initialized")
 	}
-	return s.aiTelemetryService.UpdateAuditAccepted(ctx, tenantID, id, accepted)
+	return s.aiTelemetryService.UpdateAuditAccepted(ctx, tenantID, id, actorID, accepted, expectedFingerprint)
 }
 
 func (s *Service) GetMetrics(ctx context.Context, tenantID int, lookbackDays int) (interface{}, error) {
@@ -1773,11 +1901,21 @@ func (s *Service) TriageTicket(ctx context.Context, tenantID int, userID int, ti
 			if result.Degraded {
 				metadata["degradedReason"] = result.DegradedReason
 			}
+			// 建议本体（V3.0 §10「绑定具体操作内容」）：操作者在 Audit Console
+			// 审批的**就是这份内容**，底账必须留得住它。metadata 只是类型摘要，
+			// 事后审计据此无法回答「批的是哪份结论」。
+			body := map[string]interface{}{
+				"category":   result.Category,
+				"priority":   result.Priority,
+				"confidence": result.Confidence,
+				"reasoning":  result.Explanation,
+				"urgency":    s.determineUrgency(result.Priority),
+			}
 			auditID, ledgerErr := s.auditLedger.RecordDecisionAudit(ctx, tenantID, userID,
 				ledgerRequestID(ctx, "triage"),
 				"triage", fmt.Sprintf("ticket:%s", title),
 				result.PromptVersion, result.Model, result.Confidence,
-				metadata,
+				metadata, marshalSuggestionBody(body),
 			)
 			if ledgerErr != nil {
 				s.logger.Warnw("TriageTicket: audit ledger write failed (best-effort)", "error", ledgerErr)

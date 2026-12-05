@@ -1,4 +1,4 @@
-import { buildMenuTree, collectMenuDescendantIds } from '../menuTreeUtils';
+import { buildMenuTree, collectMenuDescendantIds, selectableParentIds } from '../menuTreeUtils';
 
 const menus = [
   { id: 1, parentId: null, sortOrder: 2 },
@@ -48,5 +48,23 @@ describe('collectMenuDescendantIds', () => {
       { id: 2, parentId: 1, sortOrder: 2 },
     ];
     expect(collectMenuDescendantIds(cyclic, 1)).toEqual(new Set([1, 2]));
+  });
+});
+
+describe('selectableParentIds', () => {
+  it('新建菜单只能挂到顶级菜单（侧栏不渲染第三级）', () => {
+    expect(selectableParentIds(menus)).toEqual(new Set([1, 2, 6]));
+  });
+
+  it('编辑叶子菜单时可挂到其它顶级菜单，但不能挂到二级菜单', () => {
+    expect(selectableParentIds(menus, 4)).toEqual(new Set([1, 2, 6]));
+  });
+
+  it('编辑带子树的菜单时不允许再挂上级', () => {
+    expect(selectableParentIds(menus, 1)).toEqual(new Set<number>());
+  });
+
+  it('编辑根节点不能把自己当上级', () => {
+    expect(selectableParentIds(menus, 6).has(6)).toBe(false);
   });
 });
