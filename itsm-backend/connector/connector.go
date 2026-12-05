@@ -169,6 +169,11 @@ type Manifest struct {
 	Category            string        `json:"category,omitempty"`             // 分类
 	RequiredPermissions []string      `json:"required_permissions,omitempty"` // 需要的系统权限列表
 	Checksum            string        `json:"checksum,omitempty"`             // manifest 完整性校验和（注册时自动计算，sha256:...）
+
+	// RequiredCredentialKeys 是 Init 真正强制的凭据键（canonical snake_case）。
+	// 仅用于区分「还没填凭据」与「真运行故障」并生成可行动提示；Init 仍是唯一
+	// 运行判据，manifest 声明不能替代凭据校验，也不参与 checksum（诊断字段）。
+	RequiredCredentialKeys []string `json:"required_credential_keys,omitempty"`
 }
 
 // ComputeChecksum 基于 manifest 的身份与安全关键字段计算确定性校验和。

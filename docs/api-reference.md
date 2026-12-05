@@ -4764,6 +4764,7 @@ Authorization: Bearer <accessToken>
 |---|---|
 | `status` | `installing` / `active` / `disabled` / `failed` / `uninstalled` |
 | `errorMessage` | 最近一次失败原因。连接器类商品**必看**：`failed` 时这里写着为什么起不来 |
+| `missingCredentials` | 可选；仅连接器商品有。provider manifest 声明但配置中仍为空的必填凭据键（canonical snake_case，如 `corp_id`）。只含键名，不含值或掩码值；manifest 未登记/未声明时省略 |
 
 | 情形 | 结果 |
 |---|---|
@@ -4828,6 +4829,12 @@ Content-Type: application/json
 
 顺序是**先让运行态用新配置起来、成功后才落库**。反序会在失败时留下「库是新凭据、
 内存是旧凭据」的分裂状态：用户以为换了 token 已生效，实际仍在用旧的发消息。
+
+`missingCredentials` 只回答「还缺哪个键」，判据是 provider manifest 中与 `Init` 一致的
+必填凭据声明（如 `wecom` 的 `corp_id`/`corp_secret`），**不解析 `errorMessage`**：
+文案会随 provider 版本变化，按文案分类迟早误判。缺凭据时安装记录仍是 `failed`
+（状态枚举未变），前端据此显示为「待配置」并突出配置入口；凭据齐备但真失败的
+记录没有这个字段，仍按 `failed` 显示原因。出站只给键名，配置值继续受 `***` 掩码保护。
 
 ### 卸载
 
@@ -4944,6 +4951,8 @@ GET /api/v1/marketplace/dependency-status
   而写错配置的记录比报错更糟，因此参数名与文档统一写 `itemId`（HTTP 路径形状不变）。
 - 安装记录是租户级数据：出站 DTO 只含脱敏后的 `config`（token/secret/password 类键值替换为
   `***`），且响应不含 `tenant_id`、`edges` 或目录侧的装载定位符。
+- 连接器安装记录的 `missingCredentials` 只列仍为空的必填凭据键，供界面区分「待配置」与
+  「运行失败」；它不返回任何值（连掩码值也不返回），也不改变 `status` 枚举。
 
 ## 商品目录管理（平台级）
 

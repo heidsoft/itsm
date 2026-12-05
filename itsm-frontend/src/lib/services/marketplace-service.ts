@@ -63,6 +63,8 @@ export interface TenantInstallation {
   lastUpdatedAt?: string;
   lastUsedAt?: string;
   errorMessage?: string;
+  /** provider manifest 声明但配置中仍为空的凭据键（snake_case），只含键名不含值。 */
+  missingCredentials?: string[];
   // 以下来自安装记录的商品边，由服务端一次查询带出；缺失表示边未加载，
   // 不得为了补齐名称/描述再拉一次目录，形成第二份真相。
   itemName?: string;

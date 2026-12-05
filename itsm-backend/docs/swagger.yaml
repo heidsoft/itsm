@@ -7991,6 +7991,13 @@ definitions:
         type: string
       latestVersion:
         type: string
+      missingCredentials:
+        description: |-
+          MissingCredentials 只列 provider manifest 声明、但配置中仍为空的凭据键。
+          用于把「还没填」与「真运行故障」区分开；只含键名，绝不含值或掩码值。
+        items:
+          type: string
+        type: array
       status:
         type: string
       tenantId:
@@ -22108,6 +22115,48 @@ paths:
           schema:
             $ref: '#/definitions/common.Response'
       summary: 批量更新用户
+      tags:
+      - 用户管理
+  /api/v1/users/export:
+    get:
+      description: |-
+        按查询条件导出当前租户用户列表为 CSV（含 UTF-8 BOM，Excel 可直接打开）。
+        前端 UserApi.exportUsers 以 Blob 下载；此前后端未注册该路由，
+        请求落入 GET /users/:id 返回「用户ID格式错误」，导出功能不可用（2026-12-05 实测）。
+      parameters:
+      - description: 状态过滤
+        enum:
+        - active
+        - inactive
+        in: query
+        name: status
+        type: string
+      - description: 部门过滤
+        in: query
+        name: department
+        type: string
+      - description: 搜索关键词
+        in: query
+        name: search
+        type: string
+      produces:
+      - text/csv
+      responses:
+        "200":
+          description: OK
+          schema:
+            type: file
+        "403":
+          description: 缺少 user:read 权限
+          schema:
+            $ref: '#/definitions/common.Response'
+        "500":
+          description: 后端故障
+          schema:
+            $ref: '#/definitions/common.Response'
+      security:
+      - BearerAuth: []
+      summary: 导出用户
       tags:
       - 用户管理
   /api/v1/users/search:

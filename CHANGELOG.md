@@ -1,5 +1,7 @@
 ## [Unreleased]
 
+- **Fix（应用市场缺凭据被误报成「运行失败」）**：安装企微/飞书等连接器但未填凭据时，安装记录按既有 fail-closed 语义落 `failed` 且 `errorMessage` 带回 provider 的 Init 原文，"我的应用"把这段英文红字直接呈现，管理员分不清「还没配置」与「真跑挂了」。修复不新增状态、不改 schema/迁移/数据表：内置 provider 的 manifest 显式声明 `Init` 实际强制的凭据键（wecom=`corp_id`/`corp_secret`、feishu=`app_id`/`app_secret`、dingtalk=`app_key`/`app_secret`、email=`username`/`password`）；安装 DTO 新增可选 `missingCredentials`（只含 canonical 键名，绝不含值或掩码值），判据来自 manifest 而非易变的错误文案；前端把这类连接器显示为琥珀色「待配置」+「缺少必填凭据：… 点击右侧配置补全后保存即可启用」，并把配置按钮提升为主操作，真失败仍保持红色「运行失败」并展示原始原因。manifest 未登记/未声明时 fail-closed 不分类（宁可少报），`Init` 仍是唯一运行判据；`pending_config` 状态、凭据加密收敛与重启恢复仍属待审批设计稿，本批未实施。安装 DTO 新增字段为向后兼容的契约扩展，同步 `docs/api-reference.md`。
+
 - **Fix（AI 辅助设计「应用到画布」无反馈）**：流程设计器里用 AI 生成 BPMN 后点「应用到画布」，弹窗关闭且提示成功，但画布仍保留旧流程。根因是应用动作只改父组件 `currentXML` prop，再靠画布的 `[xml]` effect 导入，中途经 `emittedXmlRef`/`lastPropXmlRef` 回环判定与 modeler 初始化时序——判定命中时流程从未被导入，属于「假成功」。修复给 `BpmnDesignerApi` 增加命令式 `importXML(xml): Promise<boolean>`，直接对已初始化 modeler 换图、补全 BPMNDI、fit-viewport 并通过 `onChange` 回传规范化 XML；AI 弹窗优先走命令式入口，只有确实导入成功才提示成功并关闭，失败给出明确错误且不关弹窗；画布尚未就绪时保留 prop 回退路径。零 schema / 零迁移 / 零权限码 / 零 API 契约。测试：命令式换图与回环不重复导入 2 例、弹窗三路（就绪成功/未就绪回退/导入失败不假成功）+ 源码接线契约 1 例，中英 i18n 补 `applyFailedImport`。
 
 - 修复未分配工单接单时误把申请人自动指派当作人工认领的问题，保留人工分派约束和失败原因。工作流管理使用有效的 BPMN 初始草稿，设计器加载已有流程时保留真实 XML，实例写操作按权限呈现。角色权限页支持按完整权限码检索。变更批准或拒绝后立即刷新审批链，工单创建按数据读取权限加载引用选项。

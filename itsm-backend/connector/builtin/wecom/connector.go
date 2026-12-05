@@ -42,10 +42,11 @@ func (w *WeCom) Manifest() connector.Manifest {
 			connector.CapSendCard,
 			connector.CapReceiveMessage,
 		},
-		Tags:                []string{"im", "wecom", "wechat", "china"},
-		Homepage:            "https://developer.work.weixin.qq.com",
-		IsOfficial:          true,
-		RequiredPermissions: []string{"connector:write"},
+		Tags:                   []string{"im", "wecom", "wechat", "china"},
+		Homepage:               "https://developer.work.weixin.qq.com",
+		IsOfficial:             true,
+		RequiredPermissions:    []string{"connector:write"},
+		RequiredCredentialKeys: []string{"corp_id", "corp_secret"},
 	}
 }
 
