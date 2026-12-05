@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"testing"
+	"time"
 
 	"github.com/stretchr/testify/require"
 	"go.uber.org/zap"
@@ -40,7 +41,7 @@ func newToolExecutorFixture(t *testing.T) (*ent.Client, *ent.Tenant, *ent.User, 
 
 func createInvocation(t *testing.T, client *ent.Client, tenantID, userID int, tool, args, status, state string) *ent.ToolInvocation {
 	t.Helper()
-	inv, err := client.ToolInvocation.Create().
+	create := client.ToolInvocation.Create().
 		SetTenantID(tenantID).
 		SetUserID(userID).
 		SetToolName(tool).
@@ -48,8 +49,13 @@ func createInvocation(t *testing.T, client *ent.Client, tenantID, userID int, to
 		SetArguments(args).
 		SetStatus(status).
 		SetNeedsApproval(true).
-		SetApprovalState(state).
-		Save(context.Background())
+		SetApprovalState(state)
+	// approved 记录必须带批准时间：执行侧按 approved_at 判有效期，
+	// 零时间戳会被判定为已过期（fail-closed）。真实审批路径必然写入该字段。
+	if state == "approved" {
+		create.SetApprovedAt(time.Now())
+	}
+	inv, err := create.Save(context.Background())
 	require.NoError(t, err)
 	return inv
 }

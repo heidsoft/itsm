@@ -226,14 +226,15 @@ func TestSPRGatesStayStrongAfterRelocation(t *testing.T) {
 		t.Error("C.6.4 缺少归位目录上界棘轮 measure（旧键归零后新目录将免检）")
 	}
 	pb := sprReadRepo(t, "scripts", "docs-gate", "product-surface-baseline.txt")
-	// 钉值随基线实测走：2026-12-01 交付异步回写源状态谓词守卫新增
+	// 钉值随基线实测走：2026-12-05 V4.0 r3 工具审批有效期守卫新增
+	// internal/services/tool_executor_expiry_test.go 后基线为 377（零新增生产文件，纯 HEAD@ea2cf2953 实测 376、gate-at-head 判定本批引入）；此前：2026-12-01 交付异步回写源状态谓词守卫新增
 	// internal/services/provisioning_sr_writeback_guard_test.go 后基线为 376（集成分支含 #172+#175 两个新增测试文件，实测值）
 	//（measure=ls internal/services/*.go 同口径）；纯 HEAD@635eb9394 实测已为 374，
 	// 基线记录 373 有 1 个远端合并漏账（PR#153-160 并入时未同步基线），在本次补账中
 	// 一并登记到精确实测值，不留余量。此前 2026-11-28 空审批组发布守卫后为 373、
 	// 2026-11-25 权限批次补账后为 371、2026-11-27 CMDB 审计回归锁并集后为 372。
 	// 旧钉值 332（7063011e5 登记时的实测）已过期；改基线值须同 commit 同步本钉值。
-	for _, needle := range []string{"service_go_files=0", "shared_services_go_files=376"} {
+	for _, needle := range []string{"service_go_files=0", "shared_services_go_files=377"} {
 		if !strings.Contains(pb, needle) {
 			t.Errorf("C.6.4 基线缺少 %q（不得留旧上界或漏登记新目录）", needle)
 		}

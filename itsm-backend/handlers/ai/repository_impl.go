@@ -14,6 +14,7 @@ import (
 	"itsm-backend/ent/rootcauseanalysis"
 	"itsm-backend/ent/toolinvocation"
 	"itsm-backend/internal/commandbus"
+	"itsm-backend/internal/toolapproval"
 )
 
 type EntRepository struct {
@@ -348,6 +349,33 @@ func (r *EntRepository) DecideToolInvocation(ctx context.Context, id, tenantID, 
 		return nil, common.NewBusinessError(common.ConflictCode, "该工具调用已审批，不能重复处理", "")
 	}
 
+	// 审批有效期：待决调用超过 TTL 后不得再被放行。
+	//
+	// 为什么放在状态校验之后、自审/双人校验之前：过期是终态判断，与「谁
+	// 来审」无关；先判过期才能保证无论审批人是谁都拿不到放行。
+	// 拒绝票不受有效期限制——叫停一个已过期的请求是安全方向，也允许管理员
+	// 用它清理待办；这里只拦截 approve。
+	//
+	// 过期不是静默失败：把 approval_state 落成 expired 并写原因，让审计能回答
+	// 「这次调用为什么没执行」，也让它从 pending 列表里消失，不再反复被点。
+	if approve && approvalRequestExpired(existing, current, time.Now()) {
+		reason := fmt.Sprintf("审批已超过有效期（%s），请重新发起工具调用", toolapproval.TTL)
+		if _, updateErr := tx.ToolInvocation.UpdateOneID(id).
+			Where(toolinvocation.TenantIDEQ(tenantID), toolinvocation.ApprovalStateEQ(current)).
+			SetApprovalState("expired").
+			SetApprovalReason(reason).
+			Save(ctx); updateErr != nil {
+			if ent.IsNotFound(updateErr) {
+				return nil, common.NewBusinessError(common.ConflictCode, "该工具调用已审批，不能重复处理", "")
+			}
+			return nil, updateErr
+		}
+		if commitErr := tx.Commit(); commitErr != nil {
+			return nil, commitErr
+		}
+		return nil, common.NewBusinessError(common.ConflictCode, reason, "")
+	}
+
 	// AI 操作的硬约束：发起人不得审批自己发起的操作。
 	// 提示词注入诱导 LLM 发起写操作后，若能用同一账号「自己批自己」，
 	// 整个人工确认闸门就形同虚设。
@@ -415,6 +443,18 @@ func (r *EntRepository) DecideToolInvocation(ctx context.Context, id, tenantID, 
 		return nil, err
 	}
 	return toToolInvocationDomain(updated), nil
+}
+
+// approvalRequestExpired 决定一次待决审批的有效期基准。
+//
+// 双人审批的第二票以「首审时间」为基准，而不是创建时间：否则首审人批完后
+// 第二个人可以无限期补票，双人复核就退化成「迟早会通过」。
+// 其余待决态（pending / pending_agent / pending_agent_two）以创建时间为基准。
+func approvalRequestExpired(inv *ent.ToolInvocation, state string, now time.Time) bool {
+	if state == "awaiting_second" {
+		return toolapproval.Expired(inv.ApprovedAt, now)
+	}
+	return toolapproval.Expired(inv.CreatedAt, now)
 }
 
 // Root Cause Analysis
