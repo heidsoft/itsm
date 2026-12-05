@@ -2,9 +2,9 @@
 
 import React, { useEffect, useState } from 'react';
 import {
-  Card, Table, Tag, Button, Space, Modal, Form, Input, Select, App, Drawer, Typography, Empty, Alert,
+  Card, Table, Tag, Button, Space, Modal, Form, Input, Select, App, Drawer, Typography, Empty, Alert, Dropdown,
 } from 'antd';
-import { Wand2, Eye, Edit, ArrowUp, PowerOff } from 'lucide-react';
+import { Wand2, Eye, Edit, ArrowUp, PowerOff, MoreHorizontal } from 'lucide-react';
 import { PageContainer } from '@/app/components/PageContainer';
 import skillApi, {
   type SkillEntry, type SkillCategory, type SkillStatus, type SkillUpsertRequest,
@@ -175,12 +175,19 @@ export default function SkillsAdminPage() {
           rowKey="code"
           loading={listLoading}
           dataSource={items}
+          // 这张表有 8 列，窄窗口下按内容压缩会把表头挤成竖排并让操作列
+          // 越过 Card 右边界被 Content 的 overflow-x-hidden 裁掉。给表格一个
+          // 明确的最小宽度，让它在 Card 内部横向滚动，而不是撑破父容器。
+          scroll={{ x: 1050 }}
+          tableLayout="fixed"
           locale={{ emptyText: <Empty description={t('admin.skills.empty')} /> }}
           columns={[
             {
               title: t('admin.skills.columnCode'),
               dataIndex: 'code',
               key: 'code',
+              width: 200,
+              ellipsis: true,
               render: (value: string, row) => (
                 <a onClick={() => setDetail(row)}>{value}</a>
               ),
@@ -189,18 +196,20 @@ export default function SkillsAdminPage() {
               title: t('admin.skills.columnTitle'),
               dataIndex: 'title',
               key: 'title',
+              width: 160,
+              ellipsis: true,
             },
             {
               title: t('admin.skills.columnVersion'),
               dataIndex: 'version',
               key: 'version',
-              width: 110,
+              width: 80,
             },
             {
               title: t('admin.skills.columnCategory'),
               dataIndex: 'category',
               key: 'category',
-              width: 120,
+              width: 100,
               render: (value: SkillCategory) => (
                 <Tag color={CATEGORY_COLOR[value]}>{value.toUpperCase()}</Tag>
               ),
@@ -209,7 +218,7 @@ export default function SkillsAdminPage() {
               title: t('admin.skills.columnStatus'),
               dataIndex: 'status',
               key: 'status',
-              width: 110,
+              width: 90,
               render: (value: SkillStatus) => (
                 <Tag color={STATUS_COLOR[value]}>{value}</Tag>
               ),
@@ -218,56 +227,86 @@ export default function SkillsAdminPage() {
               title: t('admin.skills.columnOfficial'),
               dataIndex: 'isOfficial',
               key: 'isOfficial',
-              width: 100,
+              width: 80,
               render: (value: boolean) => (value ? '✓' : '—'),
             },
             {
               title: t('admin.skills.columnCalls'),
               key: 'calls',
-              width: 110,
+              width: 100,
               render: (_, row) => row.metrics?.totalCalls ?? 0,
             },
             {
               title: t('admin.skills.columnActions'),
               key: 'actions',
-              width: 220,
-              render: (_, row) => (
-                <Space size="small">
-                  <Button
-                    size="small"
-                    icon={<Eye size={14} />}
-                    onClick={() => setDetail(row)}
-                  >
-                    {t('admin.skills.actionDetail')}
-                  </Button>
-                  <Button
-                    size="small"
-                    icon={<Edit size={14} />}
-                    onClick={() => openEdit(row)}
-                  >
-                    {t('admin.skills.actionEdit')}
-                  </Button>
-                  {row.category !== 'ga' && (
+              width: 240,
+              // 操作列固定在右侧：窄窗口横向滚动其余列时，详情/编辑/更多
+              // 不会被滚出可视区，也不需要用户先滚到最右边才能操作。
+              fixed: 'right',
+              render: (_, row) => {
+                // 低优先级动作收进「更多」菜单：四个文字按钮并排会把操作列
+                // 撑到 377px，挤掉其它列并撑破 Card。详情/编辑保留直接入口，
+                // 提升与禁用按行状态动态出现。
+                const moreItems = [
+                  ...(row.category !== 'ga'
+                    ? [{
+                      key: 'promote',
+                      icon: <ArrowUp size={14} />,
+                      label: t('admin.skills.actionPromote'),
+                    }]
+                    : []),
+                  ...(row.status === 'active'
+                    ? [{
+                      key: 'disable',
+                      icon: <PowerOff size={14} />,
+                      label: t('admin.skills.actionDisable'),
+                      danger: true,
+                    }]
+                    : []),
+                ];
+                return (
+                  <Space size="small">
                     <Button
                       size="small"
-                      icon={<ArrowUp size={14} />}
-                      onClick={() => promote(row)}
+                      icon={<Eye size={14} />}
+                      onClick={() => setDetail(row)}
                     >
-                      {t('admin.skills.actionPromote')}
+                      {t('admin.skills.actionDetail')}
                     </Button>
-                  )}
-                  {row.status === 'active' && (
                     <Button
                       size="small"
-                      danger
-                      icon={<PowerOff size={14} />}
-                      onClick={() => disable(row)}
+                      icon={<Edit size={14} />}
+                      onClick={() => openEdit(row)}
                     >
-                      {t('admin.skills.actionDisable')}
+                      {t('admin.skills.actionEdit')}
                     </Button>
-                  )}
-                </Space>
-              ),
+                    {moreItems.length > 0 && (
+                      <Dropdown
+                        trigger={['click']}
+                        placement="bottomRight"
+                        menu={{
+                          items: moreItems,
+                          onClick: ({ key, domEvent }) => {
+                            domEvent.stopPropagation();
+                            if (key === 'promote') {
+                              void promote(row);
+                            } else if (key === 'disable') {
+                              void disable(row);
+                            }
+                          },
+                        }}
+                      >
+                        <Button
+                          size="small"
+                          type="text"
+                          icon={<MoreHorizontal size={14} />}
+                          aria-label={t('admin.skills.columnActions')}
+                        />
+                      </Dropdown>
+                    )}
+                  </Space>
+                );
+              },
             },
           ]}
         />
@@ -277,7 +316,7 @@ export default function SkillsAdminPage() {
         title={detail ? `${detail.code} · ${detail.title}` : ''}
         open={!!detail}
         onClose={() => setDetail(null)}
-        width={640}
+        size={640}
       >
         {detail && (
           <>
