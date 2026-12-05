@@ -15,6 +15,8 @@ import {
   App,
   Tooltip,
   Button,
+  Row,
+  Col,
 } from 'antd';
 import { BarChart3, RefreshCw, ShieldCheck, Target } from 'lucide-react';
 
@@ -134,6 +136,7 @@ const AIAuditConsole: React.FC = () => {
       dataIndex: 'model',
       key: 'model',
       width: 130,
+      ellipsis: true,
       render: (v: string) => v || '-',
     },
     {
@@ -160,7 +163,8 @@ const AIAuditConsole: React.FC = () => {
     {
       title: '操作',
       key: 'action',
-      width: 80,
+      width: 90,
+      fixed: 'right' as const,
       render: (_: unknown, record: AIAuditEntry) => (
         <a onClick={() => setDetail(record)}>详情</a>
       ),
@@ -170,14 +174,23 @@ const AIAuditConsole: React.FC = () => {
   return (
     <div className="space-y-6">
       <Space orientation="vertical" size={16} style={{ width: '100%' }}>
-        <Space align="center" style={{ justifyContent: 'space-between', width: '100%' }}>
+        <div
+          style={{
+            display: 'flex',
+            alignItems: 'center',
+            justifyContent: 'space-between',
+            flexWrap: 'wrap',
+            gap: 12,
+            width: '100%',
+          }}
+        >
           <Space align="center">
             <ShieldCheck size={22} color="#1677ff" />
             <Title level={4} style={{ margin: 0 }}>
               AI 评估与审计控制台
             </Title>
           </Space>
-          <Space>
+          <Space wrap>
             <Select
               style={{ width: 160 }}
               placeholder="全部场景"
@@ -189,17 +202,20 @@ const AIAuditConsole: React.FC = () => {
                 label,
               }))}
             />
-            <a onClick={() => { fetchEvaluation(); fetchLogs(1, pagination.pageSize, kindFilter); }}>
+            <a
+              style={{ display: 'inline-flex', alignItems: 'center', gap: 4, whiteSpace: 'nowrap' }}
+              onClick={() => { fetchEvaluation(); fetchLogs(1, pagination.pageSize, kindFilter); }}
+            >
               <RefreshCw size={16} /> 刷新
             </a>
           </Space>
-        </Space>
+        </div>
 
         {/* 评估总览 */}
         <Card title="评估总览（近 30 天）" loading={evalLoading} extra={<BarChart3 size={16} />}>
           {report?.hasData ? (
-            <Space size={32} wrap>
-              <div style={{ textAlign: 'center' }}>
+            <Row gutter={[24, 16]} align="middle">
+              <Col xs={24} sm={8} md={6} lg={5} style={{ textAlign: 'center' }}>
                 {report.healthScore != null ? (
                   <Progress
                     type="dashboard"
@@ -213,9 +229,9 @@ const AIAuditConsole: React.FC = () => {
                 <div>
                   <Text strong>健康分</Text>
                 </div>
-              </div>
-              <div>
-                <Descriptions column={2} size="small" colon={false}>
+              </Col>
+              <Col xs={24} sm={16} md={18} lg={19}>
+                <Descriptions column={{ xs: 1, sm: 2, lg: 3 }} size="small" colon={false}>
                   <Descriptions.Item label="反馈样本">
                     <Text strong>{report.totalFeedback}</Text>
                   </Descriptions.Item>
@@ -241,99 +257,107 @@ const AIAuditConsole: React.FC = () => {
                     <Text strong>{Math.round(report.platform.avgLatencyMs)} ms</Text>
                   </Descriptions.Item>
                 </Descriptions>
-              </div>
-            </Space>
+              </Col>
+            </Row>
           ) : (
             <Empty description="暂无 AI 评估数据" />
           )}
         </Card>
 
-        {/* 按场景 + 置信度校准 */}
+        {/* 按场景 + 置信度校准：xl 以下上下堆叠，避免两列被挤成不同宽度 */}
         {report?.hasData && (
-          <div style={{ display: 'flex', gap: 16, alignItems: 'flex-start' }}>
-            <Card title="按场景评估" style={{ flex: 1 }}>
-              <Table
-                size="small"
-                rowKey="kind"
-                dataSource={report.byScenario}
-                pagination={false}
-                columns={[
-                  { title: '场景', dataIndex: 'kind', render: (v: string) => scenarioLabel(v) },
-                  { title: '样本数', dataIndex: 'count', width: 80 },
-                  {
-                    title: '有用率',
-                    dataIndex: 'usefulRate',
-                    width: 120,
-                    render: (v: number) => (
-                      <Progress percent={Math.round(v * 100)} size="small" strokeColor={v >= 0.6 ? '#52c41a' : '#faad14'} />
-                    ),
-                  },
-                  {
-                    title: '采纳率',
-                    dataIndex: 'acceptedRate',
-                    width: 100,
-                    render: (v: number | null) => (v == null ? '暂无决策' : pct(v)),
-                  },
-                  {
-                    title: '平均置信度',
-                    dataIndex: 'avgConfidence',
-                    width: 100,
-                    render: (v: number) => pct(v),
-                  },
-                ]}
-              />
-            </Card>
-            <Card
-              title={
-                <Space>
-                  <Target size={16} />
-                  置信度校准（高置信 ≠ 高有用）
-                </Space>
-              }
-              style={{ flex: 1 }}
-            >
-              <Table
-                size="small"
-                rowKey="bucket"
-                dataSource={report.confidenceCalibration}
-                pagination={false}
-                columns={[
-                  { title: '置信区间', dataIndex: 'bucket', width: 100 },
-                  { title: '样本数', dataIndex: 'count', width: 70 },
-                  {
-                    title: '实际有用率',
-                    dataIndex: 'usefulRate',
-                    width: 130,
-                    render: (v: number, r: { calibrationError: number; count: number }) =>
-                      r.count > 0 ? (
-                        <Progress
-                          percent={Math.round(v * 100)}
-                          size="small"
-                          strokeColor={r.calibrationError <= 0.15 ? '#52c41a' : '#ff4d4f'}
-                        />
-                      ) : (
-                        '-'
+          <Row gutter={[16, 16]} align="stretch">
+            <Col xs={24} xl={12}>
+              <Card title="按场景评估" style={{ height: '100%' }}>
+                <Table
+                  size="small"
+                  rowKey="kind"
+                  dataSource={report.byScenario}
+                  pagination={false}
+                  scroll={{ x: 450 }}
+                  tableLayout="fixed"
+                  columns={[
+                    { title: '场景', dataIndex: 'kind', width: 100, render: (v: string) => scenarioLabel(v) },
+                    { title: '样本数', dataIndex: 'count', width: 70 },
+                    {
+                      title: '有用率',
+                      dataIndex: 'usefulRate',
+                      width: 110,
+                      render: (v: number) => (
+                        <Progress percent={Math.round(v * 100)} size="small" strokeColor={v >= 0.6 ? '#52c41a' : '#faad14'} />
                       ),
-                  },
-                  {
-                    title: '校准偏差',
-                    dataIndex: 'calibrationError',
-                    width: 90,
-                    render: (v: number, r: { count: number }) =>
-                      r.count > 0 ? (
-                        <Tooltip title="|实际有用率 - 置信度中点|，越小代表置信度越可信">
-                          <Tag color={v <= 0.15 ? 'green' : v <= 0.3 ? 'orange' : 'red'}>
-                            {Math.round(v * 100)}%
-                          </Tag>
-                        </Tooltip>
-                      ) : (
-                        '-'
-                      ),
-                  },
-                ]}
-              />
-            </Card>
-          </div>
+                    },
+                    {
+                      title: '采纳率',
+                      dataIndex: 'acceptedRate',
+                      width: 85,
+                      render: (v: number | null) => (v == null ? '暂无决策' : pct(v)),
+                    },
+                    {
+                      title: '平均置信度',
+                      dataIndex: 'avgConfidence',
+                      width: 85,
+                      render: (v: number) => pct(v),
+                    },
+                  ]}
+                />
+              </Card>
+            </Col>
+            <Col xs={24} xl={12}>
+              <Card
+                title={
+                  <Space>
+                    <Target size={16} />
+                    置信度校准（高置信 ≠ 高有用）
+                  </Space>
+                }
+                style={{ height: '100%' }}
+              >
+                <Table
+                  size="small"
+                  rowKey="bucket"
+                  dataSource={report.confidenceCalibration}
+                  pagination={false}
+                  scroll={{ x: 390 }}
+                  tableLayout="fixed"
+                  columns={[
+                    { title: '置信区间', dataIndex: 'bucket', width: 100 },
+                    { title: '样本数', dataIndex: 'count', width: 70 },
+                    {
+                      title: '实际有用率',
+                      dataIndex: 'usefulRate',
+                      width: 130,
+                      render: (v: number, r: { calibrationError: number; count: number }) =>
+                        r.count > 0 ? (
+                          <Progress
+                            percent={Math.round(v * 100)}
+                            size="small"
+                            strokeColor={r.calibrationError <= 0.15 ? '#52c41a' : '#ff4d4f'}
+                          />
+                        ) : (
+                          '-'
+                        ),
+                    },
+                    {
+                      title: '校准偏差',
+                      dataIndex: 'calibrationError',
+                      width: 90,
+                      render: (v: number, r: { count: number }) =>
+                        r.count > 0 ? (
+                          <Tooltip title="|实际有用率 - 置信度中点|，越小代表置信度越可信">
+                            <Tag color={v <= 0.15 ? 'green' : v <= 0.3 ? 'orange' : 'red'}>
+                              {Math.round(v * 100)}%
+                            </Tag>
+                          </Tooltip>
+                        ) : (
+                          '-'
+                        ),
+                    },
+                  ]}
+                />
+              </Card>
+            </Col>
+          </Row>
         )}
 
         {/* 审计日志 */}
@@ -344,6 +368,8 @@ const AIAuditConsole: React.FC = () => {
             loading={logsLoading}
             dataSource={logs}
             columns={columns}
+            scroll={{ x: 900 }}
+            tableLayout="fixed"
             pagination={{
               current: pagination.current,
               pageSize: pagination.pageSize,
@@ -362,7 +388,7 @@ const AIAuditConsole: React.FC = () => {
         title={`AI 审计详情 · ${detail ? scenarioLabel(detail.scenario) : ''}`}
         open={!!detail}
         onClose={() => setDetail(null)}
-        width={520}
+        size={520}
       >
         {detail && (
           <Descriptions column={1} size="small" bordered>
