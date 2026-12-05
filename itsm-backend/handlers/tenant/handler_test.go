@@ -16,6 +16,7 @@ import (
 	"github.com/gin-gonic/gin"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/mock"
+	"github.com/stretchr/testify/require"
 	"go.uber.org/zap"
 )
 
@@ -359,4 +360,68 @@ func TestDeleteTenant_BlocksSystemTenant(t *testing.T) {
 
 	assert.Equal(t, http.StatusConflict, w.Code)
 	m.AssertNotCalled(t, "DeleteTenant")
+}
+
+// TestListTenants_ScopedToOwnTenantForTenantAdmin 锁跨租户读泄漏：
+// 租户管理员访问 GET /tenants 此前能枚举全部租户（含他租户计费/套餐元数据）。
+// 修复后非 super_admin 只能看到本租户，且绝不触发全量 ListTenants 查询。
+func TestListTenants_ScopedToOwnTenantForTenantAdmin(t *testing.T) {
+	m := &mockTenantService{}
+	h := newTenantHandler(m)
+	own := sampleTenant()
+	own.ID = 2
+	own.Code = "qa-tenant-b"
+	m.On("GetTenant", mock.Anything, 2).Return(own, nil).Once()
+	m.On("TenantUsageStats", mock.Anything, []int{2}).Return(map[int]dto.TenantUsageStat{}, nil).Once()
+
+	w, c := doJSONAs(h, http.MethodGet, "/api/v1/tenants?page=1&pageSize=50", "", "admin", 2)
+	h.ListTenants(c)
+
+	assert.Equal(t, http.StatusOK, w.Code)
+	var resp common.Response
+	require.NoError(t, json.Unmarshal(w.Body.Bytes(), &resp))
+	assert.Equal(t, common.SuccessCode, resp.Code)
+	data, ok := resp.Data.(map[string]interface{})
+	require.True(t, ok)
+	items := data["items"].([]interface{})
+	require.Len(t, items, 1, "租户管理员只能看到本租户")
+	assert.Equal(t, float64(1), data["total"])
+	assert.Equal(t, float64(1), data["totalPages"], "totalPages 必须按 ceil(total/pageSize) 计算，不再是恒 0")
+	m.AssertNotCalled(t, "ListTenants", mock.Anything, mock.Anything)
+	m.AssertExpectations(t)
+}
+
+// TestListTenants_TotalPagesComputedForSuperAdmin 锁分页契约：
+// 修复前 TenantListResponse.TotalPages 从未被赋值，恒为 0。
+func TestListTenants_TotalPagesComputedForSuperAdmin(t *testing.T) {
+	m := &mockTenantService{}
+	h := newTenantHandler(m)
+	m.On("ListTenants", mock.Anything, mock.Anything).Return(
+		[]*ent.Tenant{sampleTenant(), sampleTenant()}, 2, nil).Once()
+	m.On("TenantUsageStats", mock.Anything, mock.Anything).Return(map[int]dto.TenantUsageStat{}, nil).Once()
+
+	// total=2, pageSize=1 → totalPages=2
+	w, c := doJSON(h, http.MethodGet, "/api/v1/tenants?page=1&pageSize=1", "")
+	h.ListTenants(c)
+	assert.Equal(t, http.StatusOK, w.Code)
+	var resp common.Response
+	require.NoError(t, json.Unmarshal(w.Body.Bytes(), &resp))
+	data := resp.Data.(map[string]interface{})
+	assert.Equal(t, float64(2), data["total"])
+	assert.Equal(t, float64(2), data["totalPages"])
+	m.AssertExpectations(t)
+}
+
+// TestGetTenant_CrossTenantForbidden 锁租户详情读收口：
+// 此前 GetTenant 没有 ensureTenantScope，租户管理员可读他租户详情
+// （含 billingEnabled/serviceTier 等经营字段）。
+func TestGetTenant_CrossTenantForbidden(t *testing.T) {
+	m := &mockTenantService{}
+	h := newTenantHandler(m)
+
+	w, c := doJSONAs(h, http.MethodGet, "/api/v1/tenants/1", "", "admin", 2)
+	h.GetTenant(c)
+
+	assert.Equal(t, http.StatusForbidden, w.Code)
+	m.AssertNotCalled(t, "GetTenant", mock.Anything, mock.Anything)
 }

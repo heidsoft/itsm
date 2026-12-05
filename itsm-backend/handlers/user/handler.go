@@ -1,6 +1,8 @@
 package user
 
 import (
+	"bytes"
+	"encoding/csv"
 	"errors"
 	"strconv"
 	"strings"
@@ -55,6 +57,10 @@ func mapLastAdminError(c *gin.Context, err error) bool {
 // mainRoleVocabulary 是 users.role 接受的主角色词表，与 dto.CreateUserRequest 的
 // oneof 校验保持一致；文案用它告诉调用方到底能填什么。
 const mainRoleVocabulary = "super_admin/admin/sysadmin/security_admin/audit_admin/it_admin/manager/agent/technician/end_user"
+
+// userExportMaxRows 是用户 CSV 导出的单次上限。ListUsers 有内存分页，
+// 导出取全量口径但必须封顶，防止无界查询。
+const userExportMaxRows = 5000
 
 // userCreateBindingMessage 把「role 字段不合法」从通用「请求参数错误」里拆出来。
 // 实践角色（knowledge_manager、cmdb_admin 等）本就不在 users.role 词表里，只能通过
@@ -636,4 +642,63 @@ func normalizeRole(role string) string {
 		return "end_user"
 	}
 	return r
+}
+
+// ExportUsers handles GET /api/v1/users/export
+// @Summary 导出用户
+// @Description 按查询条件导出当前租户用户列表为 CSV（含 UTF-8 BOM，Excel 可直接打开）。
+// @Description 前端 UserApi.exportUsers 以 Blob 下载；此前后端未注册该路由，
+// @Description 请求落入 GET /users/:id 返回「用户ID格式错误」，导出功能不可用（2026-12-05 实测）。
+// @Tags 用户管理
+// @Produce text/csv
+// @Param status query string false "状态过滤" Enums(active, inactive)
+// @Param department query string false "部门过滤"
+// @Param search query string false "搜索关键词"
+// @Success 200 {file} csv
+// @Failure 403 {object} common.Response "缺少 user:read 权限"
+// @Failure 500 {object} common.Response "后端故障"
+// @Security BearerAuth
+// @Router /api/v1/users/export [get]
+func (h *UserHandler) ExportUsers(c *gin.Context) {
+	var req dto.ListUsersRequest
+	if err := c.ShouldBindQuery(&req); err != nil {
+		common.ParamErrorWithErr(c, err, "请求参数错误")
+		return
+	}
+	// 导出按全量口径，不消费前端分页参数；条数上限防止误操作拖垮内存。
+	req.Page = 1
+	req.PageSize = userExportMaxRows
+
+	tenantID := c.GetInt("tenant_id")
+	if tenantID == 0 {
+		common.Fail(c, common.UnauthorizedCode, "租户信息缺失")
+		return
+	}
+
+	result, err := h.userService.ListUsers(c.Request.Context(), &req, tenantID)
+	if err != nil {
+		h.logger.Errorf("导出用户列表失败: %v", err)
+		common.FailWithErr(c, err, "导出失败")
+		return
+	}
+
+	var buf bytes.Buffer
+	// UTF-8 BOM：没有它 Excel 按本地编码解析，中文表头/姓名乱码。
+	buf.WriteString("\xEF\xBB\xBF")
+	w := csv.NewWriter(&buf)
+	_ = w.Write([]string{"用户名", "姓名", "邮箱", "部门", "手机号", "角色", "状态", "创建时间"})
+	for _, u := range result.Items {
+		status := "禁用"
+		if u.Active {
+			status = "活跃"
+		}
+		_ = w.Write([]string{
+			u.Username, u.Name, u.Email, u.Department, u.Phone,
+			u.Role, status, u.CreatedAt.Format("2006-01-02 15:04:05"),
+		})
+	}
+	w.Flush()
+
+	c.Header("Content-Disposition", `attachment; filename="users.csv"`)
+	c.Data(200, "text/csv; charset=utf-8", buf.Bytes())
 }

@@ -162,8 +162,9 @@ describe('useWorkflow hooks', () => {
     it('deletes workflow', async () => {
       mockApi.deleteWorkflow.mockResolvedValue(undefined as any);
       const { result } = renderHook(() => useDeleteWorkflowMutation(), { wrapper: createWrapper() });
-      act(() => { result.current.mutate('w1'); });
+      act(() => { result.current.mutate({ id: 'w1', version: '2' }); });
       await waitFor(() => expect(result.current.isSuccess).toBe(true));
+      expect(mockApi.deleteWorkflow).toHaveBeenCalledWith('w1', '2');
       expect(message.success).toHaveBeenCalled();
     });
   });

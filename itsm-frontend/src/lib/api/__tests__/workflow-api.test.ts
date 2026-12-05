@@ -400,14 +400,21 @@ describe('WorkflowApi', () => {
   });
 
   describe('deleteWorkflow', () => {
-    it('should delete a workflow', async () => {
+    it('should delete a workflow with the real version', async () => {
       (httpClient.delete as jest.Mock).mockResolvedValueOnce(undefined);
 
-      await WorkflowApi.deleteWorkflow('approval_workflow');
+      await WorkflowApi.deleteWorkflow('approval_workflow', '2');
 
       expect(httpClient.delete).toHaveBeenCalledWith(
-        expect.stringContaining('/api/v1/bpmn/process-definitions/approval_workflow')
+        '/api/v1/bpmn/process-definitions/approval_workflow?version=2'
       );
+    });
+
+    it('refuses to delete without a version (backend locates by key+version)', async () => {
+      await expect(WorkflowApi.deleteWorkflow('approval_workflow', '')).rejects.toThrow(
+        '删除工作流必须传入列表返回的真实版本号'
+      );
+      expect(httpClient.delete).not.toHaveBeenCalled();
     });
   });
 
@@ -830,8 +837,7 @@ describe('WorkflowApi', () => {
       (httpClient.get as jest.Mock).mockResolvedValueOnce({ items: [{ id: '1', taskName: 'Step 1', status: 'completed' }] });
       const result = await WorkflowApi.listWorkflowTasks('inst1');
       expect(result).toHaveLength(1);
-      expect(httpClient.get).toHaveBeenCalledWith('/api/v1/bpmn/tasks', {
-        processInstanceKey: 'inst1',
+      expect(httpClient.get).toHaveBeenCalledWith('/api/v1/bpmn/process-instances/inst1/tasks', {
         page: 1,
         pageSize: 100,
       });
@@ -869,8 +875,7 @@ describe('WorkflowApi', () => {
       const result = await WorkflowApi.getNodeInstances('inst1');
       expect(result).toHaveLength(1);
       expect(result[0].nodeName).toBe('Review');
-      expect(httpClient.get).toHaveBeenCalledWith('/api/v1/bpmn/tasks', {
-        processInstanceKey: 'inst1',
+      expect(httpClient.get).toHaveBeenCalledWith('/api/v1/bpmn/process-instances/inst1/tasks', {
         page: 1,
         pageSize: 100,
       });

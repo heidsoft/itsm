@@ -831,7 +831,7 @@ func NewApplication() *Application {
 	assetHTTPHandler := assetHandler.NewHandler(assetService, assetLicenseService, sugar)
 
 	bpmnWorkflowHandler := bpmnHandler.NewWorkflowHandler(processEngine, bpmnVersionService)
-	bpmnTemplateService := service.NewBPMNTemplateService(client)
+	bpmnTemplateService := service.NewBPMNTemplateService(client, logger)
 
 	// BPMN Process Trigger Handler (processBindingService/processTriggerService 已于 119-122 行预创建并注入 V2)
 	configInheritanceService := service.NewConfigInheritanceService(client, sugar)

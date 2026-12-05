@@ -50,9 +50,9 @@ export default function WorkflowVersionModal({
         <div>
           <Text strong>{t('workflow.versionModal.newVersion')}</Text>
           <div className="mt-1">
-            <Tag color="green">
-              {workflow ? `${parseFloat(workflow.version) + 0.1}`.slice(0, 3) : '1.1'}
-            </Tag>
+            {/* 新版本号由后端分配：此前前端用 parseFloat(version)+0.1 推算并展示，
+                与后端实际落库版本不一致（实测弹窗显示 1.1、落库为 2）。 */}
+            <Tag color="green">{t('workflow.versionModal.newVersionAssigned')}</Tag>
           </div>
         </div>
       </div>

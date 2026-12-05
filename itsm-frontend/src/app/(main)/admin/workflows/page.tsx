@@ -264,7 +264,7 @@ const WorkflowManagement = () => {
   const handleDelete = async (workflow: Workflow) => {
     try {
       setActionLoading(true);
-      await WorkflowAPI.deleteWorkflow(workflow.id);
+      await WorkflowAPI.deleteWorkflow(workflow.id, workflow.version);
       message.success('工作流已删除');
       loadWorkflows();
     } catch (error) {
@@ -281,7 +281,7 @@ const WorkflowManagement = () => {
       setActionLoading(true);
       const selected = workflows.filter(w => selectedRowKeys.includes(w.id));
       await Promise.all(
-        selected.map(workflow => WorkflowAPI.deleteWorkflow(workflow.id))
+        selected.map(workflow => WorkflowAPI.deleteWorkflow(workflow.id, workflow.version))
       );
       message.success(`已删除 ${selectedRowKeys.length} 个工作流`);
       setSelectedRowKeys([]);

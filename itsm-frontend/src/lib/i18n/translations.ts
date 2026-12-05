@@ -2505,6 +2505,7 @@ export const translations = {
         alertDesc: '创建新版本将保存当前的设计状态，不会影响已部署的版本。',
         currentVersion: '当前版本',
         newVersion: '新版本号',
+        newVersionAssigned: '由系统自动分配',
       },
       designer: {
         tabDesigner: '设计器',
@@ -7676,6 +7677,7 @@ export const translations = {
         alertDesc: 'Creating a new version will save the current design state without affecting deployed versions.',
         currentVersion: 'Current Version',
         newVersion: 'New Version',
+        newVersionAssigned: 'Assigned by the system',
       },
       designer: {
         tabDesigner: 'Designer',

@@ -584,11 +584,13 @@ export class WorkflowApi {
   static async listWorkflowTasks(instanceId: string): Promise<WorkflowTask[]> {
     // 按 PI-* 业务键 + 租户过滤指定流程实例的任务（后端 processInstanceKey 解析实例 FK）。
     try {
-      const res = await httpClient.get<{ items: BpmnTaskRaw[] }>('/api/v1/bpmn/tasks', {
-        processInstanceKey: instanceId,
-        page: 1,
-        pageSize: BACKEND_MAX_PAGE_SIZE,
-      });
+      const res = await httpClient.get<{ items: BpmnTaskRaw[] }>(
+        '/api/v1/bpmn/process-instances/' + instanceId + '/tasks',
+        {
+          page: 1,
+          pageSize: BACKEND_MAX_PAGE_SIZE,
+        }
+      );
 
       // 转换为 WorkflowTask 格式
       return res.items.map(task => ({
@@ -758,9 +760,16 @@ export class WorkflowApi {
   /**
    * 删除工作流
    */
-  static async deleteWorkflow(id: string): Promise<void> {
-    // Backend requires version.
-    await httpClient.delete(`/api/v1/bpmn/process-definitions/${id}?version=1.0.0`);
+  static async deleteWorkflow(id: string, version: string): Promise<void> {
+    // 后端按 (key, version) 精确定位并硬删除（活跃/历史实例有守卫）。
+    // 此前硬编码 version=1.0.0：版本号不是 1.0.0 的流程删不掉或删错行，
+    // 列表会留下 is_latest=false 的孤儿行（2026-12-05 实测）。
+    if (!version) {
+      throw new Error('删除工作流必须传入列表返回的真实版本号');
+    }
+    await httpClient.delete(
+      `/api/v1/bpmn/process-definitions/${id}?version=${encodeURIComponent(version)}`
+    );
   }
 
   /**
@@ -1162,8 +1171,7 @@ export class WorkflowApi {
           createdTime?: string;
           dueDate?: string;
         }>;
-      }>('/api/v1/bpmn/tasks', {
-        processInstanceKey: instanceId,
+      }>('/api/v1/bpmn/process-instances/' + instanceId + '/tasks', {
         page: 1,
         pageSize: BACKEND_MAX_PAGE_SIZE,
       });
