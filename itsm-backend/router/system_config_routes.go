@@ -5,6 +5,7 @@ import (
 
 	"github.com/gin-gonic/gin"
 
+	"itsm-backend/common"
 	dashboardHandler "itsm-backend/handlers/dashboard"
 	systemConfigHandler "itsm-backend/handlers/systemconfig"
 	tenantHandler "itsm-backend/handlers/tenant"
@@ -53,7 +54,7 @@ func SetupSystemConfigRoutes(tenant *gin.RouterGroup, h *systemConfigHandler.Han
 
 		sysRoot.GET("/config", middleware.RequirePermission("system_config", "read"), func(c *gin.Context) {
 			// 版本号走 appVersion() 单一事实源，不再各写一份字面量。
-			c.JSON(200, gin.H{
+			common.Success(c, gin.H{
 				"status":    "ok",
 				"version":   appVersion(),
 				"timestamp": time.Now(),

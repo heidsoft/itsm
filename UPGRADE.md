@@ -4155,3 +4155,7 @@ A: 该目标已重命名为安全的 `make db-reset`（见 3）。
 
 **Q: MinIO 启动失败？**
 A: 常规部署不需要 MinIO。仅在使用对象存储时加 `--profile storage`（见 4.2）。
+
+### 系统状态接口响应
+
+`GET /api/v1/system/config` 返回标准响应信封。调用方从 `data.status`、`data.version` 和 `data.timestamp` 读取原响应字段。

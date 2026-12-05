@@ -68,8 +68,9 @@ def test_p1_routes():
          f"code={code}, has kpiMetrics={'kpiMetrics' in (body.get('data') or {})}")
 
     code, body = http("GET", "/api/v1/system/config")
-    case("/system/config 可达", code == 200 and body.get("status") == "ok",
-         f"code={code}, status={body.get('status')}")
+    status = (body.get("data") or {}).get("status")
+    case("/system/config 可达", code == 200 and body.get("code") == 0 and status == "ok",
+         f"http={code}, status={status}")
 
 
 def test_p1_07_sla():

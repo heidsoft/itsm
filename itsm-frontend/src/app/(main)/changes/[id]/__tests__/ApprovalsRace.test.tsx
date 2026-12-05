@@ -3,7 +3,12 @@
  * 不得覆盖新 id 的审批链（页面级 approvals 无 generation 守卫导致的串页）。
  */
 import React from 'react';
-import { render, screen, waitFor } from '@testing-library/react';
+import { fireEvent, render, screen, waitFor } from '@testing-library/react';
+
+const mockGetInstances = jest.fn().mockResolvedValue({ instances: [] });
+jest.mock('@/lib/api/workflow-api', () => ({
+  WorkflowApi: { getInstances: (...args: unknown[]) => mockGetInstances(...args) },
+}));
 
 const mockGetChangeApprovals = jest.fn();
 let mockRouteId: string = '1';
@@ -37,6 +42,23 @@ import ChangeDetailPage from '../page';
 
 describe('变更详情审批链深链不串页', () => {
   beforeEach(() => jest.clearAllMocks());
+
+  it('显示审批加载错误并支持重试，同时链接到关联流程实例', async () => {
+    mockRouteId = '1';
+    mockGetChangeApprovals.mockRejectedValueOnce(new Error('unavailable')).mockResolvedValueOnce([]);
+    mockGetInstances.mockResolvedValueOnce({
+      instances: [{ id: 'PI-100', businessKey: 'change:1' }, { id: 'PI-200', businessKey: 'change:2' }],
+    });
+    render(<ChangeDetailPage />);
+
+    expect(await screen.findByText('审批记录加载失败')).toBeInTheDocument();
+    expect(screen.queryByTestId('approvals')).not.toBeInTheDocument();
+    fireEvent.click(screen.getByRole('button', { name: /重\s*试/ }));
+    expect(await screen.findByTestId('approvals')).toHaveTextContent('empty');
+    expect(await screen.findByRole('link', { name: '查看流程实例 PI-100' }))
+      .toHaveAttribute('href', '/workflow/instances/PI-100');
+    expect(screen.queryByRole('link', { name: '查看流程实例 PI-200' })).not.toBeInTheDocument();
+  });
 
   it('旧 id 审批请求后到，不得覆盖新 id 的审批链', async () => {
     let resolveId1: (v: unknown) => void = () => {};

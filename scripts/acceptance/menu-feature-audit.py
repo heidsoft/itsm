@@ -355,13 +355,13 @@ def probe_page_apis(db: dict[str, Any]) -> None:
     if unknown:
         record("HTTP接口", "待核对端点（404/503/能力未启用）", False, severity="WARN",
                detail="; ".join(unknown))
-    # 已核实：GET /system/config（系统状态聚合）返回裸 JSON 非标准信封，
-    # 属 API 契约偏差（AGENTS.md 要求全部接口 {code,message,data}）。
     st, data, _ = fetch(BASE + API + "/system/config")
-    envelope_ok = isinstance(data, dict) and "code" in data and "message" in data
+    payload = data.get("data") if isinstance(data, dict) else None
+    envelope_ok = (st == 200 and isinstance(payload, dict) and data.get("code") == 0
+                   and isinstance(data.get("message"), str) and payload.get("status") == "ok"
+                   and bool(payload.get("version")) and bool(payload.get("timestamp")))
     record("HTTP接口", "GET /system/config 响应遵循标准信封", envelope_ok,
-           severity="WARN",
-           detail="" if envelope_ok else f"裸JSON: {json.dumps(data, ensure_ascii=False)[:100]}")
+           detail="" if envelope_ok else f"HTTP {st}，响应缺少标准信封或系统状态字段")
 
 
 def fetch(url: str, timeout: float = 15.0) -> tuple[int, Any, float]:

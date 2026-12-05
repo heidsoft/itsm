@@ -148,6 +148,7 @@ func precheckRoutePermissions() map[string]map[string]Permission {
 			"/api/v1/bpmn/dashboard/tenant/stats":                  {Resource: "bpmn", Action: "read"},
 			"/api/v1/bpmn/definitions":                             {Resource: "bpmn", Action: "read"},
 			"/api/v1/bpmn/definitions/*":                           {Resource: "bpmn", Action: "read"},
+			"/api/v1/bpmn/monitoring/instances/*/timeline":         {Resource: "bpmn", Action: "read"},
 			"/api/v1/bpmn/pending-inventory":                       {Resource: "task", Action: "admin"},
 			"/api/v1/bpmn/process-definitions":                     {Resource: "bpmn", Action: "read"},
 			"/api/v1/bpmn/process-definitions/*":                   {Resource: "bpmn", Action: "read"},
