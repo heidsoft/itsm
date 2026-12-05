@@ -78,6 +78,12 @@ export interface BpmnDesignerApi {
   getXML: () => Promise<string | null>;
   validate: () => Promise<any[]>;
   selectElement: (elementId: string) => boolean;
+  /**
+   * 用外部 XML 命令式替换画布内容（AI 生成 / 模板套用等）。
+   * 与 xml prop 同步互补：直接对已初始化的 modeler 换图，返回是否成功导入。
+   * 内部同步占位回环 ref，父组件随后回传的 XML 不会被重复导入。
+   */
+  importXML: (xml: string) => Promise<boolean>;
   /** 用画布当前真实值重新通知选中节点（撤销/重做/外部变更后调用） */
   resyncSelection: () => void;
 }
@@ -1276,6 +1282,66 @@ const BPMNDesigner: React.FC<BPMNDesignerProps> = ({
   }, [reportSerializeError]);
 
   /**
+   * 供父组件调用：用外部 XML 命令式替换画布内容（AI 生成流程 / 套用模板）。
+   *
+   * 为什么需要命令式入口：父组件改 currentXML 再靠 [xml] effect 导入，中间存在
+   * emittedXmlRef/lastPropXmlRef 的回环判定与 modeler 初始化时序；若判定命中，
+   * 外部流程就"应用了但画布没变"。这里直接对 modeler 换图，成功与否同步返回。
+   *
+   * 换图后通过 onChange 把补全 DI 后的 XML 回传父组件，并占用两个回环 ref，
+   * 使父组件的 setState 回传被识别为回环、不再二次导入。
+   */
+  const importXML = useCallback(async (nextXML: string): Promise<boolean> => {
+    const modeler = modelerRef.current;
+    if (!modeler || !nextXML) return false;
+
+    const token = ++importTokenRef.current;
+    try {
+      await modeler.importXML(nextXML);
+      if (token !== importTokenRef.current || modelerRef.current !== modeler) return false;
+
+      // 与 [xml] effect 一致：AI/模板 XML 常缺 BPMNDI，saveXML 让 moddle writer
+      // 补全默认坐标，保证渲染且后续保存得到完整 DI。
+      let normalized: string | null = nextXML;
+      try {
+        const saved = await modeler.saveXML({ format: true });
+        if (saved && typeof saved.xml === 'string' && saved.xml.length > 0) {
+          normalized = saved.xml;
+        }
+      } catch (saveErr) {
+        console.error('Failed to normalize XML after imperative import:', saveErr);
+      }
+
+      const finalXml = normalized ?? nextXML;
+      // 先占回环 ref，父组件收到 onChange 后回传同一份 XML 时不会再触发导入。
+      emittedXmlRef.current = finalXml;
+      lastPropXmlRef.current = finalXml;
+      latestPropXMLRef.current = finalXml;
+
+      try {
+        const canvas = modeler.get('canvas') as { zoom: (level?: string) => number };
+        canvas.zoom('fit-viewport');
+      } catch (err) {
+        console.error('Failed to fit viewport after imperative import:', err);
+      }
+
+      setCurrentXML(finalXml);
+      setCanUndo(false);
+      setCanRedo(false);
+      rerunSearchRef.current();
+      reportSerializeError(null);
+      if (normalized) onChangeRef.current?.(normalized);
+      return true;
+    } catch (err) {
+      if (token !== importTokenRef.current) return false;
+      console.error('Failed to import XML:', err);
+      const detail = err instanceof Error ? err.message : String(err);
+      messageRef.current.error(`${tRef.current('bpmnDesigner.messages.importFailed')}: ${detail}`);
+      return false;
+    }
+  }, [reportSerializeError]);
+
+  /**
    * 供父组件调用：验证流程
    */
   const validate = useCallback(async () => {
@@ -1298,9 +1364,9 @@ const BPMNDesigner: React.FC<BPMNDesignerProps> = ({
   // 暴露命令式 API 给父组件
   useEffect(() => {
     if (apiRef) {
-      apiRef.current = { updateElementProperties, fitViewport, getXML, validate, selectElement, resyncSelection };
+      apiRef.current = { updateElementProperties, fitViewport, getXML, validate, selectElement, importXML, resyncSelection };
     }
-  }, [apiRef, updateElementProperties, fitViewport, getXML, validate, selectElement, resyncSelection]);
+  }, [apiRef, updateElementProperties, fitViewport, getXML, validate, selectElement, importXML, resyncSelection]);
 
   // 键盘快捷键处理
   useEffect(() => {

@@ -7,6 +7,7 @@ const componentDir = path.resolve(__dirname, '..');
 const toolbarSrc = fs.readFileSync(path.join(componentDir, 'WorkflowToolbar.tsx'), 'utf8');
 const modalSrc = fs.readFileSync(path.join(componentDir, 'WorkflowAIModal.tsx'), 'utf8');
 const designerSrc = fs.readFileSync(path.join(componentDir, 'WorkflowDesigner.tsx'), 'utf8');
+const canvasSrc = fs.readFileSync(path.resolve(componentDir, '../BPMNDesigner.tsx'), 'utf8');
 const i18nSrc = fs.readFileSync(path.resolve(__dirname, '../../../../lib/i18n/translations.ts'), 'utf8');
 
 const stripComments = (s: string) => s.replace(/\/\/.*$/gm, '').replace(/\/\*[\s\S]*?\*\//g, '');
@@ -41,6 +42,19 @@ describe('AI 创作/建议接线契约', () => {
     const src = stripComments(modalSrc);
     expect(src).toMatch(/const issues = readLintIssues\(result\)/);
     expect(src).not.toMatch(/result\.issues\.map/);
+  });
+
+  it('「应用到画布」走命令式 importXML，成功才关闭弹窗；失败不假成功', () => {
+    const modal = stripComments(modalSrc);
+    expect(modal).toMatch(/api\?\.importXML/);
+    expect(modal).toMatch(/await\s+api\.importXML\(generatedProcess\)/);
+    expect(modal).toMatch(/applyFailedImport/);
+    // 命令式换图后由画布 onChange 回传父组件，不再重复 setCurrentXML(rawXml)
+    expect(modal).toMatch(/else\s*\{[\s\S]*onApplyGeneratedProcess\?\.\(generatedProcess\)/);
+
+    const designer = stripComments(canvasSrc);
+    expect(designer).toMatch(/importXML:\s*\(xml:\s*string\)\s*=>\s*Promise<boolean>/);
+    expect(designer).toMatch(/apiRef\.current\s*=\s*\{[^}]*importXML/);
   });
 
   it('preview 与 template 的 validateFields 被 try/catch 包裹', () => {
