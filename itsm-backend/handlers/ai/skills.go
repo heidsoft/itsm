@@ -136,7 +136,7 @@ func (s *TriageSkill) Manifest() dto.SkillManifest {
 		" 内部委托给分诊服务走 LLM 推理；LLM 不可用时降级为关键词匹配。"
 	m.InputSchema = map[string]any{
 		"type":     "object",
-		"required": []string{"title", "description", "tenantId"},
+		"required": []string{"title", "description"},
 		"properties": map[string]any{
 			"tenantId":    map[string]any{"type": "integer", "description": "租户 ID（必填）"},
 			"title":       map[string]any{"type": "string", "description": "工单标题"},
@@ -238,7 +238,7 @@ func (s *ChatSkill) Manifest() dto.SkillManifest {
 		"对话历史会自动持久化到 conversations/messages 表。"
 	m.InputSchema = map[string]any{
 		"type":     "object",
-		"required": []string{"tenantId", "userId", "query"},
+		"required": []string{"query"},
 		"properties": map[string]any{
 			"tenantId":       map[string]any{"type": "integer"},
 			"userId":         map[string]any{"type": "integer"},
@@ -510,7 +510,7 @@ func (s *InvestigateSkill) Manifest() dto.SkillManifest {
 	m := s.BuildManifest()
 	m.InputSchema = map[string]any{
 		"type":     "object",
-		"required": []string{"tenantId", "ticketId"},
+		"required": []string{"ticketId"},
 		"properties": map[string]any{
 			"tenantId": map[string]any{"type": "integer"},
 			"ticketId": map[string]any{"type": "integer"},
@@ -578,7 +578,7 @@ func (s *AnalyticsSkill) Manifest() dto.SkillManifest {
 	m := s.BuildManifest()
 	m.InputSchema = map[string]any{
 		"type":     "object",
-		"required": []string{"tenantId", "dimensions", "metrics", "chartType", "timeRange"},
+		"required": []string{"dimensions", "metrics", "chartType", "timeRange"},
 		"properties": map[string]any{
 			"tenantId":   map[string]any{"type": "integer"},
 			"dimensions": map[string]any{"type": "array", "items": map[string]any{"type": "string"}},
@@ -822,7 +822,7 @@ func (s *AgentToolSkill) Manifest() dto.SkillManifest {
 		"其内部已实现 Gate 2 工具级 RBAC + 写工具的审批队列逻辑。"
 	m.InputSchema = map[string]any{
 		"type":     "object",
-		"required": []string{"tenantId", "userId", "role", "name"},
+		"required": []string{"name"},
 		"properties": map[string]any{
 			"tenantId": map[string]any{"type": "integer"},
 			"userId":   map[string]any{"type": "integer"},

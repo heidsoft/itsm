@@ -3,6 +3,7 @@
  * 用于流程监控、审计日志、SLA管理等
  */
 
+import BPMNMonitoringApi, { type ProcessTimelineEntry } from './bpmn-monitoring-api';
 import { httpClient } from './http-client';
 
 export interface DashboardMetrics {
@@ -189,23 +190,10 @@ export class BPMNDashboardApi {
     return httpClient.get<AuditLogListResponse>(`${this.baseUrl}/audit-logs?${params}`);
   }
 
-  /**
-   * 获取流程时间线
-   *
-   * 优先调用 BPMNMonitoringController 的新端点（任务 3），它会返回
-   * 完整的 process_instance_id + entries 结构，包含活动、网关、变量
-   * 等事件。旧 dashboard 端点已不再维护。
-   */
-  static async getProcessTimeline(processInstanceKey: string): Promise<ProcessAuditLog[]> {
-    const res = await httpClient.get<
-      | { data?: { entries: ProcessAuditLog[] } }
-      | { entries: ProcessAuditLog[] }
-      | ProcessAuditLog[]
-    >(`/api/v1/bpmn/monitoring/instances/${encodeURIComponent(processInstanceKey)}/timeline`);
-    if (Array.isArray(res)) return res;
-    const entries = (res as { data?: { entries: ProcessAuditLog[] } }).data?.entries ??
-      (res as { entries?: ProcessAuditLog[] }).entries;
-    return entries ?? [];
+  /** 获取流程时间线条目 */
+  static async getProcessTimeline(processInstanceKey: string): Promise<ProcessTimelineEntry[]> {
+    const { entries } = await BPMNMonitoringApi.getProcessTimeline(processInstanceKey);
+    return entries;
   }
 
   /**

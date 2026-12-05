@@ -2477,7 +2477,7 @@ Authorization: Bearer <accessToken>
 - 该家族（`audit-logs` 与 `audit-logs/user/{userId}`）挂 `RequirePermission("bpmn","read")`，无此权限返回 403 / code 2003，缺认证上下文 fail-closed 401 / code 2001；
 - 响应项为 camelCase DTO `ProcessAuditLogResponse`（`processInstanceKey`、`activityId`、`userName`、`assigneeId` 等），**不再包含 `tenant_id`/`tenantId`**，租户只来自认证上下文；
 - `dashboard/audit-logs` 的 `startTime`/`endTime` 沿用既有口径：按 `2006-01-02` 日期解析、非法值静默忽略（`/workflow/audit`、`/workflow/sla` 等页面按日期发送）；
-- 时间线唯一表面为 `GET /api/v1/bpmn/monitoring/instances/{instanceId}/timeline`。
+- 时间线唯一表面为 `GET /api/v1/bpmn/monitoring/instances/{instanceId}/timeline`，需要 `bpmn:read` 权限。
 
 ## 用户管理接口
 
@@ -5251,3 +5251,7 @@ GET    /api/v1/on-call/current?groupId=5&at=2026-10-20T02:00:00Z
 ## 联系支持
 
 如有问题，请联系技术支持团队。
+
+### 系统状态
+
+`GET /api/v1/system/config` 需要 `system_config:read` 权限，返回标准响应信封，`data` 包含 `status`、`version` 和 `timestamp`。

@@ -129,7 +129,7 @@ describe('WorkflowInstanceDetail', () => {
     mockGetProcessTimeline.mockResolvedValue([
       {
         id: 'log1',
-        action: 'PROCESS_STARTED',
+        eventType: 'PROCESS_STARTED',
         activityName: 'Start',
         userName: 'system',
         timestamp: '2026-01-01T00:00:00Z',
@@ -166,7 +166,7 @@ describe('WorkflowInstanceDetail', () => {
     mockGetProcessTimeline.mockResolvedValue([
       {
         id: 'log-custom',
-        action: 'CUSTOM_ACTION',
+        eventType: 'CUSTOM_ACTION',
         activityName: 'Custom',
         userName: 'operator',
         timestamp: '2026-01-01T00:00:00Z',
@@ -334,5 +334,8 @@ describe('WorkflowInstanceDetail', () => {
     await waitFor(() => {
       expect(screen.getByText('inst-8')).toBeInTheDocument();
     });
+    fireEvent.click(screen.getByText(/执行历史/));
+    expect(await screen.findByText('执行历史加载失败')).toBeInTheDocument();
+    expect(screen.queryByText('暂无执行历史')).not.toBeInTheDocument();
   });
 });

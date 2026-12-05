@@ -5,6 +5,7 @@ import (
 
 	"itsm-backend/common"
 	"itsm-backend/dto"
+	"itsm-backend/middleware"
 
 	"github.com/gin-gonic/gin"
 )
@@ -37,7 +38,7 @@ func (c *MonitoringHandler) RegisterRoutes(r *gin.RouterGroup) {
 		monitoring.GET("/instances/:instanceId/status", c.GetProcessInstanceStatus)
 		monitoring.GET("/instances/status", c.ListProcessInstancesStatus)
 		// 完整执行轨迹时间线
-		monitoring.GET("/instances/:instanceId/timeline", c.GetProcessTimeline)
+		monitoring.GET("/instances/:instanceId/timeline", middleware.RequirePermission("bpmn", "read"), c.GetProcessTimeline)
 
 		// 性能监控
 		monitoring.GET("/performance", c.GetPerformanceMetrics)

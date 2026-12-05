@@ -610,3 +610,31 @@ func TestSetupRoutes_LegacyStubs(t *testing.T) {
 		assert.NotEqual(t, http.StatusInternalServerError, w.Code, "path %s should not 500", path)
 	}
 }
+
+func TestSystemConfigStatusEnvelope(t *testing.T) {
+	gin.SetMode(gin.TestMode)
+	t.Setenv("APP_VERSION", "contract-test")
+	r := gin.New()
+	group := r.Group("/api/v1", func(c *gin.Context) {
+		c.Set("role", "super_admin")
+		c.Set("tenant_id", 1)
+		c.Set("client", (*ent.Client)(nil))
+	})
+	SetupSystemConfigRoutes(group, &systemConfigHandler.Handler{}, nil, nil, nil)
+
+	w := doReq(r, http.MethodGet, "/api/v1/system/config", "")
+	require.Equal(t, http.StatusOK, w.Code, w.Body.String())
+	var response map[string]json.RawMessage
+	require.NoError(t, json.Unmarshal(w.Body.Bytes(), &response))
+	require.Len(t, response, 3)
+	require.JSONEq(t, "0", string(response["code"]))
+	var data struct {
+		Status    string    `json:"status"`
+		Version   string    `json:"version"`
+		Timestamp time.Time `json:"timestamp"`
+	}
+	require.NoError(t, json.Unmarshal(response["data"], &data))
+	assert.Equal(t, "ok", data.Status)
+	assert.Equal(t, "contract-test", data.Version)
+	assert.False(t, data.Timestamp.IsZero())
+}

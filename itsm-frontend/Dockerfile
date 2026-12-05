@@ -23,7 +23,8 @@ FROM node:22-alpine AS deps
 WORKDIR /app
 
 # Keep the install contract aligned with local development and CI.
-ENV NPM_CONFIG_LEGACY_PEER_DEPS=true
+ENV NPM_CONFIG_LEGACY_PEER_DEPS=true \
+    NPM_CONFIG_REPLACE_REGISTRY_HOST=always
 
 ARG NPM_REGISTRY
 RUN npm config set registry ${NPM_REGISTRY:-https://registry.npmjs.org} \
@@ -33,7 +34,9 @@ RUN npm config set registry ${NPM_REGISTRY:-https://registry.npmjs.org} \
 COPY package.json package-lock.json ./
 
 RUN --mount=type=cache,target=/root/.npm \
-    npm ci --ignore-scripts
+    npm ci --include=dev --ignore-scripts
+
+FROM deps AS dev-deps
 
 # Next.js 15 may auto-try pnpm when it detects next.config.ts is used without
 # local typescript/@types packages (e.g. if /app/node_modules is an anonymous
@@ -50,7 +53,6 @@ FROM node:22-alpine AS builder
 WORKDIR /app
 
 ARG ITSM_BACKEND_URL=http://itsm-backend:8090
-ARG NPM_REGISTRY
 ARG NEXT_PUBLIC_ENABLE_AI=true
 # NEXT_PUBLIC_* vars are baked at build time by Next.js. Declaring them as ARG
 # (and re-exporting them as ENV) is the only way to make them visible to the
@@ -85,11 +87,7 @@ ENV NODE_ENV=production \
 COPY --from=deps /app/node_modules ./node_modules
 COPY . .
 
-# CI/build containers must not run repository lifecycle hooks; `prepare` invokes
-# Husky, which is intentionally unavailable in the production image build.
-RUN --mount=type=cache,target=/root/.npm \
-    npm ci --legacy-peer-deps --ignore-scripts && \
-    NEXT_DISABLE_TURBOPACK=1 ./node_modules/.bin/next build \
+RUN NEXT_DISABLE_TURBOPACK=1 ./node_modules/.bin/next build \
     && test -f .next/standalone/server.js
 
 # ============================================================
@@ -130,8 +128,8 @@ WORKDIR /app
 # a working `next` binary regardless of whether docker-compose first-created
 # /app/node_modules as an empty volume. The entrypoint preferentially uses
 # /opt/deps/... but falls back to the mount at /app/node_modules.
-COPY --from=deps /app/node_modules /opt/deps/node_modules
-COPY --from=deps /app/package.json /app/package-lock.json /opt/deps/
+COPY --from=dev-deps /app/node_modules /opt/deps/node_modules
+COPY --from=dev-deps /app/package.json /app/package-lock.json /opt/deps/
 
 # Host-mounted source code goes at /app (docker-compose.dev.yml)
 COPY . .
