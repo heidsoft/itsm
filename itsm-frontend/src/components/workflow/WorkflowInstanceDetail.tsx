@@ -65,6 +65,17 @@ const statusTextMap: Record<string, string> = {
   failed: '失败',
 };
 
+/**
+ * 实例是否已进入终态。
+ *
+ * 终态实例不再「进行中」——它已经结束了。终态实例仍可能保留历史
+ * currentActivityName（后端不清理该字段），因此凡是根据「有没有
+ * currentActivityName」推断运行状态的地方都会误判。
+ */
+function isTerminalStatus(status: string): boolean {
+  return status === 'completed' || status === 'terminated' || status === 'failed';
+}
+
 const taskStatusColorMap: Record<string, string> = {
   created: 'default',
   assigned: 'cyan',
@@ -464,7 +475,10 @@ export const WorkflowInstanceDetail: React.FC<WorkflowInstanceDetailProps> = ({
             <Descriptions.Item label="当前节点">
               {summary.currentActivityName || summary.currentActivityId ? (
                 <Space size={4}>
-                  <Tag color="orange">进行中</Tag>
+                  {/* 「进行中」只在实例真的还在跑时打。终态实例仍保留历史
+                      currentActivityName（后端不清理），若无条件打这个 Tag，
+                      已终止实例会显示「已终止 + 进行中」自相矛盾。 */}
+                  {!isTerminalStatus(summary.status) && <Tag color="orange">进行中</Tag>}
                   <span>{summary.currentActivityName || summary.currentActivityId}</span>
                   {summary.currentActivityName &&
                     summary.currentActivityId &&

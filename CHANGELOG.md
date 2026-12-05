@@ -29,6 +29,25 @@
 
 - **测试记录（多租户内置浏览器实测，v1.6.70 本地 prod）**：两租户 × admin/agent/end_user 全旅程。除上述已修项外，确认正常的能力：登录/登出/CSRF、建单校验、SLA 绑定与截止计算、审批人自审批过滤、跨租户工单 404 fail-closed、处理人与用户列表租户隔离、AI 分诊与 AI 工具审批授权路径、租户初始化基线（7 组件 verified）。记录待办（未修，见 `docs/product/qa-multitenant-findings-2026-12-05.md`）：菜单回填把无权父菜单当可点击容器（end_user 见「审计日志」落 403、agent 见「系统管理」组，`menu_service_impl.go` backfillParentMenus）；end_user 可见租户级 AI 工具审批队列内容（动作已正确拒绝，`GET /agent/tools/invocations` 仅 `ai:read` 闸）；end_user 待办页对 changes/service-requests 审批接口反复 403 噪声；坐席无「待分配队列」入口（datascope OwnedOrAssigned 有意收窄，但未分配单三处入口均不可见）；新评论立即带「（已编辑）」；跨租户共享全局自增 ID 可推断平台单量；`switch-tenant` 响应 `user.tenantId` 返回旧租户。QA 夹具（租户 qa-tenant-b + 6 个 qa-* 账号 + 工单 #6/#7）保留在本地库供回归。
 
+- **Fix（节点瓶颈分析恒空 / 流程串味，2026-12-05 工作流域实测 P0）**：工作流管理「节点瓶颈分析」页恒显空，用户看到「暂无瓶颈任务」，功能对用户不可用。根因三层：①`identifyBottleneckTasks` 只按 `TenantID` 过滤，**请求带的 `ProcessDefinitionKey` 从未落到 SQL 查询上**——选中流程 A 却展示流程 B 的瓶颈节点，无关流程的任务还把样本量摊薄；②样本数 `< 5` 的节点被 `continue` 直接丢弃，租户里只有 2-3 次调用的流程必然整组消失；③判定只有绝对阈值（P95 处理 > 30 分钟 / 等待 > 15 分钟 / 排队 > 10），秒级完成的快流程永远不满足——「没有瓶颈」与「没有节点慢到 30 分钟」被混为一谈。修复：`identifyBottleneckTasks` 与 `getTaskMetrics` 统一按 `ProcessDefinitionKey` 过滤（空 Key 保持租户级聚合语义不变）；判定拆两路——绝对阈值照旧，**新增相对阈值**（该节点 P95 总耗时 ≥ 同流程各节点中位数的 3 倍且 ≥ 1 分钟），相对瓶颈标记 `bottleneckType=relative`、影响分按超出中位数倍数折算（下限 30 分，避免渲染成「影响分 0」像没影响）、建议文案改述依据为同流程中位数（不再用「任务性能正常」这种绝对口径的误导话术）；样本不足不再丢弃结果，改为在建议文案前置「（低置信度：仅 N 个样本）」——小样本的观测是事实，不能因样本少就假装没有，也不能当成统计结论。配套修复 `getTaskMetrics` 同样补上流程过滤（此前任务指标也混入其它流程）。零 schema / 零迁移 / 零权限码 / 零路由 / 零 API 契约变更。
+
+- **Fix（工作流「查看详情」对非最新版本必然 404）**：工作流配置页列表返回**同一 key 的全部版本行**，但「查看详情」调 `GET /bpmn/process-definitions/:key` **不带 version**，而后端无 version 参数时只按 `is_latest=true` 查——点任何非最新版本必然 404（实测 `?version=2` 返回 200，按数字 id 亦 404，路由只吃 key）。修复：`WorkflowApi.getWorkflow` 增加可选 version 参数并拼 `?version=` 查询串，页面详情调用点传入**该行自身的版本号**；version 为空/未定义时不拼（保持「取最新版本」原有语义，供创建新版本、复制、导出等场景使用）。前端契约测试新增 3 例（带版本号时拼参、空值不拼、值做 URL 编码）+ 页面级 1 例（打开非最新版本时按该行版本号请求而非取最新）。
+
+- **Fix（设计器版本管理「查看」零反馈 / 意外改动画布）**：版本管理面板的「查看」与「切换到此版本」绑定同一个 `onSwitchVersion` 回调，而该回调会 `setCurrentXML` 改动画布。后果：①点「查看」当前版本时 XML 相同 → 画布毫无变化 → 用户零反馈，不知按钮是否生效；②点「查看」历史版本会**意外把正在编辑的画布换掉**——用户只是想看一眼。修复：拆分两个动作——「查看」改调新增的 `onPreviewVersion`，打开**只读预览弹窗**（复用 `BPMNDiagramPreview` 渲染该版本图形 + 原始 XML，不动画布、不进脏状态）；「切换到此版本」保持原语义。新增 i18n 词条 `workflow.designer.versionPreviewTitle` / `versionPreviewTitleEmpty`（中英同步）。
+
+- **Fix（流程实例统计口径对不上 + 终态实例误标「进行中」）**：①实例列表统计卡只有运行中/已完成/已暂停三张，而后端 `GET /bpmn/stats/instances` 返回 total 是各状态之和且含 `terminated`（实测 total=10 / terminated=8 / completed=1 / running=1）——三项加总与总数对不上，用户以为统计口径有问题；补「已终止」卡（终态，不可与已完成合并）。②实例详情「当前节点」行无条件打橙色「进行中」Tag，只要存在 `currentActivityName` 就打，而终态实例后端并不清理该字段——已终止实例同时显示「已终止」和「进行中」自相矛盾，运维无法判断实例是否还在跑；改为仅非终态（completed / terminated / failed）打该 Tag，暂停不算终态（节点确实还占着）。
+
+- **Fix（全局搜索不索引菜单页名）**：全局搜索（Ctrl+K）只覆盖工单/事件/问题/变更/知识五个业务域（后端 `handlers/global_search`），**不索引菜单页名**——搜「版本管理」「SLA 监控」这类页面名命中零结果，只能自己翻菜单。修复放在前端：复用 `GET /api/v1/auth/menus` 的**权限过滤后**菜单树（该接口已完成权限码过滤、MSP 门控与父项回填，前端不再二次判定，避免两套权限逻辑漂移；后端若要依赖 `handlers/rbac` 的菜单服务会破坏分层约束），新增 `lib/search/menu-search.ts` 纯函数模块：递归扁平化出**叶子菜单**（父菜单只是导航容器，索引它会产生「点了没反应」的假结果）并累积层级面包屑，按菜单名或路径大小写不敏感匹配；搜索弹窗把「页面」与「业务数据」分组渲染（两者跳转目标不同：菜单跳页面、业务对象跳 `/域/详情`），空关键词不返回全部菜单。
+
+- **Fix（草稿行「启用」置灰无原因说明）**：工作流配置列表里草稿行的「启用」按钮 `disabled`，但 Tooltip 标题只写「启用」——用户不知道为何点不动，误以为按钮坏了。改为置灰时提示「草稿需先在设计器中编排节点后才能启用」（页面内既有文案已有同一口径：新建后提示「工作流已创建为草稿，需要在设计器中编排节点后才能启用」）。
+
+- **Fix（分层棘轮钉值漏同步 + authz 预检生成物漏提交）**：①`internal/layering/service_package_relocation_test.go` 的 C.6.4 钉值仍写 `shared_services_go_files=376`，而基线文件已被前一批（`d96f4d960`）上调为 379（该批新增 3 个 `internal/services` 顶层 `*_test.go`）→ 守卫红「基线缺少 shared_services_go_files=376」。按精确实测值 379 补齐钉值，与基线同 commit 对齐。②前一批新增 `GET /api/v1/bpmn/process-instances/*/tasks` 与 `GET /api/v1/users/export` 两条路由后**漏跑 `go run ./cmd/authz-gen`**，`middleware.TestPrecheckMapIsFresh` 红「路由权限已变但未重新生成」；已重新生成 `middleware/rbac_precheck_gen.go`（前端 `permissions/catalog.gen.ts` 逐字未变）。
+
+- **测试（节点瓶颈分析回归锁，含真实 PostgreSQL）**：新增 `internal/services/bpmn_monitoring_bottleneck_scope_test.go`（SQLite 内存库，7 例：流程隔离 / 相对瓶颈 / 小样本不丢弃 / 空 Key 保持租户聚合 / 跨租户隔离 / 中位数 / 影响分区间）与 `internal/services/bpmn_monitoring_bottleneck_pg_test.go`（**真实 PostgreSQL**，4 例同口径）。真实 PG 版必要性：谓词构造 / NULL 语义 / 索引选择都可能让「过滤生效」只在内存库成立，而缺陷本体正是「请求带了 Key 却没落到查询上」的 SQL 构造问题，必须在生产同款库上验证。**三路反向验证**（sqlite）：撤流程过滤 → 仅「流程隔离」例精确红、其余 6 例绿；恢复小样本丢弃 → 4 例红（样本数是断言依赖）；撤相对阈值 → 仅「相对瓶颈」例精确红。**真实 PG 反向验证**：撤流程过滤 → 4 例全红。`cmp` 逐字恢复。真实 PG 用例按「每次运行分配独占租户 ID」实现**可重复运行**（初版用固定租户，第二次跑因上轮残留数据导致「样本数恰好为 1」断言红——失败原因与被测逻辑无关，在 CI 上表现为随机红）。
+
+- **CI（节点瓶颈分析真实 PG 守卫接线）**：新增 `.github/workflows/pg-bottleneck-guard.yml`，把真实 PG 守卫接上 CI（`pgvector/pgvector:pg17` + 独立库 + `pg_isready` 轮询后再 psql，`-count=1` 禁用测试缓存）。与 `pg-pool-guard.yml` 同款范式。**新增外部依赖型守卫必须同时接上 CI 的依赖与变量**，否则是纸面防御——2026-12-04 两份连接池守卫就因 `backend-ci.yml` 既无 PG 服务也无 DSN 变量而在 CI 上从未执行过（`os.Getenv` 未设置即 `t.Skip`）。该 job 目前为**非必需检查**（不阻断合并），先观察稳定性再考虑升级为必需。
+
+
 ## [1.6.72] - 2026-12-04
 
 ### 发布说明

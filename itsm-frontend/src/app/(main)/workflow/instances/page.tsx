@@ -415,6 +415,10 @@ function WorkflowInstancesContent() {
           { key: 'running', title: '运行中', value: stats.running, accentColor: '#52c41a' },
           { key: 'completed', title: '已完成', value: stats.completed, accentColor: '#1677ff' },
           { key: 'suspended', title: '已暂停', value: stats.suspended, accentColor: '#faad14' },
+          // 「已终止」必须单列一张卡：后端 total 是各状态之和，
+          // 只显示运行中/已完成/已暂停三卡时，四项加总与总实例数对不上，
+          // 用户会以为统计口径有问题。terminated 是终态，与 completed 不可合并。
+          { key: 'terminated', title: '已终止', value: stats.terminated, accentColor: '#ff4d4f' },
         ]}
       />
 
