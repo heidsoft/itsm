@@ -161,10 +161,10 @@ Development default credentials:
 
 ```text
 Username: admin
-Password: admin123
+Password: dev12345678!
 ```
 
-This account is for local development only. In production, the admin password is set by `ADMIN_PASSWORD` in your `.env.prod` (applied by the one-shot `itsm-init` container on first start). Never use documentation example passwords. Any deployment accessible by others must change the admin password, `JWT_SECRET`, database, Redis, and object storage credentials.
+This account is for local development only; the password is the `ADMIN_PASSWORD` default in `docker-compose.dev.yml`, so if you set your own `ADMIN_PASSWORD` in `.env`, your value wins. In production, the admin password is set by `ADMIN_PASSWORD` in your `.env.prod` (applied by the one-shot `itsm-init` container on first start). Never use documentation example passwords. Any deployment accessible by others must change the admin password, `JWT_SECRET`, database, Redis, and object storage credentials.
 
 ### (Optional) One-Command Demo Data
 
@@ -237,7 +237,7 @@ All APIs return a unified format `{ code: number, message: string, data: any }`.
 curl -X POST http://localhost:8090/api/v1/auth/login \
   -H "Content-Type: application/json" \
   -c /tmp/itsm-cookies.txt \
-  -d '{"username":"admin","password":"admin123"}'
+  -d '{"username":"admin","password":"dev12345678!"}'
 
 # Login response does not expose access token to JavaScript.
 # Write operations also require a double-submit CSRF token; examples below need jq.
