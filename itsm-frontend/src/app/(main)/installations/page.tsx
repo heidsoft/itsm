@@ -98,6 +98,14 @@ const statusConfig = {
   },
 };
 
+// 缺必填凭据是「还没配置」，不是「运行失败」：琥珀色 + 配置优先。
+// 真实运行故障仍走 failed 的红色呈现，不能被这个兜底吞掉。
+const pendingSetupStatus = {
+  label: '待配置',
+  color: 'bg-amber-100 text-amber-800',
+  icon: <Clock className="h-4 w-4 text-amber-500" />,
+};
+
 const typeNames = {
   connector: '连接器',
   skill: '技能',
@@ -124,6 +132,21 @@ const connectorFields = (
     label: key,
     secret: /secret|token|key|encrypt/i.test(key),
   }));
+};
+
+// 后端只给 canonical 凭据键（corp_id / corp_secret），界面按 provider 字段表
+// 翻成管理员看得懂的标签；provider 没登记字段时退回原键，不猜业务含义。
+const missingCredentialLabels = (installation: TenantInstallation): string[] => {
+  const keys = installation.missingCredentials ?? [];
+  if (keys.length === 0) return [];
+  const fields = CONNECTOR_FIELDS[connectorRuntimeName(installation)] ?? [];
+  const labelByKey = new Map(
+    fields.map(field => [
+      field.key.replace(/([a-z0-9])([A-Z])/g, '$1_$2').toLowerCase(),
+      field.label,
+    ]),
+  );
+  return keys.map(key => labelByKey.get(key) ?? key);
 };
 
 const dependencyStatusLabel: Record<string, string> = {
@@ -515,7 +538,11 @@ const InstallationsPage = () => {
 
       <div className="grid grid-cols-1 gap-4">
         {filteredInstallations.map(installation => {
-          const status = statusConfig[installation.status] || statusConfig.installing;
+          const missingLabels = missingCredentialLabels(installation);
+          const needsSetup = installation.itemType === 'connector' && missingLabels.length > 0;
+          const status = needsSetup
+            ? pendingSetupStatus
+            : statusConfig[installation.status] || statusConfig.installing;
           const runtimeName = connectorRuntimeName(installation);
           const runtimeConfig = connectorConfigByName.get(runtimeName);
           const isFeishu = runtimeName === 'feishu';
@@ -580,7 +607,11 @@ const InstallationsPage = () => {
                       自动升级：{installation.autoUpgrade ? '开' : '关'}
                     </Button>
                     {isConnector && (
-                      <Button variant="secondary" size="sm" onClick={() => setEditingId(isEditing ? null : installation.id)}>
+                      <Button
+                        variant={needsSetup ? 'default' : 'secondary'}
+                        size="sm"
+                        onClick={() => setEditingId(isEditing ? null : installation.id)}
+                      >
                         <Settings className="h-4 w-4 mr-1" />
                         配置
                       </Button>
@@ -593,7 +624,15 @@ const InstallationsPage = () => {
                 </div>
               </CardHeader>
               <CardContent className="space-y-4">
-                {(installation.status === 'failed' || runtimeConfig?.lastError) && (
+                {needsSetup && (
+                  <div className="p-2 bg-amber-50 border border-amber-200 rounded text-sm text-amber-800 flex items-start gap-2">
+                    <AlertCircle className="h-4 w-4 mt-0.5 flex-shrink-0" />
+                    <span>
+                      缺少必填凭据：{missingLabels.join('、')}。点击右侧「配置」补全后保存即可启用。
+                    </span>
+                  </div>
+                )}
+                {!needsSetup && (installation.status === 'failed' || runtimeConfig?.lastError) && (
                   <div className="p-2 bg-red-50 border border-red-200 rounded text-sm text-red-700 flex items-start gap-2">
                     <AlertCircle className="h-4 w-4 mt-0.5 flex-shrink-0" />
                     <span>{installation.errorMessage || runtimeConfig?.lastError}</span>

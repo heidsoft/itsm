@@ -4,6 +4,11 @@ import (
 	"encoding/json"
 	"testing"
 
+	// 触发内置 provider 注册，MissingConnectorCredentials 只认 manifest 声明。
+	_ "itsm-backend/connector/builtin/wecom"
+	"itsm-backend/ent"
+	"itsm-backend/ent/marketplaceitem"
+
 	"github.com/stretchr/testify/require"
 )
 
@@ -64,4 +69,68 @@ func TestMaskSensitiveConfigHandlesNilAndNonMapValues(t *testing.T) {
 	require.Nil(t, MaskSensitiveConfig(nil))
 	masked := MaskSensitiveConfig(map[string]interface{}{"count": float64(3)})
 	require.Equal(t, float64(3), masked["count"])
+}
+
+func wecomInstallationWithConfig(config map[string]interface{}) *ent.TenantInstallation {
+	return &ent.TenantInstallation{
+		Config: config,
+		Edges: ent.TenantInstallationEdges{
+			Item: &ent.MarketplaceItem{
+				Name: "wecom-connector",
+				Type: marketplaceitem.TypeConnector,
+			},
+		},
+	}
+}
+
+func TestMissingCredentialsComesFromProviderManifestOnly(t *testing.T) {
+	// 缺凭据时只暴露键名；errorMessage 里的文案不参与分类。
+	in := wecomInstallationWithConfig(nil)
+	in.ErrorMessage = `connector runtime is not ready: connector "wecom" init failed: wecom: credentials.corp_id and corp_secret are required`
+	resp := ToInstallationResponse(in)
+	require.Equal(t, []string{"corp_id", "corp_secret"}, resp.MissingCredentials)
+
+	// 已填的密钥只能以掩码出现在响应里，missingCredentials 不携带任何值。
+	in = wecomInstallationWithConfig(map[string]interface{}{
+		"credentials": map[string]interface{}{"corp_secret": "super-secret-value"},
+	})
+	resp = ToInstallationResponse(in)
+	require.Equal(t, []string{"corp_id"}, resp.MissingCredentials)
+	serialized, err := json.Marshal(resp)
+	require.NoError(t, err)
+	require.NotContains(t, string(serialized), "super-secret-value")
+	require.Contains(t, string(serialized), `"missingCredentials":["corp_id"]`)
+}
+
+func TestMissingCredentialsHonorsNormalizedAndPartialConfig(t *testing.T) {
+	// 存量 camelCase 键由服务边界归一后算「已填」；只报真正缺的键。
+	in := wecomInstallationWithConfig(map[string]interface{}{
+		"credentials": map[string]interface{}{
+			"corpId":     "ww_123",
+			"corpSecret": "",
+		},
+	})
+	require.Equal(t, []string{"corp_secret"}, ToInstallationResponse(in).MissingCredentials)
+
+	// 掩码形态代表库里有值，不能误报成「待配置」。
+	in = wecomInstallationWithConfig(map[string]interface{}{
+		"credentials": map[string]interface{}{
+			"corp_id":     "ww_123",
+			"corp_secret": "***",
+		},
+	})
+	require.Empty(t, ToInstallationResponse(in).MissingCredentials)
+}
+
+func TestMissingCredentialsFailsClosedForUnknownOrNonConnector(t *testing.T) {
+	// 没有 manifest 声明时宁可不分类，也不能把真故障显示成「待配置」。
+	in := &ent.TenantInstallation{
+		Edges: ent.TenantInstallationEdges{
+			Item: &ent.MarketplaceItem{Name: "unknown-connector", Type: marketplaceitem.TypeConnector},
+		},
+	}
+	require.Nil(t, ToInstallationResponse(in).MissingCredentials)
+
+	in.Edges.Item = &ent.MarketplaceItem{Name: "wecom-connector", Type: marketplaceitem.TypeSkill}
+	require.Nil(t, ToInstallationResponse(in).MissingCredentials)
 }

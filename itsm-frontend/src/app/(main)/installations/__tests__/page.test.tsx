@@ -157,6 +157,37 @@ const feishuInstallation: TenantInstallation = {
   },
 };
 
+const pendingWecomInstallation: TenantInstallation = {
+  ...wecomInstallation,
+  missingCredentials: ['corp_id', 'corp_secret'],
+};
+
+describe('缺凭据按待配置呈现，真故障仍按运行失败呈现', () => {
+  it('缺必填凭据显示琥珀色待配置与可行动提示，不回显原始报错', async () => {
+    mockedService.listInstallations.mockResolvedValue([pendingWecomInstallation]);
+    renderPage();
+
+    await screen.findByText('企业微信连接器');
+    expect(screen.getByText('待配置')).toBeInTheDocument();
+    expect(screen.queryByText('运行失败')).toBeNull();
+    expect(
+      screen.getByText(/缺少必填凭据：企业 ID（Corp ID）、应用 Secret（Corp Secret）/),
+    ).toBeInTheDocument();
+    expect(screen.queryByText(/credentials\.corp_id and corp_secret are required/)).toBeNull();
+    expect(screen.getByRole('button', { name: '配置' })).toBeInTheDocument();
+  });
+
+  it('凭据齐备但真失败时仍显示运行失败与原始原因', async () => {
+    mockedService.listInstallations.mockResolvedValue([wecomInstallation]);
+    renderPage();
+
+    await screen.findByText('企业微信连接器');
+    expect(screen.getByText('运行失败')).toBeInTheDocument();
+    expect(screen.getByText(wecomInstallation.errorMessage ?? '')).toBeInTheDocument();
+    expect(screen.queryByText('待配置')).toBeNull();
+  });
+});
+
 describe('连接器配置面按 provider 生成字段', () => {
   it('企业微信显示企业 ID/Corp Secret/EncodingAESKey，保存不再写飞书字段', async () => {
     mockedService.listInstallations.mockResolvedValue([wecomInstallation]);

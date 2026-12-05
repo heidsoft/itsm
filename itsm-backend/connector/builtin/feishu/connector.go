@@ -90,10 +90,11 @@ func (f *Feishu) Manifest() connector.Manifest {
 			connector.CapUpdateTicket,
 			connector.CapSyncAssets,
 		},
-		Tags:                []string{"im", "feishu", "lark", "china"},
-		Homepage:            "https://open.feishu.cn",
-		IsOfficial:          true,
-		RequiredPermissions: []string{"connector:write", "ticket:write", "cmdb:write"},
+		Tags:                   []string{"im", "feishu", "lark", "china"},
+		Homepage:               "https://open.feishu.cn",
+		IsOfficial:             true,
+		RequiredPermissions:    []string{"connector:write", "ticket:write", "cmdb:write"},
+		RequiredCredentialKeys: []string{"app_id", "app_secret"},
 	}
 }
 

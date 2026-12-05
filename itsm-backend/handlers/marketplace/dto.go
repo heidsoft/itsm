@@ -4,8 +4,10 @@ import (
 	"strings"
 	"time"
 
+	"itsm-backend/connector"
 	"itsm-backend/dto"
 	"itsm-backend/ent"
+	"itsm-backend/ent/marketplaceitem"
 	"itsm-backend/service/marketplace"
 )
 
@@ -18,12 +20,15 @@ type InstallationResponse struct {
 	InstalledVersion string                 `json:"installedVersion,omitempty"`
 	Status           string                 `json:"status"`
 	Config           map[string]interface{} `json:"config,omitempty"`
-	AutoUpgrade      bool                   `json:"autoUpgrade"`
-	InstalledBy      string                 `json:"installedBy,omitempty"`
-	InstalledAt      time.Time              `json:"installedAt,omitempty"`
-	LastUpdatedAt    time.Time              `json:"lastUpdatedAt,omitempty"`
-	LastUsedAt       time.Time              `json:"lastUsedAt,omitempty"`
-	ErrorMessage     string                 `json:"errorMessage,omitempty"`
+	// MissingCredentials 只列 provider manifest 声明、但配置中仍为空的凭据键。
+	// 用于把「还没填」与「真运行故障」区分开；只含键名，绝不含值或掩码值。
+	MissingCredentials []string  `json:"missingCredentials,omitempty"`
+	AutoUpgrade        bool      `json:"autoUpgrade"`
+	InstalledBy        string    `json:"installedBy,omitempty"`
+	InstalledAt        time.Time `json:"installedAt,omitempty"`
+	LastUpdatedAt      time.Time `json:"lastUpdatedAt,omitempty"`
+	LastUsedAt         time.Time `json:"lastUsedAt,omitempty"`
+	ErrorMessage       string    `json:"errorMessage,omitempty"`
 
 	// 以下字段来自安装记录的商品边：安装列表的展示与过滤靠它们，
 	// 前端不应再拉一次目录来「补齐名称/描述」——那是第二次真相来源。
@@ -57,6 +62,7 @@ func ToInstallationResponse(in *ent.TenantInstallation) *InstallationResponse {
 		LastUsedAt:       in.LastUsedAt,
 		ErrorMessage:     in.ErrorMessage,
 	}
+	resp.MissingCredentials = MissingConnectorCredentials(in)
 	if item := in.Edges.Item; item != nil {
 		resp.ItemName = item.Name
 		resp.ItemTitle = item.Title
@@ -82,6 +88,40 @@ func ToInstallationResponseList(in []*ent.TenantInstallation) []*InstallationRes
 		out = append(out, ToInstallationResponse(item))
 	}
 	return out
+}
+
+// MissingConnectorCredentials 列出仍缺失的必填凭据键（provider 的 canonical snake_case）。
+//
+// 判据只来自 provider manifest 在 Init 中实际强制的键，不解析 errorMessage：
+// 错误文案会随 provider 版本变化，按文案分类迟早误判。manifest 未登记或未声明
+// 必填键时返回 nil——宁可少报，也不能把真故障误标成「待配置」。
+func MissingConnectorCredentials(in *ent.TenantInstallation) []string {
+	if in == nil || in.Edges.Item == nil || in.Edges.Item.Type != marketplaceitem.TypeConnector {
+		return nil
+	}
+	name := strings.TrimSuffix(in.Edges.Item.Name, "-connector")
+	manifest, ok := connector.Default().GetManifest(name)
+	if !ok || len(manifest.RequiredCredentialKeys) == 0 {
+		return nil
+	}
+
+	// 键归一复用服务边界的同一份契约：存量 camelCase 配置也算「已填」。
+	normalized := marketplace.NormalizeConnectorConfigKeys(in.Config)
+	credentials, _ := normalized["credentials"].(map[string]interface{})
+
+	missing := make([]string, 0, len(manifest.RequiredCredentialKeys))
+	for _, key := range manifest.RequiredCredentialKeys {
+		value, exists := credentials[key]
+		if !exists {
+			missing = append(missing, key)
+			continue
+		}
+		text, isString := value.(string)
+		if !isString || strings.TrimSpace(text) == "" {
+			missing = append(missing, key)
+		}
+	}
+	return missing
 }
 
 // ToDependencyReportResponse 把依赖对齐的领域结果转成出站 DTO。

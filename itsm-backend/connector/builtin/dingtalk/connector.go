@@ -37,10 +37,11 @@ func (d *DingTalk) Manifest() connector.Manifest {
 			connector.CapReplyMessage,
 			connector.CapReceiveMessage,
 		},
-		Tags:                []string{"im", "dingtalk", "china"},
-		Homepage:            "https://open.dingtalk.com",
-		IsOfficial:          true,
-		RequiredPermissions: []string{"connector:write"},
+		Tags:                   []string{"im", "dingtalk", "china"},
+		Homepage:               "https://open.dingtalk.com",
+		IsOfficial:             true,
+		RequiredPermissions:    []string{"connector:write"},
+		RequiredCredentialKeys: []string{"app_key", "app_secret"},
 	}
 }
 
