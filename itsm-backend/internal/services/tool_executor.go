@@ -4,11 +4,13 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"time"
 
 	"itsm-backend/ent"
 	"itsm-backend/ent/toolinvocation"
 	"itsm-backend/internal/datascope"
 	"itsm-backend/internal/invocationid"
+	"itsm-backend/internal/toolapproval"
 
 	"go.uber.org/zap"
 )
@@ -90,6 +92,37 @@ func (e *ToolExecutor) ExecuteApprovedInvocation(ctx context.Context, invocation
 	if inv.Status == "done" {
 		// 结果已回写：命令重试/重放到此为止。
 		return nil
+	}
+
+	// 审批有效期：批准后超过 TTL 的调用不得执行。
+	//
+	// 必须在 claim 之前判定。先 claim 再失败会把状态推成 running，让「从未
+	// 执行」和「执行到一半」在审计里不可区分；而这条调用本来就不该产生任何
+	// 副作用。与决策侧共用 toolapproval.TTL，基准是最终批准时间 approved_at。
+	//
+	// 这里不返回 nil：命令应显式失败（MaxAttempts=1 进死信），否则一次过期
+	// 审批的执行尝试会被记成「处理成功」，运维看不到。
+	if toolapproval.Expired(inv.ApprovedAt, time.Now()) {
+		reason := fmt.Sprintf("审批已超过有效期（%s），拒绝执行", toolapproval.TTL)
+		affected, expireErr := e.client.ToolInvocation.Update().
+			Where(
+				toolinvocation.ID(invocationID),
+				toolinvocation.TenantIDEQ(tenantID),
+				toolinvocation.ApprovalStateEQ("approved"),
+			).
+			SetApprovalState("expired").
+			SetStatus("failed").
+			SetError(reason).
+			SetPermissionCheck("denied").
+			SetPermissionReason(reason).
+			Save(ctx)
+		if expireErr != nil {
+			return fmt.Errorf("expire tool invocation %d: %w", invocationID, expireErr)
+		}
+		if affected == 0 {
+			return fmt.Errorf("tool invocation %d approval expired but state changed concurrently", invocationID)
+		}
+		return fmt.Errorf("tool invocation %d approval expired: %s", invocationID, reason)
 	}
 
 	claimed, err := e.client.ToolInvocation.Update().
