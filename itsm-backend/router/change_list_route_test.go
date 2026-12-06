@@ -2,6 +2,7 @@ package router
 
 import (
 	"context"
+	"database/sql"
 	"encoding/json"
 	"fmt"
 	"net/http"
@@ -51,7 +52,14 @@ func TestChangeListRoutePaginationAndRiskFilter(t *testing.T) {
 	t.Cleanup(func() { client.Close() })
 
 	logger := zaptest.NewLogger(t).Sugar()
-	repo := changeHandler.NewEntRepository(client, nil)
+	db, err := sql.Open("sqlite3", dsn)
+	require.NoError(t, err)
+	t.Cleanup(func() { db.Close() })
+	_, err = db.ExecContext(ctx, `CREATE TABLE change_approval_chains (
+		change_id INTEGER NOT NULL, tenant_id INTEGER NOT NULL, approver_id INTEGER NOT NULL
+	)`)
+	require.NoError(t, err)
+	repo := changeHandler.NewEntRepository(client, db)
 	handler := changeHandler.NewHandler(changeHandler.NewService(repo, client, logger, nil))
 
 	gin.SetMode(gin.TestMode)
@@ -226,6 +234,25 @@ func TestChangeListRoutePaginationAndRiskFilter(t *testing.T) {
 		for _, item := range res.Items {
 			assert.Equal(t, tenantB, item.TenantID)
 		}
+	})
+
+	t.Run("指定评审人可见且审批链按租户收窄", func(t *testing.T) {
+		// 两条记录均由管理员创建且未分配，只有审批链可以扩大 agent 的可见范围。
+		assigned, foreignChain := allA[0], allA[1]
+		_, err := db.ExecContext(ctx, `
+			INSERT INTO change_approval_chains (change_id, tenant_id, approver_id)
+			VALUES (?, ?, ?), (?, ?, ?)
+		`, assigned, tenantA, agentA, foreignChain, tenantB, agentA)
+		require.NoError(t, err)
+
+		status, body, env := do(t, agentA, "chg-a-agent", "agent", tenantA, "pageSize=100")
+		require.Equal(t, http.StatusOK, status, body)
+		require.Equal(t, 0, env.Code, body)
+		var result changeListWire
+		require.NoError(t, json.Unmarshal(env.Data, &result), body)
+		assert.Equal(t, 4, result.Total)
+		assert.Contains(t, changeItemIDs(result.Items), assigned)
+		assert.NotContains(t, changeItemIDs(result.Items), foreignChain)
 	})
 
 	t.Run("未认证返回 401", func(t *testing.T) {
