@@ -47,7 +47,7 @@ func (h *Handler) GetMatrix(ctx *gin.Context) {
 	if !ok {
 		return
 	}
-	matrix := h.escalationMatrixService.GetMatrix(tid)
+	matrix := h.escalationMatrixService.GetMatrix(ctx.Request.Context(), tid)
 	common.Success(ctx, matrix)
 }
 
@@ -64,7 +64,7 @@ func (h *Handler) SetMatrix(ctx *gin.Context) {
 	}
 	// 落库失败必须显式报错：SetMatrix 内部是「先落库成功才更新缓存」，
 	// 返回 nil 意味着配置已持久化。若这里吞错，接口会返回成功但重启即丢配置。
-	if err := h.escalationMatrixService.SetMatrix(tid, matrix); err != nil {
+	if err := h.escalationMatrixService.SetMatrix(ctx.Request.Context(), tid, matrix); err != nil {
 		common.FailWithErr(ctx, err, "保存升级矩阵失败")
 		return
 	}

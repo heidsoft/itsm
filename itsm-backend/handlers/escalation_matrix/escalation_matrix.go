@@ -117,7 +117,13 @@ func defaultMatrixCopy() EscalationMatrix {
 //
 // 一律返回**深拷贝**：调用方（handler 序列化、升级判定等）不应能通过改返回值
 // 污染服务内部缓存——否则一次误改会让该租户后续所有升级判定读到脏配置。
-func (s *EscalationMatrixService) GetMatrix(tenantID int) EscalationMatrix {
+//
+// ctx 必须来自真实请求/扫描链路：
+//   - ctx 已结束（超时/取消）时不再访问 store，直接返回默认矩阵，避免为已放弃
+//     的请求继续占用连接、丢失 trace；
+//   - store 读失败时同样降级默认矩阵，但**不写入缓存**：否则一次 DB 抖动或一次
+//     被取消的请求会把默认矩阵钉死在该租户上，配置恢复后仍一直读默认值。
+func (s *EscalationMatrixService) GetMatrix(ctx context.Context, tenantID int) EscalationMatrix {
 	s.mu.RLock()
 	if m, ok := s.cache[tenantID]; ok {
 		s.mu.RUnlock()
@@ -125,24 +131,29 @@ func (s *EscalationMatrixService) GetMatrix(tenantID int) EscalationMatrix {
 	}
 	s.mu.RUnlock()
 
-	var matrix EscalationMatrix
+	matrix := defaultMatrixCopy()
+	cacheable := true
 
-	// store 为 nil 时直接回落默认（保持旧构造函数的纯内存语义）
-	if s.store != nil {
-		loaded, err := s.store.Load(context.Background(), tenantID)
+	switch {
+	case ctx.Err() != nil:
+		// 请求已结束：返回默认矩阵但不缓存（也不算持久化失败，无需告警）。
+		cacheable = false
+	case s.store != nil:
+		loaded, err := s.store.Load(ctx, tenantID)
 		switch {
 		case err != nil:
 			// 持久化读取失败**不阻断**升级判定：降级到默认矩阵并记日志。
 			// 升级是 SLA 兜底路径，因 DB 抖动而停摆比用默认矩阵更糟。
 			s.logger.Warnf("读取升级矩阵失败，降级到默认矩阵: tenant=%d err=%v", tenantID, err)
-			matrix = defaultMatrixCopy()
+			cacheable = false
 		case loaded != nil:
 			matrix = loaded
-		default:
-			matrix = defaultMatrixCopy()
 		}
-	} else {
-		matrix = defaultMatrixCopy()
+	}
+	// store 为 nil 时保持 defaultMatrixCopy，即旧构造函数的纯内存语义。
+
+	if !cacheable {
+		return matrix
 	}
 
 	s.mu.Lock()
@@ -160,9 +171,14 @@ func (s *EscalationMatrixService) GetMatrix(tenantID int) EscalationMatrix {
 // 语义：**先落库成功，再更新缓存**。落库失败时缓存保持原值并返回错误，
 // 避免出现"接口返回成功但重启后配置丢失"的假成功。
 // store 为 nil（测试/降级）时保持纯内存写入。
-func (s *EscalationMatrixService) SetMatrix(tenantID int, matrix EscalationMatrix) error {
+func (s *EscalationMatrixService) SetMatrix(ctx context.Context, tenantID int, matrix EscalationMatrix) error {
+	if err := ctx.Err(); err != nil {
+		// 请求已结束：不再落库，也不更新缓存。返回错误而不是假装成功，
+		// 否则调用方会以为配置已保存。
+		return err
+	}
 	if s.store != nil {
-		if err := s.store.Save(context.Background(), tenantID, matrix); err != nil {
+		if err := s.store.Save(ctx, tenantID, matrix); err != nil {
 			s.logger.Errorf("持久化升级矩阵失败: tenant=%d err=%v", tenantID, err)
 			return err
 		}
@@ -188,9 +204,12 @@ func (s *EscalationMatrixService) InvalidateCache(tenantID int) {
 // 输入：priority + 当前已升级到的最大级别
 // 输出：下一个级别（若所有级别均已升级则返回 nil）
 //
+// 调用方（SLA 扫描器/HTTP）必须传入自己的 ctx：升级判定会读持久化矩阵，
+// 请求取消或扫描超时后不应继续读库。
+//
 // 触发条件：levels[i].AfterMinutes <= elapsedMinutes
-func (s *EscalationMatrixService) FindNextEscalationLevel(tenantID int, priority string, elapsedMinutes int, currentMaxLevel int) *EscalationLevel {
-	matrix := s.GetMatrix(tenantID)
+func (s *EscalationMatrixService) FindNextEscalationLevel(ctx context.Context, tenantID int, priority string, elapsedMinutes int, currentMaxLevel int) *EscalationLevel {
+	matrix := s.GetMatrix(ctx, tenantID)
 	levels, ok := matrix[priority]
 	if !ok {
 		// 未知 priority 降级到 medium

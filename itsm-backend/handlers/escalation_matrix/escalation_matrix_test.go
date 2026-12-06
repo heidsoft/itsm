@@ -23,7 +23,7 @@ func TestEscalationMatrixService_DefaultMatrix(t *testing.T) {
 
 	for _, tc := range cases {
 		t.Run(tc.priority, func(t *testing.T) {
-			matrix := svc.GetMatrix(1)
+			matrix := svc.GetMatrix(context.Background(), 1)
 			levels, ok := matrix[tc.priority]
 			if !ok {
 				t.Fatalf("priority %q not in matrix", tc.priority)
@@ -64,7 +64,7 @@ func TestEscalationMatrixService_FindNextEscalationLevel_P1(t *testing.T) {
 	}
 
 	for _, tc := range cases {
-		got := svc.FindNextEscalationLevel(1, "critical", tc.elapsedMin, tc.currentLevel)
+		got := svc.FindNextEscalationLevel(context.Background(), 1, "critical", tc.elapsedMin, tc.currentLevel)
 		if tc.expectNil {
 			if got != nil {
 				t.Errorf("%s: expected nil, got L%d", tc.name, got.Level)
@@ -92,25 +92,25 @@ func TestEscalationMatrixService_FindNextEscalationLevel_MultiLevelSkip(t *testi
 	svc := NewEscalationMatrixService(nil)
 
 	// 第一次调用 elapsed=60, currentMax=0 → 返回 L1
-	lvl := svc.FindNextEscalationLevel(1, "critical", 60, 0)
+	lvl := svc.FindNextEscalationLevel(context.Background(), 1, "critical", 60, 0)
 	if lvl == nil || lvl.Level != 1 {
 		t.Errorf("expected L1, got %v", lvl)
 	}
 
 	// 第二次调用 elapsed=60, currentMax=1 → 返回 L2
-	lvl = svc.FindNextEscalationLevel(1, "critical", 60, 1)
+	lvl = svc.FindNextEscalationLevel(context.Background(), 1, "critical", 60, 1)
 	if lvl == nil || lvl.Level != 2 {
 		t.Errorf("expected L2, got %v", lvl)
 	}
 
 	// 第三次调用 elapsed=60, currentMax=2 → 返回 L3
-	lvl = svc.FindNextEscalationLevel(1, "critical", 60, 2)
+	lvl = svc.FindNextEscalationLevel(context.Background(), 1, "critical", 60, 2)
 	if lvl == nil || lvl.Level != 3 {
 		t.Errorf("expected L3, got %v", lvl)
 	}
 
 	// 第四次调用 elapsed=60, currentMax=3 → 返回 nil
-	lvl = svc.FindNextEscalationLevel(1, "critical", 60, 3)
+	lvl = svc.FindNextEscalationLevel(context.Background(), 1, "critical", 60, 3)
 	if lvl != nil {
 		t.Errorf("expected nil (已到顶), got L%d", lvl.Level)
 	}
@@ -121,7 +121,7 @@ func TestEscalationMatrixService_FindNextEscalationLevel_UnknownPriority(t *test
 	svc := NewEscalationMatrixService(nil)
 
 	// 未知 priority + elapsed=240 → 走 medium 兜底，应返回 L1
-	lvl := svc.FindNextEscalationLevel(1, "unknown_priority", 240, 0)
+	lvl := svc.FindNextEscalationLevel(context.Background(), 1, "unknown_priority", 240, 0)
 	if lvl == nil || lvl.Level != 1 {
 		t.Errorf("expected L1 from medium fallback, got %v", lvl)
 	}
@@ -140,9 +140,9 @@ func TestEscalationMatrixService_SetMatrix(t *testing.T) {
 			{Level: 2, AfterMinutes: 10, NotifyRoles: []string{"vp"}},
 		},
 	}
-	svc.SetMatrix(42, custom)
+	svc.SetMatrix(context.Background(), 42, custom)
 
-	matrix := svc.GetMatrix(42)
+	matrix := svc.GetMatrix(context.Background(), 42)
 	if len(matrix["critical"]) != 2 {
 		t.Errorf("custom critical levels: expected 2, got %d", len(matrix["critical"]))
 	}
@@ -151,7 +151,7 @@ func TestEscalationMatrixService_SetMatrix(t *testing.T) {
 	}
 
 	// 其他租户不受影响
-	matrix2 := svc.GetMatrix(99)
+	matrix2 := svc.GetMatrix(context.Background(), 99)
 	if matrix2["critical"][0].AfterMinutes != 15 {
 		t.Errorf("other tenant matrix should be default, got L1=%d min",
 			matrix2["critical"][0].AfterMinutes)
@@ -162,12 +162,12 @@ func TestEscalationMatrixService_SetMatrix(t *testing.T) {
 func TestEscalationMatrixService_InvalidateCache(t *testing.T) {
 	svc := NewEscalationMatrixService(nil)
 
-	svc.SetMatrix(1, EscalationMatrix{
+	svc.SetMatrix(context.Background(), 1, EscalationMatrix{
 		"critical": {{Level: 1, AfterMinutes: 999}},
 	})
 
 	// 第一次取到自定义
-	if got := svc.GetMatrix(1)["critical"][0].AfterMinutes; got != 999 {
+	if got := svc.GetMatrix(context.Background(), 1)["critical"][0].AfterMinutes; got != 999 {
 		t.Errorf("expected 999, got %d", got)
 	}
 
@@ -175,7 +175,7 @@ func TestEscalationMatrixService_InvalidateCache(t *testing.T) {
 	svc.InvalidateCache(1)
 
 	// 第二次取到默认（15）
-	if got := svc.GetMatrix(1)["critical"][0].AfterMinutes; got != 15 {
+	if got := svc.GetMatrix(context.Background(), 1)["critical"][0].AfterMinutes; got != 15 {
 		t.Errorf("after invalidate expected 15, got %d", got)
 	}
 }
@@ -184,9 +184,9 @@ func TestEscalationMatrixService_InvalidateCache(t *testing.T) {
 func TestEscalationMatrixService_CachedMatrixSnapshot(t *testing.T) {
 	svc := NewEscalationMatrixService(nil)
 
-	svc.GetMatrix(1)
-	svc.GetMatrix(2)
-	svc.GetMatrix(2) // 第二次不增加
+	svc.GetMatrix(context.Background(), 1)
+	svc.GetMatrix(context.Background(), 2)
+	svc.GetMatrix(context.Background(), 2) // 第二次不增加
 
 	snap := svc.CachedMatrixSnapshot()
 	if len(snap) != 2 {
@@ -203,8 +203,8 @@ func TestEscalationMatrixService_ConcurrentAccess(t *testing.T) {
 		wg.Add(1)
 		go func(i int) {
 			defer wg.Done()
-			_ = svc.GetMatrix(i % 5)
-			_ = svc.FindNextEscalationLevel(i%5, "critical", i, 0)
+			_ = svc.GetMatrix(context.Background(), i%5)
+			_ = svc.FindNextEscalationLevel(context.Background(), i%5, "critical", i, 0)
 		}(i)
 	}
 	wg.Wait()
@@ -281,12 +281,12 @@ func TestNewEscalationService(t *testing.T) {
 func TestEscalationService_SetMatrixService(t *testing.T) {
 	es := NewEscalationService(nil, nil)
 	custom := NewEscalationMatrixService(nil)
-	custom.SetMatrix(1, EscalationMatrix{
+	custom.SetMatrix(context.Background(), 1, EscalationMatrix{
 		"critical": {{Level: 1, AfterMinutes: 999}},
 	})
 	es.SetMatrixService(custom)
 
-	if got := es.MatrixService().GetMatrix(1)["critical"][0].AfterMinutes; got != 999 {
+	if got := es.MatrixService().GetMatrix(context.Background(), 1)["critical"][0].AfterMinutes; got != 999 {
 		t.Errorf("expected custom 999, got %d", got)
 	}
 }

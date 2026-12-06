@@ -1,9 +1,10 @@
 # P0 租户隔离与软删硬化计划
 
-> 状态：**P0-1 / P0-3 / P0-4 已实施并各自单主题提交**（P0-2、P0-5 仍为计划）
+> 状态：**P0-1 / P0-3 / P0-4 / P0-5 已实施并各自单主题提交**（P0-2 仍为计划）
 > - P0-1 `39444a5d2`：软删读过滤单点化，只在 web 运行时注册一次
 > - P0-3 `5aeeba2df`：`users.email` 唯一性收窄到未删除行
-> - P0-4 本文档所在批次：`ci_relationships` 唯一键补 `tenant_id`
+> - P0-4 `fc6061789`：`ci_relationships` 唯一键补 `tenant_id`
+> - P0-5 本文档所在批次：`escalation_matrix` 请求上下文收敛
 > - 以上均已实现 / 已测试 / 已本地提交，**未 push、未合并、未部署、未打 tag**
 >
 > 基线：`feat/agent-learning-plane` @ `508078548`（worktree `itsm-wt-agent-learning`）
@@ -345,43 +346,65 @@ index.Fields("tenant_id", "source_ci_id", "target_ci_id", "relationship_type").
 - 大表上 `LOCK TABLE ... SHARE ROW EXCLUSIVE` + 建唯一索引会阻塞写入；本机/中小部署可接受，超大表应改用 `CONCURRENTLY` 的非事务迁移路径（仓库已支持）。
 - 若生产存在越界/NULL 租户关系，迁移会失败，需人工修复后重跑——这是设计行为。
 
-### P0-5 `escalation_matrix` 请求上下文收敛
+### P0-5 `escalation_matrix` 请求上下文收敛（已实施）
 
-**现状**
+**现状（修复前取证）**
 
-- `handlers/escalation_matrix/escalation_matrix.go:132`：`s.store.Load(context.Background(), tenantID)`；
-- `:171`：`s.store.Save(context.Background(), tenantID, matrix)`；
-- `GetMatrix(tenantID int)` / `SetMatrix(tenantID int, ...)` / `FindNextEscalationLevel(tenantID int, ...)` 都没有 `ctx` 参数；
-- 接口 `handlers/escalation_matrix/contracts.go:16` 同样没有。
+- `handlers/escalation_matrix/escalation_matrix.go`：`store.Load(context.Background(), tenantID)` / `store.Save(context.Background(), tenantID, matrix)`；
+- `GetMatrix(tenantID int)` / `SetMatrix(tenantID int, ...)` / `FindNextEscalationLevel(tenantID int, ...)` 都没有 `ctx`；
+- `handlers/escalation_matrix/contracts.go` 的 `MatrixService` 同样没有；
+- 后果：请求取消/超时后仍继续读库，失去超时控制与 trace，也无法正确携带 `tenantctx`。
 
-**为什么是 P0**
+**实施结果**
 
-请求被取消或超时后，这里仍会继续读库，失去超时控制与 trace，也无法正确携带 `tenantctx`（进而让写守卫的 system bypass 判定失真）。
-
-**修复方案**
-
-1. 给 `GetMatrix` / `SetMatrix` / `FindNextEscalationLevel` 增加 `ctx context.Context` 首参；
-2. `MatrixService` 接口同步；
-3. 调用点逐个传递：
-   - `handlers/escalation_matrix/handler.go:50`（Gin：`ctx.Request.Context()`）；
-   - `handlers/escalation_matrix/escalation_service.go:125`（已有 `ctx`）；
-   - `handlers/escalation_matrix/escalation_matrix.go:193`（`FindNextEscalationLevel` 内部调用 `GetMatrix`）；
-   - 测试 fake `escalation_matrix_persistence_test.go:29`。
-4. `store.Load(ctx, ...)` / `store.Save(ctx, ...)`。
+1. `GetMatrix` / `SetMatrix` / `FindNextEscalationLevel` 全部增加 `ctx context.Context` 首参，`MatrixService` 接口同步：
+   ```go
+   GetMatrix(ctx context.Context, tenantID int) dto.EscalationMatrix
+   SetMatrix(ctx context.Context, tenantID int, matrix dto.EscalationMatrix) error
+   ```
+2. 调用点逐个传递真实 ctx：
+   - `handler.go` 的 GET/PUT `escalation-matrices`：`ctx.Request.Context()`；
+   - `escalation_service.go` 的 SLA 扫描器：已有的扫描 `ctx`；
+   - `GetMatrix` 内部：不再出现 `context.Background()`；
+   - `tests/scenarios/scenario5_*` 与域内测试同步。
+3. 失败语义（本批同时修正的隐患）：
+   - **ctx 已结束**：`GetMatrix` 不再访问 store，直接返回默认矩阵且**不入缓存**；`SetMatrix` 直接返回 `ctx.Err()`，不落库、不更新缓存、不假装成功。
+   - **store 读失败**：仍降级默认矩阵（升级是 SLA 兜底，不能停摆），但**不再把默认矩阵写进缓存**。修复前这里会把一次 DB 抖动或一次被取消的请求永久钉成默认值，配置恢复后仍读不到——ctx 透传后这个隐患会从偶发变常态，因此必须一起改。
 
 **明确不改**
 
 - `handlers/dingtalk/context.go`、`handlers/wecom/context.go` 的 `callerContext()` 是**刻意**让审计写入存活于请求取消之后，且 tenantID 显式传入，不属于缺陷。
-- 可选改进（非本批）：改用 Go 1.21+ 的 `context.WithoutCancel(ctx)`，既保留 trace/值，又不随请求取消。
+- `internal/services/priority_matrix_service.go` 的 `GetMatrix/SetMatrix` 是**另一个**服务（影响/紧急度→优先级矩阵），不在本项范围。
 
-**回归**
+**回归（`handlers/escalation_matrix/escalation_matrix_persistence_test.go`）**
 
-- fake store 断言收到的是可取消 ctx（用 `context.WithCancel` + cancel 后 `ctx.Err()` 非 nil）；
-- 升级扫描器（`escalation_service.go`）在 ctx 取消时不再发出新的 store 读取。
+- `PassesCallerContextToStore`：用 `context.WithValue` 探针证明 store.Load/Save 收到的是**调用方 ctx**，而不是内部替换的 `context.Background()`；
+- `GetMatrixSkipsStoreAfterContextDone`：ctx 取消后 store 读取次数为 0，且仍返回非空默认矩阵；随后正常 ctx 会重新读库并命中持久化值；
+- `FindNextEscalationLevelHonorsContext`：覆盖 SLA 扫描器调用点，ctx 结束后不再触发 store 读取；
+- `SetMatrixRefusesCancelledContext`：取消的 ctx 返回 `context.Canceled`、不调用 Save、不污染已预热缓存；正常 ctx 才落库；
+- `LoadErrorIsNotCached`：读失败返回默认矩阵，但 DB 恢复后必须读到持久化配置（证明降级结果没有被缓存）。
+
+**验证（已跑）**
+
+- `go build ./...` 通过；`go vet ./...` 0 问题；`gofmt -l` 干净；
+- `go test ./handlers/escalation_matrix/ -count=1` 全包通过（含新增 5 例）；
+- `go test ./tests/scenarios/ -run 'Scenario5|Escalation'` 通过（升级矩阵 3 级/2 级链断言不变）；
+- 反向验证（5 次，均 `cmp` 逐字恢复后复绿）：
+  1. `store.Load` 改回 `context.Background()` → `PassesCallerContextToStore` 红在「调用方 ctx 未透传」；
+  2. `store.Save` 改回 `context.Background()` → 同上精确红在 Save 分支；
+  3. 删除 `SetMatrix` 的取消前置检查 → `SetMatrixRefusesCancelledContext` 红在「必须返回 context.Canceled，实际=<nil>」；
+  4. 把读失败降级结果改为可缓存 → `LoadErrorIsNotCached` 红在「DB 恢复后仍读到 15，期望 3」；
+  5. `FindNextEscalationLevel` 内部改回 `context.Background()` → `HonorsContext` 红在「ctx 已取消却仍读取 store 1 次」。
+
+**存量红（非本批引入）**
+
+- `make docs-gate` 仍红在 C.6.4 `shared_services_go_files = 376 > 基线 375`；
+- `go test ./internal/layering/` 的 `TestSPRGatesStayStrongAfterRelocation` 红在「基线缺少 shared_services_go_files=373」——这是测试内钉值（373）落后于基线文件（375）的历史不一致。在干净 detached worktree `fc6061789` 上同样失败，且本批未改动 `scripts/docs-gate/**` 或 `internal/services/**`。
 
 **风险**
 
-- 接口签名变更会波及实现与测试；范围可控，但要一次性改完，避免留下无 ctx 的兼容重载。
+- 接口签名变更一次性改完，未保留无 ctx 的兼容重载；后续新增调用点必须传 ctx。
+- 取消的写请求返回 `context.Canceled` 而非业务错误码；HTTP 层此时通常已无客户端可回，行为可接受。
 
 ---
 
