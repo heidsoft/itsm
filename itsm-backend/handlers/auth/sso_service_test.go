@@ -165,16 +165,22 @@ func TestSSOResolveUser_BindingBeatsEmail(t *testing.T) {
 		SetSubject("sub-bound").Save(f.ctx)
 	require.NoError(t, err)
 
-	// 同邮箱的另一个已存在账号不得抢戏：绑定优先。
-	_, err = f.client.User.Create().
-		SetUsername("other").SetEmail("bound@example.com").SetName("Other").
+	// 邮箱与绑定账号不同（模拟用户先在 IdP 改了邮箱）：已有绑定仍必须优先，
+	// 不得被按邮箱匹配到的另一个账号抢走。注意这里不能用「同邮箱的第二个
+	// 活跃账号」构造——users.email 的唯一性只约束未删除行（P0-3 的
+	// partial unique），两个活跃账号同邮箱在数据库层就是非法的。
+	otherUser, err := f.client.User.Create().
+		SetUsername("other").SetEmail("other@example.com").SetName("Other").
 		SetPasswordHash("unused").SetTenantID(f.tenant.ID).SetActive(true).Save(f.ctx)
-	require.Error(t, err, "fixture 预期邮箱全局唯一，绑定用例不需要第二个同邮箱用户")
+	require.NoError(t, err)
 
-	user, provisioned, err := f.service.resolveUser(f.ctx, provider, &oidcIdentity{Subject: "sub-bound", Email: "bound@example.com"})
+	user, provisioned, err := f.service.resolveUser(f.ctx, provider, &oidcIdentity{
+		Subject: "sub-bound", Email: "other@example.com", EmailVerified: true,
+	})
 	require.NoError(t, err)
 	assert.False(t, provisioned)
-	assert.Equal(t, boundUser.ID, user.ID)
+	assert.Equal(t, boundUser.ID, user.ID, "已有绑定必须优先于邮箱匹配")
+	assert.NotEqual(t, otherUser.ID, user.ID)
 }
 
 func TestSSOResolveUser_VerifiedEmailLinksExistingAccount(t *testing.T) {

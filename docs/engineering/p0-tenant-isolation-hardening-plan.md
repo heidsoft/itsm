@@ -205,29 +205,27 @@ Incident 不同：号源是**全局 PostgreSQL 序列** `incident_number_seq`（
 
 ---
 
-### P0-3 `users.email` 软删后不可复用
+### P0-3 `users.email` 软删后不可复用（已实施）
 
-**现状**
+**现状（修复前取证）**
 
 - `ent/schema/user.go:27` `field.String("email").Unique()` → 全局唯一约束 `users_email_key`；
 - `20261029_users_soft_delete.sql` 加了 `deleted_at`；
 - 结果：软删用户后，其 email **永久不可再注册/再邀请**；
 - `20261006_tenant_scope_user_username_unique.sql` 的注释明确要求 email 保持全局唯一（找回密码按 email 单独定位）。
 
-**修复方案**
+**实施结果**
 
-保留「email 全局唯一」的产品语义，但把唯一性限定在**未删除行**：
+保留「email 全局唯一」的产品语义，只把唯一性限定在**未删除行**：
 
-1. `ent/schema/user.go`：移除 `email` 字段级 `.Unique()`；
-2. 版本化迁移（Ent v0.14.6 不支持在 schema 中表达 partial unique，见 `ent/schema/ci_certification_task.go:68-72` 的先例）：
-   ```sql
-   -- 1) 存量重复检测（只查未删除行）
-   -- 2) ALTER TABLE users DROP CONSTRAINT IF EXISTS users_email_key;
-   --    DROP INDEX IF EXISTS users_email_key;
-   -- 3) CREATE UNIQUE INDEX users_email_active_unique
-   --      ON users (email) WHERE deleted_at IS NULL;
-   ```
-3. 同步 `_down.sql`：删除 partial unique，重建 `users_email_key`（若存在重复则显式失败并说明）。
+1. `ent/schema/user.go` 移除 `email` 字段级 `.Unique()`，注释写明唯一性由版本化迁移保证；`make entgen` 后 generated diff 只有 `ent/migrate/schema.go` 一行（`{Name: "email", Type: field.TypeString, Unique: true}` → 去掉 `Unique`），无其他生成噪声。
+2. 新增 `migrations/20261206_users_email_active_unique.sql`：
+   - `LOCK TABLE users IN SHARE ROW EXCLUSIVE MODE` 把「重复检测 → 建索引」关进同一个锁窗口；
+   - 只统计 `deleted_at IS NULL` 的重复 email，存在即 `RAISE EXCEPTION ... ERRCODE = 'unique_violation'`，**拒绝静默去重**；
+   - 幂等删除旧约束与旧索引（`users_email_key` 可能是 ent 的索引，也可能是手工约束，两者都处理）；
+   - `CREATE UNIQUE INDEX IF NOT EXISTS users_email_active_unique ON users (email) WHERE deleted_at IS NULL`。
+3. 新增 `_down.sql`：先检测「活跃行与墓碑共用 email」；有则显式失败（不删墓碑、不改 email），清理后才删除 partial unique 并恢复全表唯一。
+4. 迁移文件不写内嵌 `BEGIN/COMMIT`（与 `20261006`、`20261013` 同口径）：bootstrap 的 `ApplyMigration` 会剥离事务控制并放进自己的事务；直接 `Exec` 多语句时 PostgreSQL 也按单个隐式事务执行，失败整批回滚，不会留下半个索引。
 
 **为什么安全**
 
@@ -237,10 +235,39 @@ Incident 不同：号源是**全局 PostgreSQL 序列** `incident_number_seq`（
 
 **回归**
 
-- 软删用户后，同 email 可重新创建；
-- 两个**活跃**用户同 email 仍被数据库拒绝；
-- 软删用户无法登录、无法走找回密码（既有 `user_soft_delete_test.go` 覆盖）；
-- 迁移的重复检测在存在两个活跃同 email 行时**必须报错退出**。
+新增 `migration/user_email_active_unique_postgres_test.go`（需要 `ITSM_INITIALIZATION_TEST_DSN` 指向 `itsm_init_test_<name>` 数据库，每个用例建独立 schema 并在结束后删除）：
+
+- `AllowsReuseAfterSoftDelete`：先断言修复前墓碑确实挡住复用，再跑迁移，证明同 email 可重新创建、两个活跃账号仍被拒绝、索引定义确实带 `WHERE (deleted_at IS NULL)`；
+- `RefusesActiveDuplicates`：存量两个活跃同 email 必须让迁移报错，且不留下 partial index；
+- `MatchesGeneratedEntSchema`：ent 生成 schema 不再声明全表唯一；迁移可重复执行；用 ent client 走真实创建/软删/再创建路径验证行为；
+- `DownRequiresNoDuplicateEmails`：活跃/墓碑共用 email 时 down 必须拒绝，清理后才允许回滚并恢复全表唯一。
+
+**实施时的补充判断（含偏差）**
+
+- **测试夹具改写（非断言削弱）**：`handlers/auth/sso_service_test.go` 的 `TestSSOResolveUser_BindingBeatsEmail` 原来用「插入第二个同邮箱活跃用户」来构造竞争，并依赖旧全局唯一键报错。partial unique 下这种状态在数据库层已非法；enttest 的 SQLite 又不跑版本化迁移，因此没有 partial index 可依赖。改为「绑定账号邮箱 A，另一账号邮箱 B，IdP 断言 subject 属于绑定账号但 email 改成 B」，仍严格断言绑定优先、且不会返回另一个账号。原场景在新不变量下不可构造，不是放宽断言。
+- **迁移执行方式**：up/down 文件不写 `BEGIN/COMMIT`，与仓库既有版本化迁移一致；生产执行器负责事务边界。
+- **回归范围**：数据库级回归必须显式提供 `ITSM_INITIALIZATION_TEST_DSN`；未提供时相关用例 `Skip`，不会用应用配置或本地 `itsm` 库兜底。
+
+**验证（已跑）**
+
+- `go build ./...` 通过；`go vet ./migration/` 0 问题；`gofmt -l` 干净；
+- `ITSM_INITIALIZATION_TEST_DSN=... go test ./migration/ -run 'TestUserEmailActiveUnique' -count=1` 4/4 通过；
+- `go test ./handlers/auth/ ./internal/services/ ./router/ -run 'Auth|SSO'` 通过（`handlers/auth` 全包通过）；
+- `make entgen-check`（见最终提交验证）与 generated diff 审查通过。
+
+**存量红（非本批引入）**
+
+在干净 detached worktree（提交 `39444a5d2`，即本批之前）用同一测试库运行：
+
+- `TestTicketNumberUniqueMigration_ReplacesGlobalKeyWithTenantScope` 在**迁移前**就断言「只有 `ticket_ticket_number`」，但 `legacyTicketsDDL` 同时创建了 `tickets_ticket_number_key`，实际得到两个索引；
+- `TestVendorContractUniqueMigration_RefusesExistingDuplicates/contracts` 报 `relation "vendors" does not exist`。
+
+两者在基线同样失败，与 P0-3 无关，记录在此避免误判。
+
+**回滚**
+
+- 前滚修数据后再执行 `_down.sql`；只要存在活跃/墓碑共用 email，down 会显式失败，这是设计行为。
+- 纯代码回滚需同时恢复 `email.Unique()` 并重建 `users_email_key`，否则新旧两套唯一性声明会冲突。
 
 **风险**
 
