@@ -31,6 +31,21 @@
       "command": "HTTP API against isolated change service",
       "exit_code": 0,
       "note": "验证评审指派前后可见性、无关坐席的拒绝及指定评审人的成功审批和权威状态读回。"
+    },
+    {
+      "command": "python3 -m unittest discover -s scripts/__tests__ -p 'test_*.py'",
+      "exit_code": 0,
+      "note": "16 tests passed"
+    },
+    {
+      "command": "node --test scripts/__tests__/*.test.js",
+      "exit_code": 1,
+      "note": "镜像守卫误判既有内部阶段 FROM deps AS dev-deps"
+    },
+    {
+      "command": "Playwright Chromium against local Next.js /login",
+      "exit_code": 1,
+      "note": "登录页编译期间两次导航超时"
     }
   ],
   "ci": [
@@ -55,12 +70,17 @@
     "历史数据库升级和客户 PoC 待验证。"
   ],
   "blockers": [
-    "容器前端就绪超时，浏览器复验尚未通过。"
+    "容器前端未通过 420 秒就绪探针，本地代理的登录导航也超时。",
+    "前端生产镜像与本地 Go 路由回归没有完成结果。"
   ],
   "deployment": {
     "performed": true,
     "project": "itsm-e2e-cm1206-review"
   },
   "rollback": "撤销报告及测试提交，使用专用运行号拆除隔离栈。",
-  "generated_at": "2026-12-06T20:38:37+08:00"
+  "generated_at": "2026-12-06T20:38:37+08:00",
+  "pull_request": {
+    "number": 205,
+    "url": "https://github.com/heidsoft/itsm/pull/205"
+  }
 }

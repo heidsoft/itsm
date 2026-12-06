@@ -51,9 +51,12 @@
 - 本基线的远端空库门禁成功，见 [fresh-install-gate 47645114055](https://github.com/heidsoft/itsm/actions/runs/47645114055)。
 - 本地专用后端镜像 `itsm-e2e-backend:cm1206-review` 构建成功。隔离栈 `itsm-e2e-cm1206-review` 的 `itsm-init` 退出码为 0，后端健康检查通过。
 - 隔离栈真实 HTTP API 通过。申请人创建并提交，指定评审人指派后才能在列表查到该记录，无关坐席查询结果为 0，审批返回 HTTP 403 / 业务码 2003，状态保持 `pending`。指定评审人随后审批得到 HTTP 200 / 业务码 0，申请人读回 `approved`，审批记录接口可读取。
-- 容器前端在 420 秒内未通过登录就绪探针。后端 API 验收已完成，浏览器路径单独跟踪。
+- 容器前端在 420 秒内未通过登录就绪探针。本地 Next.js 代理替代方案能启动服务，登录页编译期间两次 Chromium 导航超时。浏览器审批闭环为 BLOCKED，前端生产镜像与本地 Go 路由回归为 UNVERIFIED，均缺少完成结果。
 - `make docs-gate` 通过 8 项。C.3 仍报告历史文档中开发者机器绝对链接的告警。
+- Python 守卫测试 16 项通过。Node 脚本守卫有 1 项失败，镜像守卫将既有 Dockerfile 的内部阶段 `FROM deps AS dev-deps` 识别为未固定版本。PR #205 CI 复现同一断言，该 Dockerfile 和守卫相对基线无差异。
 - 本轮未改生产逻辑、DB 迁移或权限策略。历史数据库升级、全量压测及客户 PoC 属于独立验收项。
+
+草稿 [PR #205](https://github.com/heidsoft/itsm/pull/205) 包含路由回归、验收报告及运行清单。服务台评审人无需预先知道变更详情地址即可发现待办，真实 API 已验证。UI、历史升级和客户现场证据仍不足以签收 PoC。
 
 ## 下一轮优先级
 
