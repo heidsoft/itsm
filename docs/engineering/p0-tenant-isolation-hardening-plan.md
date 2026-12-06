@@ -265,8 +265,10 @@ Incident 不同：号源是**全局 PostgreSQL 序列** `incident_number_seq`（
 
 **验证**
 
-- `go build ./...` 通过；`go test ./cmd/tenant-write-audit/ -count=1` 全绿；
-- 全仓扫描（本批改动后）输出：findings = <待填写>，strict = <待填写>。
+- `go build ./...` 通过；`go test ./cmd/tenant-write-audit/ -count=1` 全绿（5 例）；
+- 全仓扫描（本批改动后）输出：findings = 143，strict = 0 新增（基线 138 条）；
+- `make tenant-audit`（报告模式）/ `make tenant-audit-strict`（`-strict`，基线外新增 → 1）
+  两个入口均可运行；本批未改 CI 流水线（"先报告、后门禁"，接线另批）。
 
 ---
 

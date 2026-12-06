@@ -146,6 +146,14 @@ check-handlers-hygiene: ## 检查 handlers 垂直切片卫生（裸奔域/域间
 	@echo "$(BLUE)检查 handlers 分层卫生...$(NC)"
 	@bash scripts/check-handlers-hygiene.sh $(HANDLERS_GATE_ARGS)
 
+tenant-audit: ## 只读报告：Ent 更新/删除语句链是否带租户谓词（P0-2b，不失败）
+	@echo "$(BLUE)扫描无租户谓词的写语句链（报告模式）...$(NC)"
+	@cd itsm-backend && go run ./cmd/tenant-write-audit -baseline scripts/tenant-write-audit-baseline.txt
+
+tenant-audit-strict: ## 门禁：基线之外新增无租户写语句链即失败（P0-2b）
+	@echo "$(BLUE)扫描无租户谓词的写语句链（基线外新增即失败）...$(NC)"
+	@cd itsm-backend && go run ./cmd/tenant-write-audit -baseline scripts/tenant-write-audit-baseline.txt -strict
+
 fresh-install-gate: ## 空卷首装门禁：postgres+redis+itsm-init 全新安装，断言迁移入账/流程模板已部署/绑定零悬空（GATE_BUILD=0 复用镜像，GATE_KEEP=1 保留现场）
 	@echo "$(BLUE)运行空卷首装门禁...$(NC)"
 	@bash scripts/fresh-install-gate.sh
