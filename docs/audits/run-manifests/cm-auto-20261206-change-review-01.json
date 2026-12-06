@@ -1,0 +1,86 @@
+{
+  "schema_version": "1.0",
+  "run_id": "cm-auto-20261206-change-review-01",
+  "status": "partial",
+  "repository": "heidsoft/itsm",
+  "base_commit": "9ae181fffa1bfb9bef4aaedd96cab6a32ba63bba",
+  "branch": "codex/commercial-readiness-20261206",
+  "task": {
+    "id": "UIQA-06",
+    "title": "指定变更评审人发现和审批变更",
+    "rationale": "为已合入的变更行级范围修复补充路由回归和隔离环境证据。",
+    "evidence": [
+      {
+        "path": "docs/audits/commercial-readiness-2026-12-06.md",
+        "fact": "记录成熟度矩阵、交付风险、调用链与验收证据。"
+      }
+    ]
+  },
+  "tests": [
+    {
+      "command": "make docs-gate",
+      "exit_code": 0,
+      "note": "8 项通过，C.3 存量链接告警。"
+    },
+    {
+      "command": "E2E_RUN_ID=cm1206-review bash scripts/e2e-isolated-stack.sh up (alternate ports)",
+      "exit_code": 1,
+      "note": "后端镜像构建、空卷初始化和后端健康通过。容器前端登录探针超时。"
+    },
+    {
+      "command": "HTTP API against isolated change service",
+      "exit_code": 0,
+      "note": "验证评审指派前后可见性、无关坐席的拒绝及指定评审人的成功审批和权威状态读回。"
+    },
+    {
+      "command": "python3 -m unittest discover -s scripts/__tests__ -p 'test_*.py'",
+      "exit_code": 0,
+      "note": "16 tests passed"
+    },
+    {
+      "command": "node --test scripts/__tests__/*.test.js",
+      "exit_code": 1,
+      "note": "镜像守卫误判既有内部阶段 FROM deps AS dev-deps"
+    },
+    {
+      "command": "Playwright Chromium against local Next.js /login",
+      "exit_code": 1,
+      "note": "登录页编译期间两次导航超时"
+    }
+  ],
+  "ci": [
+    {
+      "name": "fresh-install-gate",
+      "status": "pass",
+      "run_id": "47645114055",
+      "baseline": true
+    }
+  ],
+  "security": {
+    "policy_changed": false,
+    "db_migration": false,
+    "deploy": true,
+    "notes": "仅部署本地隔离栈并运行现有迁移。"
+  },
+  "approvals": {
+    "required": false,
+    "pending": []
+  },
+  "risks": [
+    "历史数据库升级和客户 PoC 待验证。"
+  ],
+  "blockers": [
+    "容器前端未通过 420 秒就绪探针，本地代理的登录导航也超时。",
+    "前端生产镜像与本地 Go 路由回归没有完成结果。"
+  ],
+  "deployment": {
+    "performed": true,
+    "project": "itsm-e2e-cm1206-review"
+  },
+  "rollback": "撤销报告及测试提交，使用专用运行号拆除隔离栈。",
+  "generated_at": "2026-12-06T20:38:37+08:00",
+  "pull_request": {
+    "number": 205,
+    "url": "https://github.com/heidsoft/itsm/pull/205"
+  }
+}

@@ -208,6 +208,8 @@ make dev-start-local
 make dev-status
 ```
 
+If the default ports are busy, set `E2E_FRONTEND_URL=http://127.0.0.1:23196` and `E2E_BACKEND_URL=http://127.0.0.1:28196` before starting the stack.
+
 See [Local Development Commands](./docs/dev-commands-reference.md) for native mode, PostgreSQL 17/pgvector, and proxy troubleshooting.
 
 ### Optional AI & Monitoring Components

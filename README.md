@@ -506,6 +506,8 @@ cd .. && scripts/e2e-isolated-stack.sh down              # 拆栈（含本栈卷
 python3 output/dev_business_flow_test.py
 ```
 
+端口被占用时，可通过 `E2E_FRONTEND_URL=http://127.0.0.1:23196` 和 `E2E_BACKEND_URL=http://127.0.0.1:28196` 指定备用端口。
+
 详细分层、测试策略和 E2E 用法见[本地开发命令](./docs/dev-commands-reference.md)（隔离栈见 §2.5）和[测试指南](./docs/testing/README.md)。
 
 ## 生产部署
