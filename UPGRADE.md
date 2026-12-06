@@ -4006,6 +4006,29 @@ MSP 路由族是 `tenant-bypass`（不挂 `TenantMiddleware`），此前服务�
 **③ 无数据库迁移、无历史菜单删除。**
 改动走既有 seeder 与权限缓存广播，零 DDL、零历史数据清理。回滚时请一并回滚路由权限码与菜单展示码，否则菜单可见性与接口鉴权会再次漂移。
 
+### 1.112 BPMN 版本号改为原样字符串寻址（2026-12-06，破坏性：响应字段类型 + 版本参数语义）
+
+**① 响应字段 `version` 从整数改为字符串。**
+`GET /api/v1/bpmn/versions`、`GET /api/v1/bpmn/versions/{key}/{version}` 与版本比较响应里的
+`version` 现在是 `process_definitions.version` 列的原始字符串（`"1.0.0"`、`"1.1.0"`），
+不再归一化成主版本号。按整数解析该字段的调用方（`int(v)`、`v > 1`、`v + 1` 等）必须改为
+字符串处理；需要比较新旧时按分段数值比较，不能直接比字符串（`"1.9.0"` 字典序大于 `"1.10.0"`）。
+
+**② 路径与查询参数 `version` 必须与列表返回值逐字一致。**
+`PUT /api/v1/bpmn/versions/{key}/{version}/activate`、`.../rollback`、
+`GET /api/v1/bpmn/versions/{key}/{version}`、`DELETE /api/v1/bpmn/process-definitions/{key}?version=`
+均按 (key, version) 字符串精确匹配。此前传 `1` 之所以"能工作"，是因为读侧把 `1.1.0` 也当成了 `1`；
+现在传 `1` 查不到 `1.0.0`，返回 404 / `code: 4004`。请把列表返回的 `version` 原样回传。
+
+**③ 新版本号生成规则统一。**
+`POST /api/v1/bpmn/versions` 与设计器创建/发布共用同一规则：`major.minor.0`，minor 递增、patch 归零。
+此前版本接口产出纯整数（`2`、`3`），与设计器的 `1.1.0` 混存于同一 key，导致版本寻址错行。
+存量数据不做迁移：历史纯整数版本（`1`、`2`）仍按原字符串可寻址，只是下一个版本会是 `N.1.0` 形态。
+
+**④ 无 DDL、无数据迁移。**
+只改读取映射与参数校验，`process_definitions.version` 列类型不变。回滚需同时回滚后端 DTO 与
+前端 `WorkflowDefinition.version` 类型，否则前端会把 `"1.1.0"` 当数字解析成 `1`。
+
 ## 2. 环境变量变更
 
 本次升级**移除了多个"幽灵配置项"**（在示例文件中声明但代码/Compose 从不读取，用户配置了也不生效），并修正了一个 Grafana 密码安全缺陷。

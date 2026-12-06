@@ -157,7 +157,7 @@ func TestActivateVersion_RejectsLintErrorXMLBeforeAnyWrite(t *testing.T) {
   </bpmn:process>
 </bpmn:definitions>` // 缺少结束事件 → lint error
 
-	_, err := f.svc.CreateVersion(ctx, &CreateVersionRequest{
+	created, err := f.svc.CreateVersion(ctx, &CreateVersionRequest{
 		ProcessDefinitionKey: "lint_gate",
 		Name:                 "bad v2",
 		BPMNXML:              badXML,
@@ -166,17 +166,17 @@ func TestActivateVersion_RejectsLintErrorXMLBeforeAnyWrite(t *testing.T) {
 	})
 	require.NoError(t, err, "草稿版本允许保存未过 lint 的 XML")
 
-	err = f.svc.ActivateVersion(ctx, "lint_gate", 2, f.tenantID)
+	err = f.svc.ActivateVersion(ctx, "lint_gate", created.Version, f.tenantID)
 	require.Error(t, err, "未过 lint 的版本不得被激活")
 	var appErr *common.AppError
 	require.True(t, errors.As(err, &appErr), "激活拒绝必须是 400 语义的校验错误，实际 %T: %v", err, err)
 	assert.Equal(t, http.StatusBadRequest, appErr.HTTPStatus)
 	assert.Contains(t, err.Error(), "BPMN XML 校验失败")
 
-	v1, getErr := f.svc.GetVersion(ctx, "lint_gate", 1, f.tenantID)
+	v1, getErr := f.svc.GetVersion(ctx, "lint_gate", "1", f.tenantID)
 	require.NoError(t, getErr)
 	assert.True(t, v1.IsActive, "拒绝激活不得停用现有激活版本")
-	v2, getErr := f.svc.GetVersion(ctx, "lint_gate", 2, f.tenantID)
+	v2, getErr := f.svc.GetVersion(ctx, "lint_gate", created.Version, f.tenantID)
 	require.NoError(t, getErr)
 	assert.False(t, v2.IsActive, "被拒绝的版本不得被激活")
 }
@@ -191,12 +191,12 @@ func TestRollbackToVersion_RejectsLintErrorTarget(t *testing.T) {
 	// v1 激活但 XML 缺 BPMN 命名空间 → lint 必失败。
 	seedDefinitionWithXML(t, f, "rb_lint", "1", `<definitions><process id="p1"></process></definitions>`)
 
-	err := f.svc.RollbackToVersion(ctx, "rb_lint", 1, f.tenantID, "bad target")
+	err := f.svc.RollbackToVersion(ctx, "rb_lint", "1", f.tenantID, "bad target")
 	require.Error(t, err, "回滚到不过 lint 的目标必须失败")
 	assert.Contains(t, err.Error(), "激活回滚版本失败")
 	assert.Contains(t, err.Error(), "BPMN XML 校验失败")
 
-	v1, getErr := f.svc.GetVersion(ctx, "rb_lint", 1, f.tenantID)
+	v1, getErr := f.svc.GetVersion(ctx, "rb_lint", "1", f.tenantID)
 	require.NoError(t, getErr)
 	assert.True(t, v1.IsActive, "回滚被拒后原激活版本必须保持激活")
 }

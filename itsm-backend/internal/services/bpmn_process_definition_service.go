@@ -487,23 +487,18 @@ func (s *bpmnProcessDefinitionService) getNextVersion(ctx context.Context, key s
 	return s.getNextVersionWithClient(ctx, s.client, key, tenantID)
 }
 
+// getNextVersionWithClient 读取同 key 全部版本后交给 nextProcessVersion 生成下一个
+// 版本号。生成规则只在 nextProcessVersion 一处，版本管理接口（CreateVersion）复用
+// 同一函数，避免两套生成器把 "1.1.0" 与 "2" 混存进同一个 key。
 func (s *bpmnProcessDefinitionService) getNextVersionWithClient(ctx context.Context, client *ent.Client, key string, tenantID int) string {
 	defs, err := client.ProcessDefinition.Query().
 		Where(processdefinition.Key(key)).
 		Where(processdefinition.TenantID(tenantID)).
 		All(ctx)
-	if err != nil || len(defs) == 0 {
+	if err != nil {
 		return "1.0.0"
 	}
-
-	maxMaj, maxMin := 0, -1
-	for _, d := range defs {
-		maj, min, _ := parseSemver(d.Version)
-		if maj > maxMaj || (maj == maxMaj && min > maxMin) {
-			maxMaj, maxMin = maj, min
-		}
-	}
-	return fmt.Sprintf("%d.%d.0", maxMaj, maxMin+1)
+	return nextProcessVersion(defs)
 }
 
 // parseSemver 解析 "major.minor.patch" / "major" / "major.minor" 为三段整数。

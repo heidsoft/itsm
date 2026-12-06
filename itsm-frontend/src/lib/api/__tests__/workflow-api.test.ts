@@ -31,7 +31,7 @@ describe('WorkflowApi', () => {
   const bpmnVersion = (overrides: Partial<BpmnProcessVersion> = {}): BpmnProcessVersion => ({
     id: '42',
     processDefinitionKey: 'wf1',
-    version: 2,
+    version: '2',
     name: 'WF',
     description: '',
     bpmnXml: '<definitions />',
@@ -58,7 +58,7 @@ describe('WorkflowApi', () => {
           key:'approvalWorkflow',
           name: 'Approval Workflow',
           description: 'Test workflow',
-          version: 1,
+          version: '1',
           createdAt: '2024-01-01T10:00:00Z',
           updatedAt: '2024-01-01T10:00:00Z',
         },
@@ -96,6 +96,29 @@ describe('WorkflowApi', () => {
         expect.objectContaining({ page: 2, pageSize: 10 })
       );
     });
+
+    // 回归：列表返回的是全部版本行，version 同时是启用/停用/删除/详情的寻址键。
+    // 旧实现 `Number(item.version) || 1` 把 "1.0.0"/"1.1.0" 一律压成 1：
+    // 多版本无法区分，且写操作去查 "1" 必然 404。
+    it('keeps each version string verbatim instead of collapsing to a number', async () => {
+      (httpClient.get as jest.Mock).mockResolvedValueOnce({
+        items: [
+          {
+            id: 2, key: 'wf_multi', name: 'WF v1.1', version: '1.1.0',
+            createdAt: '2024-01-01T10:00:00Z', updatedAt: '2024-01-01T10:00:00Z',
+          },
+          {
+            id: 1, key: 'wf_multi', name: 'WF v1.0', version: '1.0.0',
+            createdAt: '2024-01-01T10:00:00Z', updatedAt: '2024-01-01T10:00:00Z',
+          },
+        ],
+        total: 2,
+      });
+
+      const result = await WorkflowApi.getWorkflows();
+
+      expect(result.workflows.map(item => item.version)).toEqual(['1.1.0', '1.0.0']);
+    });
   });
 
   describe('getWorkflow', () => {
@@ -105,7 +128,7 @@ describe('WorkflowApi', () => {
         key:'approvalWorkflow',
         name: 'Approval Workflow',
         description: 'Test workflow',
-        version: 1,
+        version: '1',
         createdAt: '2024-01-01T10:00:00Z',
         updatedAt: '2024-01-01T10:00:00Z',
       };
@@ -132,7 +155,7 @@ describe('WorkflowApi', () => {
     // 而列表返回的是同一 key 的全部版本行 → 点非最新版本必然查不到。
     it('should append version query when version is provided', async () => {
       (httpClient.get as jest.Mock).mockResolvedValueOnce({
-        id: 2, key: 'wf_multi', name: 'WF v2', version: 2,
+        id: 2, key: 'wf_multi', name: 'WF v2', version: '2',
         createdAt: '2024-01-01T10:00:00Z', updatedAt: '2024-01-01T10:00:00Z',
       });
 
@@ -145,7 +168,7 @@ describe('WorkflowApi', () => {
 
     it('should omit version query when version is empty or undefined', async () => {
       (httpClient.get as jest.Mock).mockResolvedValue({
-        id: 1, key: 'wf1', name: 'WF', version: 1,
+        id: 1, key: 'wf1', name: 'WF', version: '1',
         createdAt: '2024-01-01T10:00:00Z', updatedAt: '2024-01-01T10:00:00Z',
       });
 
@@ -167,7 +190,7 @@ describe('WorkflowApi', () => {
 
     it('should encode version value safely', async () => {
       (httpClient.get as jest.Mock).mockResolvedValue({
-        id: 1, key: 'wf1', name: 'WF', version: 1,
+        id: 1, key: 'wf1', name: 'WF', version: '1',
         createdAt: '2024-01-01T10:00:00Z', updatedAt: '2024-01-01T10:00:00Z',
       });
 
@@ -185,7 +208,7 @@ describe('WorkflowApi', () => {
         id: 1,
         key:'testProcess',
         name: 'Test Process',
-        version: 1,
+        version: '1',
       };
 
       (httpClient.get as jest.Mock).mockResolvedValueOnce(mockData);
@@ -199,8 +222,8 @@ describe('WorkflowApi', () => {
   describe('getProcessVersions', () => {
     it('should fetch all versions of a process', async () => {
       const mockData = [
-        bpmnVersion({ id: '2', version: 2 }),
-        bpmnVersion({ id: '1', version: 1, isActive: false }),
+        bpmnVersion({ id: '2', version: '2' }),
+        bpmnVersion({ id: '1', version: '1', isActive: false }),
       ];
 
       (httpClient.get as jest.Mock).mockResolvedValueOnce(mockData);
@@ -222,8 +245,8 @@ describe('WorkflowApi', () => {
   describe('getWorkflowVersions', () => {
     it('每个版本保留唯一 id、按 isActive 映射状态并沿用真实时间', async () => {
       (httpClient.get as jest.Mock).mockResolvedValueOnce([
-        bpmnVersion({ id: '42', version: 2, isActive: true }),
-        bpmnVersion({ id: '41', version: 1, isActive: false, bpmnXml: '<old />', changeLog: '' }),
+        bpmnVersion({ id: '42', version: '2', isActive: true }),
+        bpmnVersion({ id: '41', version: '1', isActive: false, bpmnXml: '<old />', changeLog: '' }),
       ]);
 
       const result = await WorkflowApi.getWorkflowVersions('wf1');
@@ -241,9 +264,9 @@ describe('WorkflowApi', () => {
     it('按 key + version 路径段取单个版本', async () => {
       (httpClient.get as jest.Mock).mockResolvedValueOnce(bpmnVersion());
 
-      const result = await WorkflowApi.getVersion('wf 1', 2);
+      const result = await WorkflowApi.getVersion('wf 1', '1.1.0');
 
-      expect(httpClient.get).toHaveBeenCalledWith('/api/v1/bpmn/versions/wf%201/2');
+      expect(httpClient.get).toHaveBeenCalledWith('/api/v1/bpmn/versions/wf%201/1.1.0');
       expect(result.bpmnXml).toBe('<definitions />');
       expect(result.isActive).toBe(true);
     });
@@ -251,7 +274,7 @@ describe('WorkflowApi', () => {
 
 	describe('workflow persistence', () => {
 	  it('returns the already-unwrapped definition after update', async () => {
-		const updated = { id: '12', code: 'incident_flow', name: 'Incident Flow', version: 2 };
+		const updated = { id: '12', code: 'incident_flow', name: 'Incident Flow', version: '2' };
 		(httpClient.put as jest.Mock).mockResolvedValueOnce(updated);
 
 		await expect(
@@ -264,7 +287,7 @@ describe('WorkflowApi', () => {
 	  });
 
 	  it('persists a new version through the backend version endpoint', async () => {
-		(httpClient.post as jest.Mock).mockResolvedValueOnce({ version: 2 });
+		(httpClient.post as jest.Mock).mockResolvedValueOnce({ version: '2' });
 		const payload = {
 		  processDefinitionKey: 'incident_flow',
 		  name: 'Incident Flow',
@@ -496,7 +519,7 @@ describe('WorkflowApi', () => {
 
   describe('cloneWorkflow', () => {
     it('should clone by getting original and creating new', async () => {
-      (httpClient.get as jest.Mock).mockResolvedValueOnce({ id: 1, key: 'orig', name: 'Original', version: 1, createdAt: '2024-01-01', updatedAt: '2024-01-01' });
+      (httpClient.get as jest.Mock).mockResolvedValueOnce({ id: 1, key: 'orig', name: 'Original', version: '1', createdAt: '2024-01-01', updatedAt: '2024-01-01' });
       (httpClient.post as jest.Mock).mockResolvedValueOnce({ id: 2, key: 'orig_copy' });
       (httpClient.getTenantId as jest.Mock).mockReturnValue(1);
       await WorkflowApi.cloneWorkflow('orig', 'Clone');
@@ -505,10 +528,12 @@ describe('WorkflowApi', () => {
   });
 
   describe('activateWorkflow', () => {
-    it('should activate with default version', async () => {
-      (httpClient.put as jest.Mock).mockResolvedValueOnce({});
-      await WorkflowApi.activateWorkflow('wf1');
-      expect(httpClient.put).toHaveBeenCalledWith('/api/v1/bpmn/process-definitions/wf1/active?version=1.0.0', { active: true });
+    it('缺少版本号时直接拒绝，不再猜 1.0.0', async () => {
+      // 猜默认版本会去激活一个不存在的版本行（404），而调用方以为已生效。
+      await expect(WorkflowApi.activateWorkflow('wf1', '')).rejects.toThrow(
+        '激活工作流必须传入列表返回的真实版本号'
+      );
+      expect(httpClient.put).not.toHaveBeenCalled();
     });
 
     it('should activate with specified version', async () => {
@@ -554,7 +579,7 @@ describe('WorkflowApi', () => {
 
   describe('exportWorkflow', () => {
     it('should export workflow', async () => {
-      (httpClient.get as jest.Mock).mockResolvedValueOnce({ id: 1, key: 'wf1', name: 'WF', version: 1, bpmnXml: '<xml/>', createdAt: '2024-01-01', updatedAt: '2024-01-01' });
+      (httpClient.get as jest.Mock).mockResolvedValueOnce({ id: 1, key: 'wf1', name: 'WF', version: '1', bpmnXml: '<xml/>', createdAt: '2024-01-01', updatedAt: '2024-01-01' });
       const result = await WorkflowApi.exportWorkflow('wf1');
       expect(result.version).toBe('1.0');
       expect(result.workflow).toBeDefined();
@@ -577,11 +602,11 @@ describe('WorkflowApi', () => {
   describe('publishVersion', () => {
     it('取当前已激活版本', async () => {
       (httpClient.get as jest.Mock).mockResolvedValueOnce([
-        bpmnVersion({ id: '43', version: 3, isActive: false }),
-        bpmnVersion({ id: '42', version: 2, isActive: true }),
+        bpmnVersion({ id: '43', version: '3', isActive: false }),
+        bpmnVersion({ id: '42', version: '2', isActive: true }),
       ]);
       const result = await WorkflowApi.publishVersion('wf1');
-      expect(result.version).toBe(2);
+      expect(result.version).toBe('2');
       expect(result.status).toBe('active');
     });
 
@@ -599,13 +624,13 @@ describe('WorkflowApi', () => {
   describe('activateVersion', () => {
     it('should activate a specific version', async () => {
       (httpClient.put as jest.Mock).mockResolvedValueOnce({});
-      await WorkflowApi.activateVersion('wf1', 2);
-      expect(httpClient.put).toHaveBeenCalledWith('/api/v1/bpmn/versions/wf1/2/activate', {});
+      await WorkflowApi.activateVersion('wf1', '1.1.0');
+      expect(httpClient.put).toHaveBeenCalledWith('/api/v1/bpmn/versions/wf1/1.1.0/activate', {});
     });
 
     it('流程 key 含特殊字符时放入路径段前转义', async () => {
       (httpClient.put as jest.Mock).mockResolvedValueOnce({});
-      await WorkflowApi.activateVersion('wf 1/2', 3);
+      await WorkflowApi.activateVersion('wf 1/2', '3');
       expect(httpClient.put).toHaveBeenCalledWith('/api/v1/bpmn/versions/wf%201%2F2/3/activate', {});
     });
   });
@@ -613,30 +638,32 @@ describe('WorkflowApi', () => {
   describe('rollbackVersion', () => {
     it('should rollback to version', async () => {
       (httpClient.put as jest.Mock).mockResolvedValueOnce({});
-      await WorkflowApi.rollbackVersion('wf1', 1, 'bug fix');
+      await WorkflowApi.rollbackVersion('wf1', '1', 'bug fix');
       expect(httpClient.put).toHaveBeenCalledWith('/api/v1/bpmn/versions/wf1/1/rollback', { reason: 'bug fix' });
     });
 
     it('should use default reason', async () => {
       (httpClient.put as jest.Mock).mockResolvedValueOnce({});
-      await WorkflowApi.rollbackVersion('wf1', 1);
+      await WorkflowApi.rollbackVersion('wf1', '1');
       expect(httpClient.put).toHaveBeenCalledWith('/api/v1/bpmn/versions/wf1/1/rollback', { reason: '回滚操作' });
     });
   });
 
   describe('deleteVersion', () => {
-    it('should delete a version', async () => {
+    it('按真实版本号删除，且转义查询参数', async () => {
       (httpClient.delete as jest.Mock).mockResolvedValueOnce(undefined);
-      await WorkflowApi.deleteVersion('wf1', 2);
-      expect(httpClient.delete).toHaveBeenCalledWith('/api/v1/bpmn/process-definitions/wf1?version=2');
+      await WorkflowApi.deleteVersion('wf1', '1.1.0');
+      expect(httpClient.delete).toHaveBeenCalledWith(
+        '/api/v1/bpmn/process-definitions/wf1?version=1.1.0'
+      );
     });
   });
 
   describe('compareVersions', () => {
     it('透传后端 VersionComparison 结构', async () => {
       const comparison = {
-        baseVersion: bpmnVersion({ version: 1, isActive: false }),
-        targetVersion: bpmnVersion({ version: 2, isActive: true }),
+        baseVersion: bpmnVersion({ version: '1', isActive: false }),
+        targetVersion: bpmnVersion({ version: '2', isActive: true }),
         changes: [
           {
             type: 'element',
@@ -653,7 +680,7 @@ describe('WorkflowApi', () => {
       };
       (httpClient.get as jest.Mock).mockResolvedValueOnce(comparison);
 
-      const result = await WorkflowApi.compareVersions('wf1', 1, 2);
+      const result = await WorkflowApi.compareVersions('wf1', '1', '2');
 
       expect(httpClient.get).toHaveBeenCalledWith('/api/v1/bpmn/versions/wf1/compare', {
         baseVersion: '1',
@@ -662,24 +689,35 @@ describe('WorkflowApi', () => {
       expect(result?.compatibility).toBe('risky');
       expect(result?.breakingChanges).toEqual(['Task count changed']);
       expect(result?.changes).toHaveLength(1);
-      expect(result?.baseVersion?.version).toBe(1);
+      expect(result?.baseVersion?.version).toBe('1');
       expect(result?.targetVersion?.bpmnXml).toBe('<definitions />');
     });
 
+    it('semver 同主版本不同 minor 仍必须发起比较', async () => {
+      // 回归：旧实现把版本解析成主版本号，"1.0.0" 与 "1.1.0" 都被判成 1，
+      // 比较按钮恒定返回「版本相同，无需比较」，用户永远看不到差异。
+      (httpClient.get as jest.Mock).mockResolvedValueOnce(null);
+      await WorkflowApi.compareVersions('wf1', '1.0.0', '1.1.0');
+      expect(httpClient.get).toHaveBeenCalledWith('/api/v1/bpmn/versions/wf1/compare', {
+        baseVersion: '1.0.0',
+        targetVersion: '1.1.0',
+      });
+    });
+
     it('相同版本号直接返回 null，不发请求', async () => {
-      const result = await WorkflowApi.compareVersions('wf1', 2, 2);
+      const result = await WorkflowApi.compareVersions('wf1', '2', '2');
       expect(result).toBeNull();
       expect(httpClient.get).not.toHaveBeenCalled();
     });
 
     it('后端返回空 data 时按“无需比较”处理，不能伪装成零差异', async () => {
       (httpClient.get as jest.Mock).mockResolvedValueOnce(null);
-      await expect(WorkflowApi.compareVersions('wf1', 1, 2)).resolves.toBeNull();
+      await expect(WorkflowApi.compareVersions('wf1', '1', '2')).resolves.toBeNull();
     });
 
     it('流程 key 含特殊字符时转义路径段', async () => {
       (httpClient.get as jest.Mock).mockResolvedValueOnce(null);
-      await WorkflowApi.compareVersions('wf 1', 1, 2);
+      await WorkflowApi.compareVersions('wf 1', '1', '2');
       expect(httpClient.get).toHaveBeenCalledWith('/api/v1/bpmn/versions/wf%201/compare', {
         baseVersion: '1',
         targetVersion: '2',
@@ -908,13 +946,13 @@ describe('WorkflowApi', () => {
   describe('deployWorkflow', () => {
     it('should deploy by activating', async () => {
       (httpClient.put as jest.Mock).mockResolvedValueOnce({});
-      await WorkflowApi.deployWorkflow('wf1');
+      await WorkflowApi.deployWorkflow('wf1', '1.0.0');
       expect(httpClient.put).toHaveBeenCalledWith(expect.stringContaining('/active'), expect.any(Object));
     });
 
     it('should propagate error on deploy failure', async () => {
       (httpClient.put as jest.Mock).mockRejectedValueOnce(new Error('Deploy failed'));
-      await expect(WorkflowApi.deployWorkflow('wf1')).rejects.toThrow('Deploy failed');
+      await expect(WorkflowApi.deployWorkflow('wf1', '1.0.0')).rejects.toThrow('Deploy failed');
     });
   });
 
@@ -982,7 +1020,7 @@ describe('WorkflowApi', () => {
   describe('exportReport', () => {
     it('should generate CSV blob', async () => {
       (httpClient.get as jest.Mock)
-        .mockResolvedValueOnce({ id: 1, key: 'wf1', name: 'Report WF', version: 1, createdAt: '2024-01-01', updatedAt: '2024-01-01' })
+        .mockResolvedValueOnce({ id: 1, key: 'wf1', name: 'Report WF', version: '1', createdAt: '2024-01-01', updatedAt: '2024-01-01' })
         .mockResolvedValueOnce({ total: 5, running: 2, completed: 2, suspended: 0, terminated: 1 })
         .mockResolvedValueOnce({ totalTasks: 10, completedTasks: 8, pendingTasks: 2, overdueTasks: 0, averageCompletion: 2.5 });
       const result = await WorkflowApi.exportReport({ workflowId: 'wf1', format: 'excel', startDate: '2024-01-01', endDate: '2024-12-31' });
@@ -995,7 +1033,7 @@ describe('WorkflowApi', () => {
       // 规范契约：common.SuccessWithPagination 只产出平铺
       // {items,total,page,pageSize,totalPages}；嵌套 pagination 与领域名别名已删除。
       (httpClient.get as jest.Mock).mockResolvedValueOnce({
-        items: [{ id: 1, key: 'wf', name: 'WF', version: 1, createdAt: '2024-01-01', updatedAt: '2024-01-01' }],
+        items: [{ id: 1, key: 'wf', name: 'WF', version: '1', createdAt: '2024-01-01', updatedAt: '2024-01-01' }],
         total: 5,
         page: 1,
         pageSize: 1,
@@ -1010,7 +1048,7 @@ describe('WorkflowApi', () => {
       // 只接受规范 {items,total,...}：response.data ?? response.items ?? response.list
       // 这种多字段兜底会让两套集合同源共存，data 不是集合来源。
       (httpClient.get as jest.Mock).mockResolvedValueOnce({
-        data: [{ id: 1, key: 'wf', name: 'WF', version: 1, createdAt: '2024-01-01', updatedAt: '2024-01-01' }],
+        data: [{ id: 1, key: 'wf', name: 'WF', version: '1', createdAt: '2024-01-01', updatedAt: '2024-01-01' }],
       });
       const result = await WorkflowApi.getWorkflows();
       expect(result.workflows).toHaveLength(0);

@@ -150,10 +150,12 @@ export function useDeleteWorkflowMutation() {
 export function useActivateWorkflowMutation() {
   const queryClient = useQueryClient();
   return useMutation({
-    mutationFn: (id: string) => WorkflowApi.activateWorkflow(id),
-    onSuccess: (_, id) => {
+    // version 必传：后端按 (key, version) 精确定位，缺省猜测版本会激活错误的行。
+    mutationFn: ({ id, version }: { id: string; version: string }) =>
+      WorkflowApi.activateWorkflow(id, version),
+    onSuccess: (_, variables) => {
       message.success('工作流已激活');
-      queryClient.invalidateQueries({ queryKey: WORKFLOW_KEYS.detail(id) });
+      queryClient.invalidateQueries({ queryKey: WORKFLOW_KEYS.detail(variables.id) });
       queryClient.invalidateQueries({ queryKey: WORKFLOW_KEYS.lists() });
     },
   });
@@ -162,10 +164,11 @@ export function useActivateWorkflowMutation() {
 export function useDeactivateWorkflowMutation() {
   const queryClient = useQueryClient();
   return useMutation({
-    mutationFn: (id: string) => WorkflowApi.deactivateWorkflow(id),
-    onSuccess: (_, id) => {
+    mutationFn: ({ id, version }: { id: string; version: string }) =>
+      WorkflowApi.deactivateWorkflow(id, version),
+    onSuccess: (_, variables) => {
       message.success('工作流已停用');
-      queryClient.invalidateQueries({ queryKey: WORKFLOW_KEYS.detail(id) });
+      queryClient.invalidateQueries({ queryKey: WORKFLOW_KEYS.detail(variables.id) });
       queryClient.invalidateQueries({ queryKey: WORKFLOW_KEYS.lists() });
     },
   });

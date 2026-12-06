@@ -57,6 +57,12 @@ func versionValidBPMN(processID string) string {
 
 func seedDefinition(t *testing.T, f versionFixture, key, version string) int {
 	t.Helper()
+	return seedDefinitionWithXML(t, f, key, version,
+		"<definitions><process id=\"p1\" name=\"proc\"></process></definitions>")
+}
+
+func seedDefinitionWithXML(t *testing.T, f versionFixture, key, version, bpmnXML string) int {
+	t.Helper()
 	ctx := context.Background()
 	deployment, err := f.svc.client.ProcessDeployment.Create().
 		SetDeploymentID(fmt.Sprintf("DEP-%s-%s", key, version)).
@@ -65,11 +71,13 @@ func seedDefinition(t *testing.T, f versionFixture, key, version string) int {
 		Save(ctx)
 	require.NoError(t, err)
 
+	// "1" 是历史遗留的纯整数版本，等价于首个版本；两种写法都视为激活态夹具。
+	first := version == "1" || version == "1.0.0"
 	def, err := f.svc.client.ProcessDefinition.Create().
 		SetKey(key).SetName(fmt.Sprintf("%s v%s", key, version)).
 		SetVersion(version).
-		SetIsLatest(version == "1").SetIsActive(version == "1").
-		SetBpmnXML([]byte("<definitions><process id=\"p1\" name=\"proc\"></process></definitions>")).
+		SetIsLatest(first).SetIsActive(first).
+		SetBpmnXML([]byte(bpmnXML)).
 		SetDeploymentID(deployment.ID).SetTenantID(f.tenantID).
 		Save(ctx)
 	require.NoError(t, err)
@@ -93,11 +101,12 @@ func TestBPMNVersion_CreateVersion_AutoIncrements(t *testing.T) {
 		CreatedBy:            "1",
 	})
 	require.NoError(t, err)
-	assert.Equal(t, 2, got.Version)
+	// 与设计器同一规则：major.minor.0，minor 递增。历史遗留的 "1" 解析为 1.0.0，
+	// 因此下一个版本是 1.1.0 而不是纯整数 "2"。
+	assert.Equal(t, "1.1.0", got.Version)
 	assert.Equal(t, "order_flow", got.ProcessDefinitionKey)
 	assert.Equal(t, "Order Flow V2", got.Name)
 	assert.False(t, got.IsActive, "新版本默认不激活")
-	assert.False(t, got.IsActive)
 
 	got2, err := f.svc.CreateVersion(ctx, &CreateVersionRequest{
 		ProcessDefinitionKey: "order_flow",
@@ -107,7 +116,7 @@ func TestBPMNVersion_CreateVersion_AutoIncrements(t *testing.T) {
 		CreatedBy:            "1",
 	})
 	require.NoError(t, err)
-	assert.Equal(t, 3, got2.Version)
+	assert.Equal(t, "1.2.0", got2.Version)
 }
 
 func TestBPMNVersion_CreateVersion_NoExistingDefinitionFails(t *testing.T) {
@@ -130,12 +139,11 @@ func TestBPMNVersion_GetVersion(t *testing.T) {
 	defer f.client.Close()
 	ctx := context.Background()
 
-	defID := seedDefinition(t, f, "get_test", "1")
-	_ = defID
+	seedDefinition(t, f, "get_test", "1")
 
-	got, err := f.svc.GetVersion(ctx, "get_test", 1, f.tenantID)
+	got, err := f.svc.GetVersion(ctx, "get_test", "1", f.tenantID)
 	require.NoError(t, err)
-	assert.Equal(t, 1, got.Version)
+	assert.Equal(t, "1", got.Version, "版本号必须原样透传，不得归一化成主版本号")
 	assert.Equal(t, "get_test", got.ProcessDefinitionKey)
 	assert.Equal(t, f.tenantID, got.TenantID)
 }
@@ -145,7 +153,7 @@ func TestBPMNVersion_GetVersion_NotFound(t *testing.T) {
 	defer f.client.Close()
 	ctx := context.Background()
 
-	_, err := f.svc.GetVersion(ctx, "no_such_key", 1, f.tenantID)
+	_, err := f.svc.GetVersion(ctx, "no_such_key", "1", f.tenantID)
 	require.Error(t, err)
 }
 
@@ -156,7 +164,7 @@ func TestBPMNVersion_GetVersion_TenantIsolation(t *testing.T) {
 
 	seedDefinition(t, f, "tenant_test", "1")
 
-	_, err := f.svc.GetVersion(ctx, "tenant_test", 1, f.tenantID+999)
+	_, err := f.svc.GetVersion(ctx, "tenant_test", "1", f.tenantID+999)
 	require.Error(t, err, "跨租户不应能读取版本")
 }
 
@@ -182,8 +190,8 @@ func TestBPMNVersion_ListVersions(t *testing.T) {
 	require.NoError(t, err)
 	assert.Len(t, versions, 3)
 
-	assert.Greater(t, versions[0].Version, versions[1].Version, "应按版本号降序排列")
-	assert.Greater(t, versions[1].Version, versions[2].Version)
+	assert.Positive(t, compareVersionStrings(versions[0].Version, versions[1].Version), "应按版本号降序排列")
+	assert.Positive(t, compareVersionStrings(versions[1].Version, versions[2].Version))
 }
 
 func TestBPMNVersion_ListVersions_TenantIsolation(t *testing.T) {
@@ -212,20 +220,49 @@ func TestBPMNVersion_ListVersions_NumericDescending(t *testing.T) {
 	versions, err := f.svc.ListVersions(ctx, "numeric_order", f.tenantID)
 	require.NoError(t, err)
 	require.Len(t, versions, 3)
-	got := []int{versions[0].Version, versions[1].Version, versions[2].Version}
-	assert.Equal(t, []int{10, 9, 2}, got, "版本列表必须按数值降序，字符串 DESC 会把 9 排在 10 前")
+	got := []string{versions[0].Version, versions[1].Version, versions[2].Version}
+	assert.Equal(t, []string{"10", "9", "2"}, got, "版本列表必须按数值降序，字符串 DESC 会把 9 排在 10 前")
 }
 
-// P2-07：CreateVersion 的编号来自 getCurrentVersion+1，最高版本号必须按数值取，
-// 否则 "9"/"2.0.0" 被当成最高，新版本撞出重复编号。
+// 回归：同一 key 下的 1.0.0 与 1.1.0 必须在列表里是两个不同版本号，且各自能被
+// 精确寻址。此前 ProcessVersion.Version 是 int、ParseVersionNumber 只取主版本号，
+// 两行都会变成 1：列表显示成两个 v1，而写路径按 "1" 精确匹配又一行都查不到。
+//
+// 单版本夹具对这类口径错误是盲的——只有一版时任何归一化都恰好等于自身。
+func TestBPMNVersion_ListVersions_DistinguishesSemver(t *testing.T) {
+	f := setupVersionFixture(t)
+	defer f.client.Close()
+	ctx := context.Background()
+
+	seedDefinitionWithXML(t, f, "semver_key", "1.0.0", versionValidBPMN("v100"))
+	seedDefinitionWithXML(t, f, "semver_key", "1.1.0", versionValidBPMN("v110"))
+
+	versions, err := f.svc.ListVersions(ctx, "semver_key", f.tenantID)
+	require.NoError(t, err)
+	require.Len(t, versions, 2)
+	assert.Equal(t, []string{"1.1.0", "1.0.0"}, []string{versions[0].Version, versions[1].Version},
+		"两个 semver 版本必须是两个不同字符串，不能被压成同一个主版本号")
+
+	// 写路径必须按字符串命中：1.1.0 存在，被压平后的 "1" 不存在。
+	got, err := f.svc.GetVersion(ctx, "semver_key", "1.1.0", f.tenantID)
+	require.NoError(t, err)
+	assert.Contains(t, got.BPMNXML, "v110")
+
+	_, err = f.svc.GetVersion(ctx, "semver_key", "1", f.tenantID)
+	require.Error(t, err, "版本列存的是 1.1.0，用归一化后的 1 去查必须查不到（而不是命中别的行）")
+}
+
+// P2-07：CreateVersion 的编号必须按数值取最高版本，否则 "9"/"2.0.0" 被当成最高，
+// 新版本撞出重复编号；同时编号规则必须与设计器 getNextVersionWithClient 一致。
 func TestBPMNVersion_CreateVersion_UsesNumericLatest(t *testing.T) {
 	tests := []struct {
 		name     string
 		seeded   []string
-		wantNext int
+		wantNext string
 	}{
-		{"纯整数双位数", []string{"9", "10"}, 11},
-		{"semver 主版本双位数", []string{"2.0.0", "10.0.0"}, 11},
+		{"纯整数双位数", []string{"9", "10"}, "10.1.0"},
+		{"semver 主版本双位数", []string{"2.0.0", "10.0.0"}, "10.1.0"},
+		{"semver minor 双位数", []string{"1.9.0", "1.10.0"}, "1.11.0"},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
@@ -244,13 +281,13 @@ func TestBPMNVersion_CreateVersion_UsesNumericLatest(t *testing.T) {
 				CreatedBy:            "1",
 			})
 			require.NoError(t, err)
-			assert.Equal(t, tt.wantNext, got.Version, "最高版本号必须按数值取（字符串 DESC 会取到 9 / 2 → 新版本 10 / 3）")
+			assert.Equal(t, tt.wantNext, got.Version, "最高版本号必须按分段数值取（字符串 DESC 会取到 9 / 2.0.0）")
 		})
 	}
 }
 
-// P2-07 伴生口径：不可解析的版本行与 ListVersions 的 continue 同口径——
-// 跳过而不是阻断版本生成；全部不可解析时显式报错，不凭空从 1 开始。
+// P2-07 伴生口径：不可解析的版本行不得阻断版本生成。生成规则与设计器共用
+// nextProcessVersion，脏行的三段都解析为 0，因此只影响编号起点、不影响可用性。
 func TestBPMNVersion_CreateVersion_SkipsUnparseableVersions(t *testing.T) {
 	f := setupVersionFixture(t)
 	defer f.client.Close()
@@ -267,18 +304,7 @@ func TestBPMNVersion_CreateVersion_SkipsUnparseableVersions(t *testing.T) {
 		CreatedBy:            "1",
 	})
 	require.NoError(t, err, "单条脏版本行不应阻断版本生成")
-	assert.Equal(t, 6, got.Version, "应跳过不可解析行、取数值最大的可解析行")
-
-	seedDefinition(t, f, "all_dirty", "xyz")
-	_, err = f.svc.CreateVersion(ctx, &CreateVersionRequest{
-		ProcessDefinitionKey: "all_dirty",
-		Name:                 "all_dirty next",
-		BPMNXML:              "<definitions/>",
-		TenantID:             f.tenantID,
-		CreatedBy:            "1",
-	})
-	require.Error(t, err, "全部版本行不可解析时必须报错")
-	assert.Contains(t, err.Error(), "获取当前版本失败")
+	assert.Equal(t, "5.1.0", got.Version, "应取数值最大的可解析行（脏行按 0 参与比较）")
 }
 
 func TestBPMNVersion_ActivateVersion(t *testing.T) {
@@ -288,8 +314,9 @@ func TestBPMNVersion_ActivateVersion(t *testing.T) {
 
 	seedDefinition(t, f, "activate_test", "1")
 
+	var created []string
 	for i := 0; i < 2; i++ {
-		_, err := f.svc.CreateVersion(ctx, &CreateVersionRequest{
+		got, err := f.svc.CreateVersion(ctx, &CreateVersionRequest{
 			ProcessDefinitionKey: "activate_test",
 			Name:                 fmt.Sprintf("activate v%d", i+2),
 			BPMNXML:              versionValidBPMN(fmt.Sprintf("act_v%d", i+2)),
@@ -297,22 +324,45 @@ func TestBPMNVersion_ActivateVersion(t *testing.T) {
 			CreatedBy:            "1",
 		})
 		require.NoError(t, err)
+		created = append(created, got.Version)
 	}
+	require.Equal(t, []string{"1.1.0", "1.2.0"}, created)
 
-	err := f.svc.ActivateVersion(ctx, "activate_test", 3, f.tenantID)
+	err := f.svc.ActivateVersion(ctx, "activate_test", created[1], f.tenantID)
 	require.NoError(t, err)
 
-	activated, err := f.svc.GetVersion(ctx, "activate_test", 3, f.tenantID)
+	activated, err := f.svc.GetVersion(ctx, "activate_test", created[1], f.tenantID)
 	require.NoError(t, err)
 	assert.True(t, activated.IsActive)
 
-	v1, err := f.svc.GetVersion(ctx, "activate_test", 1, f.tenantID)
+	v1, err := f.svc.GetVersion(ctx, "activate_test", "1", f.tenantID)
 	require.NoError(t, err)
 	assert.False(t, v1.IsActive, "旧版本应被停用")
 
-	v2, err := f.svc.GetVersion(ctx, "activate_test", 2, f.tenantID)
+	v2, err := f.svc.GetVersion(ctx, "activate_test", created[0], f.tenantID)
 	require.NoError(t, err)
 	assert.False(t, v2.IsActive, "其他版本也应被停用")
+}
+
+// 回归：激活必须命中参数指定的那一行。此前版本被归一化成 int，1.0.0 与 1.1.0
+// 都变成 1，激活 1.1.0 实际会去查 "1" 而报「目标版本不存在」。
+func TestBPMNVersion_ActivateVersion_TargetsExactSemver(t *testing.T) {
+	f := setupVersionFixture(t)
+	defer f.client.Close()
+	ctx := context.Background()
+
+	seedDefinitionWithXML(t, f, "activate_semver", "1.0.0", versionValidBPMN("a100"))
+	seedDefinitionWithXML(t, f, "activate_semver", "1.1.0", versionValidBPMN("a110"))
+
+	require.NoError(t, f.svc.ActivateVersion(ctx, "activate_semver", "1.1.0", f.tenantID))
+
+	newer, err := f.svc.GetVersion(ctx, "activate_semver", "1.1.0", f.tenantID)
+	require.NoError(t, err)
+	assert.True(t, newer.IsActive, "激活 1.1.0 必须命中 1.1.0 那一行")
+
+	older, err := f.svc.GetVersion(ctx, "activate_semver", "1.0.0", f.tenantID)
+	require.NoError(t, err)
+	assert.False(t, older.IsActive, "1.0.0 必须被停用")
 }
 
 func TestBPMNVersion_CompareVersions_Identical(t *testing.T) {
@@ -323,7 +373,7 @@ func TestBPMNVersion_CompareVersions_Identical(t *testing.T) {
 	xml := "<definitions><process id=\"p1\" name=\"proc\"></process></definitions>"
 	seedDefinitionWithXML(t, f, "cmp_test", "1", xml)
 
-	_, err := f.svc.CreateVersion(ctx, &CreateVersionRequest{
+	created, err := f.svc.CreateVersion(ctx, &CreateVersionRequest{
 		ProcessDefinitionKey: "cmp_test",
 		Name:                 "cmp v2",
 		BPMNXML:              xml,
@@ -332,7 +382,7 @@ func TestBPMNVersion_CompareVersions_Identical(t *testing.T) {
 	})
 	require.NoError(t, err)
 
-	comparison, err := f.svc.CompareVersions(ctx, "cmp_test", 1, 2, f.tenantID)
+	comparison, err := f.svc.CompareVersions(ctx, "cmp_test", "1", created.Version, f.tenantID)
 	require.NoError(t, err)
 	assert.Equal(t, "identical", comparison.Compatibility)
 	assert.Empty(t, comparison.Changes)
@@ -348,7 +398,7 @@ func TestBPMNVersion_CompareVersions_TaskCountChanged(t *testing.T) {
 
 	seedDefinitionWithXML(t, f, "cmp_tasks", "1", xml1)
 
-	_, err := f.svc.CreateVersion(ctx, &CreateVersionRequest{
+	created, err := f.svc.CreateVersion(ctx, &CreateVersionRequest{
 		ProcessDefinitionKey: "cmp_tasks",
 		Name:                 "cmp_tasks v2",
 		BPMNXML:              xml2,
@@ -357,7 +407,7 @@ func TestBPMNVersion_CompareVersions_TaskCountChanged(t *testing.T) {
 	})
 	require.NoError(t, err)
 
-	comparison, err := f.svc.CompareVersions(ctx, "cmp_tasks", 1, 2, f.tenantID)
+	comparison, err := f.svc.CompareVersions(ctx, "cmp_tasks", "1", created.Version, f.tenantID)
 	require.NoError(t, err)
 	assert.Equal(t, "risky", comparison.Compatibility, "task 数量变化应为 high impact → risky")
 	assert.NotEmpty(t, comparison.Changes)
@@ -374,7 +424,7 @@ func TestBPMNVersion_CompareVersions_ContentChangedNoStructuralDiff(t *testing.T
 
 	seedDefinitionWithXML(t, f, "cmp_content", "1", xml1)
 
-	_, err := f.svc.CreateVersion(ctx, &CreateVersionRequest{
+	created, err := f.svc.CreateVersion(ctx, &CreateVersionRequest{
 		ProcessDefinitionKey: "cmp_content",
 		Name:                 "cmp_content v2",
 		BPMNXML:              xml2,
@@ -383,7 +433,7 @@ func TestBPMNVersion_CompareVersions_ContentChangedNoStructuralDiff(t *testing.T
 	})
 	require.NoError(t, err)
 
-	comparison, err := f.svc.CompareVersions(ctx, "cmp_content", 1, 2, f.tenantID)
+	comparison, err := f.svc.CompareVersions(ctx, "cmp_content", "1", created.Version, f.tenantID)
 	require.NoError(t, err)
 	assert.Equal(t, "unknown", comparison.Compatibility, "内容变化但未做全量结构分析 → 只能给 unknown（P2-07）")
 	assert.Len(t, comparison.Changes, 1)
@@ -409,7 +459,7 @@ func TestBPMNVersion_RollbackToVersion(t *testing.T) {
 		require.NoError(t, err)
 	}
 
-	err := f.svc.RollbackToVersion(ctx, "rollback_test", 1, f.tenantID, "production bug")
+	err := f.svc.RollbackToVersion(ctx, "rollback_test", "1", f.tenantID, "production bug")
 	require.NoError(t, err)
 
 	versions, err := f.svc.ListVersions(ctx, "rollback_test", f.tenantID)
@@ -417,7 +467,7 @@ func TestBPMNVersion_RollbackToVersion(t *testing.T) {
 	assert.Len(t, versions, 4, "回滚应创建新版本")
 
 	latest := versions[0]
-	assert.Equal(t, 4, latest.Version)
+	assert.Equal(t, "1.3.0", latest.Version, "回滚版本沿用同一 semver 递增规则")
 	assert.True(t, latest.IsActive, "回滚版本应被激活")
 	assert.Contains(t, latest.BPMNXML, "original", "回滚版本应复制目标版本的 XML")
 }
@@ -429,7 +479,7 @@ func TestBPMNVersion_RollbackToVersion_TargetNotExist(t *testing.T) {
 
 	seedDefinition(t, f, "rollback_miss", "1")
 
-	err := f.svc.RollbackToVersion(ctx, "rollback_miss", 99, f.tenantID, "test")
+	err := f.svc.RollbackToVersion(ctx, "rollback_miss", "99", f.tenantID, "test")
 	require.Error(t, err)
 	assert.Contains(t, err.Error(), "目标版本不存在")
 }
@@ -455,6 +505,51 @@ func TestBPMNVersion_GetChangeLogsByProcessKey(t *testing.T) {
 	require.NoError(t, err)
 	assert.NotEmpty(t, logs)
 	assert.Equal(t, "added new gateway", logs[0].ChangeLog)
+	assert.Equal(t, "1.1.0", logs[0].Version, "变更日志的 version 必须与定义行的版本号同口径")
+}
+
+// 回归：变更说明必须真的落库。此前 handler 用 GetString 取 int 型 user_id 得到空串，
+// recordVersionChangeLog 把它解析成 0，SetCreatedBy(0) 撞 schema 的 Positive() 校验，
+// 写入失败只留一条 WARN——用户填了说明、接口返回成功，审计表里却没有这一行。
+func TestBPMNVersion_CreateVersion_PersistsChangeLog(t *testing.T) {
+	f := setupVersionFixture(t)
+	defer f.client.Close()
+	ctx := context.Background()
+
+	seedDefinition(t, f, "changelog_persist", "1")
+
+	_, err := f.svc.CreateVersion(ctx, &CreateVersionRequest{
+		ProcessDefinitionKey: "changelog_persist",
+		Name:                 "changelog_persist v2",
+		BPMNXML:              "<definitions id=\"2\"/>",
+		ChangeLog:            "调整审批节点顺序",
+		TenantID:             f.tenantID,
+		CreatedBy:            "1",
+	})
+	require.NoError(t, err)
+
+	logs, err := f.svc.GetChangeLogsByProcessKey(ctx, "changelog_persist", f.tenantID)
+	require.NoError(t, err)
+	require.Len(t, logs, 1, "变更说明必须落库，不能只返回 200")
+	assert.Equal(t, "调整审批节点顺序", logs[0].ChangeLog)
+	assert.Equal(t, 1, logs[0].CreatedBy, "created_by 必须是真实用户 ID")
+}
+
+// 系统来源（回滚）没有用户 ID：created_by 必须留空（NULL），不能塞 0——塞 0 会
+// 命中 Positive() 校验，整条日志写入失败。
+func TestBPMNVersion_RollbackToVersion_LeavesCreatedByNull(t *testing.T) {
+	f := setupVersionFixture(t)
+	defer f.client.Close()
+	ctx := context.Background()
+
+	seedDefinitionWithXML(t, f, "rollback_sys", "1", versionValidBPMN("sys"))
+
+	require.NoError(t, f.svc.RollbackToVersion(ctx, "rollback_sys", "1", f.tenantID, "线上故障"))
+
+	logs, err := f.svc.GetChangeLogsByProcessKey(ctx, "rollback_sys", f.tenantID)
+	require.NoError(t, err)
+	require.Len(t, logs, 1, "回滚也必须留下变更日志")
+	assert.Zero(t, logs[0].CreatedBy, "系统回滚没有用户 ID，created_by 应为 NULL 而非 0")
 }
 
 func TestBPMNVersion_GetChangeLogsByProcessKey_NotFound(t *testing.T) {
@@ -561,55 +656,4 @@ func TestBPMNVersion_CompareBPMNXML(t *testing.T) {
 		assert.Equal(t, "medium", changes[0].Impact)
 		assert.False(t, analyzed, "解析失败 → 未分析")
 	})
-}
-
-func seedDefinitionWithXML(t *testing.T, f versionFixture, key, version, bpmnXML string) int {
-	t.Helper()
-	ctx := context.Background()
-	deployment, err := f.svc.client.ProcessDeployment.Create().
-		SetDeploymentID(fmt.Sprintf("DEP-%s-%s", key, version)).
-		SetDeploymentName(fmt.Sprintf("%s v%s", key, version)).
-		SetIsActive(true).SetTenantID(f.tenantID).
-		Save(ctx)
-	require.NoError(t, err)
-
-	def, err := f.svc.client.ProcessDefinition.Create().
-		SetKey(key).SetName(fmt.Sprintf("%s v%s", key, version)).
-		SetVersion(version).
-		SetIsLatest(version == "1").SetIsActive(version == "1").
-		SetBpmnXML([]byte(bpmnXML)).
-		SetDeploymentID(deployment.ID).SetTenantID(f.tenantID).
-		Save(ctx)
-	require.NoError(t, err)
-	return def.ID
-}
-
-func TestParseVersionNumber(t *testing.T) {
-	tests := []struct {
-		name    string
-		input   string
-		want    int
-		wantErr bool
-	}{
-		{"纯整数", "1", 1, false},
-		{"大整数", "42", 42, false},
-		{"semver 三段", "1.0.0", 1, false},
-		{"semver 带预发布", "2.1.3-beta.1", 2, false},
-		{"semver 大版本", "10.20.30", 10, false},
-		{"两段式", "3.5", 3, false},
-		{"空字符串", "", 0, true},
-		{"纯字母", "abc", 0, true},
-		{"前缀v", "v1.0.0", 0, true},
-	}
-	for _, tc := range tests {
-		t.Run(tc.name, func(t *testing.T) {
-			got, err := ParseVersionNumber(tc.input)
-			if tc.wantErr {
-				assert.Error(t, err)
-				return
-			}
-			require.NoError(t, err)
-			assert.Equal(t, tc.want, got)
-		})
-	}
 }

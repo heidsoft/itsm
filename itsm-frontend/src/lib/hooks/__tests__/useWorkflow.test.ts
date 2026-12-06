@@ -173,7 +173,7 @@ describe('useWorkflow hooks', () => {
     it('activates workflow', async () => {
       mockApi.activateWorkflow.mockResolvedValue(undefined as any);
       const { result } = renderHook(() => useActivateWorkflowMutation(), { wrapper: createWrapper() });
-      act(() => { result.current.mutate('w1'); });
+      act(() => { result.current.mutate({ id: 'w1', version: '1.0.0' }); });
       await waitFor(() => expect(result.current.isSuccess).toBe(true));
       expect(message.success).toHaveBeenCalled();
     });
@@ -183,7 +183,7 @@ describe('useWorkflow hooks', () => {
     it('deactivates workflow', async () => {
       mockApi.deactivateWorkflow.mockResolvedValue(undefined as any);
       const { result } = renderHook(() => useDeactivateWorkflowMutation(), { wrapper: createWrapper() });
-      act(() => { result.current.mutate('w1'); });
+      act(() => { result.current.mutate({ id: 'w1', version: '1.0.0' }); });
       await waitFor(() => expect(result.current.isSuccess).toBe(true));
       expect(message.success).toHaveBeenCalled();
     });
