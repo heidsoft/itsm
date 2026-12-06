@@ -211,7 +211,19 @@ func (CIRelationship) Indexes() []ent.Index {
 		index.Fields("strength"),
 		index.Fields("impact_level"),
 		index.Fields("is_active"),
-		// 复合索引：防止重复关系
-		index.Fields("source_ci_id", "target_ci_id", "relationship_type").Unique(),
+		// 复合唯一索引：防止重复关系。
+		// 必须包含 tenant_id：唯一键语义要与租户隔离模型一致。CI ID 目前全局
+		// 唯一，所以跨租户碰撞暂时不会发生；但把 tenant_id 纳入唯一键后，
+		// 未来引入租户内 ID 或 CI 复制时不会突然变成跨租户阻塞。
+		//
+		// 必须显式 StorageKey：默认名
+		// cirelationship_tenant_id_source_ci_id_target_ci_id_relationship_type 有
+		// 68 字节，超过 PostgreSQL 63 字节标识符上限。Ent 会用哈希后缀截断，而
+		// 手写迁移 SQL 里的长名会被 PostgreSQL 直接截断成另一个名字——同一个
+		// 数据库会因此出现两个内容重复的唯一索引，DROP INDEX 也删不掉另一个。
+		// 迁移见 migrations/20261206_ci_relationship_tenant_unique.sql。
+		index.Fields("tenant_id", "source_ci_id", "target_ci_id", "relationship_type").
+			Unique().
+			StorageKey("cirelationship_tenant_source_target_type"),
 	}
 }
