@@ -122,7 +122,7 @@ func (e *EscalationService) processSLAEscalations(ctx context.Context, tenantID 
 			// 多级连续升级：while 循环，逐级推进
 			currentMax := alert.EscalationLevel
 			for {
-				nextLevel := e.matrixSvc.FindNextEscalationLevel(tenantID, priority, elapsedMinutes, currentMax)
+				nextLevel := e.matrixSvc.FindNextEscalationLevel(ctx, tenantID, priority, elapsedMinutes, currentMax)
 				if nextLevel == nil {
 					break
 				}

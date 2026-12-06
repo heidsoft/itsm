@@ -135,7 +135,7 @@ func TestScenario5_SLAPolicyViolationEscalation(t *testing.T) {
 	})
 
 	t.Run("escalation matrix - critical priority 3-level escalation", func(t *testing.T) {
-		lvl1 := escalationSvc.FindNextEscalationLevel(tenantA.ID, "critical", 15, 0)
+		lvl1 := escalationSvc.FindNextEscalationLevel(context.Background(), tenantA.ID, "critical", 15, 0)
 		if lvl1 == nil {
 			t.Fatal("critical 15 分钟应触发 L1 升级")
 		}
@@ -146,7 +146,7 @@ func TestScenario5_SLAPolicyViolationEscalation(t *testing.T) {
 			t.Fatalf("L1 应通知 manager, 实际: %v", lvl1.NotifyRoles)
 		}
 
-		lvl2 := escalationSvc.FindNextEscalationLevel(tenantA.ID, "critical", 30, 1)
+		lvl2 := escalationSvc.FindNextEscalationLevel(context.Background(), tenantA.ID, "critical", 30, 1)
 		if lvl2 == nil {
 			t.Fatal("critical 30 分钟 currentLevel=1 应触发 L2 升级")
 		}
@@ -154,7 +154,7 @@ func TestScenario5_SLAPolicyViolationEscalation(t *testing.T) {
 			t.Fatalf("期望 L2, 实际 L%d", lvl2.Level)
 		}
 
-		lvl3 := escalationSvc.FindNextEscalationLevel(tenantA.ID, "critical", 60, 2)
+		lvl3 := escalationSvc.FindNextEscalationLevel(context.Background(), tenantA.ID, "critical", 60, 2)
 		if lvl3 == nil {
 			t.Fatal("critical 60 分钟 currentLevel=2 应触发 L3 升级")
 		}
@@ -162,7 +162,7 @@ func TestScenario5_SLAPolicyViolationEscalation(t *testing.T) {
 			t.Fatalf("期望 L3, 实际 L%d", lvl3.Level)
 		}
 
-		lvl4 := escalationSvc.FindNextEscalationLevel(tenantA.ID, "critical", 120, 3)
+		lvl4 := escalationSvc.FindNextEscalationLevel(context.Background(), tenantA.ID, "critical", 120, 3)
 		if lvl4 != nil {
 			t.Fatal("critical 所有升级级别已完成后不应再升级")
 		}
@@ -170,17 +170,17 @@ func TestScenario5_SLAPolicyViolationEscalation(t *testing.T) {
 	})
 
 	t.Run("escalation matrix - high priority 2-level escalation", func(t *testing.T) {
-		lvl1 := escalationSvc.FindNextEscalationLevel(tenantA.ID, "high", 60, 0)
+		lvl1 := escalationSvc.FindNextEscalationLevel(context.Background(), tenantA.ID, "high", 60, 0)
 		if lvl1 == nil || lvl1.Level != 1 {
 			t.Fatal("high 60 分钟应触发 L1")
 		}
 
-		lvl2 := escalationSvc.FindNextEscalationLevel(tenantA.ID, "high", 240, 1)
+		lvl2 := escalationSvc.FindNextEscalationLevel(context.Background(), tenantA.ID, "high", 240, 1)
 		if lvl2 == nil || lvl2.Level != 2 {
 			t.Fatal("high 240 分钟 currentLevel=1 应触发 L2")
 		}
 
-		lvl3 := escalationSvc.FindNextEscalationLevel(tenantA.ID, "high", 480, 2)
+		lvl3 := escalationSvc.FindNextEscalationLevel(context.Background(), tenantA.ID, "high", 480, 2)
 		if lvl3 != nil {
 			t.Fatal("high 所有升级级别已完成后不应再升级")
 		}
