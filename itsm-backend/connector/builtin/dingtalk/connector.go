@@ -52,6 +52,12 @@ func (d *DingTalk) Init(_ context.Context, cfg connector.Config) error {
 		return fmt.Errorf("dingtalk: credentials.app_key and app_secret are required")
 	}
 	baseURL, _ := connector.SettingString(cfg.Settings, "base_url")
+	// Token 刷新把明文 app_secret 拼进 URL query 发往 base_url；base_url 由
+	// connector:write 配置、health 仅需 connector:read 即可触发。只放行官方
+	// 域名，杜绝凭据外带与 SSRF。
+	if err := connector.ValidateEndpointURL(baseURL, "oapi.dingtalk.com", "eco.taobao.com"); err != nil {
+		return err
+	}
 	d.client = NewClient(appKey, appSecret, cfg.Credentials["agent_id"], baseURL)
 	d.cfg = cfg
 	d.startedAt = time.Now()

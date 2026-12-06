@@ -111,6 +111,12 @@ func (f *Feishu) Init(_ context.Context, cfg connector.Config) error {
 			baseURL = BaseURLIntl
 		}
 	}
+	// Token 刷新把明文 app_secret 发往 base_url；base_url 由 connector:write
+	// 配置、health 仅需 connector:read 即可触发。只放行 CN/Intl 官方域名，
+	// 杜绝凭据外带与 SSRF。
+	if err := connector.ValidateEndpointURL(baseURL, "open.feishu.cn", "open.larksuite.com"); err != nil {
+		return err
+	}
 	f.client = NewClient(baseURL, appID, appSecret, cfg.Credentials["verification_token"], cfg.Credentials["encrypt_key"])
 	f.cfg = cfg
 	f.startedAt = time.Now()

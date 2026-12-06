@@ -57,6 +57,12 @@ func (w *WeCom) Init(_ context.Context, cfg connector.Config) error {
 		return fmt.Errorf("wecom: credentials.corp_id and corp_secret are required")
 	}
 	baseURL, _ := connector.SettingString(cfg.Settings, "base_url")
+	// Token 刷新把明文 corp_secret 拼进 URL query 发往 base_url；base_url 由
+	// connector:write 配置、health 仅需 connector:read 即可触发。只放行官方
+	// 域名，杜绝凭据外带与 SSRF（Save 失败回滚路径同样经此 Init）。
+	if err := connector.ValidateEndpointURL(baseURL, "qyapi.weixin.qq.com"); err != nil {
+		return err
+	}
 	w.client = NewClient(corpID, corpSecret, cfg.Credentials["agent_id"], baseURL)
 	w.cfg = cfg
 	w.token = cfg.Credentials["callback_token"]

@@ -10,6 +10,9 @@
 - 修复通知与系统：HTTPS 页面下通知实时推送恢复可用；菜单增删改后侧栏立即刷新；用户「导出」按钮可用（按当前条件导出 CSV）；系统配置接口改用统一响应格式，技能调用不再要求手填服务端注入的身份。
 - 修复部署与安全：K8s 升级 Job 现在会真正执行数据库迁移；AI 写工具审批增加 24 小时有效期，过期后不再放行或执行。
 
+
+- **Fix（连接器端点 SSRF / 凭据外带，V4.0 r4）**：飞书/企业微信/钉钉三个官方连接器换取 token 时把**明文密钥**发往配置的 `base_url`（企微 `corpsecret`、钉钉 `appsecret` 拼进 URL query，飞书 `app_secret` 进请求体），而 `base_url` 由 `connector:write` 写入、经 Manager 唯一 `Init` 入口落地却无任何校验，`GET /connectors/health` 仅 `connector:read` 即可触发——低权限主体可诱导服务端向攻击者主机发送明文密钥并探测内网（凭据外带 + SSRF 双 P0）。新增共享 `connector.ValidateEndpointURL`（单一真源）：仅 http/https、拒绝 userinfo、IP 字面量必须为公网单播（复用 email 同口径拒绝回环/私网/169.254 元数据/CGNAT/TEST-NET/保留/组播），域名无白名单时解析后逐 IP 校验，带凭据连接器用官方域名白名单精确放行（命中即信，避免无外网 CI 误伤）；错误包装 `ErrUnsafeEndpoint`，Init fail-closed 不装配实例、零凭据外发。三连接器 `Init` 接线白名单：飞书 `open.feishu.cn`/`open.larksuite.com`、企微 `qyapi.weixin.qq.com`、钉钉 `oapi.dingtalk.com`/`eco.taobao.com`。零 schema / 迁移 / 权限码 / 路由 / API 契约 / 前端改动（前端未暴露 base_url 录入）。测试：共享守卫纯函数 + 三连接器 Init 恶意/合法用例全绿；未接线时恶意用例全红（TDD 红前置），中和守卫后精确变红且 `cmp` 逐字恢复。webhook 任意端点出站（P2，HMAC 密钥不外发且既有测试用本地 httptest）与连接期 DNS rebinding 防护登记为后续独立任务。设计见 `docs/engineering/connector-endpoint-ssrf-guard-design.md`。
+
 ## [1.6.72] - 2026-12-04
 
 ### 发布说明
