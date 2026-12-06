@@ -88,6 +88,36 @@ func (r *changeApprovalChainRepository) LevelsByApprover(ctx context.Context, ch
 	})
 }
 
+// ChangeIDsByApprover 返回指定审批人在该租户下被指定为评审人的 change ID（去重）。
+// 供变更列表的行级数据范围使用：普通角色既要看到自己创建/被分配的变更，
+// 也要看到自己需要评审的变更（UIQA-06）。空结果返回非 nil 空切片，便于调用方直接拼 Ent 谓词。
+func (r *changeApprovalChainRepository) ChangeIDsByApprover(ctx context.Context, tenantID, approverID int) ([]int, error) {
+	if r == nil || r.db == nil || approverID <= 0 {
+		return []int{}, nil
+	}
+	const query = `
+		SELECT DISTINCT change_id
+		FROM change_approval_chains
+		WHERE tenant_id = $1 AND approver_id = $2
+	`
+	return database.WithTenantSQL(ctx, r.db, tenantID, func(q database.SQLExecutor) ([]int, error) {
+		rows, err := q.QueryContext(ctx, query, tenantID, approverID)
+		if err != nil {
+			return nil, err
+		}
+		defer rows.Close()
+		ids := make([]int, 0)
+		for rows.Next() {
+			var id int
+			if err := rows.Scan(&id); err != nil {
+				return nil, err
+			}
+			ids = append(ids, id)
+		}
+		return ids, rows.Err()
+	})
+}
+
 // InsertTx 在调用方已开启的 *sql.Tx 中插入一条审批链 step。
 // 供 SubmitForApprovalWithWorkflow 这类需要"业务事务 + 通知 outbox + BPMN"原子化的场景使用。
 //

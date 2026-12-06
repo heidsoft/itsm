@@ -15,6 +15,7 @@ import (
 	"itsm-backend/ent"
 	"itsm-backend/ent/change"
 	"itsm-backend/ent/department"
+	"itsm-backend/ent/predicate"
 	entuser "itsm-backend/ent/user"
 	"itsm-backend/internal/commandbus"
 	"itsm-backend/internal/datascope"
@@ -333,19 +334,30 @@ func (r *EntRepository) List(ctx context.Context, tenantID int, page, size int, 
 		))
 	}
 
-	// 行级数据权限（推广自 ticket DataScope 模式）：
-	// OwnedOrAssigned 时强制追加 Or(CreatedByEQ(uid), AssigneeIDEQ(uid))，
-	// 使普通用户只能看到自己创建或分配给自己的变更单。
-	// 安全关键路径：即使上层忘记传归属过滤，这里仍会兜底收窄；
+	// 行级数据权限（推广自 ticket DataScope 模式，并补 UIQA-06）：
+	// OwnedOrAssigned 时强制追加 Or(CreatedByEQ(uid), AssigneeIDEQ(uid), IDIn(审批链中被指定为该 uid 的 change))，
+	// 使普通用户能看到自己创建、被分配或需要自己评审的变更单——否则指定评审人能从详情批准，
+	// 却在任何变更列表里找不到该单。审批人范围来自 change_approval_chains（按 tenant_id 收窄），
+	// 而非已废弃的 change_approvals；即使上层忘记传归属过滤，这里仍会兜底收窄。
 	// CurrentUserID<=0 时 fail-closed，返回空集而非全量。
 	if dataScope == datascope.DataScopeOwnedOrAssigned {
 		if currentUserID <= 0 {
 			q = q.Where(change.IDEQ(-1))
 		} else {
-			q = q.Where(change.Or(
+			preds := []predicate.Change{
 				change.CreatedByEQ(currentUserID),
 				change.AssigneeIDEQ(currentUserID),
-			))
+			}
+			if r.approvalChains != nil {
+				approverIDs, err := r.approvalChains.ChangeIDsByApprover(ctx, tenantID, currentUserID)
+				if err != nil {
+					return nil, 0, err
+				}
+				if len(approverIDs) > 0 {
+					preds = append(preds, change.IDIn(approverIDs...))
+				}
+			}
+			q = q.Where(change.Or(preds...))
 		}
 	}
 
