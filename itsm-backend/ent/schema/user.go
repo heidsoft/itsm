@@ -24,7 +24,13 @@ func (User) Fields() []ent.Field {
 			NotEmpty(),
 		field.String("email").
 			Comment("邮箱").
-			Unique().
+			// 唯一性只约束「未删除行」：软删（deleted_at）后邮箱应可被重新注册，
+			// 但两个活跃账号仍不得共用邮箱。Ent v0.14.6 无法在 schema 中表达
+			// partial unique，因此这里刻意不写 Unique()，由版本化迁移
+			// migrations/20261206_users_email_active_unique.sql 建
+			// users_email_active_unique ON users(email) WHERE deleted_at IS NULL。
+			// 不要改回字段级 Unique()：那会让 ent 自动建表重新加回全局唯一键，
+			// 使墓碑账号永久占住邮箱。
 			NotEmpty().
 			Annotations(pii.New(pii.StrategyEmail)),
 		field.String("name").

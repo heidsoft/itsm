@@ -5979,7 +5979,7 @@ var (
 	UsersColumns = []*schema.Column{
 		{Name: "id", Type: field.TypeInt, Increment: true},
 		{Name: "username", Type: field.TypeString},
-		{Name: "email", Type: field.TypeString, Unique: true},
+		{Name: "email", Type: field.TypeString},
 		{Name: "name", Type: field.TypeString},
 		{Name: "role", Type: field.TypeEnum, Enums: []string{"super_admin", "admin", "sysadmin", "security_admin", "audit_admin", "it_admin", "manager", "agent", "technician", "end_user"}, Default: "end_user"},
 		{Name: "department", Type: field.TypeString, Nullable: true},
