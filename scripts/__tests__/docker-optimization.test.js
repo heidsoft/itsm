@@ -82,16 +82,39 @@ test('reverting to --extra-index-url makes the torch contract fail (reverse chec
   assert.throws(() => assertTorchIsolatedIndex(broken));
 });
 
+function assertPinnedBases(froms, name) {
+  const previousStages = new Set();
+  for (const from of froms) {
+    const parts = from.match(/^FROM\s+(?:--platform=\S+\s+)?(\S+)(?:\s+AS\s+(\S+))?\s*$/i);
+    assert.ok(parts, `${name}: invalid FROM instruction ${from}`);
+    const [, base, alias] = parts;
+    if (!previousStages.has(base.toLowerCase())) {
+      const reference = base.split('/').at(-1);
+      const pinned = /@sha256:[a-f0-9]{64}$/i.test(reference) ||
+        (/:[\w][\w.-]*$/.test(reference) && !/:latest$/i.test(reference));
+      assert.ok(pinned, `${name}: base image must be pinned ${from}`);
+    }
+    if (alias) previousStages.add(alias.toLowerCase());
+  }
+}
+
+test('base image guard accepts prior stages and rejects floating image references', () => {
+  assertPinnedBases(['FROM node:22-alpine AS deps', 'FROM deps AS runner'], 'fixture');
+  for (const base of ['node', 'node:latest', 'registry.example:5000/node', 'deps']) {
+    assert.throws(
+      () => assertPinnedBases([`FROM ${base} AS runner`, 'FROM node:22-alpine AS deps'], 'fixture'),
+      /base image must be pinned/
+    );
+  }
+});
+
 test('every service image is multi-stage, pinned and non-root', () => {
   for (const [name, rel] of Object.entries(DOCKERFILES)) {
     const code = codeOnly(read(rel));
     const stages = code.match(/^FROM\s/gm) || [];
     assert.ok(stages.length >= 2, `${name}: expected multi-stage build, found ${stages.length} FROM`);
     const froms = code.split('\n').filter((l) => /^FROM\s/.test(l));
-    for (const from of froms) {
-      assert.doesNotMatch(from, /:latest\b/, `${name}: floating base image ${from}`);
-      assert.match(from, /[\w.-]+:[\w.-]+/, `${name}: base image must be pinned ${from}`);
-    }
+    assertPinnedBases(froms, name);
     assert.match(code, /^USER\s+(?!root\b)\S+/m, `${name}: runtime must not run as root`);
     assert.match(read(rel), /^# syntax=docker\/dockerfile:1\.7/m, `${name}: cache mounts need frontend 1.7+`);
   }

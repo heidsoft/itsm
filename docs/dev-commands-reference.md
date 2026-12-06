@@ -219,6 +219,7 @@ proof，`<project>.env` 是可直接 source 的环境变量，`<project>.passwor
 可调变量：`E2E_RUN_ID`（运行号，默认 PID，决定 project/容器名/镜像 tag）、
 `E2E_ADMIN_PASSWORD`、`E2E_SKIP_BUILD=1`（复用已构建镜像提速）、`E2E_PROOF_DIR`、
 `E2E_UP_TIMEOUT`（默认 420s，含 Next 冷编译；本机 `/login` 首条请求实测 150s）。
+`E2E_FRONTEND_URL` 和 `E2E_BACKEND_URL` 支持带不同端口的环回 HTTP 地址。脚本将这两个端口用于 Compose 发布、浏览器允许来源及 WebSocket 地址。
 覆盖层是 `docker-compose.e2e.yml`（叠加在 `docker-compose.dev.yml` 上），
 只服务于验证，不改变 dev compose 的业务装配。
 
