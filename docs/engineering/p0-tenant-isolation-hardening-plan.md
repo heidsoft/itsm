@@ -1,6 +1,11 @@
 # P0 租户隔离与软删硬化计划
 
-> 状态：**仅计划，未实施**（plan only, not implemented）
+> 状态：**P0-1 / P0-3 / P0-4 已实施并各自单主题提交**（P0-2、P0-5 仍为计划）
+> - P0-1 `39444a5d2`：软删读过滤单点化，只在 web 运行时注册一次
+> - P0-3 `5aeeba2df`：`users.email` 唯一性收窄到未删除行
+> - P0-4 本文档所在批次：`ci_relationships` 唯一键补 `tenant_id`
+> - 以上均已实现 / 已测试 / 已本地提交，**未 push、未合并、未部署、未打 tag**
+>
 > 基线：`feat/agent-learning-plane` @ `508078548`（worktree `itsm-wt-agent-learning`）
 > 日期：2026-12-06
 > 关联评审：后端架构/Ent/多租户/并发只读审阅（本文件对其结论做了逐条回证与更正）
@@ -276,39 +281,69 @@ Incident 不同：号源是**全局 PostgreSQL 序列** `incident_number_seq`（
 
 ---
 
-### P0-4 `ci_relationships` 唯一键补 `tenant_id`
+### P0-4 `ci_relationships` 唯一键补 `tenant_id`（已实施）
 
-**现状**
+**现状（修复前取证）**
 
-- `ent/schema/ci_relationship.go:215`：`index.Fields("source_ci_id","target_ci_id","relationship_type").Unique()`；
-- `tenant_id` 已经是必填（`:135-138`，存量由 `20260614_ci_relationship_tenant_id.sql` 回填）；
+- `ent/schema/ci_relationship.go`：`index.Fields("source_ci_id","target_ci_id","relationship_type").Unique()`；
+- `tenant_id` 已经是必填（存量由 `20260614_ci_relationship_tenant_id.sql` 回填）；
 - 后果：不同租户无法对「相同 source/target/type 的 ID」建关系——虽然 CI ID 全局唯一，正常不会撞，但约束语义与租户隔离模型不一致；一旦未来引入租户内 ID 或 CI 复制，会立刻变成跨租户阻塞。
 
-**修复方案**
+**实施结果**
 
-1. Schema 改为：
-   ```go
-   index.Fields("tenant_id", "source_ci_id", "target_ci_id", "relationship_type").Unique()
-   ```
-2. 迁移：
-   - `LOCK TABLE ci_relationships IN SHARE MODE;`
-   - 检测重复 `(tenant_id, source_ci_id, target_ci_id, relationship_type)`，并额外检测「relationship.tenant_id != source CI.tenant_id」的越界行；
-   - `DROP INDEX IF EXISTS cirelationship_source_ci_id_target_ci_id_relationship_type;`
-   - `CREATE UNIQUE INDEX IF NOT EXISTS ci_relationship_tenant_unique ON ci_relationships (tenant_id, source_ci_id, target_ci_id, relationship_type);`
-3. `_down.sql` 反向重建旧唯一索引（若跨租户重复存在则显式失败）。
+唯一键改为 `(tenant_id, source_ci_id, target_ci_id, relationship_type)`，并显式固定索引名：
+
+```go
+index.Fields("tenant_id", "source_ci_id", "target_ci_id", "relationship_type").
+    Unique().
+    StorageKey("cirelationship_tenant_source_target_type")
+```
+
+- **必须写 `StorageKey`（实施中发现）**：Ent 默认名 `cirelationship_tenant_id_source_ci_id_target_ci_id_relationship_type` 有 68 字节，超过 PostgreSQL 63 字节标识符上限。Ent 生成时会加哈希后缀截断成
+  `cirelationship_tenant_id_sourc_fccc83bc1db2606c5698b2c471f108f6`，而手写 SQL 里的长名会被 PostgreSQL 截成**另一个**名字。结果是同一个库上出现两个内容相同的唯一索引，`DROP INDEX` 只能删掉其中一个，永远不会收敛。固定短名（40 字节）后两侧逐字一致。回归里同时断言生成名 `<= 63` 字节。
+- `make entgen` 后 generated diff 只有 `ent/migrate/schema.go` 一处索引项（名字 + 列顺序），无其他噪声。
+- 新增 `migrations/20261206_ci_relationship_tenant_unique.sql`：
+  - `LOCK TABLE ci_relationships IN SHARE ROW EXCLUSIVE MODE` 把「重复检测 → 建索引」关进同一个锁窗口；
+  - 先检测新唯一键下的重复组，存在即 `RAISE EXCEPTION ... ERRCODE = 'unique_violation'`，**拒绝静默去重**；
+  - 再检测越界行：`LEFT JOIN configuration_items` + `IS DISTINCT FROM`，同时覆盖
+    (a) `relationship.tenant_id` 与 source/target CI 的 tenant 不一致；
+    (b) `tenant_id IS NULL`（`20260614` 在 source CI 缺失时会留下 NULL）；
+    (c) CI 记录缺失（LEFT JOIN 后为 NULL）。
+    用普通 `<>` 会漏掉 NULL——NULL 在唯一索引里互不相等，等于直接绕过租户唯一键，因此必须 `IS DISTINCT FROM`；
+  - 幂等删除旧约束/旧索引后建 `cirelationship_tenant_source_target_type`。
+- 新增 `_down.sql`：先检测「同一 `(source, target, type)` 跨租户出现多行」；存在即显式失败，不自动删关系、不改 `tenant_id`；清理后才恢复旧全局唯一索引。
+- 与 P0-3 同口径，迁移不写内嵌 `BEGIN/COMMIT`，由 `ApplyMigration` 的托管事务保证原子性。
+
+**为什么现在改也安全**
+
+- Ent `client.Schema.Create` 是 additive，不会删除旧索引；bootstrap 的顺序是 `Schema.Create`（先建新索引）→ `runPostSchemaMigrations`（本文件删旧索引），因此全新库与存量库都收敛到同一个索引。
+- 存量数据本来受更严格的旧唯一键约束，所以新唯一键下不可能已有重复；真正需要拦的是越界/NULL 租户行，迁移已 fail-closed。
 
 **回归**
 
-- 同租户重复关系仍被拒绝；
-- 不同租户可各自建立相同 source/target/type 的关系（用两个租户的同名 CI 构造）；
-- `ci_relationship_service` 的「重复关系」错误映射保持不变。
+新增 `migration/ci_relationship_tenant_unique_postgres_test.go`（同样要求 `ITSM_INITIALIZATION_TEST_DSN` 指向 `itsm_init_test_<name>`，每例独立 schema 并在结束后删除）：
+
+- `ReplacesGlobalKeyWithTenantScope`：先断言修复前跨租户同构关系被旧键拒绝，跑迁移后两个租户可各自建模同一逻辑关系，同租户重复仍被拒，旧索引消失、新索引列顺序以 `tenant_id` 开头；
+- `RefusesCrossTenantRows`：relationship 的 tenant 与 source/target CI 不一致时迁移必须失败且不留下新索引，修数据后可重跑成功；
+- `RefusesNullTenantRows`：`tenant_id IS NULL` 的残留行必须被拦下，不能靠唯一索引的 NULL 不等性绕过；
+- `RefusesExistingDuplicates`：同租户重复行让迁移报错，且不留半索引；
+- `MatchesGeneratedEntSchema`：先断言 generated schema 的索引名与列顺序，再交给 ent 建库，断言数据库里的索引名/列定义与 generated 完全一致、迁移可重复执行；
+- `DownRequiresNoCrossTenantDuplicates`：跨租户同构关系存在时 down 拒绝；清理后恢复旧全局唯一索引，且任意租户重复会再次被拒。
+
+**验证（已跑）**
+
+- `go build ./...` 通过；`go vet ./migration/` 0 问题；`gofmt -l` 干净；
+- `ITSM_INITIALIZATION_TEST_DSN=... go test ./migration/ -run 'TestCIRelationshipTenantUnique' -count=1` 6/6 通过；
+- 同一次运行里 P0-3（4 例）与既有 username 唯一键用例全部通过，互不影响；
+- 反向验证（三次，均 `cmp` 逐字恢复后复绿）：
+  1. 迁移索引去掉 `tenant_id` → `ReplacesGlobalKeyWithTenantScope` 精确红在「the unique key must start with tenant_id」；
+  2. 禁用越界检测（`IF FALSE`）→ `RefusesCrossTenantRows` 与 `RefusesNullTenantRows` 同时红在「An error is expected but got nil」；
+  3. 删除 `StorageKey` → `MatchesGeneratedEntSchema` 精确红在「generated index name must match the migration byte for byte」。
 
 **风险**
 
-- 索引名需与 Ent 生成名对齐；实施时先 `make entgen-check` 看 generated diff，再写迁移的 `DROP INDEX` 名称。
-- 大表需预留 `SHARE` 锁窗口。
-
----
+- 大表上 `LOCK TABLE ... SHARE ROW EXCLUSIVE` + 建唯一索引会阻塞写入；本机/中小部署可接受，超大表应改用 `CONCURRENTLY` 的非事务迁移路径（仓库已支持）。
+- 若生产存在越界/NULL 租户关系，迁移会失败，需人工修复后重跑——这是设计行为。
 
 ### P0-5 `escalation_matrix` 请求上下文收敛
 
