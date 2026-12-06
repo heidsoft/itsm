@@ -38,7 +38,7 @@
 
 ### W1（P1）审批链配置页对租户管理员 403
 - 现象：菜单「审批链配置」可见 → 进入页面 `/approval-chains` 列表与 stats 均 403，页面只显示「审批链统计 + 暂无数据」与「权限不足」，无任何修复指引。
-- 根因：菜单基线闸 `approval:write`（[baseline.go:226](file:///Users/heidsoft/Downloads/research/itsm/itsm-backend/pkg/menubaseline/baseline.go)），而路由闸 `approval:read`（[approval_chain_routes.go:15](file:///Users/heidsoft/Downloads/research/itsm/itsm-backend/router/approval_chain_routes.go)）；admin 角色只授 `approval:write`（[roles.go:285](file:///Users/heidsoft/Downloads/research/itsm/itsm-backend/internal/authz/roles.go)），且同义补齐表 `synonymParity`（roles.go:428）没有 `approval: write⇒read`。
+- 根因：菜单基线闸 `approval:write`（[baseline.go:226](../../itsm-backend/pkg/menubaseline/baseline.go)），而路由闸 `approval:read`（[approval_chain_routes.go:15](../../itsm-backend/router/approval_chain_routes.go)）；admin 角色只授 `approval:write`（[roles.go:285](../../itsm-backend/internal/authz/roles.go)），且同义补齐表 `synonymParity`（roles.go:428）没有 `approval: write⇒read`。
 - 修法：补 `approval: read` 到 synonymParity（或给 admin 显式加 `approval:read`）；同时把菜单闸与接口闸对齐，避免再出现「菜单可见、页内区块 403」。
 
 ### W2（P2）版本号三套口径 + 全局指标按选中流程计算
@@ -50,12 +50,12 @@
 - 修法：列表按 key 聚合、版本列展示完整 semver；图标按钮补 aria-label。
 
 ### W4（P2）删除工作流后留下不可见的孤儿行
-- 删除走软删（`is_latest=false, is_active=false`），但 `ListProcessDefinitions`（[bpmn_process_definition_service.go:403](file:///Users/heidsoft/Downloads/research/itsm/itsm-backend/internal/services/bpmn_process_definition_service.go)）不按这两个字段过滤 → 列表仍显示该工作流，而按 key 取详情返回 4004（因为详情取 is_latest 行）；UI 无清除路径，只能再发 `DELETE ?version=`。
+- 删除走软删（`is_latest=false, is_active=false`），但 `ListProcessDefinitions`（[bpmn_process_definition_service.go:403](../../itsm-backend/internal/services/bpmn_process_definition_service.go)）不按这两个字段过滤 → 列表仍显示该工作流，而按 key 取详情返回 4004（因为详情取 is_latest 行）；UI 无清除路径，只能再发 `DELETE ?version=`。
 - 修法：列表默认过滤 `is_latest=true`（或把删除语义改为硬删），删除后若仍有版本则提升最新版本为 latest。
 
 ### W5（P2）实例详情「任务列表」与「执行历史」自相矛盾（确定性复现）
 - 新建实例后：执行历史 1 条、任务列表 0 条，文案称「该流程实例还没有产生任何任务」。
-- 根因：前端调用 `/api/v1/bpmn/tasks?processInstanceKey=`（**“我的任务”语义**，按当前用户过滤），而后端 `AllTasks` 刻意 `form:"-"` 禁止 HTTP 传入（[bpmn_engine_dto.go:140](file:///Users/heidsoft/Downloads/research/itsm/itsm-backend/dto/bpmn_engine_dto.go)）→ 管理员/旁观者恒见 0 条；真实任务在 `/api/v1/workflow/tasks/all`（task:admin 闸，实测 17 条）。
+- 根因：前端调用 `/api/v1/bpmn/tasks?processInstanceKey=`（**“我的任务”语义**，按当前用户过滤），而后端 `AllTasks` 刻意 `form:"-"` 禁止 HTTP 传入（[bpmn_engine_dto.go:140](../../itsm-backend/dto/bpmn_engine_dto.go)）→ 管理员/旁观者恒见 0 条；真实任务在 `/api/v1/workflow/tasks/all`（task:admin 闸，实测 17 条）。
 - 修法：实例详情改用 admin 语义端点，或后端为实例详情提供专用查询。
 
 ### W6（P2）手动发起的实例首个任务无受理人
