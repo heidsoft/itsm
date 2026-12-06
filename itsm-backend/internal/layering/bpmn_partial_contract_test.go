@@ -494,9 +494,7 @@ func TestBPMNPartialZeroEngineGroup(t *testing.T) {
 	for _, want := range []string{
 		`\bprocessEngine\s+WorkflowEngine\b`,
 		`\bversionService\s+VersionCatalog\b`,
-		`\bparseVersionNumber\s+func\(string\)\s*\(int,\s*error\)`,
 		`\bNewWorkflowHandler\(processEngine\s+WorkflowEngine,\s*versionService\s+VersionCatalog\)`,
-		`parseVersionNumber:\s*dto\.ParseVersionNumber`,
 	} {
 		if !regexp.MustCompile(want).MatchString(wfCode) {
 			t.Errorf("workflow.go 缺少窄契约/注入函数字段写法 %q", want)
@@ -510,8 +508,13 @@ func TestBPMNPartialZeroEngineGroup(t *testing.T) {
 			t.Errorf("workflow.go 请求类型 %s 回退到共享层限定符（旧实现）", name)
 		}
 	}
-	if got := strings.Count(wfCode, "c.parseVersionNumber("); got != 5 {
-		t.Errorf("workflow.go 注入函数字段调用数 %d，期望 5（版本管理的 5 条路由）", got)
+	// 版本参数必须原样透传：解析成 int 再交给 service，会让 "1.1.0" 变成 1 去查
+	// 字符串列，激活/回滚/比较/详情全部落空。
+	if strings.Contains(wfCode, "parseVersionNumber") {
+		t.Errorf("workflow.go 仍在解析版本号：版本参数必须按原样字符串透传")
+	}
+	if !strings.Contains(wfCode, `ctx.Param("version")`) {
+		t.Errorf("workflow.go 未从路径参数直接读取版本号")
 	}
 	if strings.Contains(wfCode, "service.ParseVersionNumber") {
 		t.Errorf("workflow.go 回退到共享层包级函数（旧实现）")
@@ -608,33 +611,31 @@ func TestBPMNEngineDTOsHaveSingleSource(t *testing.T) {
 			t.Errorf("internal/services/bpmn_process_engine.go 丢失接口别名 %q", decl)
 		}
 	}
-	// 版本解析只有一份实现：共享层必须委托 dto，不能被换成语义不同的另一份。
+	// 版本号口径只有一份：DTO 的 version 必须是字符串（原始列值 + 寻址键）。
+	// 改回 int 会让 "1.0.0" 与 "1.1.0" 塌缩成同一个主版本号，列表无法区分多版本，
+	// 而写路径按字符串精确匹配又一行都查不到——读写口径必须同型。
 	flatBottom := squashSpace(stripLineComments(string(bottom)))
-	if !strings.Contains(flatBottom, squashSpace("func ParseVersionNumber(versionStr string) (int, error) {")) {
-		t.Errorf("dto 缺少 ParseVersionNumber 单一实现")
+	if !strings.Contains(flatBottom, squashSpace("Version string `json:\"version\"`")) {
+		t.Errorf("dto.ProcessVersion.Version 必须是 string（版本号是 process_definitions.version 的原样列值）")
 	}
-	for _, frag := range []string{`strconv.Atoi(versionStr)`, `strings.Split(versionStr, ".")`} {
-		if !strings.Contains(string(bottom), frag) {
-			t.Errorf("dto 的 ParseVersionNumber 缺少实现片段 %q（语义可能被换掉）", frag)
-		}
-	}
+	// 生成规则只有一份：版本管理接口与设计器创建/发布必须共用 nextProcessVersion，
+	// 各自生成一套会让同一 key 下混存 "1.1.0" 与 "2"，寻址随即错行。
 	ver := readEngineServiceFile(t, "bpmn_version_service.go")
 	verFlat := squashSpace(stripLineComments(ver))
-	if !strings.Contains(verFlat, squashSpace("return dto.ParseVersionNumber(versionStr)")) {
-		t.Errorf("internal/services/bpmn_version_service.go 的 ParseVersionNumber 未委托 dto（实现可能分裂）")
+	if !strings.Contains(verFlat, squashSpace("func nextProcessVersion(defs []*ent.ProcessDefinition) string {")) {
+		t.Errorf("internal/services/bpmn_version_service.go 缺少 nextProcessVersion 单一生成规则")
 	}
-}
-
-// TestBPMNVersionNumberSingleImplementation 锁住行为等价：共享层委托函数与
-// dto 单一实现必须在合法 semver、纯整数与非法输入上返回完全相同的结果。
-func TestBPMNVersionNumberSingleImplementation(t *testing.T) {
-	for _, in := range []string{"1", "2", "0", "1.0.0", "12.3.4", "v2", "", "x.y", "-1"} {
-		got, gotErr := service.ParseVersionNumber(in)
-		want, wantErr := dto.ParseVersionNumber(in)
-		if got != want || (gotErr == nil) != (wantErr == nil) {
-			t.Errorf("ParseVersionNumber(%q) 在共享层与 dto 之间漂移：(%d,%v) vs (%d,%v)",
-				in, got, gotErr, want, wantErr)
-		}
+	if strings.Contains(verFlat, "func ParseVersionNumber(") {
+		t.Errorf("ParseVersionNumber 已退役：版本寻址必须用原样字符串，禁止再把版本压成主版本号")
+	}
+	// 写路径不得再把版本参数格式化成整数再去匹配字符串列。
+	if strings.Contains(verFlat, "processdefinition.Version(fmt.Sprintf(") {
+		t.Errorf("版本寻址不得对 version 列做整数格式化（会把 1.1.0 变成 1，查不到行）")
+	}
+	def := readEngineServiceFile(t, "bpmn_process_definition_service.go")
+	defFlat := squashSpace(stripLineComments(def))
+	if !strings.Contains(defFlat, squashSpace("return nextProcessVersion(defs)")) {
+		t.Errorf("设计器侧 getNextVersionWithClient 未复用 nextProcessVersion（编号规则分裂）")
 	}
 }
 

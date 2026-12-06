@@ -44,7 +44,7 @@ jest.mock('@/lib/formatters', () => {
 const version = (overrides: Partial<BpmnProcessVersion> = {}): BpmnProcessVersion => ({
   id: '42',
   processDefinitionKey: 'incident_flow',
-  version: 2,
+  version: '2',
   name: '事件流程',
   description: '第二轮审批',
   bpmnXml: '<definitions>v2</definitions>',
@@ -62,8 +62,8 @@ const version = (overrides: Partial<BpmnProcessVersion> = {}): BpmnProcessVersio
 const comparisonOf = (
   overrides: Partial<BpmnVersionComparison> = {}
 ): BpmnVersionComparison => ({
-  baseVersion: version({ version: 1, isActive: false }),
-  targetVersion: version({ version: 2 }),
+  baseVersion: version({ version: '1', isActive: false }),
+  targetVersion: version({ version: '2' }),
   changes: [
     {
       type: 'modified',
@@ -104,7 +104,7 @@ describe('工作流版本页', () => {
     });
     (WorkflowAPI.listVersions as jest.Mock).mockResolvedValue([
       version(),
-      version({ id: '41', version: 1, isActive: false, bpmnXml: '<definitions>v1</definitions>' }),
+      version({ id: '41', version: '1', isActive: false, bpmnXml: '<definitions>v1</definitions>' }),
     ]);
   });
 

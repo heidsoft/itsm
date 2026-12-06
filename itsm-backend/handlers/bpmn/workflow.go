@@ -19,21 +19,19 @@ import (
 
 // WorkflowHandler BPMN工作流控制器
 type WorkflowHandler struct {
-	processEngine      WorkflowEngine
-	versionService     VersionCatalog
-	parseVersionNumber func(string) (int, error)
+	processEngine  WorkflowEngine
+	versionService VersionCatalog
 }
 
 // NewWorkflowHandler 创建BPMN工作流控制器。
 //
-// parseVersionNumber 是注入的函数字段：版本解析原先是共享层的包级函数，
-// handler 因 5 处调用必须 import 共享层包。实现收敛到 dto 后由构造期注入，
-// 组合根签名与调用点均不变，测试可替换该函数验证非法版本号分支。
+// 版本号一律按数据库列的原始字符串透传（见 VersionCatalog）：此前 handler 把
+// 路径/查询参数解析成 int 再交给 service，而 service 又按字符串精确匹配版本列，
+// 于是 "1.1.0" 被解析成 1、查询落空，激活/回滚/比较/详情全部报「版本不存在」。
 func NewWorkflowHandler(processEngine WorkflowEngine, versionService VersionCatalog) *WorkflowHandler {
 	return &WorkflowHandler{
-		processEngine:      processEngine,
-		versionService:     versionService,
-		parseVersionNumber: dto.ParseVersionNumber,
+		processEngine:  processEngine,
+		versionService: versionService,
 	}
 }
 
@@ -1129,11 +1127,10 @@ func (c *WorkflowHandler) ListVersions(ctx *gin.Context) {
 // GetVersion 获取指定版本详情
 func (c *WorkflowHandler) GetVersion(ctx *gin.Context) {
 	processKey := ctx.Param("key")
-	versionStr := ctx.Param("version")
+	version := ctx.Param("version")
 	tenantID := ctx.GetInt("tenant_id")
 
-	version, err := c.parseVersionNumber(versionStr)
-	if err != nil {
+	if version == "" {
 		common.Fail(ctx, common.BadRequestCode, "无效的版本号")
 		return
 	}
@@ -1156,7 +1153,10 @@ func (c *WorkflowHandler) CreateVersion(ctx *gin.Context) {
 	}
 
 	req.TenantID = ctx.GetInt("tenant_id")
-	req.CreatedBy = ctx.GetString("user_id")
+	// user_id 由中间件写成 int（middleware/auth.go），GetString 对 int 值返回 ""，
+	// 会让 process_deployments.deployed_by 恒为空、版本变更日志的 created_by 变成 0
+	// 并撞 Positive() 校验——审计行静默丢失而接口仍返回成功。
+	req.CreatedBy = strconv.Itoa(ctx.GetInt("user_id"))
 
 	version, err := c.versionService.CreateVersion(ctx, &req)
 	if err != nil {
@@ -1170,16 +1170,15 @@ func (c *WorkflowHandler) CreateVersion(ctx *gin.Context) {
 // ActivateVersion 激活指定版本
 func (c *WorkflowHandler) ActivateVersion(ctx *gin.Context) {
 	processKey := ctx.Param("key")
-	versionStr := ctx.Param("version")
+	version := ctx.Param("version")
 	tenantID := ctx.GetInt("tenant_id")
 
-	version, err := c.parseVersionNumber(versionStr)
-	if err != nil {
+	if version == "" {
 		common.Fail(ctx, common.BadRequestCode, "无效的版本号")
 		return
 	}
 
-	err = c.versionService.ActivateVersion(ctx, processKey, version, tenantID)
+	err := c.versionService.ActivateVersion(ctx, processKey, version, tenantID)
 	if err != nil {
 		common.RespondError(ctx, err, "激活版本失败")
 		return
@@ -1191,11 +1190,10 @@ func (c *WorkflowHandler) ActivateVersion(ctx *gin.Context) {
 // RollbackVersion 回滚到指定版本
 func (c *WorkflowHandler) RollbackVersion(ctx *gin.Context) {
 	processKey := ctx.Param("key")
-	versionStr := ctx.Param("version")
+	version := ctx.Param("version")
 	tenantID := ctx.GetInt("tenant_id")
 
-	version, err := c.parseVersionNumber(versionStr)
-	if err != nil {
+	if version == "" {
 		common.Fail(ctx, common.BadRequestCode, "无效的版本号")
 		return
 	}
@@ -1210,7 +1208,7 @@ func (c *WorkflowHandler) RollbackVersion(ctx *gin.Context) {
 		return
 	}
 
-	err = c.versionService.RollbackToVersion(ctx, processKey, version, tenantID, req.Reason)
+	err := c.versionService.RollbackToVersion(ctx, processKey, version, tenantID, req.Reason)
 	if err != nil {
 		common.RespondError(ctx, err, "回滚版本失败")
 		return
@@ -1232,25 +1230,14 @@ func (c *WorkflowHandler) CompareVersions(ctx *gin.Context) {
 		return
 	}
 
-	base, err := c.parseVersionNumber(baseVersion)
-	if err != nil {
-		common.Fail(ctx, common.BadRequestCode, "无效的基础版本号")
-		return
-	}
-
-	target, err := c.parseVersionNumber(targetVersion)
-	if err != nil {
-		common.Fail(ctx, common.BadRequestCode, "无效的目标版本号")
-		return
-	}
-
-	// 相同版本无需比较
-	if base == target {
+	// 相同版本无需比较：版本是字符串，必须整体比较——旧实现按主版本号比，
+	// "1.0.0" 与 "1.1.0" 都被解析成 1，比较按钮恒定返回「无需比较」。
+	if baseVersion == targetVersion {
 		common.SuccessWithMessage(ctx, "版本相同，无需比较", nil)
 		return
 	}
 
-	comparison, err := c.versionService.CompareVersions(ctx, processKey, base, target, tenantID)
+	comparison, err := c.versionService.CompareVersions(ctx, processKey, baseVersion, targetVersion, tenantID)
 	if err != nil {
 		common.RespondError(ctx, err, "版本比较失败")
 		return

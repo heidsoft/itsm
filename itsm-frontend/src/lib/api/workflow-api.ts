@@ -54,7 +54,8 @@ export interface BpmnProcessDefinition {
   name: string;
   description?: string;
   category?: string;
-  version: number;
+  /** process_definitions.version 的原始字符串（"1.0.0" / "1.1.0"），同时是版本寻址键。 */
+  version: string;
   bpmnXml: string;
   deploymentId?: number;
   deploymentTime?: string;
@@ -205,7 +206,11 @@ export interface BpmnVoteRequest {
 export interface BpmnProcessVersion {
   id: string;
   processDefinitionKey: string;
-  version: number;
+  /**
+   * 后端 process_definitions.version 的原始字符串（"1.0.0" / "1.1.0"）。
+   * 同时是激活/回滚/删除/比较的寻址键，任何 Number() 归一化都会让这些操作查不到行。
+   */
+  version: string;
   name: string;
   description: string;
   bpmnXml: string;
@@ -380,7 +385,7 @@ export class WorkflowApi {
             key: string;
             name: string;
             description?: string;
-            version: number | string;
+            version: string;
             status?: string;
             isActive?: boolean;
             category?: string;
@@ -399,7 +404,7 @@ export class WorkflowApi {
       key: string;
       name: string;
       description?: string;
-      version: number | string;
+      version: string;
       status?: string;
       isActive?: boolean;
       category?: string;
@@ -413,7 +418,10 @@ export class WorkflowApi {
       code: item.key || '',
       name: item.name || '',
       type: WorkflowType.TICKET,
-      version: Number(item.version) || 1,
+      // 版本号必须原样保留：后续「启用/停用/删除/详情」都用它做寻址键。
+      // 旧实现 `Number(item.version) || 1` 把 "1.0.0"/"1.1.0" 一律压成 1，
+      // 于是多版本无法区分，且写操作去查 "1" 必然 404。
+      version: String(item.version ?? ''),
       status: item.status
         ? (item.status as WorkflowStatus)
         : item.isActive
@@ -461,7 +469,7 @@ export class WorkflowApi {
       description?: string;
       category?: string;
       type?: string;
-      version: number;
+      version: string;
       status: string;
       isActive?: boolean;
       bpmnXml?: string;
@@ -477,7 +485,7 @@ export class WorkflowApi {
       code: item.key || '',
       name: item.name || '',
       type: WorkflowType.TICKET,
-      version: item.version || 1,
+      version: String(item.version ?? ''),
       status: item.status
         ? (item.status as WorkflowStatus)
         : item.isActive
@@ -530,7 +538,7 @@ export class WorkflowApi {
     return WorkflowApi.updateWorkflow(key, request, version);
   }
 
-  static async deployProcessDefinition(key: string, version?: string): Promise<void> {
+  static async deployProcessDefinition(key: string, version: string): Promise<void> {
     // 激活工作流即视为部署
     await WorkflowApi.activateWorkflow(key, version);
   }
@@ -568,10 +576,10 @@ export class WorkflowApi {
     });
   }
 
-  static async deployWorkflow(workflowId: string): Promise<void> {
+  static async deployWorkflow(workflowId: string, version: string): Promise<void> {
     // 激活工作流即视为部署
     try {
-      await WorkflowApi.activateWorkflow(workflowId);
+      await WorkflowApi.activateWorkflow(workflowId, version);
     } catch (error) {
       console.error('部署工作流失败:', error);
       throw error;
@@ -800,22 +808,37 @@ export class WorkflowApi {
 
   /**
    * 激活工作流
+   *
+   * version 必传：后端按 (key, version) 精确定位。此前缺省硬编码 1.0.0，
+   * 流程只有 1.1.0 时会去激活一个不存在的版本（404），而调用方以为已生效。
    */
-  static async activateWorkflow(id: string, version?: string): Promise<void> {
-    const ver = version || '1.0.0';
+  static async activateWorkflow(id: string, version: string): Promise<void> {
+    if (!version) {
+      throw new Error('激活工作流必须传入列表返回的真实版本号');
+    }
     // httpClient.put 已经处理了错误情况（code !== 0 时会抛出异常）
     // 所以这里不需要再检查 response.code
-    await httpClient.put<unknown>(`/api/v1/bpmn/process-definitions/${id}/active?version=${ver}`, { active: true });
+    await httpClient.put<unknown>(
+      `/api/v1/bpmn/process-definitions/${encodeURIComponent(id)}/active?version=${encodeURIComponent(version)}`,
+      { active: true }
+    );
   }
 
   /**
    * 停用工作流
+   *
+   * version 必传，理由同 activateWorkflow。
    */
-  static async deactivateWorkflow(id: string, version?: string): Promise<void> {
-    const ver = version || '1.0.0';
-    await httpClient.put(`/api/v1/bpmn/process-definitions/${id}/active?version=${ver}`, {
-      active: false,
-    });
+  static async deactivateWorkflow(id: string, version: string): Promise<void> {
+    if (!version) {
+      throw new Error('停用工作流必须传入列表返回的真实版本号');
+    }
+    await httpClient.put(
+      `/api/v1/bpmn/process-definitions/${encodeURIComponent(id)}/active?version=${encodeURIComponent(version)}`,
+      {
+        active: false,
+      }
+    );
   }
 
   /**
@@ -934,10 +957,16 @@ export class WorkflowApi {
 
   /**
    * 激活指定版本
+   *
+   * version 是后端 process_definitions.version 的原始字符串（"1.0.0"），
+   * 不是主版本号——传 1 会去查 "1" 而报「目标版本不存在」。
    */
-  static async activateVersion(processKey: string, version: number): Promise<void> {
+  static async activateVersion(processKey: string, version: string): Promise<void> {
+    if (!version) {
+      throw new Error('激活版本必须传入列表返回的真实版本号');
+    }
     await httpClient.put(
-      `/api/v1/bpmn/versions/${encodeURIComponent(processKey)}/${String(version)}/activate`,
+      `/api/v1/bpmn/versions/${encodeURIComponent(processKey)}/${encodeURIComponent(version)}/activate`,
       {}
     );
   }
@@ -947,11 +976,14 @@ export class WorkflowApi {
    */
   static async rollbackVersion(
     processKey: string,
-    version: number,
+    version: string,
     reason?: string
   ): Promise<void> {
+    if (!version) {
+      throw new Error('回滚版本必须传入列表返回的真实版本号');
+    }
     await httpClient.put(
-      `/api/v1/bpmn/versions/${encodeURIComponent(processKey)}/${String(version)}/rollback`,
+      `/api/v1/bpmn/versions/${encodeURIComponent(processKey)}/${encodeURIComponent(version)}/rollback`,
       {
         reason: reason || '回滚操作',
       }
@@ -961,8 +993,13 @@ export class WorkflowApi {
   /**
    * 删除指定版本
    */
-  static async deleteVersion(processKey: string, version: number): Promise<void> {
-    await httpClient.delete(`/api/v1/bpmn/process-definitions/${processKey}?version=${version}`);
+  static async deleteVersion(processKey: string, version: string): Promise<void> {
+    if (!version) {
+      throw new Error('删除版本必须传入列表返回的真实版本号');
+    }
+    await httpClient.delete(
+      `/api/v1/bpmn/process-definitions/${encodeURIComponent(processKey)}?version=${encodeURIComponent(version)}`
+    );
   }
 
   /**
@@ -973,15 +1010,16 @@ export class WorkflowApi {
    */
   static async compareVersions(
     processKey: string,
-    baseVersion: number,
-    targetVersion: number
+    baseVersion: string,
+    targetVersion: string
   ): Promise<BpmnVersionComparison | null> {
+    // 字符串整体比较：旧实现按主版本号比，"1.0.0" 与 "1.1.0" 会被判成同一版本。
     if (baseVersion === targetVersion) return null;
     const res = await httpClient.get<BpmnVersionComparison | null>(
       `/api/v1/bpmn/versions/${encodeURIComponent(processKey)}/compare`,
       {
-        baseVersion: String(baseVersion),
-        targetVersion: String(targetVersion),
+        baseVersion,
+        targetVersion,
       }
     );
     return res ?? null;
@@ -1262,7 +1300,7 @@ export class WorkflowApi {
         name: '',
          
         type: WorkflowType.TICKET,
-        version: 1,
+        version: '1.0.0',
         status: WorkflowStatus.DRAFT,
         nodes: [],
         connections: [],
@@ -1321,7 +1359,7 @@ export class WorkflowApi {
         name: data.name,
          
         type: WorkflowType.TICKET,
-        version: 1,
+        version: '1.0.0',
         status: WorkflowStatus.DRAFT,
         nodes: [],
         connections: [],
@@ -1690,9 +1728,9 @@ export class WorkflowApi {
   /**
    * 获取单个版本
    */
-  static async getVersion(key: string, version: number): Promise<BpmnProcessVersion> {
+  static async getVersion(key: string, version: string): Promise<BpmnProcessVersion> {
     return httpClient.get<BpmnProcessVersion>(
-      `/api/v1/bpmn/versions/${encodeURIComponent(key)}/${String(version)}`
+      `/api/v1/bpmn/versions/${encodeURIComponent(key)}/${encodeURIComponent(version)}`
     );
   }
 

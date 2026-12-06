@@ -167,7 +167,9 @@ const WorkflowManagement = () => {
         description: w.description || '',
         type: w.category || 'ticket',
         status: w.status || 'draft',
-        version: String(w.version || '1'),
+        // 版本号原样透传（"1.0.0"/"1.1.0"），它是启用/停用/删除/详情的寻址键；
+        // 任何兜底默认值都会让写操作打到错误的版本行上。
+        version: w.version || '',
         createdBy: w.createdByName || '',
         createdAt: w.createdAt instanceof Date ? w.createdAt.toISOString() : (w.createdAt || ''),
         lastModified: w.updatedAt instanceof Date ? w.updatedAt.toISOString() : (w.updatedAt || w.createdAt || ''),

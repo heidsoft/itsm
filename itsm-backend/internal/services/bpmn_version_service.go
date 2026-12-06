@@ -53,19 +53,31 @@ type VersionComparison = dto.VersionComparison
 type ChangeDetail = dto.ChangeDetail
 
 // CreateVersion 创建新版本
+//
+// 版本号必须由 nextProcessVersion 统一生成（与设计器创建/发布同一函数）：
+// 版本列同时是寻址键，两条路径各生成一套（"1.1.0" 与 "2" 混存）会让
+// 按字符串精确匹配的激活/删除/预览全部落空。
 func (s *BPMNVersionService) CreateVersion(ctx context.Context, req *CreateVersionRequest) (*ProcessVersion, error) {
-	// 获取当前最高版本号
-	currentVersion, err := s.getCurrentVersion(ctx, req.ProcessDefinitionKey, req.TenantID)
+	defs, err := s.client.ProcessDefinition.Query().
+		Where(
+			processdefinition.Key(req.ProcessDefinitionKey),
+			processdefinition.TenantID(req.TenantID),
+		).
+		All(ctx)
 	if err != nil {
 		return nil, fmt.Errorf("获取当前版本失败: %w", err)
 	}
-
-	newVersionNumber := currentVersion + 1
+	// 版本接口只用于给**已存在**的流程追加版本；key 不存在时不凭空造出 1.0.0，
+	// 否则会绕过设计器的 key 唯一性与分类/发布语义。
+	if len(defs) == 0 {
+		return nil, fmt.Errorf("获取当前版本失败: 流程定义不存在: key=%s tenant=%d", req.ProcessDefinitionKey, req.TenantID)
+	}
+	newVersion := nextProcessVersion(defs)
 
 	// 先创建部署记录（因为ProcessDefinition需要deployment_id）
 	deployment, err := s.client.ProcessDeployment.Create().
-		SetDeploymentID(fmt.Sprintf("%s-v%d", req.ProcessDefinitionKey, newVersionNumber)).
-		SetDeploymentName(fmt.Sprintf("%s v%d", req.Name, newVersionNumber)).
+		SetDeploymentID(fmt.Sprintf("%s-v%s", req.ProcessDefinitionKey, newVersion)).
+		SetDeploymentName(fmt.Sprintf("%s v%s", req.Name, newVersion)).
 		SetDeploymentTime(time.Now()).
 		SetTenantID(req.TenantID).
 		SetDeployedBy(req.CreatedBy).
@@ -80,7 +92,7 @@ func (s *BPMNVersionService) CreateVersion(ctx context.Context, req *CreateVersi
 		SetName(req.Name).
 		SetDescription(req.Description).
 		SetBpmnXML([]byte(req.BPMNXML)).
-		SetVersion(fmt.Sprintf("%d", newVersionNumber)).
+		SetVersion(newVersion).
 		SetTenantID(req.TenantID).
 		SetIsActive(false).
 		SetIsLatest(false).
@@ -91,7 +103,7 @@ func (s *BPMNVersionService) CreateVersion(ctx context.Context, req *CreateVersi
 	}
 
 	// 记录版本变更日志 - processDef.ID是int类型
-	if err := s.recordVersionChangeLog(ctx, fmt.Sprintf("%d", processDef.ID), fmt.Sprintf("%d", newVersionNumber), req.ChangeLog, req.CreatedBy, req.TenantID); err != nil {
+	if err := s.recordVersionChangeLog(ctx, fmt.Sprintf("%d", processDef.ID), newVersion, req.ChangeLog, req.CreatedBy, req.TenantID); err != nil {
 		// 记录失败不影响主流程，只记录警告
 		s.logger.Warnw("记录版本变更日志失败", "error", err)
 	}
@@ -99,7 +111,7 @@ func (s *BPMNVersionService) CreateVersion(ctx context.Context, req *CreateVersi
 	return &ProcessVersion{
 		ID:                   fmt.Sprintf("%d", processDef.ID), // ID是int类型，转换为string
 		ProcessDefinitionKey: processDef.Key,
-		Version:              newVersionNumber, // 使用原始int值
+		Version:              processDef.Version,
 		Name:                 processDef.Name,
 		Description:          processDef.Description,
 		BPMNXML:              string(processDef.BpmnXML), // BPMNXML是[]byte类型，转换为string
@@ -114,12 +126,12 @@ func (s *BPMNVersionService) CreateVersion(ctx context.Context, req *CreateVersi
 	}, nil
 }
 
-// GetVersion 获取指定版本
-func (s *BPMNVersionService) GetVersion(ctx context.Context, processKey string, version int, tenantID int) (*ProcessVersion, error) {
+// GetVersion 获取指定版本。version 是数据库列的原始字符串，不做数值归一化。
+func (s *BPMNVersionService) GetVersion(ctx context.Context, processKey string, version string, tenantID int) (*ProcessVersion, error) {
 	processDef, err := s.client.ProcessDefinition.Query().
 		Where(
 			processdefinition.Key(processKey),
-			processdefinition.Version(fmt.Sprintf("%d", version)), // Version是string类型
+			processdefinition.Version(version),
 			processdefinition.TenantID(tenantID),
 		).
 		First(ctx)
@@ -136,16 +148,10 @@ func (s *BPMNVersionService) GetVersion(ctx context.Context, processKey string, 
 	// 	return nil, fmt.Errorf("获取部署信息失败: %w", err)
 	// }
 
-	// 解析版本号
-	versionNumber, err := ParseVersionNumber(processDef.Version)
-	if err != nil {
-		return nil, fmt.Errorf("解析版本号失败: %w", err)
-	}
-
 	return &ProcessVersion{
 		ID:                   fmt.Sprintf("%d", processDef.ID), // ID是int类型，转换为string
 		ProcessDefinitionKey: processDef.Key,
-		Version:              versionNumber, // 解析后的int版本号
+		Version:              processDef.Version,
 		Name:                 processDef.Name,
 		Description:          processDef.Description,
 		BPMNXML:              string(processDef.BpmnXML), // BPMNXML是[]byte类型，转换为string
@@ -185,16 +191,10 @@ func (s *BPMNVersionService) ListVersions(ctx context.Context, processKey string
 		// 	continue
 		// }
 
-		// 解析版本号
-		versionNumber, err := ParseVersionNumber(processDef.Version)
-		if err != nil {
-			continue
-		}
-
 		version := &ProcessVersion{
 			ID:                   fmt.Sprintf("%d", processDef.ID), // ID是int类型，转换为string
 			ProcessDefinitionKey: processDef.Key,
-			Version:              versionNumber, // 解析后的int版本号
+			Version:              processDef.Version,
 			Name:                 processDef.Name,
 			Description:          processDef.Description,
 			BPMNXML:              string(processDef.BpmnXML), // BPMNXML是[]byte类型，转换为string
@@ -210,8 +210,8 @@ func (s *BPMNVersionService) ListVersions(ctx context.Context, processKey string
 	return versions, nil
 }
 
-// ActivateVersion 激活指定版本
-func (s *BPMNVersionService) ActivateVersion(ctx context.Context, processKey string, version int, tenantID int) (err error) {
+// ActivateVersion 激活指定版本。version 与 process_definitions.version 列精确匹配。
+func (s *BPMNVersionService) ActivateVersion(ctx context.Context, processKey string, version string, tenantID int) (err error) {
 	// P1-10：激活（含 RollbackToVersion 链路）是统一 lint 门禁——草稿版本允许
 	// 保存未过 lint 的 XML，但任何让它可执行的路径必须先过与设计器发布相同的
 	// validateActivatableBPMNXML。目标版本必须先加载：不存在时报错，否则旧实现
@@ -219,7 +219,7 @@ func (s *BPMNVersionService) ActivateVersion(ctx context.Context, processKey str
 	target, err := s.client.ProcessDefinition.Query().
 		Where(
 			processdefinition.Key(processKey),
-			processdefinition.Version(fmt.Sprintf("%d", version)), // 转换为string
+			processdefinition.Version(version),
 			processdefinition.TenantID(tenantID),
 		).
 		First(ctx)
@@ -263,7 +263,7 @@ func (s *BPMNVersionService) ActivateVersion(ctx context.Context, processKey str
 	_, err = tx.ProcessDefinition.Update().
 		Where(
 			processdefinition.Key(processKey),
-			processdefinition.Version(fmt.Sprintf("%d", version)), // 转换为string
+			processdefinition.Version(version),
 			processdefinition.TenantID(tenantID),
 		).
 		SetIsActive(true).
@@ -293,12 +293,12 @@ func (s *BPMNVersionService) ActivateVersion(ctx context.Context, processKey str
 }
 
 // RollbackToVersion 回滚到指定版本
-func (s *BPMNVersionService) RollbackToVersion(ctx context.Context, processKey string, targetVersion int, tenantID int, reason string) error {
+func (s *BPMNVersionService) RollbackToVersion(ctx context.Context, processKey string, targetVersion string, tenantID int, reason string) error {
 	// 检查目标版本是否存在 - Version是string类型
 	targetProcessDef, err := s.client.ProcessDefinition.Query().
 		Where(
 			processdefinition.Key(processKey),
-			processdefinition.Version(fmt.Sprintf("%d", targetVersion)), // 转换为string
+			processdefinition.Version(targetVersion),
 			processdefinition.TenantID(tenantID),
 		).
 		First(ctx)
@@ -309,10 +309,10 @@ func (s *BPMNVersionService) RollbackToVersion(ctx context.Context, processKey s
 	// 创建回滚版本 - BPMNXML是[]byte类型，转换为string
 	rollbackReq := &CreateVersionRequest{
 		ProcessDefinitionKey: processKey,
-		Name:                 fmt.Sprintf("%s (回滚到v%d)", targetProcessDef.Name, targetVersion),
-		Description:          fmt.Sprintf("回滚到版本 %d，原因: %s", targetVersion, reason),
+		Name:                 fmt.Sprintf("%s (回滚到v%s)", targetProcessDef.Name, targetVersion),
+		Description:          fmt.Sprintf("回滚到版本 %s，原因: %s", targetVersion, reason),
 		BPMNXML:              string(targetProcessDef.BpmnXML), // 转换为string
-		ChangeLog:            fmt.Sprintf("回滚到版本 %d，原因: %s", targetVersion, reason),
+		ChangeLog:            fmt.Sprintf("回滚到版本 %s，原因: %s", targetVersion, reason),
 		CompatibilityNotes:   "回滚版本，可能存在兼容性问题",
 		TenantID:             tenantID,
 		CreatedBy:            "系统回滚",
@@ -332,7 +332,7 @@ func (s *BPMNVersionService) RollbackToVersion(ctx context.Context, processKey s
 }
 
 // CompareVersions 比较两个版本
-func (s *BPMNVersionService) CompareVersions(ctx context.Context, processKey string, baseVersion, targetVersion int, tenantID int) (*VersionComparison, error) {
+func (s *BPMNVersionService) CompareVersions(ctx context.Context, processKey string, baseVersion, targetVersion string, tenantID int) (*VersionComparison, error) {
 	// 获取基础版本
 	baseProcessDef, err := s.GetVersion(ctx, processKey, baseVersion, tenantID)
 	if err != nil {
@@ -360,38 +360,26 @@ func (s *BPMNVersionService) CompareVersions(ctx context.Context, processKey str
 	}, nil
 }
 
-// ParseVersionNumber 将版本字符串解析为整数版本号。
-// 支持纯整数（"1","2"）和 semver（"1.0.0","1.1.0"）两种格式，semver 取主版本号。
-func ParseVersionNumber(versionStr string) (int, error) {
-	return dto.ParseVersionNumber(versionStr)
-}
-
-// getCurrentVersion 获取当前最高版本号。
-// 与 ListVersions 共用同一套数值感知排序（codex 审计 P2-07）：字符串列 DESC 会让
-// "9" 被当成最高版本，CreateVersion 据此 +1 会撞出重复版本号；不可解析的行跳过，
-// 与 ListVersions 的 continue 口径一致，单条脏数据不再阻断版本生成。
-func (s *BPMNVersionService) getCurrentVersion(ctx context.Context, processKey string, tenantID int) (int, error) {
-	processDefs, err := s.client.ProcessDefinition.Query().
-		Where(
-			processdefinition.Key(processKey),
-			processdefinition.TenantID(tenantID),
-		).
-		All(ctx)
-	if err != nil {
-		return 0, fmt.Errorf("获取流程定义失败: %w", err)
+// nextProcessVersion 返回同一 (key, tenant) 下的下一个版本号：major.minor.0，
+// 递增 minor、patch 归零、minor 不封顶。
+//
+// 这是版本号的**唯一生成规则**。设计器创建/发布（getNextVersionWithClient）与
+// 版本管理接口（CreateVersion）必须共用它——两条路径各生成一套（"1.1.0" 与 "2"
+// 混存）会让按字符串精确匹配的激活/删除/预览在混存数据上全部落空。
+//
+// 不可解析的脏版本行按 parseSemver 的零值参与比较（与设计器侧一致），不会阻断生成。
+func nextProcessVersion(defs []*ent.ProcessDefinition) string {
+	if len(defs) == 0 {
+		return "1.0.0"
 	}
-	if len(processDefs) == 0 {
-		return 0, fmt.Errorf("获取流程定义失败: 流程定义不存在: key=%s tenant=%d", processKey, tenantID)
-	}
-
-	sortProcessDefinitionsByVersionDesc(processDefs)
-	for _, processDef := range processDefs {
-		if versionNumber, err := ParseVersionNumber(processDef.Version); err == nil {
-			return versionNumber, nil
+	maxMaj, maxMin := 0, -1
+	for _, d := range defs {
+		maj, min, _ := parseSemver(d.Version)
+		if maj > maxMaj || (maj == maxMaj && min > maxMin) {
+			maxMaj, maxMin = maj, min
 		}
-		s.logger.Warnw("跳过无法解析的版本号", "key", processKey, "version", processDef.Version)
 	}
-	return 0, fmt.Errorf("获取流程定义失败: 版本号均不可解析: key=%s tenant=%d", processKey, tenantID)
+	return fmt.Sprintf("%d.%d.0", maxMaj, maxMin+1)
 }
 
 // compareVersionStrings 分段数值感知比较两个版本字符串（-1/0/1）：每段双方都能
@@ -457,20 +445,24 @@ func (s *BPMNVersionService) recordVersionChangeLog(ctx context.Context, process
 	// 解析 createdBy 为 int (用户 ID)
 	createdByInt, err := strconv.Atoi(createdBy)
 	if err != nil {
-		// 如果解析失败，使用 0 表示系统创建
+		// "系统回滚"等非用户来源解析失败：留空即 NULL（字段是 Optional）。
+		// 旧实现塞 0 会命中 schema 的 Positive() 校验，写入必然失败且只留一条
+		// WARN，变更说明在审计表里静默丢失。
 		createdByInt = 0
-		s.logger.Warnw("Failed to parse createdBy, using 0", "created_by", createdBy, "error", err)
+		s.logger.Infow("版本变更无用户来源，created_by 留空", "created_by", createdBy, "error", err)
 	}
 
 	// 创建版本变更日志记录
-	_, err = s.client.ProcessVersionChangelog.Create().
+	builder := s.client.ProcessVersionChangelog.Create().
 		SetProcessDefinitionID(processDefIDInt).
-		SetVersion(version). // 版本号（如 "1" / "1.0.0"），区别于变更描述
+		SetVersion(version). // 版本号（如 "1.0.0"），区别于变更描述
 		SetChangeLog(changeLog).
 		SetChangeType("update").
-		SetCreatedBy(createdByInt).
-		SetTenantID(tenantID).
-		Save(ctx)
+		SetTenantID(tenantID)
+	if createdByInt > 0 {
+		builder = builder.SetCreatedBy(createdByInt)
+	}
+	_, err = builder.Save(ctx)
 	if err != nil {
 		s.logger.Errorw("Failed to create version changelog",
 			"process_def_id", processDefID,

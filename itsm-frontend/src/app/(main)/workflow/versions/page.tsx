@@ -18,6 +18,7 @@ import {
 } from '@/lib/api/workflow-api';
 import { BACKEND_MAX_PAGE_SIZE } from '@/lib/api/pagination';
 import { formatDateTime as formatStandardDateTime } from '@/lib/formatters';
+import { compareVersionStrings } from '@/lib/version-compare';
 
 // 全站时间统一为 YYYY-MM-DD HH:mm，避免 zh-CN locale 的斜杠格式与其它页并存。
 const formatDateTime = (value?: string) => formatStandardDateTime(value) || '-';
@@ -126,8 +127,10 @@ export default function WorkflowVersionsPage() {
         return;
       }
       // base 必须是较低版本，否则后端给出的“新增/移除”方向会反过来。
+      // 版本号是字符串，必须按分段数值比较（"1.9.0" < "1.10.0"），
+      // 直接用 > 比字符串会把 1.10.0 判成更旧。
       const [baseVersion, targetVersion] =
-        newest.version > record.version
+        compareVersionStrings(newest.version, record.version) > 0
           ? [record.version, newest.version]
           : [newest.version, record.version];
       setComparingId(record.id);
@@ -158,7 +161,7 @@ export default function WorkflowVersionsPage() {
         title: '版本',
         dataIndex: 'version',
         key: 'version',
-        render: (value: number) => <span className="font-mono text-sm">v{value}</span>,
+        render: (value: string) => <span className="font-mono text-sm">v{value}</span>,
       },
       {
         title: '名称',
