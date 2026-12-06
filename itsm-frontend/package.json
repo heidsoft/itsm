@@ -59,7 +59,7 @@
     "rc-field-form": "^2.7.1",
     "react": "^19.2.8",
     "react-dom": "^19.2.8",
-    "react-hotkeys-hook": "^5.3.3",
+    "react-hotkeys-hook": "^5.4.0",
     "react-intersection-observer": "^9.16.0",
     "react-is": "^19.2.7",
     "react-markdown": "^10.1.0",
