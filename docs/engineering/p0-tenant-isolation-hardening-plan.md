@@ -1,10 +1,11 @@
 # P0 租户隔离与软删硬化计划
 
-> 状态：**P0-1 / P0-3 / P0-4 / P0-5 已实施并各自单主题提交**（P0-2 仍为计划）
+> 状态：**P0-1 / P0-3 / P0-4 / P0-5 已实施并各自单主题提交；P0-2 守卫扩展 + strict 模式已实施；P0-2b 审计脚本已实施**（RLS `enforce` 全量仍待立项）
 > - P0-1 `39444a5d2`：软删读过滤单点化，只在 web 运行时注册一次
 > - P0-3 `5aeeba2df`：`users.email` 唯一性收窄到未删除行
 > - P0-4 `fc6061789`：`ci_relationships` 唯一键补 `tenant_id`
-> - P0-5 本文档所在批次：`escalation_matrix` 请求上下文收敛
+> - P0-5 `45b85d844`：`escalation_matrix` 请求上下文收敛
+> - P0-2 本文档所在批次：写守卫覆盖 Create/Update、strict 模式、类型 fail-closed
 > - 以上均已实现 / 已测试 / 已本地提交，**未 push、未合并、未部署、未打 tag**
 >
 > 基线：`feat/agent-learning-plane` @ `508078548`（worktree `itsm-wt-agent-learning`）
@@ -161,53 +162,111 @@ Incident 不同：号源是**全局 PostgreSQL 序列** `incident_number_seq`（
 
 ---
 
-### P0-2 写路径租户守卫补强（明确可做边界）
+### P0-2 写路径租户守卫补强（守卫扩展 + strict 模式已实施）
 
-**现状**
+**现状（修复前取证）**
 
-- `database/security.go:104-152` 只拦截 `ent.OpCreate`；
-- 无租户上下文时直接放行（`:110-114`）；
-- Update/Delete 的 `WHERE` 谓词在拦截器层**不可见**——`ent.Mutation` 接口没有 `Where()`。
+- `database/security.go` 只拦截 `ent.OpCreate`；
+- 无租户上下文时直接放行；
+- Create 仅在**显式** `SetTenantID(0)` 时注入，未设置字段时直接落到 builder 的
+  `missing required field "tenant_id"`——即“自动注入”实际只覆盖了极窄的显式零值；
+- 类型分支只处理 `int`/`int64`，其他类型**静默放行**（fail-open）；
+- Update/Delete 的 `WHERE` 谓词在拦截器层不可见——`ent.Mutation` 接口没有 `Where()`。
 
-**必须承认的边界**
+**必须承认的边界（不变）**
 
-拦截器**无法**校验「这次 Update/Delete 的 WHERE 是否带了 tenant 条件」。任何声称「把守卫扩展到 Update/Delete 就安全了」的方案都是不成立的。真正的纵深是三层：
+拦截器**无法**校验「这次 Update/Delete 的 WHERE 是否带了 tenant 条件」。真正的纵深仍是三层：
 
-1. 拦截器能做的：拒绝**显式**跨租户 `tenant_id` 写入；
-2. Repository 能做的：强制 `Where(TenantIDEQ(...))`；
-3. 数据库能做的：RLS `enforce`。
+1. 拦截器：拒绝**显式**跨租户 `tenant_id` 写入与清空/自增；
+2. Repository/Service：强制 `Where(TenantIDEQ(...))`；
+3. 数据库：RLS `enforce`（仍默认 off，需独立立项）。
 
-**本批可做（低风险）**
+**已实施**
 
-1. 把 `tenant_id` 校验从 `OpCreate` 扩展到所有 op：
-   - `OpUpdate`/`OpUpdateOne`：若 `m.Field("tenant_id")` 被设置且 `!= ctx tenant` → 拒绝；若被 clear → 拒绝；
-   - 类型分支补齐 `int32`/`uint`/`json.Number` 等，避免静默放行。
-2. 无租户上下文时，对**有 `tenant_id` 字段**的实体改为可配置严格模式：
-   - 新增 `TENANT_GUARD_STRICT=1`（默认 off）；
-   - strict 下：无 tenant ctx 且非 `tenantctx.IsSystemBypass` → 拒绝；
-   - 默认 off 是為了不误伤尚未设置 tenant ctx 的后台作业，**但必须在计划里列出待盘点调用方**。
-3. 新增只读审计脚本（先报告、后门禁）：
-   - 扫描 `handlers/`、`internal/services/` 中 `UpdateOneID(`、`DeleteOneID(`、`.Update().`、`.Delete().` 调用；
-   - 标记同一语句链中没有 `TenantIDEQ` 的位置；
-   - 首版输出 baseline，只对**新增行**做门禁，避免一次性 384 文件的存量噪声。
+1. `tenant_id` 校验从 `OpCreate` 扩展到 `OpCreate` / `OpUpdate` / `OpUpdateOne`：
+   - **Create**：实体有 `tenant_id` 字段且未设置或为 0 → 注入上下文租户；设置为他租户 → 拒绝；
+   - **Update**：显式改成本租户以外、`ClearTenantID()`、`AddTenantID(≠0)` → 拒绝；
+   - 类型归一化覆盖 `int` / `int32` / `int64` / `uint*` / `json.Number` / 字符串；
+     未知类型改为 **fail-closed**（修复前的静默放行是真实缺陷）；
+   - `Delete`/`DeleteOne` 的 mutation 不携带字段，拦截器无从校验谓词，行为不变。
+2. 无租户上下文的 **strict 模式** `TENANT_GUARD_STRICT=1`（默认 **off**）：
+   - strict 下，带 `tenant_id` 字段的实体在无 tenant ctx 且非 system bypass 时拒绝写入；
+   - 不带 `tenant_id` 的实体（`tenants` / `messages` / `prompt_templates` 等）不受影响，
+     否则建租户引导流程会被打死；
+   - “实体是否带 tenant_id”由生成代码的 `TenantID()` mutation 方法判定，结果按 concrete
+     类型用 `sync.Map` 缓存；`database/tenant_write_guard_test.go` 用 entc 加载 schema
+     把「132 个 tenant_id schema」钉到「132 个 `TenantID()` 方法」，防止反射判定漂移。
+3. 默认 off 的理由与开启前提：仓库仍有未显式设置 tenant ctx 的后台作业。开启前必须先跑
+   盘点（P0-2b 的审计脚本）→ 确认每个 worker 要么 `tenantctx.WithTenantID`，要么显式
+   `tenantctx.SystemContext`，再在目标环境打开 `TENANT_GUARD_STRICT=1`。
+
+**回归（`database/tenant_write_guard_test.go`，11 例）**
+
+- Create 未设置 tenant_id / 显式 0 → 注入上下文租户；
+- 跨租户 Create → 拒绝且不落库；
+- 跨租户 Update（`SetTenantID(他租户)`）→ 拒绝且行保持不变；同租户显式写 → 放行；
+- `AddTenantID(1)` → 拒绝；`ClearTenantID()`（SystemConfig 的 optional tenant_id）→ 拒绝；
+- system bypass 下跨租户 Create/Update → 放行；
+- strict：无 ctx 的租户实体写入 → 拒绝，`tenants` 表写入 → 放行，system bypass → 放行；
+- 默认 off：无 ctx 的后台写入不被误伤；
+- `CreateBulk`：任一行越界 → 整体失败且零落库；同租户批量（含未设置 tenant_id 的行）→ 成功；
+- 开关解析：只接受 `1`/`true`/`yes`/`on`（大小写与空白不敏感），`0`/`false`/拼写错误不开启；
+- 漂移守卫：schema 中 tenant_id 数量 == 生成代码 `TenantID()` 方法数量，正反两类 concrete mutation 行为断言。
+
+**反向验证（5 次，均 `cmp` 逐字恢复后复绿）**
+
+1. 禁用 Update 跨租户检查 → `RejectsCrossTenantUpdate` 红在「An error is expected but got nil」；
+2. 禁用清空检查 → `RejectsClearingTenantID` 红在同一断言；
+3. 禁用自增检查 → `RejectsTenantIDIncrement` 红在同一断言；
+4. 禁用 strict 分支 → `StrictModeBlocksTenantScopedWritesWithoutContext` 红在同一断言；
+5. 关闭未设置字段的注入 → `InjectsTenantOnCreate` 红在 `missing required field "tenant_id"`。
 
 **本批不做（需独立设计/审批）**
 
-- RLS `enforce` 全量开启：需要先证明每张 tenant-owned 表都有策略、每个后台作业都设置了 system bypass。现有迁移只覆盖 core/AI/alerts/SSO/cloud 等部分表（`migrations/20261028_rls_core_tables.sql`、`20261031_rls_policy_alignment.sql` 等），不足以直接 enforce。
+- RLS `enforce` 全量开启：需要先证明每张 tenant-owned 表都有策略、每个后台作业都设置了
+  system bypass。现有迁移只覆盖 core/AI/alerts/SSO/cloud 等部分表
+  （`migrations/20261028_rls_core_tables.sql`、`20261031_rls_policy_alignment.sql` 等），
+  不足以直接 enforce。
 - Ent privacy policy：仓库当前未启用。
-
-**回归**
-
-- 跨租户 Create 被拒（既有）；
-- 跨租户 Update 设置 `tenant_id` 被拒（新增）；
-- Update 清空 `tenant_id` 被拒（新增）；
-- `IsSystemBypass` 下放行（既有 + 新增 strict 用例）；
-- `CreateBulk` 场景单独验证（Ent 批处理 mutation 的 `Field` 语义需确认）。
 
 **风险**
 
-- strict 模式可能让未设置 tenant ctx 的 worker 失败；必须先跑「盘点 → 白名单 → 再开启」。
+- strict 模式可能让未设置 tenant ctx 的 worker 失败；必须先「盘点 → 白名单 → 再开启」。
 - 拦截器拒绝的是「显式写错租户」，不能替代 repository 谓词；文档必须写清，避免误以为已闭环。
+
+---
+
+### P0-2b 写路径只读审计脚本（已实施）
+
+**现状**
+
+- 拦截器层看不到 Update/Delete 的 WHERE 谓词（`ent.Mutation` 接口没有 `Where()`），
+  因此「写语句链里有没有带租户谓词」只能靠审计脚本人工/自动化把关；
+- P0-2 的守卫只拦「显式写错租户」，不拦「业务层忘了挂 TenantIDEQ」，后者是审计脚本
+  的覆盖面。
+
+**实施**
+
+- `itsm-backend/cmd/tenant-write-audit` 用 `go/ast` 扫描 `handlers/` + `internal/services/` 下
+  的 `.UpdateOneID`/`.DeleteOneID`/`.Update()`/`.Delete()` 写链；
+- 链文本含 `TenantID...(` 即视为已带租户谓词（覆盖 `TenantIDEQ`/`TenantIDIn` 等惯用法）；
+- 报告模式默认不失败；`-strict` 时只对基线外**新发现**失败；
+- 基线 `scripts/tenant-write-audit-baseline.txt` 记录首批存量发现（key = 路径|方法|链哈希）；
+- 目标是「先报告、后门禁」：本批只交付命令 + 基线 + `-strict` 门禁入口，`docs-gate`
+  CI 接线另批（本批未改 CI 流水线）。
+
+**回归**
+
+- `cmd/tenant-write-audit/main_test.go` 5 例：`UpdateOneID` 无谓词 → 1 条发现；带
+  `TenantIDEQ`（跨多行）→ 0 条；`.Delete()` 无谓词 → 发现；`store.Delete(ctx,id)` 非 Ent
+  链不报；一条链只报告一次；
+- `run -strict` 的基线语义：空基线 → strict 失败；`-write-baseline` → 重写；覆盖后 → 通过；
+  新增无租户写链 → strict 只报新增且不报基线内的既有。
+
+**验证**
+
+- `go build ./...` 通过；`go test ./cmd/tenant-write-audit/ -count=1` 全绿；
+- 全仓扫描（本批改动后）输出：findings = <待填写>，strict = <待填写>。
 
 ---
 
