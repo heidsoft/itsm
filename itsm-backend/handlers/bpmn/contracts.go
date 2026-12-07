@@ -111,13 +111,16 @@ type WorkflowEngine interface {
 }
 
 // VersionCatalog 是 workflow.go 版本管理路由消费的窄契约（8 个方法）。
+//
+// version 一律是 process_definitions.version 列的原始字符串：该列同时是版本
+// 寻址键，任何 int 归一化都会让读写两侧对不上（"1.1.0" 被读成 1，写路径却在查 "1"）。
 type VersionCatalog interface {
 	CreateVersion(ctx context.Context, req *dto.CreateVersionRequest) (*dto.ProcessVersion, error)
-	GetVersion(ctx context.Context, processKey string, version int, tenantID int) (*dto.ProcessVersion, error)
+	GetVersion(ctx context.Context, processKey string, version string, tenantID int) (*dto.ProcessVersion, error)
 	ListVersions(ctx context.Context, processKey string, tenantID int) ([]*dto.ProcessVersion, error)
-	ActivateVersion(ctx context.Context, processKey string, version int, tenantID int) error
-	RollbackToVersion(ctx context.Context, processKey string, targetVersion int, tenantID int, reason string) error
-	CompareVersions(ctx context.Context, processKey string, baseVersion, targetVersion int, tenantID int) (*dto.VersionComparison, error)
+	ActivateVersion(ctx context.Context, processKey string, version string, tenantID int) error
+	RollbackToVersion(ctx context.Context, processKey string, targetVersion string, tenantID int, reason string) error
+	CompareVersions(ctx context.Context, processKey string, baseVersion, targetVersion string, tenantID int) (*dto.VersionComparison, error)
 	GetChangeLogsByProcessKey(ctx context.Context, processKey string, tenantID int) ([]*ent.ProcessVersionChangelog, error)
 	GetChangeLogsByProcessDefinitionID(ctx context.Context, processDefID, tenantID int) ([]*ent.ProcessVersionChangelog, error)
 }

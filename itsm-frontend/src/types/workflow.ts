@@ -37,7 +37,12 @@ export interface WorkflowDefinition {
   code: string;
   type: WorkflowType;
   description?: string;
-  version: number;
+  /**
+   * 版本号（后端 process_definitions.version 原样字符串，如 "1.0.0"）。
+   * 同时是启用/停用/删除/详情的寻址键，不能转成 number——"1.0.0" 与 "1.1.0"
+   * 归一化后都是 1，多版本无法区分且写操作会查不到行。
+   */
+  version: string;
   status: WorkflowStatus;
   nodes: WorkflowNode[];
   connections: WorkflowConnection[];

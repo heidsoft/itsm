@@ -2412,6 +2412,26 @@ GET /api/v1/bpmn/tasks?status=&processDefinitionKey=&page=1&pageSize=20
 
   以上均属调用方可见的行为变更，升级注意事项见 [UPGRADE.md](../UPGRADE.md) §1.46。
 
+#### 版本号口径（`/api/v1/bpmn/versions`）
+
+```http
+GET  /api/v1/bpmn/versions?processKey=                       # bpmn:read
+GET  /api/v1/bpmn/versions/{key}/{version}                   # bpmn:read
+POST /api/v1/bpmn/versions                                   # bpmn:write
+PUT  /api/v1/bpmn/versions/{key}/{version}/activate          # bpmn:write
+PUT  /api/v1/bpmn/versions/{key}/{version}/rollback          # bpmn:write
+GET  /api/v1/bpmn/versions/{key}/compare?baseVersion=&targetVersion=   # bpmn:read
+```
+
+- 响应 `version` 是 `process_definitions.version` 的**原始字符串**（`"1.0.0"` / `"1.1.0"`），
+  同时是激活、回滚、删除、比较的寻址键；`1.0.0` 与 `1.1.0` 是两个不同版本，不会被归一化。
+- 路径/查询里的 `version` 必须与列表返回值**逐字一致**。传 `1` 不会命中 `1.0.0`，返回
+  404 / `4004`；需要排序时按分段数值比较，不能直接比字符串。
+- 新版本号由 `POST /versions` 与设计器创建/发布共用同一规则：`major.minor.0`，minor 递增、
+  patch 归零。存量纯整数版本（`1`、`2`）仍按原字符串可寻址，下一个版本为 `N.1.0`。
+- 变更说明写入 `process_version_changelogs`；写入失败只记录告警，不回滚已创建的版本行。
+  系统来源（回滚）的 `created_by` 为 `NULL`，不写 `0`。
+
 ### BPMN 定时器（`/api/v1/timers`）
 
 ```http

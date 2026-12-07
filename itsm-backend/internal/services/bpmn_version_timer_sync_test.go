@@ -74,15 +74,13 @@ func TestActivateVersion_SyncsStartTimers(t *testing.T) {
 		Save(ctx)
 	require.NoError(t, err)
 	v2 := v2Def.Version
-	v2Num, err := ParseVersionNumber(v2)
-	require.NoError(t, err)
 
 	// v1 曾处于激活态：先注册它的时间表。
 	_, err = SyncStartTimers(ctx, client, store, []byte(versionTimerStartXML("R/PT10M")), key, tenant.ID)
 	require.NoError(t, err)
 
 	// 激活 v2：旧时间表必须被 v2 的时间表整体替换。
-	require.NoError(t, svc.ActivateVersion(ctx, key, v2Num, tenant.ID))
+	require.NoError(t, svc.ActivateVersion(ctx, key, v2, tenant.ID))
 
 	pending, err := client.ProcessTimer.Query().
 		Where(
@@ -108,7 +106,7 @@ func TestActivateVersion_SyncsStartTimers(t *testing.T) {
 	assert.Equal(t, 1, cancelled, "旧版本 pending 时间表必须被取消而非残留")
 
 	// 回滚到 v1：经 CreateVersion + ActivateVersion，时间表必须回到 v1 表达式。
-	require.NoError(t, svc.RollbackToVersion(ctx, key, v2Num-1, tenant.ID, "回归验证"))
+	require.NoError(t, svc.RollbackToVersion(ctx, key, "1", tenant.ID, "回归验证"))
 
 	pendingAfterRollback, err := client.ProcessTimer.Query().
 		Where(

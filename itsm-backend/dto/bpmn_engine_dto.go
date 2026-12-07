@@ -2,9 +2,6 @@ package dto
 
 import (
 	"context"
-	"fmt"
-	"strconv"
-	"strings"
 	"time"
 
 	"itsm-backend/ent"
@@ -232,10 +229,15 @@ type TaskCatalog interface {
 // 版本
 
 // ProcessVersion 流程版本信息
+//
+// Version 是 process_definitions.version 列的**原样字符串**，同时充当版本寻址键：
+// ActivateVersion / GetVersion / DeleteProcessDefinition 都按 (key, version) 字符串
+// 精确匹配。此前这里声明为 int 并把 "1.1.0" 解析成 1，导致列表里每个版本都显示
+// v1，而写路径仍在查 "1"，读写口径不一致使激活/删除/预览全部 404。
 type ProcessVersion struct {
 	ID                   string    `json:"id"`
 	ProcessDefinitionKey string    `json:"processDefinitionKey"`
-	Version              int       `json:"version"`
+	Version              string    `json:"version"`
 	Name                 string    `json:"name"`
 	Description          string    `json:"description"`
 	BPMNXML              string    `json:"bpmnXml"`
@@ -290,22 +292,4 @@ type ChangeDetail struct {
 	Impact      string `json:"impact"`             // "low", "medium", "high", "critical"
 	OldValue    string `json:"oldValue,omitempty"` // 旧值
 	NewValue    string `json:"newValue,omitempty"` // 新值
-}
-
-// ParseVersionNumber 将版本字符串解析为整数版本号。
-// 支持纯整数（"1","2"）和 semver（"1.0.0","1.1.0"）两种格式，semver 取主版本号。
-//
-// 原实现位于共享层，handler 因 5 处调用必须 import 共享层包。现收敛到 dto，
-// 共享层保留同名函数委托到这里（单一实现），handler 经注入的函数字段调用。
-func ParseVersionNumber(versionStr string) (int, error) {
-	if v, err := strconv.Atoi(versionStr); err == nil {
-		return v, nil
-	}
-	parts := strings.Split(versionStr, ".")
-	if len(parts) > 0 {
-		if v, err := strconv.Atoi(parts[0]); err == nil {
-			return v, nil
-		}
-	}
-	return 0, fmt.Errorf("无效的版本格式: %s", versionStr)
 }
