@@ -32,6 +32,7 @@
 #   E2E_ADMIN_PASSWORD    本栈 admin 口令；不传则随机生成，只写进 proof 文件
 #   E2E_SKIP_BUILD=1      复用已构建的 itsm-e2e-backend:$E2E_RUN_ID（本地调试提速）
 #   E2E_PROOF_DIR         proof 文件目录（默认 $TMPDIR/itsm-e2e-proofs）
+#   E2E_FRONTEND_URL / E2E_BACKEND_URL  环回 HTTP 地址，须显式带端口，同步 compose 发布端口
 #   E2E_UP_TIMEOUT        等待后端/前端就绪的秒数（默认 420，含 Next 冷编译）
 set -euo pipefail
 
@@ -84,6 +85,23 @@ COMPOSE=(docker compose -p "$PROJECT" -f docker-compose.dev.yml -f docker-compos
 # 测试基址必须是前端（走代理），不是后端裸端口：要证明的正是代理这一跳。
 FRONTEND_URL="${E2E_FRONTEND_URL:-http://127.0.0.1:3001}"
 BACKEND_URL="${E2E_BACKEND_URL:-http://127.0.0.1:18090}"
+
+loopback_port() {
+  local url="$1"
+  if [[ "$url" =~ ^http://(127\.0\.0\.1|localhost):([1-9][0-9]{0,4})$ ]]; then
+    local port="${BASH_REMATCH[2]}"
+    if (( port <= 65535 )); then
+      printf '%s' "$port"
+      return
+    fi
+  fi
+  die "$2 必须是带有效端口的环回 HTTP 地址（http://127.0.0.1:<port> 或 http://localhost:<port>）"
+}
+
+E2E_FRONTEND_PORT="$(loopback_port "$FRONTEND_URL" E2E_FRONTEND_URL)"
+E2E_BACKEND_PORT="$(loopback_port "$BACKEND_URL" E2E_BACKEND_URL)"
+[ "$E2E_FRONTEND_PORT" != "$E2E_BACKEND_PORT" ] || die "隔离栈的前后端必须使用不同端口"
+export E2E_FRONTEND_PORT E2E_BACKEND_PORT
 EXPECTED_PROXY_UPSTREAM="http://backend:8090"
 BACKEND_CONTAINER="itsm-e2e-backend-${E2E_RUN_ID}"
 FRONTEND_CONTAINER="itsm-e2e-frontend-${E2E_RUN_ID}"
@@ -174,7 +192,7 @@ command -v docker >/dev/null 2>&1 || die "docker 不可用"
 docker info >/dev/null 2>&1 || die "docker daemon 未运行"
 command -v jq >/dev/null 2>&1 || die "需要 jq（解析 canary 响应与写 proof）"
 
-# 端口只能由本项目占用：本栈固定用 1870+ 这两个环回端口，若响应来自别的容器，
+# 端口只能由本项目占用：本栈使用两个环回端口，若响应来自别的容器，
 # 说明有来历不明的服务在同端口上，e2e 写请求就可能落到它那里。自己的残留则放行，
 # 下面的 down -v 会重建同一 project。
 OURS="$(docker ps -q --filter "label=com.docker.compose.project=$PROJECT" 2>/dev/null | tr -d '[:space:]')"
@@ -294,7 +312,11 @@ wait_for "$BACKEND_URL/api/v1/health" "后端(直连)"
 # 前端第一条请求会触发 Next 按需编译，冷启动可能几分钟。
 wait_for "$FRONTEND_URL/login" "前端(经代理)"
 
-JAR="$(mktemp)"
+CANARY_DIR="$(mktemp -d)"
+JAR="$CANARY_DIR/cookies"
+LOGIN_BODY="$CANARY_DIR/login.json"
+USER_BODY="$CANARY_DIR/user.json"
+trap 'rm -f "$JAR" "$LOGIN_BODY" "$USER_BODY"; rmdir "$CANARY_DIR"' EXIT
 CANARY="e2e-canary-$(openssl rand -hex 6)"
 # service/user_service.go 的 validatePassword 要求同时含大写、小写、数字、特殊字符且 ≥12 位，
 # 纯 hex 口令会被 400 挡掉（本轮实测踩过），所以口令模板固定带大小写与符号。
@@ -314,23 +336,23 @@ TOKEN="$(csrf)"
 }
 
 say "canary 2/3：经代理以 admin 登录"
-LOGIN_STATUS="$(curl -sS --noproxy '*' -b "$JAR" -c "$JAR" -o /tmp/e2e-canary-login.json -w '%{http_code}' \
+LOGIN_STATUS="$(curl -sS --noproxy '*' -b "$JAR" -c "$JAR" -o "$LOGIN_BODY" -w '%{http_code}' \
   --max-time 30 -X POST -H 'content-type: application/json' \
   -d "{\"username\":\"admin\",\"password\":\"$E2E_ADMIN_PASSWORD\"}" \
   "$FRONTEND_URL/api/v1/auth/login")"
 [ "$LOGIN_STATUS" = "200" ] || {
-  show_body /tmp/e2e-canary-login.json
+  show_body "$LOGIN_BODY"
   die "admin 经代理登录失败：HTTP $LOGIN_STATUS"
 }
 grep -q 'access_token' "$JAR" || die "cookie jar 里没有 access_token：会话没有经由代理建立"
 
 say "canary 3/3：经代理创建一次性用户 $CANARY"
-USER_STATUS="$(curl -sS --noproxy '*' -b "$JAR" -c "$JAR" -o /tmp/e2e-canary-user.json -w '%{http_code}' \
+USER_STATUS="$(curl -sS --noproxy '*' -b "$JAR" -c "$JAR" -o "$USER_BODY" -w '%{http_code}' \
   --max-time 30 -X POST -H 'content-type: application/json' -H "X-CSRF-Token: $(csrf)" \
   -d "{\"username\":\"$CANARY\",\"email\":\"$CANARY@e2e.invalid\",\"name\":\"E2E Canary\",\"password\":\"$CANARY_PASSWORD\",\"role\":\"end_user\"}" \
   "$FRONTEND_URL/api/v1/users")"
 [ "$USER_STATUS" = "200" ] || {
-  show_body /tmp/e2e-canary-user.json
+  show_body "$USER_BODY"
   say "排查提示：docker exec ${PG_CONTAINER} psql -U itsm_user -d itsm -c '\\d users'，或经直连端口复现：$BACKEND_URL/api/v1/users"
   die "经代理建用户失败：HTTP $USER_STATUS"
 }
@@ -381,7 +403,6 @@ export E2E_ADMIN_PASSWORD="$E2E_ADMIN_PASSWORD"
 export E2E_RUN_ID="$E2E_RUN_ID"
 EOF
 chmod 600 "$ENV_FILE"
-rm -f "$JAR" /tmp/e2e-canary-login.json /tmp/e2e-canary-user.json
 
 say "PASS: 代理→后端→数据库的写路径已证明；proof 有效期 $((PROOF_TTL_SECONDS / 3600)) 小时"
 say "proof: $PROOF_FILE"
