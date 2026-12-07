@@ -278,8 +278,13 @@ export default function MenuManagementPage() {
     {
       title: t('menus.menuPath'),
       dataIndex: 'path',
+      // 路由是技术标识，按共享排版契约（code-token）不得逐字符换行；
+      // 给足列宽并让表格内部横向滚动，避免把整页撑宽。
+      width: 200,
       render: (v: string) => (
-        <code className="text-xs bg-gray-100 px-1.5 py-0.5 rounded">{v || '-'}</code>
+        <code className="code-token text-xs bg-gray-100 px-1.5 py-0.5 rounded" title={v || undefined}>
+          {v || '-'}
+        </code>
       ),
     },
     {
@@ -485,7 +490,7 @@ export default function MenuManagementPage() {
             showTotal: total => t('menus.totalLabel', { total }),
             pageSize: 20,
           }}
-          scroll={{ x: 1100 }}
+          scroll={{ x: 1220 }}
         />
       </Card>
 
