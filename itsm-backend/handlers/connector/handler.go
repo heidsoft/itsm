@@ -208,22 +208,34 @@ func (h *Handler) Provision(ctx *gin.Context) {
 		callbackInstanceID = hex.EncodeToString(buf)
 	}
 	req.Settings["callbackInstanceId"] = callbackInstanceID
+	// Provider 是实例身份的一部分（manager.instanceKey = tenant/name/provider），
+	// 但真正决定驱动实现的是 Name（registry.Get(name) 选 factory）。若信任请求体
+	// provider，同一 Name 可用不同 provider 建多个实例键，而 manager.Get/Send 只按
+	// name 取第一个（map 遍历顺序不保证）→ 消息随机命中、Revoke 键不匹配残留。
+	// 因此 Provider 与 Type 一律以 manifest 为服务端权威，请求体 provider 不参与身份。
+	// 这与 enforceRequiredPermissions 按 name 取 manifest 的口径一致；manifest 未命中
+	// 时保留请求值交给 manager.Provision 以 not registered 拒绝（fail-closed）。
+	reg := h.registry
+	if reg == nil {
+		reg = connector.Default()
+	}
+	authoritativeProvider := req.Provider
+	var authoritativeType connector.ConnectorType
+	if manifest, ok := reg.GetManifest(req.Name); ok {
+		authoritativeProvider = manifest.Provider
+		authoritativeType = manifest.Type
+	}
 	cfg := connector.Config{
 		TenantID:    tenantID,
 		Name:        req.Name,
-		Provider:    req.Provider,
+		Provider:    authoritativeProvider,
+		Type:        authoritativeType,
 		Enabled:     req.Enabled,
 		Credentials: req.Credentials,
 		Settings:    req.Settings,
 		Labels:      req.Labels,
 		CreatedAt:   time.Now(),
 		UpdatedAt:   time.Now(),
-	}
-	for _, manifest := range h.registry.List() {
-		if manifest.Name == req.Name {
-			cfg.Type = manifest.Type
-			break
-		}
 	}
 	if !h.requireStore(ctx) {
 		return
