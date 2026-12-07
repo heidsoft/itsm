@@ -793,6 +793,10 @@ func NewApplication() *Application {
 	// Ticket Workflow Service & Handler
 	ticketWorkflowService := service.NewTicketWorkflowService(client, sugar)
 	ticketWorkflowService.SetConnectorManager(connectorManager)
+	// SLA 收口接线：详情页 /tickets/workflow/resolve 必须与列表页
+	// /tickets/:id/resolve 一样在同一事务内把 sla_states 收口到 resolved，
+	// 否则两条入口水位不齐（sla_states 永久停留 active，违约判定与解决率失真）。
+	ticketWorkflowService.SetSLARecorder(service.NewTicketWorkflowServiceSLARecorder(slaMonitorService))
 	ticketWorkflowHandler := ticket_workflow.NewHandler(ticketWorkflowService, database.GetRawDB(), sugar)
 
 	// 终态流程收口接线：handlers/ticket 的关闭路径（列表页 POST /tickets/:id/close、

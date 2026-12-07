@@ -27,6 +27,7 @@ import (
 	"itsm-backend/internal/commandbus"
 	repoTicket "itsm-backend/repository/ticket"
 	"itsm-backend/service/bpmn"
+	"itsm-backend/service/sla"
 
 	"go.uber.org/zap"
 )
@@ -36,6 +37,22 @@ type TicketWorkflowService struct {
 	logger           *zap.SugaredLogger
 	connectorManager *connector.Manager
 	approvalBridge   *BPMNApprovalBridge
+	slaStore         *sla.Store
+}
+
+// TicketWorkflowSLARecorder 是 workflow 路径的 SLA 收口依赖（事务内记录解决时间）。
+// 与 handlers/ticket 的 TxTicketResolutionHook 语义同构：把「工单已解决」与
+// 「SLA 权威状态已收口」绑定在同一事务，任何一条入口都不允许水位不齐。
+type TicketWorkflowSLARecorder interface {
+	RecordResolutionTx(ctx context.Context, tx *ent.Tx, tenantID, ticketID int, at time.Time) error
+}
+
+// NewTicketWorkflowServiceSLARecorder 用 SLAMonitorService 作为收口通道的适配器。
+func NewTicketWorkflowServiceSLARecorder(m *SLAMonitorService) TicketWorkflowSLARecorder {
+	if m == nil {
+		return nil
+	}
+	return m
 }
 
 func NewTicketWorkflowService(client *ent.Client, logger *zap.SugaredLogger) *TicketWorkflowService {
@@ -53,6 +70,39 @@ func NewTicketWorkflowService(client *ent.Client, logger *zap.SugaredLogger) *Ti
 // SetConnectorManager 设置连接器管理器，用于飞书、钉钉、企业微信等外部渠道通知。
 func (s *TicketWorkflowService) SetConnectorManager(manager *connector.Manager) {
 	s.connectorManager = manager
+}
+
+// SetSLARecorder 注入 SLA 收口依赖（事务内记录解决时间）。
+// 未注入时 workflow 路径仍可解决工单，但 sla_states 停留在 active（记告警），
+// 与 handlers/ticket 路径的降级语义一致；bootstrap 正常装配则两者水位对齐。
+func (s *TicketWorkflowService) SetSLARecorder(rec TicketWorkflowSLARecorder) {
+	if rec == nil {
+		return
+	}
+	if impl, ok := rec.(*SLAMonitorService); ok && impl != nil {
+		s.slaStore = impl.slaStoreForWorkflow()
+	}
+}
+
+// slaStoreForWorkflow 暴露 SLAMonitorService 内部的 sla.Store 引用（同包私有）。
+func (s *SLAMonitorService) slaStoreForWorkflow() *sla.Store {
+	if s == nil {
+		return nil
+	}
+	return s.slaStore
+}
+
+// recordWorkflowResolutionSLA 在 workflow 解决事务内收口 SLA。
+// 语义与 sla.Store.RecordResolutionInTx 完全一致：未绑定 SLA 的工单是合法状态
+// （NotFound 返回 nil 不回滚）；已 resolved 的幂等保留首次时间戳；失败则回滚
+// 工单解决——SLA 权威状态与工单状态不允许分叉（这正是本缺陷的修复目标）。
+func (s *TicketWorkflowService) recordWorkflowResolutionSLA(ctx context.Context, tx *ent.Tx, tenantID, ticketID int, at time.Time) error {
+	if s.slaStore == nil {
+		s.logger.Warnw("workflow 路径解决工单未回写 SLA：未注入 TicketWorkflowSLARecorder",
+			"ticket_id", ticketID, "tenant_id", tenantID)
+		return nil
+	}
+	return s.slaStore.RecordResolutionInTx(ctx, tx, tenantID, "ticket", ticketID, at)
 }
 
 // AcceptTicket 接单（事务保护，保证工单状态更新与流转记录的原子性）
@@ -1014,6 +1064,18 @@ func (s *TicketWorkflowService) ResolveTicket(ctx context.Context, req *dto.Reso
 	if err := advanceTicketWorkflowTx(ctx, txClient, s.logger, tenantID, userID,
 		req.TicketID, string(dto.WorkflowActionResolve), req.Resolution, "resolved", 0); err != nil {
 		txErr = err
+		return txErr
+	}
+
+	// SLA 收口：与「工单置 resolved」同事务（对齐 handlers/ticket 的
+	// slaResolutionHook 路径）。此前本入口完全不收口，sla_states 永久停留
+	// active，违约判定与解决率统计失真。
+	resolvedAt := time.Now()
+	if !tk.ResolvedAt.IsZero() {
+		resolvedAt = tk.ResolvedAt
+	}
+	if err := s.recordWorkflowResolutionSLA(ctx, tx, tenantID, req.TicketID, resolvedAt); err != nil {
+		txErr = fmt.Errorf("记录 SLA 解决收口失败: %w", err)
 		return txErr
 	}
 

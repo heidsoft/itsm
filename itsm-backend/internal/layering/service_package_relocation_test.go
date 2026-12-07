@@ -241,7 +241,10 @@ func TestSPRGatesStayStrongAfterRelocation(t *testing.T) {
 	// 一并登记到精确实测值，不留余量。此前 2026-11-28 空审批组发布守卫后为 373、
 	// 2026-11-25 权限批次补账后为 371、2026-11-27 CMDB 审计回归锁并集后为 372。
 	// 旧钉值 332（7063011e5 登记时的实测）已过期；改基线值须同 commit 同步本钉值。
-	for _, needle := range []string{"service_go_files=0", "shared_services_go_files=382"} {
+	// 2026-12-06 V4.0 r5 工单 workflow/resolve SLA 收口守卫新增
+	// internal/services/ticket_workflow_resolve_sla_postgres_test.go（真实 PG，
+	// DSN=ITSM_TICKET_WF_SLA_DSN），实测 382→383，基线与钉值同 commit 同步。
+	for _, needle := range []string{"service_go_files=0", "shared_services_go_files=383"} {
 		if !strings.Contains(pb, needle) {
 			t.Errorf("C.6.4 基线缺少 %q（不得留旧上界或漏登记新目录）", needle)
 		}
