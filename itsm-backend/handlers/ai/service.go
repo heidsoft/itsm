@@ -18,6 +18,7 @@ import (
 	"itsm-backend/internal/datascope"
 	"itsm-backend/internal/invocationid"
 	"itsm-backend/internal/knowledgeaccess"
+	"itsm-backend/internal/toolapproval"
 	"itsm-backend/metrics"
 	"itsm-backend/middleware"
 )
@@ -534,7 +535,7 @@ func businessRefsFromArgs(args map[string]interface{}) (ticketID, changeID int) 
 func (s *Service) DryRunTool(ctx context.Context, userID, tenantID int, role, name string, args map[string]interface{}) (*dto.ToolDryRunResponse, error) {
 	// 普通模式：按请求者自己的主体判定。
 	return s.dryRunForPrincipal(ctx, userID, tenantID, role, name, args,
-		authz.PrincipalFromContext(ctx), 0, "")
+		authz.PrincipalFromContext(ctx), 0, "", "")
 }
 
 // ReviewInvocation 复核一条**既有**工具调用：按它当时的发起主体与当前策略重新判定。
@@ -579,6 +580,24 @@ func (s *Service) ReviewInvocation(ctx context.Context, invocationID, tenantID, 
 			ErrToolPermissionDenied, invocationID, derr)
 	}
 
+	// 有效期口径必须与决策侧、执行侧同源：复核读面若只判主体与策略，
+	// 审批人就会看到「仍可放行」的结论，点批准却收到 409——同一条记录
+	// 在两个读面给出相反事实，是最难排查的一类假阴性。
+	//
+	// 终态（rejected / expired / auto / none）不再参与有效期判定：
+	// 它们本就不在待办里，复核也不该伪造一个「过期」结论覆盖原事实。
+	expiredReason := ""
+	switch inv.ApprovalState {
+	case "pending", "pending_agent", "pending_agent_two", "awaiting_second", "approved":
+		var approvedAt time.Time
+		if inv.ApprovedAt != nil {
+			approvedAt = *inv.ApprovedAt
+		}
+		if toolapproval.ExpiredFor(inv.ApprovalState, inv.CreatedAt, approvedAt, time.Now()) {
+			expiredReason = fmt.Sprintf("审批已超过有效期（%s），该调用不得再放行，请重新发起工具调用", toolapproval.TTL)
+		}
+	}
+
 	// 与 Worker 执行链共用同一发起人解析：复核展示的「现在能否执行」必须
 	// 反映发起人当前状态/角色，否则审批人看到的是一条永远无法执行的操作。
 	// userID 用 invocation 的发起人，不是审批人的 userID。
@@ -588,7 +607,7 @@ func (s *Service) ReviewInvocation(ctx context.Context, invocationID, tenantID, 
 			ErrToolPermissionDenied, invocationID, rerr)
 	}
 	return s.dryRunForPrincipal(ctx, inv.UserID, tenantID, currentRole, inv.ToolName, decoded.Args,
-		decoded.Principal, inv.ID, inv.PolicyVersion)
+		decoded.Principal, inv.ID, inv.PolicyVersion, expiredReason)
 }
 
 // dryRunForPrincipal 是预演的唯一实现：普通预演与复核共用，只是判定主体不同。
@@ -603,6 +622,7 @@ func (s *Service) dryRunForPrincipal(
 	principal string,
 	reviewedInvocationID int,
 	baselinePolicyVersion string,
+	expiredReason string,
 ) (*dto.ToolDryRunResponse, error) {
 	d, err := s.evaluateToolCall(ctx, tenantID, userID, role, name, principal)
 	if err != nil {
@@ -643,10 +663,22 @@ func (s *Service) dryRunForPrincipal(
 		resp.PolicyComparison = comparePolicyVersions(baselinePolicyVersion, d.PolicyVersion)
 	}
 
+	// 复核读面的有效期覆盖：判定链照常跑完（风险分级与策略比对仍是真实结论），
+	// 但放行结论以有效期为准——决策侧会返回 409、执行侧会拒绝出队，
+	// 这里若仍给 allowed=true，就成了「页面说能批、批了被拒」的分叉。
+	// 普通预演不传 expiredReason，行为保持不变。
+	if expiredReason != "" {
+		resp.Allowed = false
+		resp.NeedsApproval = false
+		resp.MinApprovals = 0
+		resp.ApprovalState = "expired"
+		resp.Reason = expiredReason
+	}
+
 	// 预演必须留痕：审计回答「谁在何时预演了什么、当时判定是什么」。
 	// 少了这条，预演就成了一个无法追溯的只读通道——恰恰是审计系统最该覆盖的部分。
 	status := "dry_run_allowed"
-	if !d.Allowed {
+	if !resp.Allowed {
 		status = "dry_run_denied"
 	}
 	auditID := s.recordDryRunAudit(ctx, tenantID, userID, role, name, args,

@@ -45,6 +45,7 @@ const STATE_LABELS: Record<string, string> = {
   pending_agent: 'AI 待审批',
   pending_agent_two: 'AI 待双人审批',
   awaiting_second: 'AI 待二审',
+  expired: '已过期',
 };
 
 const stateColor = (s: string): string => {
@@ -60,6 +61,8 @@ const stateColor = (s: string): string => {
     case 'pending_agent_two':
     case 'awaiting_second':
       return 'volcano';
+    case 'expired':
+      return 'default';
     default:
       return 'default';
   }

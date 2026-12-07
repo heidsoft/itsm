@@ -451,10 +451,7 @@ func (r *EntRepository) DecideToolInvocation(ctx context.Context, id, tenantID, 
 // 第二个人可以无限期补票，双人复核就退化成「迟早会通过」。
 // 其余待决态（pending / pending_agent / pending_agent_two）以创建时间为基准。
 func approvalRequestExpired(inv *ent.ToolInvocation, state string, now time.Time) bool {
-	if state == "awaiting_second" {
-		return toolapproval.Expired(inv.ApprovedAt, now)
-	}
-	return toolapproval.Expired(inv.CreatedAt, now)
+	return toolapproval.ExpiredFor(state, inv.CreatedAt, inv.ApprovedAt, now)
 }
 
 // Root Cause Analysis

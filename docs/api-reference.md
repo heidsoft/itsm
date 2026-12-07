@@ -2813,6 +2813,9 @@ Authorization: Bearer <accessToken>
 为基准。超期后 `POST /api/v1/agent/tools/{id}/approve` 返回 `409 / 4090`，记录落
 `expired` 且不产生执行命令；已批准但超期的调用在 worker 执行前被拦截并落
 `expired/failed`，不产生工具副作用。拒绝票不受有效期限制。
+`POST /api/v1/agent/tools/invocations/{id}/review` 复核读面使用同一有效期口径：
+超期记录返回 `allowed=false`、`needsApproval=false`、`approvalState=expired`
+并给出原因，不再出现「复核说可放行、点批准却 409」的相反结论。
 
 **AI 工具审批的权限与资格（Phase A，2026-11-17）**：`POST /api/v1/agent/tools/{id}/approve`
 要求 `ai:approve` 权限码（自 `ai:write` 拆出；`end_user` 不再默认持有）。
