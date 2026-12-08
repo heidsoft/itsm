@@ -106,7 +106,10 @@ func (s *BPMNTemplateService) LoadAndDeployTemplates(ctx context.Context, tenant
 			continue
 		}
 
-		data, err := bpmnTemplates.ReadFile(filepath.Join("bpmn", tmpl.Filename))
+		// embed.FS 的路径分隔符恒为正斜杠；用 filepath.Join 会在 Windows 上
+		// 生成 `bpmn\x.bpmn`，fs.ReadFile 直接判为 file does not exist，
+		// 导致全部内置模板读取失败（Linux/容器内不会暴露）。
+		data, err := bpmnTemplates.ReadFile("bpmn/" + tmpl.Filename)
 		if err != nil {
 			s.logger.Sugar().Errorw("读取内置模板失败，跳过该模板", "template", tmpl.ID, "error", err)
 			deployFailures = append(deployFailures, tmpl.ID)
@@ -253,7 +256,7 @@ func (s *BPMNTemplateService) listTemplates() ([]*TemplateInfo, error) {
 		}
 
 		info.Version = "1.0.0"
-		if content, readErr := bpmnTemplates.ReadFile(filepath.Join("bpmn", filename)); readErr == nil {
+		if content, readErr := bpmnTemplates.ReadFile("bpmn/" + filename); readErr == nil {
 			info.Version = declaredTemplateVersion(content, info.Version)
 		}
 		templates = append(templates, info)
@@ -593,7 +596,7 @@ func (s *BPMNTemplateService) DeployTemplateByName(ctx context.Context, name str
 		if tmpl.ID != name {
 			continue
 		}
-		data, err := bpmnTemplates.ReadFile(filepath.Join("bpmn", tmpl.Filename))
+		data, err := bpmnTemplates.ReadFile("bpmn/" + tmpl.Filename)
 		if err != nil {
 			return errors.Wrap(err, "读取模板文件失败")
 		}
@@ -605,8 +608,7 @@ func (s *BPMNTemplateService) DeployTemplateByName(ctx context.Context, name str
 
 // GetTemplateContent 获取模板内容
 func (s *BPMNTemplateService) GetTemplateContent(name string) ([]byte, error) {
-	path := filepath.Join("bpmn", name+".bpmn")
-	return bpmnTemplates.ReadFile(path)
+	return bpmnTemplates.ReadFile("bpmn/" + name + ".bpmn")
 }
 
 // ExportTemplateToFile 将已部署的流程导出为BPMN文件
