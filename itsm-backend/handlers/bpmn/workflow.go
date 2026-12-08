@@ -428,15 +428,21 @@ func (c *WorkflowHandler) DeleteProcessDefinition(ctx *gin.Context) {
 func (c *WorkflowHandler) ExportProcessDefinition(ctx *gin.Context) {
 	key := ctx.Param("key")
 	version := ctx.Query("version")
-	if version == "" {
-		version = "1.0.0"
-	}
 	workflowCtx, _, ok := getBPMNTenantContext(ctx)
 	if !ok {
 		return
 	}
 
-	definition, err := c.processEngine.ProcessDefinitionService().GetProcessDefinition(workflowCtx, key, version)
+	// 缺省导出最新版本，而非硬编码 1.0.0：前端导出入口不传 version，
+	// 流程发布过多次后 1.0.0 可能已不是当前版本，硬编码会导出旧定义甚至 404。
+	// 与 GetProcessDefinition 的缺省口径保持一致（version 列是原始字符串）。
+	var definition *ent.ProcessDefinition
+	var err error
+	if version == "" {
+		definition, err = c.processEngine.ProcessDefinitionService().GetLatestProcessDefinition(workflowCtx, key)
+	} else {
+		definition, err = c.processEngine.ProcessDefinitionService().GetProcessDefinition(workflowCtx, key, version)
+	}
 	if err != nil {
 		common.NotFoundWithErr(ctx, err, "获取流程定义失败")
 		return
@@ -463,9 +469,6 @@ func (c *WorkflowHandler) ExportProcessDefinition(ctx *gin.Context) {
 func (c *WorkflowHandler) CloneProcessDefinition(ctx *gin.Context) {
 	key := ctx.Param("key")
 	version := ctx.Query("version")
-	if version == "" {
-		version = "1.0.0"
-	}
 
 	var req struct {
 		NewKey  string `json:"newKey" binding:"required"`
@@ -480,8 +483,16 @@ func (c *WorkflowHandler) CloneProcessDefinition(ctx *gin.Context) {
 		return
 	}
 
-	// 获取原流程定义
-	definition, err := c.processEngine.ProcessDefinitionService().GetProcessDefinition(workflowCtx, key, version)
+	// 获取原流程定义：缺省克隆最新版本，而非硬编码 1.0.0。
+	// 管理页克隆入口不传 version，流程发布过多次后硬编码会克隆到旧版本，
+	// 且克隆结果没有任何提示。与 GetProcessDefinition 缺省口径一致。
+	var definition *ent.ProcessDefinition
+	var err error
+	if version == "" {
+		definition, err = c.processEngine.ProcessDefinitionService().GetLatestProcessDefinition(workflowCtx, key)
+	} else {
+		definition, err = c.processEngine.ProcessDefinitionService().GetProcessDefinition(workflowCtx, key, version)
+	}
 	if err != nil {
 		common.NotFoundWithErr(ctx, err, "获取流程定义失败")
 		return
