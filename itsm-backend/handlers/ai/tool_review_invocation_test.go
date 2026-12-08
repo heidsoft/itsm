@@ -7,6 +7,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"testing"
+	"time"
 
 	"github.com/gin-gonic/gin"
 	"github.com/stretchr/testify/require"
@@ -16,6 +17,7 @@ import (
 	"itsm-backend/handlers/ai"
 	"itsm-backend/internal/authz"
 	"itsm-backend/internal/invocationid"
+	"itsm-backend/internal/toolapproval"
 )
 
 // 这组测试锁「复核既有调用」的四条判据：
@@ -77,6 +79,45 @@ func pendingInvocationForReview(t *testing.T, f *dryRunFixture, toolName, policy
 		Save(context.Background())
 	require.NoError(t, err)
 	return inv.ID
+}
+
+// 判据 ⑤：复核读面必须与决策侧/执行侧共用同一有效期口径。
+// 修复前的表现：Allowed=true、NeedsApproval=true、ApprovalState=pending_agent，
+// 审批人看到「当前仍可放行」，点批准却被决策侧 409 拒绝——同一条记录在
+// 两个读面给出相反事实。这里直接断言复核结论本身必须报 expired。
+func TestReview_ExpiredInvocationReportsExpired(t *testing.T) {
+	f := newDryRunFixture(t, "review_expired")
+	argsWithIdentity, encErr := invocationid.Encode(map[string]interface{}{"ticketId": float64(11)}, authz.PrincipalAgent)
+	require.NoError(t, encErr)
+	inv, err := f.client.ToolInvocation.Create().
+		SetTenantID(f.tenantID).
+		SetUserID(f.userID).
+		SetToolName("probe_write_ticket").
+		SetArguments(argsWithIdentity).
+		SetCreatedAt(time.Now().Add(-toolapproval.TTL - time.Hour)).
+		SetStatus("pending").
+		SetNeedsApproval(true).
+		SetApprovalState("pending_agent").
+		SetPermissionCheck("passed").
+		SetRoleSnapshot("super_admin").
+		SetPolicyVersion("").
+		SetDryRun(false).
+		Save(context.Background())
+	require.NoError(t, err)
+
+	status, resp := reviewAs(t, f.handler, f.tenantID, f.userID, inv.ID)
+	require.Equal(t, http.StatusOK, status)
+	require.Zero(t, resp.Code, resp.Data.Reason)
+	require.False(t, resp.Data.Allowed, "过期调用不得在复核读面显示为可放行")
+	require.False(t, resp.Data.NeedsApproval)
+	require.Equal(t, "expired", resp.Data.ApprovalState)
+	require.Contains(t, resp.Data.Reason, "有效期")
+	require.Equal(t, inv.ID, resp.Data.InvocationID)
+	require.Equal(t, 0, f.catalog.execCount, "复核不得执行工具")
+
+	rows := dryRunRows(t, f.client, f.tenantID)
+	require.Len(t, rows, 1)
+	require.Equal(t, "dry_run_denied", rows[0].Status, "过期复核审计不得记为 allowed")
 }
 
 // 判据 ①：复核一条 AI 发起的调用，必须按 agent 判定，而不是按审批人（human）。

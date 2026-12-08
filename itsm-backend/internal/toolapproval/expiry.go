@@ -34,3 +34,23 @@ func Expired(at, now time.Time) bool {
 	}
 	return now.Sub(at) > TTL
 }
+
+// ExpiredFor 按审批态选择有效期起算点，供决策侧、执行侧与**复核读面**共用。
+//
+// 起算点不是所有状态都一样：
+//   - awaiting_second 的第一票已批，第二票的有效期从首审时间起算；
+//   - approved 已批准待执行，有效期从最终批准时间起算；
+//   - 其余待决态（pending / pending_agent / pending_agent_two）从创建时间起算。
+//
+// 把这张映射留在 toolapproval 而不是各调用点，是为了让「决策侧过期」「执行侧过期」
+// 与「复核读面提示过期」三处口径不会各自漂移：任一处改了 TTL 或起算点，另外两处
+// 不必跟着改，也不该出现「页面说仍可放行、点批准却 409」的分叉。
+// rejected / expired 等终态不参与判定，由调用方先过滤。
+func ExpiredFor(state string, createdAt, approvedAt, now time.Time) bool {
+	switch state {
+	case "awaiting_second", "approved":
+		return Expired(approvedAt, now)
+	default:
+		return Expired(createdAt, now)
+	}
+}
