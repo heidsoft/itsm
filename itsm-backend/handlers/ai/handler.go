@@ -1208,6 +1208,20 @@ func (h *Handler) toolInvocationView(ctx context.Context, tenantID int, inv *Too
 // 每条记录附带该工具对应权限码的运行期策略摘要（riskLevel/minApprovals），
 // 供审批页展示风险分级与审批进度。策略缺失时降级为 unknown/0：
 // 展示面不因目录不可读而整体失败，安全判定仍以执行时 Gate 2.5 严格路径为准。
+//
+// 读面收口（2026-12-08）：路由闸是 ai:read，而 end_user 持有该码——原实现
+// 让普通用户读到**整个租户**的待批调用（工具名、风险等级、调用参数）。参数是
+// 服务端解包后的真实业务载荷，可能带着凭据、内网地址、他人单据内容。
+// 「能看见」与「能审批」是两个不同层次的权限，不能共用一个码。
+//
+// 现在按 ai:approve 分段：
+//   - 有 ai:approve：审批人视角，看租户内该状态的全部调用（原行为不变）。
+//   - 无 ai:approve：只返回**本人发起**的调用，供「我的 AI 操作」自查。
+//     不是返回 403——用户查自己的调用是合理需求，一刀切拒绝会把正常页面弄坏。
+//
+// 判定复用 middleware.HasResourcePermission（与 ListTools 同源，不建第二套 RBAC 求值）。
+// 响应显式携带 scope=tenant|own，让调用方知道自己看到的是哪一层，
+// 而不是让人从条数猜——少了这个字段，「只看到自己 3 条」会被误读成「队列只有 3 条」。
 func (h *Handler) ListToolInvocations(c *gin.Context) {
 	state := c.Query("state")
 	if state == "" {
@@ -1218,10 +1232,38 @@ func (h *Handler) ListToolInvocations(c *gin.Context) {
 		common.Fail(c, common.AuthFailedCode, "租户信息缺失")
 		return
 	}
+	userID := c.GetInt("user_id")
+	if userID <= 0 {
+		common.Fail(c, common.AuthFailedCode, "用户信息缺失")
+		return
+	}
 
-	invs, err := h.svc.repo.ListToolInvocations(c.Request.Context(), tenantID, state)
+	// 无 ai:approve 则收窄到本人发起；判定不可读时 middleware 侧 fail-closed
+	// （返回 false），即「读不出权限就不给租户全量视图」，这是安全的一侧。
+	//
+	// 用 AuthorizeResource（多角色）而不是 HasResourcePermission（单角色）：
+	// RBACMiddleware 会把主角色 + 附加角色物化到 context，附加角色同样是
+	// 生效角色。只读主角色会让「附加角色授予的 ai:approve」失效——用户
+	// 实际能审批（审批端点走同一多角色入口），却在这里被降级成只看自己的，
+	// 表现为「队列是空的」而不是报错。判定入口必须与审批端点同源。
+	canApprove := h.svc.entClient != nil &&
+		middleware.AuthorizeResource(c.Request.Context(), h.svc.entClient,
+			middleware.GetContextRoles(c), "ai", "approve", tenantID)
+
+	filter := ToolInvocationListFilter{
+		TenantID:      tenantID,
+		State:         state,
+		FilterByOwner: !canApprove,
+		OwnerUserID:   userID,
+	}
+	scope := "tenant"
+	if !canApprove {
+		scope = "own"
+	}
+
+	invs, err := h.svc.repo.ListToolInvocations(c.Request.Context(), filter)
 	if err != nil {
-		h.svc.logger.Warnw("查询工具调用列表失败", "error", err, "tenantID", tenantID)
+		h.svc.logger.Warnw("查询工具调用列表失败", "error", err, "tenantID", tenantID, "scope", scope)
 		common.Fail(c, common.InternalErrorCode, "查询工具调用失败")
 		return
 	}
@@ -1230,7 +1272,7 @@ func (h *Handler) ListToolInvocations(c *gin.Context) {
 	for _, inv := range invs {
 		items = append(items, h.toolInvocationView(c.Request.Context(), tenantID, inv))
 	}
-	common.Success(c, gin.H{"items": items, "state": state})
+	common.Success(c, gin.H{"items": items, "state": state, "scope": scope})
 }
 
 // ControlPlaneOverview handles GET /api/v1/agent/control-plane

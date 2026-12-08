@@ -49,8 +49,8 @@ func (r *auditFieldsRepo) DecideToolInvocation(_ context.Context, id, _, _ int, 
 	return inv, nil
 }
 
-func (r *auditFieldsRepo) ListToolInvocations(_ context.Context, _ int, state string) ([]*ai.ToolInvocation, error) {
-	r.lastState = state
+func (r *auditFieldsRepo) ListToolInvocations(_ context.Context, f ai.ToolInvocationListFilter) ([]*ai.ToolInvocation, error) {
+	r.lastState = f.State
 	return []*ai.ToolInvocation{
 		r.invocation(1, "run_list_a"),
 		r.invocation(2, "run_list_b"),

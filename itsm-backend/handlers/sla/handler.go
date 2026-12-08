@@ -724,6 +724,7 @@ func failSLAQuery(c *gin.Context, err error, publicMsg string) {
 // CheckSLACompliance handles POST /api/v1/sla/check-compliance/:ticketId
 // @Summary 检查单个工单的SLA合规性
 // @Description 基于工单首次响应/解决时间与SLA截止时间判定合规，返回含 actual_response_minutes 的完整结果；判定出的违规会落库，合规则不写违规。
+// @Description bound=false + status=unbound 表示该工单未绑定任何 SLA（响应/解决截止时间均未配置），此时 compliant 恒为 false 且 message 显式说明「未绑定」——调用方必须据 bound 而非 compliant 判断合规语义是否适用，「没配 SLA」绝不能读成「达标」（2026-12-08 修复）。
 // @Tags SLA管理
 // @Produce json
 // @Param ticketId path int true "工单ID"

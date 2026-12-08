@@ -336,7 +336,7 @@ func TestDryRun_ExcludedFromApprovalQueue(t *testing.T) {
 	// 仅预演：审批待办必须为空。
 	dryRunAs(t, f.handler, f.tenantID, f.userID, authz.PrincipalHuman, "super_admin", "probe_write_ticket")
 
-	status, queue := listPendingInvocations(t, f.handler, f.tenantID)
+	status, queue := listPendingInvocations(t, f.handler, f.tenantID, f.userID)
 	require.Equal(t, http.StatusOK, status)
 	require.Empty(t, queue.Data.Items,
 		"预演不得出现在审批待办：审批人会对从未被调度的记录点「通过」")
@@ -346,7 +346,7 @@ func TestDryRun_ExcludedFromApprovalQueue(t *testing.T) {
 		`{"name":"probe_write_ticket","args":{"ticketId":1}}`)
 	require.NotZero(t, receipt.Data.InvocationID)
 
-	status2, queue2 := listPendingInvocations(t, f.handler, f.tenantID)
+	status2, queue2 := listPendingInvocations(t, f.handler, f.tenantID, f.userID)
 	require.Equal(t, http.StatusOK, status2)
 	require.Len(t, queue2.Data.Items, 1,
 		"真实写调用必须出现；预演记录仍须被排除（排除的是 dry_run，不是这次请求）")
@@ -402,7 +402,7 @@ func TestDryRun_QueueExclusionSurvivesPendingApprovalState(t *testing.T) {
 		Save(ctx)
 	require.NoError(t, err)
 
-	status, queue := listPendingInvocations(t, f.handler, f.tenantID)
+	status, queue := listPendingInvocations(t, f.handler, f.tenantID, f.userID)
 	require.Equal(t, http.StatusOK, status)
 	require.Len(t, queue.Data.Items, 1,
 		"approval_state=pending 的预演行仍必须被排除：dry_run 是真防线，不是装饰")
@@ -568,11 +568,17 @@ type invocationList struct {
 	} `json:"data"`
 }
 
-func listPendingInvocations(t *testing.T, h *ai.Handler, tenantID int) (int, invocationList) {
+func listPendingInvocations(t *testing.T, h *ai.Handler, tenantID, userID int) (int, invocationList) {
 	t.Helper()
 	r := gin.New()
 	r.GET("/api/v1/agent/tools/invocations", func(c *gin.Context) {
 		c.Set("tenant_id", tenantID)
+		// 读面自 2026-12-08 起按 ai:approve 分段：缺 user_id 会 fail-closed 401，
+		// 缺 role 会被收窄成「只看本人发起」。本组测试验的是**队列谓词**
+		// （dry_run 排除），不是收口语义，因此显式注入审批人身份，
+		// 保持「看到租户内全部待批」的原视角，避免把收口误伤读成谓词失效。
+		c.Set("user_id", userID)
+		c.Set("role", "super_admin")
 		h.ListToolInvocations(c)
 	})
 	w := httptest.NewRecorder()

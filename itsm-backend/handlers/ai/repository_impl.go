@@ -247,21 +247,39 @@ func (r *EntRepository) ListToolInvocationsByRun(ctx context.Context, tenantID i
 // 审批人会对一条从未被调度执行、也不需要放行的记录点通过——放行一个不存在的
 // 操作，与漏批一个真实操作同样危险，且更难发现（列表看起来正常）。
 // 预演的产出是决策结论，读它应走 dry-run 接口本身的响应，而不是审批待办。
-func (r *EntRepository) ListToolInvocations(ctx context.Context, tenantID int, state string) ([]*ToolInvocation, error) {
+//
+// 发起人收窄（2026-12-08）：f.FilterByOwner 为真时只返回 f.OwnerUserID 发起的
+// 调用。这是「无 ai:approve 的角色能看到整个租户审批队列」的收口——原实现
+// 只看 ai:read，而 end_user 持有该码，于是未见习的普通用户能读到他人的工具名、
+// 风险等级与调用参数（参数里可能含内建凭据/内网地址/业务数据）。
+// 「能看见」本身就是信息面泄露，与「能不能审批」是两个层次，必须分开收口。
+//
+// fail-closed：f.FilterByOwner 为真而 f.OwnerUserID <= 0 时返回错误，绝不
+// 静默退化成不过滤——那会把「上下文缺失」翻成「看全租户」。
+func (r *EntRepository) ListToolInvocations(ctx context.Context, f ToolInvocationListFilter) ([]*ToolInvocation, error) {
+	if f.TenantID <= 0 {
+		return nil, fmt.Errorf("ai: ListToolInvocations 需要有效 tenantID，得到 %d", f.TenantID)
+	}
+	if f.FilterByOwner && f.OwnerUserID <= 0 {
+		return nil, fmt.Errorf("ai: 按发起人收窄时 ownerUserID 必须 > 0，得到 %d", f.OwnerUserID)
+	}
 	q := r.client.ToolInvocation.Query().
 		Where(
-			toolinvocation.TenantID(tenantID),
+			toolinvocation.TenantID(f.TenantID),
 			toolinvocation.DryRunEQ(false),
 		)
-	if state == "pending" {
+	if f.FilterByOwner {
+		q = q.Where(toolinvocation.UserIDEQ(f.OwnerUserID))
+	}
+	if f.State == "pending" {
 		// 「待办」是一个业务状态而不是单个字段取值：AI 发起的调用可能是
 		// 单人待批、双人首审、双人复审。审批人列表必须一次全部看到，
 		// 否则高危操作会卡在 awaiting_second 没人处理。
 		q = q.Where(toolinvocation.ApprovalStateIn(
 			"pending", "pending_agent", "pending_agent_two", "awaiting_second",
 		))
-	} else if state != "" {
-		q = q.Where(toolinvocation.ApprovalStateEQ(state))
+	} else if f.State != "" {
+		q = q.Where(toolinvocation.ApprovalStateEQ(f.State))
 	}
 	invocations, err := q.
 		Order(ent.Desc(toolinvocation.FieldCreatedAt)).

@@ -4,6 +4,31 @@ import (
 	"context"
 )
 
+// ToolInvocationListFilter 是工具调用列表读面的过滤条件。
+//
+// 为什么用结构体而不是继续加位置参数：本方法的调用点只有审批队列一处，
+// 但过滤维度已经是三维（租户 / 审批态 / 发起人）。用 `(ctx, tenantID, state, userID)`
+// 这种形态时，`userID` 恰好为 0 会被误读成「不按发起人过滤」——而 0 是
+// 「上下文缺失」这一 fail-closed 语义，两者绝不能落到同一个值上。结构体让
+// 每个维度都有名字，且 FilterByOwner 显式声明「本查询是否按发起人收窄」，
+// 调用方必须明确它到底要不要收窄，不能靠传 0 蒙混。
+type ToolInvocationListFilter struct {
+	// TenantID 必须 > 0：租户是硬边界，缺失由调用方 fail-closed。
+	TenantID int
+	// State 为空表示该租户全部审批态；"pending" 是业务语义的合并查询
+	// （pending / pending_agent / pending_agent_two / awaiting_second 四态）。
+	State string
+	// FilterByOwner 为真时只返回 OwnerUserID 发起的调用。
+	//
+	// 审批队列的读面收口：无 ai:approve 的角色只能看到「本人发起」的调用，
+	// 不再能看到他人的工具名/风险等级/参数。审批动作本身仍受 ai:approve 门控，
+	// 但「能看见」已经是信息泄露——参数里可能带着凭据、内网地址、业务数据。
+	FilterByOwner bool
+	// OwnerUserID 仅在 FilterByOwner 为真时生效，且必须 > 0；
+	// 否则 repository 返回错误，而不是静默退化成「不过滤」。
+	OwnerUserID int
+}
+
 // Repository interface for AI domain
 type Repository interface {
 	// Conversations
@@ -30,7 +55,7 @@ type Repository interface {
 	CreateToolInvocation(ctx context.Context, i *ToolInvocation) (*ToolInvocation, error)
 	GetToolInvocation(ctx context.Context, id int, tenantID int) (*ToolInvocation, error)
 	DecideToolInvocation(ctx context.Context, id, tenantID, actorID int, approve bool, reason string) (*ToolInvocation, error)
-	ListToolInvocations(ctx context.Context, tenantID int, state string) ([]*ToolInvocation, error)
+	ListToolInvocations(ctx context.Context, f ToolInvocationListFilter) ([]*ToolInvocation, error)
 	// CountToolInvocationsByApprovalState 按审批态分组计数（键 = approval_state）。
 	//
 	// 为什么必须新增而不是复用 ListToolInvocations 逐态调用：

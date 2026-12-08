@@ -67,10 +67,27 @@ func (s *Service) DeleteDefinition(ctx context.Context, id int, tenantID int) er
 // SLA Compliance and Monitoring
 
 // SLAComplianceResult 返回值
+//
+// Bound 的语义（2026-12-08 新增）：本工单是否绑定了 SLA（即可算出任何 deadline）。
+//
+// 为什么必须单独给一个字段，而不是靠 Compliant=true 的工单里「message 看着不对」：
+// 原实现在两个 deadline 都是零值时把 responseCompliant / resolutionCompliant
+// 保持默认 true，于是**未配置 SLA 的工单被判定为「合规」**。对一个运维管理台
+// 来说这是最坏的一类错误——「SLA 合规率 100%」既可能意味着「服务真的达标」，
+// 也可能意味着「压根没配 SLA」，而这两种情况在报表上长得一模一样，管理者
+// 据此做的决定方向相反。事件域的读面（GET /incidents/:id/sla）已按
+// bound=false 如实回答，工单域长期缺同一口径。
+//
+// 判定口径（与事件域对齐）：
+//   - 两个 deadline 都为零 → Bound=false、Status="unbound"，Compliant 置 false
+//     但 Message 明确说明「未配置」，调用方据 Bound 而非 Compliant 做展示决策；
+//   - 至少一个 deadline 非零 → Bound=true，Compliant 按实际比对结果。
 type SLAComplianceResult struct {
 	TicketID                int        `json:"ticketId"`
 	TenantID                int        `json:"tenantId"`
 	Found                   bool       `json:"found"`
+	Bound                   bool       `json:"bound"`
+	Status                  string     `json:"status"`
 	CreatedAt               *time.Time `json:"createdAt,omitempty"`
 	FirstResponseAt         *time.Time `json:"firstResponseAt,omitempty"`
 	ResolvedAt              *time.Time `json:"resolvedAt,omitempty"`
@@ -95,6 +112,7 @@ func (s *Service) CheckSLACompliance(ctx context.Context, ticketID int, tenantID
 		TicketID: ticketID,
 		TenantID: tenantID,
 		Found:    found,
+		Status:   "unbound",
 	}
 	if !found {
 		res.Message = "工单不存在或不属于该租户"
@@ -112,10 +130,37 @@ func (s *Service) CheckSLACompliance(ctx context.Context, ticketID int, tenantID
 		res.ActualResolutionMinutes = resolvedAt.Sub(createdAt).Minutes()
 	}
 
-	// 合规判定：
-	// 1) 响应合规：已首次响应 且 响应时间 <= slaResponseDeadline（deadline 未配置时视为合规）
-	// 2) 解决合规：已解决 且 解决时间 <= slaResolutionDeadline（deadline 未配置时视为合规）
+	// 未绑定 SLA 必须如实回答，不能落进下面的「合规」分支（2026-12-08）。
+	//
+	// 触发条件：两个 deadline 都为零。此时下面的两个 if 都不进，两个
+	// responseCompliant / resolutionCompliant 会保持初值 true，最终
+	// Compliant=true —— 这正是「SLA 未配置被报成合规」的缺陷本体。
+	//
+	// 处置选择（为什么不直接让它算成不合规就算了）：
+	//   - Compliant 置 false 是必须的：合规与否是一个只有「配了 SLA」才存在的
+	//     判断，未配时给 true 是伪造成绩，给 false 而不说明同样会被读成
+	//     「全员违规」——两个方向的错都会污染管理报表；
+	//   - 因此同时给 Bound=false + Status="unbound" + 显式 Message，
+	//     让调用方能区分三种状态：没配 SLA / 配了且达标 / 配了且违规。
+	//   - 早退而不是继续往下算：没有 deadline 就没有「实际响应分钟数」之外的
+	//     任何合规语义，继续算只会得到更精致的假答案。
+	if slaResponseDeadline.IsZero() && slaResolutionDeadline.IsZero() {
+		res.Bound = false
+		res.Compliant = false
+		res.Message = "该工单未绑定 SLA（响应/解决截止时间均未配置），合规与否不适用"
+		return res, nil
+	}
+	res.Bound = true
+	res.Status = "active"
+
+	// 合规判定（走到这里的工单**至少有一个** deadline 非零，两个都为零的
+	// 已在上面按 bound=false 早退，不会再落进来）：
+	// 1) 响应合规：已首次响应 且 响应时间 <= slaResponseDeadline
+	// 2) 解决合规：已解决 且 解决时间 <= slaResolutionDeadline
 	// 3) 仍处于处理中（未解决）：若当前时间未超过 slaResolutionDeadline，则视为临时合规
+	// 单侧未配置时该侧保持初值 true，表示「这一侧不约束」——这是有意的：
+	// 只配响应时限的租户不应因「没配解决时限」被报违规。整体是否绑定义由
+	// Bound 字段表达，不再由 Compliant 兼任。
 	responseCompliant := true
 	resolutionCompliant := true
 

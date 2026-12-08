@@ -1334,6 +1334,21 @@ Authorization: Bearer <accessToken>
 - **实时状态只做收紧**：`breached`/`warning` 由 `computeSLAWindow` 按 `now` 重判；已 `resolved` 的记录不再被时钟推进成新违约。违约标记语义与工单一致：响应违约 = 未响应且已超期，或首次响应晚于截止；解决违约同理。
 - 事件不存在或跨租户访问 `404`/`4004`，非数字 ID `400`/`1001`，未认证 `401`。回归见 `itsm-backend/router/incident_sla_route_test.go`（含「未接入 SLA 服务时如实 `bound=false`、接上后 `bound=true` 且剩余分钟在窗口内」两态）。
 
+### 工单 SLA 合规检查
+
+```http
+POST /sla/check-compliance/{ticketId}
+Authorization: Bearer <accessToken>
+```
+
+`200` 返回 `SLAComplianceResult`：`{ticketId, tenantId, found, bound, status, createdAt, firstResponseAt, resolvedAt, actualResponseMinutes, actualResolutionMinutes, compliant, message}`。
+
+- **`bound` 与 `compliant` 是两个问题**（2026-12-08 补齐）：`bound=false` 且 `status="unbound"` 表示这张工单**没有绑定任何 SLA**（响应/解决截止时间均未配置），此时 `compliant` 恒为 `false` 且 `message` 显式说明「未绑定」。修复前这里返回 `compliant=true`——把「没配 SLA」报成了合规成绩，而它与「配了且真的达标」在报表上长得一模一样，管理者据此做的决定方向相反。调用方**必须**据 `bound` 而非 `compliant` 判断「合规语义是否适用」。
+- **单侧配置仍是已绑定**：只配响应时限的租户 `bound=true`，未配置的那一侧不构成约束（该侧判定保持放行），不会因缺解决时限被整单报违规。
+- **违规落库**：判定 `compliant=false` 且确实已绑定时会登记 `sla_violations`（同一工单同一类型只保留一条未解决违规，重复调用不灌水）；`bound=false` 的工单不落违规——没绑 SLA 就没有违规可言。
+- 工单不存在或跨租户 `200` + `found=false`（消息「工单不存在或不属于该租户」），不暴露 ID 可枚举信号；未认证 `401`。
+- 回归见 `itsm-backend/handlers/sla/compliance_unbound_test.go`（未绑定 / 单侧绑定两态）、`compliance_violation_test.go`（违规落库与幂等）。
+
 ### 交付任务失败恢复
 
 ```http
@@ -2823,6 +2838,26 @@ Authorization: Bearer <accessToken>
 持有目标工具的 `resource:action` 权限（例如审批 `create_ticket` 须持
 `ticket:write`）；工具定义缺失或漏配 Resource/Action 时 fail-closed 拒绝处理。
 拒绝票不做资格校验（宽进严出：任何持 `ai:approve` 的用户都可叫停 AI）。
+
+**审批队列读面的 `scope` 收口（2026-12-08）**：`GET /api/v1/agent/tools/invocations`
+的路由闸是 `ai:read`，而 `end_user` 默认持有该码。修复前该端点只按 `tenant_id`
+查询，于是**未见习的普通用户能读到整个租户的待批调用**——工具名、风险等级与
+服务端解包后的真实调用参数（可能含凭据、内网地址、他人单据内容）。
+「能看见」与「能审批」是两个层次的权限，不能共用一个码；审批动作受 `ai:approve`
+门控只解决了第二个层次。
+
+现在响应体新增 `scope` 字段，并据此分段返回：
+
+| `scope` | 触发条件 | 返回范围 |
+|:---|:---|:---|
+| `tenant` | 当前角色（主角色 + 附加角色，与审批端点同一判定入口）持 `ai:approve` | 租户内该状态的全部调用（原行为不变） |
+| `own` | 不持 `ai:approve`，或 RBAC 真源不可读（fail-closed） | **仅本人发起的**调用 |
+
+调用方必须读 `scope` 再解释条数——少了它，「只看到自己 3 条」会被误读成
+「队列只有 3 条」。无权限时**不返回 403**：用户查自己的调用是合理需求，
+一刀切拒绝会把正常页面弄坏。判定走 `middleware.AuthorizeResource`（多角色，
+与审批端点同源），不是单角色便捷入口——否则「附加角色授予的 `ai:approve`」
+会让人被降级成只看自己的，表现为「队列是空的」而非报错。
 `POST /api/v1/ai/tickets/{id}/analyze` 同批补 `ticket:read` 双权限（与
 investigate / incident analyze 同口径）。
 

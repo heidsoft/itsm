@@ -92,7 +92,7 @@ func (r *bizRefRepo) GetToolInvocation(_ context.Context, id, _ int) (*ai.ToolIn
 	return &ai.ToolInvocation{ID: id, TicketID: 501, ChangeID: 601, ToolName: "analyze_ddl", Status: "success"}, nil
 }
 
-func (r *bizRefRepo) ListToolInvocations(_ context.Context, _ int, _ string) ([]*ai.ToolInvocation, error) {
+func (r *bizRefRepo) ListToolInvocations(_ context.Context, _ ai.ToolInvocationListFilter) ([]*ai.ToolInvocation, error) {
 	return []*ai.ToolInvocation{{ID: 1, TicketID: 501, ChangeID: 601, ToolName: "analyze_ddl", Status: "success"}}, nil
 }
 
