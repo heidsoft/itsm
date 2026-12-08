@@ -5,7 +5,11 @@ set -euo pipefail
 version="${1:?Usage: release-notes.sh <tag> [changelog]}"
 changelog="${2:-CHANGELOG.md}"
 
-awk -v heading="## [${version#v}]" '
+# LC_ALL=C：BSD awk（macOS）在 UTF-8 locale 下用排序权重（collation weight）比较
+# 字符串，「### 发布说明」与「### 逐项改动」会被判为相等——中文标题的小节边界识别
+# 因此失效，内部逐项改动会泄漏进对外 Release 正文（2026-12-08 实测复现）。
+# 强制 C locale 后 `==` 退化为逐字节比较，判等才可靠。
+LC_ALL=C awk -v heading="## [${version#v}]" '
   /^## / {
     if (found) exit
     if ($0 == heading || index($0, heading " ") == 1) found = 1
