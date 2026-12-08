@@ -967,18 +967,22 @@ func (s *Seeder) seedDefaultTenant(ctx context.Context) *ent.Tenant {
 
 	existing, err := s.client.Tenant.Query().Where(tenant.CodeEQ(platformTenantCode)).First(ctx)
 	if err == nil && existing != nil {
+		// 初始化重放/服务重启不得覆盖运维已修改的平台租户配置。
+		// name/domain/type/billingEnabled 均可由 PUT /api/v1/tenants/:id 修改
+		// （dto.UpdateTenantRequest），属于"管理员自定义配置"。旧实现无条件把这些
+		// 字段改回基线值，导致运维配置的域名、租户类型、计费开关在下次启动被静默
+		// 重置（违反"初始化脚本不得覆盖客户配置"的基线治理约束）。
+		//
+		// status 例外：系统默认租户不允许被锁定（handler.blockIfLockingSystemTenant），
+		// 保持 active 是自愈语义而非覆盖客户配置，予以保留。
 		updated, updateErr := existing.Update().
-			SetName(rootName).
-			SetDomain(rootDomain).
 			SetStatus("active").
-			SetType(tenant.Type(rootType)).
-			SetBillingEnabled(true).
 			SetUpdatedAt(time.Now()).
 			Save(ctx)
 		if updateErr == nil {
 			existing = updated
 		}
-		s.sugar.Infow("default tenant already exists", "tenant_id", existing.ID)
+		s.sugar.Infow("default tenant already exists, operator config preserved", "tenant_id", existing.ID)
 		return existing
 	}
 
