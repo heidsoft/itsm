@@ -4094,6 +4094,46 @@ definitions:
         example: 1
         type: integer
     type: object
+  dto.IncidentSLAResponse:
+    properties:
+      bound:
+        type: boolean
+      firstResponseAt:
+        type: string
+      incidentId:
+        type: integer
+      incidentNumber:
+        type: string
+      isResolutionBreached:
+        type: boolean
+      isResponseBreached:
+        type: boolean
+      pauseReason:
+        type: string
+      pausedAt:
+        type: string
+      pausedDurationSeconds:
+        type: integer
+      priority:
+        type: string
+      resolutionDeadline:
+        type: string
+      resolutionTimeLeftMinutes:
+        type: integer
+      resolvedAt:
+        type: string
+      responseDeadline:
+        type: string
+      responseTimeLeftMinutes:
+        description: |-
+          剩余时间（分钟，可为负；paused 时按暂停前冻结值返回）。
+          与工单 TicketSLAInfo 的字段语义保持一致，前端可直接复用同一套展示组件。
+        type: integer
+      slaDefinitionId:
+        type: integer
+      status:
+        type: string
+    type: object
   dto.KPIMetricData:
     properties:
       alert:
@@ -8047,7 +8087,7 @@ info:
   description: AI-Native ITSM 平台 API：ITIL v4 核心流程（工单/事件/问题/变更/发布/服务请求）、CMDB、BPMN 工作流、知识库
     RAG、SLA、RBAC 与多租户隔离。
   title: ITSM API
-  version: 1.6.72
+  version: 1.6.73
 paths:
   /api/dashboard:
     get:
@@ -14302,6 +14342,45 @@ paths:
       security:
       - BearerAuth: []
       summary: 更新根因分析
+      tags:
+      - 事件管理
+  /api/v1/incidents/{id}/sla:
+    get:
+      description: 读取事件的 SLA 状态（2026-12-08 新增读面）。bound=false 表示该事件没有绑定任何 SLA 定义——「没配
+        SLA」与「SLA 正常且未超时」是两种语义，调用方不得混淆；status 取值 unbound/active/warning/breached/paused/met
+      parameters:
+      - description: 事件ID
+        in: path
+        name: id
+        required: true
+        type: integer
+      produces:
+      - application/json
+      responses:
+        "200":
+          description: OK
+          schema:
+            allOf:
+            - $ref: '#/definitions/common.Response'
+            - properties:
+                data:
+                  $ref: '#/definitions/dto.IncidentSLAResponse'
+              type: object
+        "400":
+          description: Bad Request
+          schema:
+            $ref: '#/definitions/common.Response'
+        "401":
+          description: Unauthorized
+          schema:
+            $ref: '#/definitions/common.Response'
+        "404":
+          description: Not Found
+          schema:
+            $ref: '#/definitions/common.Response'
+      security:
+      - BearerAuth: []
+      summary: 获取事件SLA
       tags:
       - 事件管理
   /api/v1/incidents/{id}/sla/pause:

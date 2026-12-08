@@ -10755,6 +10755,70 @@ const docTemplate = `{
                 }
             }
         },
+        "/api/v1/incidents/{id}/sla": {
+            "get": {
+                "security": [
+                    {
+                        "BearerAuth": []
+                    }
+                ],
+                "description": "读取事件的 SLA 状态（2026-12-08 新增读面）。bound=false 表示该事件没有绑定任何 SLA 定义——「没配 SLA」与「SLA 正常且未超时」是两种语义，调用方不得混淆；status 取值 unbound/active/warning/breached/paused/met",
+                "produces": [
+                    "application/json"
+                ],
+                "tags": [
+                    "事件管理"
+                ],
+                "summary": "获取事件SLA",
+                "parameters": [
+                    {
+                        "type": "integer",
+                        "description": "事件ID",
+                        "name": "id",
+                        "in": "path",
+                        "required": true
+                    }
+                ],
+                "responses": {
+                    "200": {
+                        "description": "OK",
+                        "schema": {
+                            "allOf": [
+                                {
+                                    "$ref": "#/definitions/common.Response"
+                                },
+                                {
+                                    "type": "object",
+                                    "properties": {
+                                        "data": {
+                                            "$ref": "#/definitions/dto.IncidentSLAResponse"
+                                        }
+                                    }
+                                }
+                            ]
+                        }
+                    },
+                    "400": {
+                        "description": "Bad Request",
+                        "schema": {
+                            "$ref": "#/definitions/common.Response"
+                        }
+                    },
+                    "401": {
+                        "description": "Unauthorized",
+                        "schema": {
+                            "$ref": "#/definitions/common.Response"
+                        }
+                    },
+                    "404": {
+                        "description": "Not Found",
+                        "schema": {
+                            "$ref": "#/definitions/common.Response"
+                        }
+                    }
+                }
+            }
+        },
         "/api/v1/incidents/{id}/sla/pause": {
             "put": {
                 "security": [
@@ -28718,6 +28782,63 @@ const docTemplate = `{
                 }
             }
         },
+        "dto.IncidentSLAResponse": {
+            "type": "object",
+            "properties": {
+                "bound": {
+                    "type": "boolean"
+                },
+                "firstResponseAt": {
+                    "type": "string"
+                },
+                "incidentId": {
+                    "type": "integer"
+                },
+                "incidentNumber": {
+                    "type": "string"
+                },
+                "isResolutionBreached": {
+                    "type": "boolean"
+                },
+                "isResponseBreached": {
+                    "type": "boolean"
+                },
+                "pauseReason": {
+                    "type": "string"
+                },
+                "pausedAt": {
+                    "type": "string"
+                },
+                "pausedDurationSeconds": {
+                    "type": "integer"
+                },
+                "priority": {
+                    "type": "string"
+                },
+                "resolutionDeadline": {
+                    "type": "string"
+                },
+                "resolutionTimeLeftMinutes": {
+                    "type": "integer"
+                },
+                "resolvedAt": {
+                    "type": "string"
+                },
+                "responseDeadline": {
+                    "type": "string"
+                },
+                "responseTimeLeftMinutes": {
+                    "description": "剩余时间（分钟，可为负；paused 时按暂停前冻结值返回）。\n与工单 TicketSLAInfo 的字段语义保持一致，前端可直接复用同一套展示组件。",
+                    "type": "integer"
+                },
+                "slaDefinitionId": {
+                    "type": "integer"
+                },
+                "status": {
+                    "type": "string"
+                }
+            }
+        },
         "dto.KPIMetricData": {
             "type": "object",
             "properties": {
@@ -34360,7 +34481,7 @@ const docTemplate = `{
 
 // SwaggerInfo holds exported Swagger Info so clients can modify it
 var SwaggerInfo = &swag.Spec{
-	Version:          "1.6.72",
+	Version:          "1.6.73",
 	Host:             "",
 	BasePath:         "/api/v1",
 	Schemes:          []string{},
