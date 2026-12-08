@@ -99,6 +99,7 @@ export const useTickets = (): UseTicketsReturn => {
         dateFrom: dateRange?.[0],
         dateTo: dateRange?.[1],
         isOverdue: currentFilters.isOverdue,
+        unassigned: currentFilters.unassigned,
         sortBy: currentFilters.sortBy,
         sortOrder: currentFilters.sortOrder,
       });

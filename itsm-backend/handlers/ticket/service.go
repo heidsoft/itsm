@@ -49,6 +49,50 @@ func (s *Service) SetWorkflowTerminator(t TicketWorkflowTerminator) *Service {
 	return s
 }
 
+// ListOptions 承载工单读面上「与身份有关、但不属于筛选条件」的开关。
+//
+// 为什么需要它：List 已经有一长串位置参数（tenantID、分页、filters、viewerID、
+// viewerRole），再接一个 bool 会让调用点出现 `..., currentRole, true` 这种读不出
+// 含义的实参，而且下一个开关进来时又得再改一遍签名。改用选项结构后，新增能力
+// 是加字段而不是加参数。
+type ListOptions struct {
+	// CanClaimTicket 表示调用者持有 ticket:assign，因而有资格看见本租户的
+	// **未分配**工单（待领取队列）。
+	//
+	// 这个判定**必须在 handler 层算**：ticket:assign 可能由 m2m 附加角色授予，
+	// 而 service 只拿到主角色（c.GetString("role")）。在这里按角色名反推会
+	// 静默漏掉附加角色带来的授权——那正是 HasResourcePermission 单角色判定
+	// 被替换成 AuthorizeResource 多角色判定的原因。service 只消费结论，
+	// 不自己猜。
+	CanClaimTicket bool
+
+	// OnlyUnclaimed 表示本次请求**只要**待领取单（前端「待领取」页签）。
+	//
+	// 与 CanClaimTicket 分开是两个不同的问题：
+	//   - CanClaimTicket 是能力（我是坐席、我能接单）；
+	//   - OnlyUnclaimed 是意图（这一屏我只要还没人接的单子）。
+	// 合成一个开关会让「坐席的默认工单列表」也被塞进未分配单，从而与
+	// GetStats 的读数对不上——统计卡片说「待处理 12」，列表里却多出一批
+	// 从来没算进去的单子。2026-10-20 生产实测过这类口径分叉，代价是坐席
+	// 找不到卡片指向的那批工单。默认列表口径必须与统计严格一致。
+	OnlyUnclaimed bool
+}
+
+// claimScope 按「角色档位 + 本次意图」解析工单读面范围。
+//
+// 只有**显式要待领取队列**且确实持有 ticket:assign 时才放宽到含未分配单的档位；
+// 默认列表维持 OwnedOrAssigned，与 GetStats/Search/Overdue 保持同一口径。
+// 能力不足（无 ticket:assign）时即使请求 unassigned=true 也退回最窄档：
+// 看见一堆自己点不动「认领」的单子，比看不见更糟。
+//
+// 判定逻辑收敛在 datascope.ClaimableScope，避免与工作台 KPI 等读面分叉。
+func claimScope(currentRole string, opts ListOptions) datascope.DataScope {
+	if !opts.OnlyUnclaimed {
+		return datascope.ForTicketReader(currentRole)
+	}
+	return datascope.ClaimableScope(currentRole, opts.CanClaimTicket)
+}
+
 // PauseSLA 暂停工单 SLA 计时，落到 SLA 领域的权威实现。
 func (s *Service) PauseSLA(ctx context.Context, tenantID, ticketID int, reason string) error {
 	if s.slaMonitor == nil {
@@ -165,8 +209,8 @@ func dataScopeForRole(currentRole string) datascope.DataScope {
 }
 
 // List lists tickets with pagination and filtering.
-func (s *Service) List(ctx context.Context, tenantID int, page, size int, filters map[string]interface{}, currentUserID int, currentRole string) ([]*Ticket, int, error) {
-	return s.repo.List(ctx, tenantID, page, size, filters, dataScopeForRole(currentRole), currentUserID)
+func (s *Service) List(ctx context.Context, tenantID int, page, size int, filters map[string]interface{}, currentUserID int, currentRole string, opts ListOptions) ([]*Ticket, int, error) {
+	return s.repo.List(ctx, tenantID, page, size, filters, claimScope(currentRole, opts), currentUserID)
 }
 
 // LoadUserNames 批量投影用户显示名，供响应里的 requesterName/assigneeName 使用。

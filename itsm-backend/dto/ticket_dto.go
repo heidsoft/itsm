@@ -61,8 +61,13 @@ type ListTicketsRequest struct {
 	DateFrom       *time.Time `json:"dateFrom" form:"dateFrom"` // 创建时间起始
 	DateTo         *time.Time `json:"dateTo" form:"dateTo"`     // 创建时间截止
 	IsOverdue      bool       `json:"isOverdue" form:"isOverdue"`
-	SortBy         string     `json:"sortBy" form:"sortBy" binding:"omitempty,oneof=created_at updated_at title status priority ticket_number"`
-	SortOrder      string     `json:"sortOrder" form:"sortOrder" binding:"omitempty,oneof=asc desc"`
+	// Unassigned 只返回尚未分配处理人的工单（assignee_id IS NULL），供坐席
+	// 「待领取」队列使用。需要 ticket:assign 才会真正放开范围：无该权限时
+	// 过滤照常生效但行级范围仍收窄，结果为空——看得见却点不动「认领」的单子
+	// 比看不见更糟，因此不放宽。
+	Unassigned bool   `json:"unassigned" form:"unassigned"`
+	SortBy     string `json:"sortBy" form:"sortBy" binding:"omitempty,oneof=created_at updated_at title status priority ticket_number"`
+	SortOrder  string `json:"sortOrder" form:"sortOrder" binding:"omitempty,oneof=asc desc"`
 }
 
 // TicketResponse 工单响应

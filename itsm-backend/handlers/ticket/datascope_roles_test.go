@@ -74,7 +74,9 @@ func TestService_ListAndBatchDeleteShareOneRoleVocabulary(t *testing.T) {
 
 			svc := NewService(repo, nil, nil, zap.NewNop().Sugar())
 
-			_, _, err = svc.List(ctx, 1, 1, 10, nil, 9001, code)
+			// 默认列表（不带 OnlyUnclaimed）必须落在 ForTicketReader 档位：
+			// 待领取队列的放宽只对显式请求生效，默认口径与统计保持一致。
+			_, _, err = svc.List(ctx, 1, 1, 10, nil, 9001, code, ListOptions{})
 			require.NoError(t, err)
 			repo.mu.Lock()
 			readScope := repo.lastListDataScope

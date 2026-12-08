@@ -179,8 +179,19 @@ type FilterParams struct {
 	TemplateID     *int
 	IsOverdue      bool
 	Keyword        string
-	DateFrom       *time.Time
-	DateTo         *time.Time
+	// Unassigned 为真时只返回**尚未分配给任何人**的工单（assignee_id IS NULL）。
+	//
+	// 这是前端「待领取」页签的谓词，与 DataScope 是两件事：DataScope 决定
+	// 「我能看见谁的单据」，Unassigned 决定「这一屏只要没人接的单据」。
+	// 二者叠加后，坐席的待领取队列 = 本租户内未分配 ∪ 其他可见范围之外的补集，
+	// 因此 Unassigned 单独使用时**仍受 DataScope 约束**，不会因加了这个过滤
+	// 就让非坐席角色看见本租户全部未分配单。
+	//
+	// 判定用 AssigneeIDIsNil 而非 AssigneeIDEQ(0)：该列是 Optional（可空），
+	// 未分配在库里是 NULL 而不是 0；用 0 会比较不到任何行，让「待领取」永远空。
+	Unassigned bool
+	DateFrom   *time.Time
+	DateTo     *time.Time
 	// DataScope 行级数据权限（阻断8），类型取自单一事实源 internal/datascope。
 	// DataScopeOwnedOrAssigned 时，CurrentUserID 必须非零，
 	// repository 会强制追加 Or(RequesterIDEQ(uid), AssigneeIDEQ(uid)) 谓词。

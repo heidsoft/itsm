@@ -22,6 +22,20 @@ const (
 	DataScopeDepartment
 	// DataScopeOwnedOrAssigned 仅可见本人创建或分配给本人的单据（end_user/agent）。
 	DataScopeOwnedOrAssigned
+	// DataScopeOwnedOrAssignedOrUnclaimed 在 OwnedOrAssigned 之上放开本租户的
+	// **未分配**单据（assignee_id IS NULL）。
+	//
+	// 为什么需要这一档（2026-12-08）：工单列表用 OwnedOrAssigned 收窄是对的
+	// （他人正在处理的单据不该随便看），但它把「还没人接的单子」也一起挡掉了。
+	// 结果是坐席在标准流程里**全程无单可接**——列表里没有、流程待办里没有、
+	// 「待领取」也没有，一线接单角色成了旁观者。这不是权限收紧，是权限过紧：
+	// 它保护的是「归属」，而无人归属的单子恰恰是需要被认领的那一半。
+	//
+	// 适用条件（调用方负责）：当前主体必须持有 ticket:assign（即「可以接单」），
+	// 由 datascope.ClaimableScope 统一判定，不要在各域自行推断。
+	// 未分配单据不含任何人的归属信息，因此放开它不会让别人正在处理的单据暴露；
+	// 「他人已认领」仍然落在 OwnedOrAssigned 的可见范围内，边界不变。
+	DataScopeOwnedOrAssignedOrUnclaimed
 )
 
 // MaxReportTickets 是报表读面单次查询的工单上限。此前该常量只定义在
@@ -86,6 +100,41 @@ func ForTicketReader(role string) DataScope {
 		return DataScopeAll
 	}
 	return DataScopeOwnedOrAssigned
+}
+
+// ClaimableScope 在 ForTicketReader 的结果上叠加「可接单」能力，得到工单读取范围。
+//
+// 只有同时满足「非全量」且「持有 ticket:assign」的角色才升到
+// DataScopeOwnedOrAssignedOrUnclaimed——也就是 agent 这类一线接单角色。
+//
+// 为什么不直接改 ForTicketReader：那个函数只按角色码推断，而 ticket:assign
+// 是**权限码**（可由租户在 RBAC 后台授予/撤销，附加角色也能带来）。按角色码
+// 硬编码「agent 可见未分配」会让租户撤销 agent 的 assign 权限后，坐席仍然看得见
+// 待领取队列却点不动「认领」——列表里有一堆自己没权限处理的单子，比看不见更糟。
+// 因此本函数必须拿到**运行期判定结果**，而不是靠角色名猜。
+//
+// canClaim=false（含判定不可读）时退回 OwnedOrAssigned：能力读不出来就不放宽，
+// 与 datascope 其余入口的 fail-closed 方向保持一致。
+func ClaimableScope(role string, canClaim bool) DataScope {
+	base := ForTicketReader(role)
+	if base == DataScopeAll {
+		// 管理角色本来就看全租户，无需叠加。
+		return DataScopeAll
+	}
+	// 空角色一律不放宽：身份不完整不构成可见性依据。
+	//
+	// 今天的生产调用方（handlers/ticket.canClaimTicket）走 AuthorizeResource，
+	// 它对空 roles 已返回 false，所以这行在当前接线上是冗余的。仍然显式写出，
+	// 是因为本函数是**可被任意调用方复用的公共原语**：只要有一个调用方直接传
+	// canClaim=true 而忘了校验角色，就会在本租户内放开未分配单。宁可让这里
+	// 冗余一次，也不要把「越权」寄托在调用方的自觉上。
+	if role == "" {
+		return base
+	}
+	if !canClaim {
+		return base
+	}
+	return DataScopeOwnedOrAssignedOrUnclaimed
 }
 
 // ForCIReader 返回某角色读取 CI（配置项）时的行级范围。

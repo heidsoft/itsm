@@ -486,6 +486,12 @@ func (r *EntRepository) List(ctx context.Context, tenantID int, filters *FilterP
 		if filters.AssigneeID != nil {
 			query = query.Where(ticket.AssigneeID(*filters.AssigneeID))
 		}
+		if filters.Unassigned {
+			// 未分配 = assignee_id IS NULL。**不可**写成 AssigneeID(0)：
+			// 该列 Optional，库里是 NULL，等值比较永不命中，待领取队列会
+			// 永远返回 0 条却没有任何报错（最难发现的一类失效）。
+			query = query.Where(ticket.AssigneeIDIsNil())
+		}
 		if filters.CategoryID != nil {
 			query = query.Where(ticket.CategoryID(*filters.CategoryID))
 		}
@@ -738,8 +744,13 @@ func (r *EntRepository) FindOverduePage(ctx context.Context, tenantID int, page,
 // 导出必须走同一个函数：导出是「另一个读取通道」，若单独拼查询，
 // 普通角色就能把 DataScope 之外（他人创建、未分配给本人）的工单连同
 // 描述正文一起下载走。任何新的读面都从这里取谓词，不要各写一份。
-// 仓储层只实现 All 与 OwnedOrAssigned 两档：除 All 外一律按最窄档收窄，
-// 新增枚举值时不会静默放宽权限；身份缺失同样返回空集而非全量。
+// 仓储层只实现三档：All、OwnedOrAssigned、OwnedOrAssignedOrUnclaimed。
+// 除 All 外一律按最窄档起步（新增枚举值时不会静默放宽权限）；
+// 身份缺失同样返回空集而非全量。
+//
+// 「未分配」判定用 AssigneeIDIsNil 而非 AssigneeIDEQ(0)：该列是 Optional（可空），
+// 未分配在库里是 NULL 不是 0。用 ==0 会恒不命中，于是「待领取队列」永远是空的
+// ——这是最容易写错、且测试若只写 0 值夹具也会跟着假绿的地方。
 func DataScopePredicates(scope datascope.DataScope, viewerID int) []predicate.Ticket {
 	if scope == datascope.DataScopeAll {
 		return nil
@@ -747,12 +758,18 @@ func DataScopePredicates(scope datascope.DataScope, viewerID int) []predicate.Ti
 	if viewerID <= 0 {
 		return []predicate.Ticket{ticket.IDEQ(-1)}
 	}
-	return []predicate.Ticket{
-		ticket.Or(
-			ticket.RequesterIDEQ(viewerID),
-			ticket.AssigneeIDEQ(viewerID),
-		),
+	ownedOrAssigned := ticket.Or(
+		ticket.RequesterIDEQ(viewerID),
+		ticket.AssigneeIDEQ(viewerID),
+	)
+	if scope == datascope.DataScopeOwnedOrAssignedOrUnclaimed {
+		// 再放开「本租户内无人认领」的单子。租户谓词由调用方在 query 上
+		// 已带上（TenantID），这里不重复拼，避免出现两处租户条件的口径分叉。
+		return []predicate.Ticket{
+			ticket.Or(ownedOrAssigned, ticket.AssigneeIDIsNil()),
+		}
 	}
+	return []predicate.Ticket{ownedOrAssigned}
 }
 
 // windowPredicates 把可选统计窗口翻译成与 List 完全相同的 created_at 谓词，

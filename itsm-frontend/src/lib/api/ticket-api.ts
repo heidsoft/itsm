@@ -193,6 +193,10 @@ export interface GetTicketsParams {
   dateFrom?: string;
   dateTo?: string;
   isOverdue?: boolean;
+  // 只取尚未分配处理人的工单（后端 assignee_id IS NULL）。坐席「待领取」队列用。
+  // 后端仅在调用者持 ticket:assign 时放开范围：无该权限时结果为空而不是 403，
+  // 因为「读未分配单」本身是合法读操作，只是能力不足时不放宽。
+  unassigned?: boolean;
   sortBy?: string;
   sortOrder?: 'asc' | 'desc';
 }

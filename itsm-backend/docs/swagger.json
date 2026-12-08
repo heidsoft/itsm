@@ -29397,6 +29397,10 @@
                         "problem",
                         "improvement"
                     ]
+                },
+                "unassigned": {
+                    "description": "Unassigned 只返回尚未分配处理人的工单（assignee_id IS NULL），供坐席\n「待领取」队列使用。需要 ticket:assign 才会真正放开范围：无该权限时\n过滤照常生效但行级范围仍收窄，结果为空——看得见却点不动「认领」的单子\n比看不见更糟，因此不放宽。",
+                    "type": "boolean"
                 }
             }
         },

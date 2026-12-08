@@ -10,6 +10,8 @@ import (
 	"itsm-backend/common"
 	"itsm-backend/common/handlerctx"
 	"itsm-backend/dto"
+	"itsm-backend/ent"
+	"itsm-backend/middleware"
 
 	"github.com/gin-gonic/gin"
 )
@@ -22,6 +24,35 @@ type Handler struct {
 // NewHandler creates a new ticket handler.
 func NewHandler(service *Service) *Handler {
 	return &Handler{service: service}
+}
+
+// canClaimTicket 判定当前请求者是否持有 ticket:assign（即「有资格看见并认领
+// 未分配工单」）。
+//
+// 走 middleware.AuthorizeResource 多角色并集判定，与路由层 RequirePermission
+// 同一套语义（super_admin 直通、DBOnly fail-closed），不在此处另立一份权限口径。
+//
+// 判定用 GetContextRoles(c) 而不是 c.GetString("role")：后者只有主角色，
+// ticket:assign 可能来自 m2m 附加角色，按主角色判会让这些坐席的待领取队列
+// 恒空——列表照常 200、只是永远少一批单子。
+//
+// 不用 handlerctx.GetEntClient：它在 client 缺失时会直接 AbortWithStatusJSON(500)
+// 并中断请求。这里只是一次**能力探测**，探测失败应当退化成「不放宽」，而不是把
+// 整个列表请求打成 500。故自行取原始值并做类型判定。
+func (h *Handler) canClaimTicket(c *gin.Context) bool {
+	raw, exists := c.Get("client")
+	if !exists {
+		return false
+	}
+	client, ok := raw.(*ent.Client)
+	if !ok || client == nil {
+		return false
+	}
+	tenantID, ok := handlerctx.ResolveTenantID(c)
+	if !ok {
+		return false
+	}
+	return middleware.AuthorizeResource(c.Request.Context(), client, middleware.GetContextRoles(c), "ticket", "assign", tenantID)
 }
 
 // buildTicketResponse 只做字段映射，不查库。
@@ -358,6 +389,9 @@ func (h *Handler) ListTickets(c *gin.Context) {
 	if req.IsOverdue {
 		filters["is_overdue"] = true
 	}
+	if req.Unassigned {
+		filters["unassigned"] = true
+	}
 	// 指针字段必须显式判空下传：仓储层按 filters["assignee_id"] 等键位取过滤条件，
 	// 这里漏一个键不会报错，只会让筛选静默失效并返回租户全量工单：
 	// 前端工单列表页会发送 assigneeId，漏下传时结果看着正常、范围却是错的。
@@ -381,7 +415,15 @@ func (h *Handler) ListTickets(c *gin.Context) {
 	// 直接下传会让仓储算出负偏移，直接回显又会让信封的 page/pageSize 变成 0。
 	page, pageSize := common.ValidatePagination(req.Page, req.PageSize)
 
-	tickets, total, err := h.service.List(c.Request.Context(), tenantID, page, pageSize, filters, currentUserID, currentRole)
+	// 「能否接单」必须在 handler 层用**全部生效角色**判定：service 只拿到主角色，
+	// 而 ticket:assign 可能由 m2m 附加角色授予。按主角色反推会静默漏掉附加角色，
+	// 让这些坐席的待领取队列永远为空（功能失效但不报错）。
+	opts := ListOptions{
+		CanClaimTicket: h.canClaimTicket(c),
+		OnlyUnclaimed:  req.Unassigned,
+	}
+
+	tickets, total, err := h.service.List(c.Request.Context(), tenantID, page, pageSize, filters, currentUserID, currentRole, opts)
 	if err != nil {
 		common.FailWithErr(c, err, "操作失败")
 		return

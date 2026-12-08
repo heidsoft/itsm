@@ -391,6 +391,7 @@ Query Parameters:
 - templateId: 模板过滤
 - keyword: 标题或描述关键词
 - isOverdue: 只看超期（`true`）
+- unassigned: 只看尚未分配处理人的工单（`true`，谓词为 `assignee_id IS NULL`）。见下方「待领取队列」
 - sortBy / sortOrder: 排序字段与方向（`asc` 需显式传，其余按倒序）；
   `sortBy` ∈ `created_at|updated_at|title|status|priority|ticket_number`，`sortOrder` ∈ `asc|desc`
 ```
@@ -398,6 +399,31 @@ Query Parameters:
 状态、优先级、类型与排序参数均按上表校验，非法值返回 HTTP 400 / `code: 1001`；
 2026-10-24 前这些参数完全不校验，`status=bogus` 会返回 200 + 空列表，调用方无法区分
 「没有此类工单」与「参数写错」。
+
+#### 待领取队列（`unassigned=true`）
+
+工单读面的行级范围默认是 `OwnedOrAssigned`：非管理角色只看本人创建或分配给自己的单。
+它保护的是「归属」，但也把**还没人接的单子**一起挡掉了——坐席在标准流程里于是全程无单可接
+（`agent` 视角 `total=0`，见 `docs/product/qa-multitenant-findings-2026-12-05.md` §3 第 12 条）。
+
+`unassigned=true` 在**同时满足**下列条件时把范围放开到「本人创建/受理 ∪ 本租户未分配」：
+
+| 条件 | 说明 |
+|:---|:---|
+| 调用者持有 `ticket:assign` | 由 `middleware.AuthorizeResource` 按**全部生效角色**（主角色 + m2m 附加角色）判定 |
+| 请求显式带 `unassigned=true` | 默认列表不受影响，仍与 `GET /tickets/stats` 同一口径 |
+
+两个条件缺一不可，各自的理由不同：
+
+- 只放宽权限、不看是否显式请求 → 坐席的默认列表会凭空多出一批未分配单，而 `stats` 卡片
+  没把它们算进去，出现「卡片说待处理 12、下钻列表却是 20 条」。2026-10-20 生产实测过这类
+  口径分叉，代价是坐席找不到卡片指向的那批工单。
+- 只看 `unassigned`、不校验权限 → 普通用户会看见一堆自己点不动「认领」的单子，
+  比看不见更糟。能力不足时本参数**收窄**为原范围，结果为空，而**不是** `403`：
+  读未分配单本身是合法读操作，只是不放宽范围。
+
+`assignee_id` 是可选列（未分配存 `NULL` 而非 `0`），谓词必须是 `IS NULL`；等值比较不会命中
+任何行，队列会永远返回空且无报错。
 
 **响应示例:**
 

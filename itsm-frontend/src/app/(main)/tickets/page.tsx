@@ -80,6 +80,13 @@ function TicketsPageContent() {
       setAdvancedFilters({ isOverdue: true });
       setActiveTab('list');
     }
+    // 坐席「待领取」入口：只看尚未分配处理人的工单。
+    // 权限不足时后端会收窄成空列表而不是报 403——读未分配单本身是合法读操作，
+    // 只是没有 ticket:assign 时不放开范围，所以这里不需要额外报错处理。
+    if (searchParams.get('unassigned') === 'true') {
+      setAdvancedFilters({ unassigned: true });
+      setActiveTab('list');
+    }
   }, [searchParams, router]);
 
   // 获取工单统计数据

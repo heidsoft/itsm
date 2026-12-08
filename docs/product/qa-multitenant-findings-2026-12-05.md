@@ -39,7 +39,7 @@
 | 9 | 菜单回填把无权父菜单当可点击容器：end_user（权限集实测 17 码、无 `audit:read`）仍见「审计日志」入口并落 403 页；agent（48 码、有 `user:read`）见整个「系统管理」组 | `handlers/rbac/menu_service_impl.go` `backfillParentMenus` 回填父项后未标记“容器”，前端照常渲染成可点路由 |
 | 10 | end_user 可见租户级 AI 工具审批队列内容（工具名/风险/参数） | `GET /agent/tools/invocations` 仅 `ai:read` 闸（end_user 持有）；审批动作已正确拒绝（无 `ai:approve`） |
 | 11 | end_user 待办页对 `changes`/`service-requests` 审批接口反复 403 噪声 | 页签对无权资源无条件发起请求 |
-| 12 | 坐席无「待分配队列」：datascope `OwnedOrAssigned` 有意收窄，但未分配单在列表/流程待办/待领取三处均不可见 | agent 视角 total=0；叠加 #1 后坐席在标准流程中全程无单可接 |
+| 12 | 坐席无「待分配队列」：datascope `OwnedOrAssigned` 有意收窄，但未分配单在列表/流程待办/待领取三处均不可见 | agent 视角 total=0；叠加 #1 后坐席在标准流程中全程无单可接。**已修（2026-12-08）**：`GET /tickets` 增 `unassigned=true` + `DataScopeOwnedOrAssignedOrUnclaimed` 档，仅持 `ticket:assign` 且显式请求时放开；待办队列另见 §4.1 第 6 项 |
 | 13 | 新评论立即显示「（已编辑）」 | 评论创建即置 edited 标记 |
 | 14 | 跨租户共享全局自增 ID（租户 B 首单 id=7），可推断平台总单量 | tickets 全局 sequence |
 | 15 | `switch-tenant` 响应 `user.tenantId` 返回旧租户（会话实际已切换） | 响应契约歧义，前端若依赖会显示错租户 |
@@ -104,6 +104,8 @@
 
 ### 4.1 短期（下一个迭代切片）
 1. **坐席待分配队列（#12）**：datascope 引入 `OwnedOrAssignedOrUnclaimed`——持 `ticket:assign` 的角色可见本租户未分配单；工单列表加 `unassigned=true` 过滤与“认领”动作入口。这是把 agent 从“旁观者”变成“一线接单角色”的最后一块，必须配跨租户拒绝测试。
+   - **已落地（2026-12-08）**：`GET /api/v1/tickets?unassigned=true` + `datascope.ClaimableScope`；权限判定在 handler 层用全部生效角色（含 m2m 附加角色），默认列表口径不变以守住「统计同口径」不变量。认领动作复用既有 `POST /tickets/:id/assign`（已由 `ticket:assign` 闸，无需新端点）。回归 7 例 + 四路反向验证，见 `CHANGELOG.md` `[Unreleased]` V4.0 r19。
+   - **仍未覆盖**：流程待办侧的「无主任务可见性」（`docs/product/workflow-domain-findings-2026-12-05.md` 第 62 行记载的「首个任务分配任务 assignee 为空 → 任何角色都看不到」）。该项与工单列表不同源（走 BPMN 任务读面），需单独切片。
 2. **菜单回填容器语义（#9）**：`backfillParentMenus` 产物打 `backfilled` 标记透传 DTO，前端 Sidebar 对容器项只做分组不做导航（禁点+无路由跳转）；同时审计菜单基线，把「AI 效果评估」从「审计日志」父级迁到 end_user 可达的父级。配断言：无权父菜单不可产生导航。
 3. **AI 审批队列读面收口（#10）**：`GET /agent/tools/invocations` 无 `ai:approve` 时只返回“本人发起的 invocation”；审批动作维持 `ai:approve` 闸不变。
 4. **待办页权限化请求（#11）**：前端按 auth store 的权限码条件发起 changes/service-requests 查询，无权页签显示“无权限查看”而非空态+报错。

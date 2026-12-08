@@ -207,6 +207,9 @@ func (r *EntRepository) List(ctx context.Context, tenantID int, page, size int, 
 		if v, ok := filters["is_overdue"].(bool); ok {
 			fp.IsOverdue = v
 		}
+		if v, ok := filters["unassigned"].(bool); ok {
+			fp.Unassigned = v
+		}
 		if v, ok := filters["keyword"].(string); ok {
 			fp.Keyword = v
 		}
@@ -231,9 +234,19 @@ func (r *EntRepository) List(ctx context.Context, tenantID int, page, size int, 
 	// ticket.DataScope(dataScope) 会把 2 原样传下去，仓储层的行级谓词永不命中，
 	// 普通角色因此读到全租户工单。
 	// 未知档位一律按最窄档处理，保证新增枚举值时不会静默放宽权限。
-	if dataScope == datascope.DataScopeAll {
+	//
+	// 这里必须**显式列出**每一档，不能用 `if All else 最窄` 的二分：新增
+	// OwnedOrAssignedOrUnclaimed（坐席待领取队列，2026-12-08）时若继续按二分，
+	// 它会静默落进最窄档，缺了档位的可见性却看不出来——列表照常 200、只是永远
+	// 少一批单子，属于最难发现的一类失效。
+	switch dataScope {
+	case datascope.DataScopeAll:
 		fp.DataScope = datascope.DataScopeAll
-	} else {
+	case datascope.DataScopeOwnedOrAssignedOrUnclaimed:
+		fp.DataScope = datascope.DataScopeOwnedOrAssignedOrUnclaimed
+	default:
+		// Department 与任何未知档位：仓储层不支持部门树收窄，
+		// 按最窄档（本人创建/本人受理）处理，宁可少看不可多看。
 		fp.DataScope = datascope.DataScopeOwnedOrAssigned
 	}
 	fp.CurrentUserID = currentUserID
