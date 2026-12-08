@@ -178,6 +178,70 @@ func TestMaskSensitiveFields_InvalidKeyEscapeFallsBack(t *testing.T) {
 	require.Equal(t, body, MaskSensitiveFields(body))
 }
 
+// OAuth 授权码按端点上下文脱敏（V4.0 r13）。
+// SSOBindRequest（dto/sso_dto.go）的 code 是一次性授权码；同为 code 键名，
+// 在业务端点却是 tenant/provider/country/response code，绝不能全局掩码。
+func TestMaskSensitiveFieldsForAudit_SSOEndpointsMaskCode(t *testing.T) {
+	body := `{"provider":"corp-oidc","state":"forged-state","code":"forged-code"}`
+	for _, path := range []string{
+		"/api/v1/auth/sso/bind",
+		"/api/v1/auth/sso/unbind",
+		"/api/v1/auth/sso/callback",
+	} {
+		t.Run(path, func(t *testing.T) {
+			masked := MaskSensitiveFieldsForAudit(body, path)
+			require.NotContains(t, masked, "forged-code", "授权码必须脱敏")
+			require.Contains(t, masked, `"code":"***"`, "保留键名便于审计定位")
+			require.Contains(t, masked, "corp-oidc", "非敏感字段保留")
+			require.True(t, json.Valid([]byte(masked)))
+		})
+	}
+}
+
+func TestMaskSensitiveFieldsForAudit_NonSSOEndpointsKeepCode(t *testing.T) {
+	// 反向保护：全仓大量 DTO 用 code 表示业务编码，非 SSO 端点原样保留，
+	// 否则审计正文里最关键的定位线索被抹掉（这正是「不能全局加 code」的原因）。
+	cases := map[string]string{
+		"/api/v1/tenants":            `{"code":"TENANT-001","name":"租户A"}`,
+		"/api/v1/auth/sso/providers": `{"code":"corp-oidc","enabled":true}`,
+		"/api/v1/changes":            `{"code":"CHG-2026-001","risk":"high"}`,
+	}
+	for path, body := range cases {
+		t.Run(path, func(t *testing.T) {
+			require.Equal(t, body, MaskSensitiveFieldsForAudit(body, path),
+				"业务端点 code 不得被误伤")
+		})
+	}
+}
+
+func TestMaskSensitiveFieldsForAudit_CodeVariantsAndIdempotent(t *testing.T) {
+	// 键名大小写/转义变体与通用名单走同一归一化路径。
+	cases := []string{
+		`{"Code":"secret-code"}`,
+		`{"CODE":"secret-code"}`,
+		`{"co\u0064e":"secret-code"}`,
+	}
+	for _, body := range cases {
+		t.Run(body, func(t *testing.T) {
+			once := MaskSensitiveFieldsForAudit(body, "/api/v1/auth/sso/bind")
+			require.NotContains(t, once, "secret-code")
+			require.Equal(t, once, MaskSensitiveFieldsForAudit(once, "/api/v1/auth/sso/bind"),
+				"重复脱敏不得继续变化")
+		})
+	}
+}
+
+func TestMaskSensitiveFieldsForAudit_SSOEndpointKeepsGenericMasking(t *testing.T) {
+	// 上下文脱敏是在通用名单之上叠加，不得削弱既有 password/token 脱敏。
+	body := `{"code":"auth-code","password":"PlainPass2026!","accessToken":"tok-v","title":"绑定失败"}`
+	masked := MaskSensitiveFieldsForAudit(body, "/api/v1/auth/sso/bind")
+	require.NotContains(t, masked, "auth-code")
+	require.NotContains(t, masked, "PlainPass2026!")
+	require.NotContains(t, masked, "tok-v")
+	require.Contains(t, masked, `"title":"绑定失败"`)
+	require.True(t, json.Valid([]byte(masked)))
+}
+
 func TestIsSensitiveFieldKey_UsesHumanWrittenKey(t *testing.T) {
 	require.True(t, IsSensitiveFieldKey("passWord"))
 	require.False(t, IsSensitiveFieldKey(`pass\u0077ord`))

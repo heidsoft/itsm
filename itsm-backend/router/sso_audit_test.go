@@ -110,12 +110,17 @@ func TestSSOSelfServiceEndpointsAreAudited(t *testing.T) {
 		assert.Equal(t, user.ID, row.UserID, "审计必须归属真实操作者")
 		assert.NotZero(t, row.StatusCode, "必须记录真实状态码")
 		assert.NotEmpty(t, row.Action, "动作语义不能为空（否则审计只能看到 URL）")
-		// 正文脱敏：本用例刻意不断言 code 字段（见文件末尾「已知残余风险」），
-		// 但必须确认通用脱敏链在工作——把 provider 名之类非敏感字段保留，
-		// 而 password/token 类键名一律掩码。
+		// 正文脱敏：OAuth 授权码是一次性凭据，绝不能以明文留在审计正文里。
+		// 同时确认非敏感字段保留——否则正文全是 ***，审计等于没有。
 		if row.RequestBody != nil {
 			assert.Contains(t, *row.RequestBody, "corp-oidc",
 				"非敏感字段应保留以便审计追溯（否则正文全是 ***，审计等于没有）")
+			assert.NotContains(t, *row.RequestBody, "forged-code",
+				"OAuth 授权码不得以明文写入审计正文")
+			assert.Contains(t, *row.RequestBody, `"code":"***"`,
+				"授权码字段应被掩码且保留键名，便于审计看出脱敏位置")
+		} else {
+			t.Fatal("审计正文不得为空，否则无法验证脱敏")
 		}
 	}
 
@@ -155,20 +160,16 @@ func auditResourceOf(path, method string) (string, string, string) {
 	return "", method, ""
 }
 
-// 已知残余风险（本轮刻意不修，另案跟进）：
+// OAuth 授权码脱敏（V4.0 r13，2026-12-08）：
 //
-// OAuth 授权码字段 `code` 在 audit_logs.request_body 里是**明文**——
-// middleware/mask.go 的敏感键名单只覆盖 password/token/secret 一类后缀，
-// 不含 code。该值一次性且短期有效（回调后即被 IdP 作废），但「审计读权限
-// 即可看到绑定尝试的授权码」仍不合规。
+// 历史上 code 字段在 audit_logs.request_body 里是明文——通用脱敏名单只覆盖
+// password/token/secret 一类后缀，刻意不含 code，因为全仓大量 DTO 用 code
+// 表示业务编码（tenant code、provider code、country code、response code），
+// 一律掩码会抹掉审计正文里最关键的定位线索。
 //
-// 不能简单地把 "code" 加进名单：全仓大量 DTO 用 code 表示业务编码
-// （tenant code、provider code、country code、response code），一律掩码会
-// 把审计正文里最关键的定位线索抹掉。正确修法是按端点上下文精确掩码
-// （SSO 绑定/回调的 body 里才有授权码语义），需要独立设计——不在本轮
-// 「零 schema 变更的行为门禁收口」范围内。
-//
-// 记在这里而不是写在 CHANGELOG「已修复」里：未修就是未修。
+// 修法按端点上下文精确掩码：只有 SSO OAuth 端点（bind/unbind/callback）
+// 的 body 里 code 才按「OAuth 授权码」处理，其余端点的 code 原样保留。
+// 上面的正文字节断言与 middleware 层的纯函数用例共同钉死这条边界。
 
 // 解析校验用的 envelope（保留以便后续扩展断言 data 字段）。
 var _ = json.Unmarshal

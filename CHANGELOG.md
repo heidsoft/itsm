@@ -42,7 +42,9 @@
   4. **事件域无 SLA 读端点**：工单与问题都有 `GET /:id/sla`，事件域只有 pause/resume 写端点，值班人在事件详情看不到剩余响应/解决时间。新增 `GET /api/v1/incidents/:id/sla`，与问题域严格同口径——`bound=false` 是「没配 SLA」的如实回答（绝不伪造 active/ok），无状态行不编造 deadline，暂停中按暂停时刻冻结计时，实时状态只做 breached/warning 收紧；返回剩余分钟数与响应/解决违约标记（与工单字段语义一致，前端可复用同一展示组件）。
   5. **SSO 绑定/解绑零审计**：`router/sso_routes.go` 的账号自助组只有 AuthMiddleware，生产 `audit_logs` 里 `resource='sso'` 行数恒为 0——「把外部 IdP 身份挂到我的账号」是账号接管的核心动作，零审计等于事后无法追责。现在该组挂上 AuditMiddleware（与 `/auth/me`、`/auth/switch-tenant` 同一模式），实测成功与失败请求各留且只留 1 行。
   验证：五条门禁各有正向放行路径 + 负例，共新增 29 例（change 10、known_error 11、incident SLA 路由 7 子例、SSO 审计 1 例），全部用真实 ent/真实路由装配而非内存 mock；五处反向验证逐条中和后精确变红、其余仍绿，`cmp` 逐字恢复。全量后端 134 包、`internal/layering` 分层守卫、`go vet` 均绿。
-  已知残余风险（未修，另案）：OAuth 授权码字段 `code` 在审计正文里仍是明文——全局掩码名单不能简单加 `code`（全仓大量 DTO 用 code 表示业务编码，一律掩码会抹掉最关键定位线索），需按端点上下文精确掩码的独立设计。
+  OAuth 授权码字段 `code` 在审计正文里曾为明文（本段当时登记为未修）；已由下方 V4.0 r13 条目按端点上下文精确掩码闭合。
+
+- **Fix（安全 / 审计脱敏，V4.0 r13）**：OAuth 授权码不再以明文写入 `audit_logs.request_body`。`POST /api/v1/auth/sso/bind|unbind` 的 body 带一次性授权码 `code`（`SSOBindRequest.Code`），而审计中间件写库前的 `MaskSensitiveFields` 通用名单刻意不含 `code`（全仓大量 DTO 用 code 表示业务编码 tenant/provider/country/response code，全局掩码会抹掉审计正文里最关键的定位线索），于是 `audit:read` 权限即可读走绑定尝试的授权码——违反凭据不落明文日志的安全基线。修复采用**按端点上下文精确掩码**：新增 `MaskSensitiveFieldsForAudit(body, path)`，在通用名单之上叠加「SSO OAuth 端点集合（bind/unbind/callback 完整路径精确匹配）的 `code` 键」脱敏，其余端点与其它 `code` 键原样保留；审计中间件写库点改调该函数并传入 `c.Request.URL.Path`。零 schema / 迁移 / 权限码 / 路由 / API 契约 / 前端改动。回归：HTTP 层复用真实 `SetupRoutes` + 真实审计表，断言两条端点正文不含授权码明文且保留 `"code":"***"` 与非敏感字段；middleware 纯函数层锁死端点精确匹配（非 SSO 端点的 code 不误伤）、键名大小写/JSON 转义变体、幂等、通用脱敏不被削弱。两路反向验证——中和端点判断 → SSO 用例精确变红而业务端点仍绿；把 `code` 加进通用名单 → 业务端点 code 被误伤用例变红——证明「按端点精确」既必要又不可退化为全局掩码，两路均 `cmp` 逐字恢复。设计见 `docs/engineering/sso-oauth-code-audit-masking-design.md`。
 
 - 修复工作流导出与克隆：流程发布过多次后，导出和克隆不再固定取 `1.0.0` 旧版本——前端入口不传版本号时改为取最新版本，避免导出 404、克隆错版本；显式指定版本号的行为不变。设计见 `docs/engineering/bpmn-export-clone-latest-version-design.md`。
 
