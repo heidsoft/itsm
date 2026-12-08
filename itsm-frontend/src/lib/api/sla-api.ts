@@ -348,6 +348,9 @@ export class SLAApi {
     totalViolations: number;
     openViolations: number;
     overallComplianceRate: number;
+    // 合规率是否有可解释样本。false 时 overallComplianceRate 仅为占位 0，
+    // 前端必须显示「暂无数据」而非 0%（规范 §5.5）。
+    hasData: boolean;
   }> {
     return httpClient.get('/api/v1/sla/stats');
   }

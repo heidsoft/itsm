@@ -126,11 +126,18 @@ type SLAComplianceReport struct {
 // 后端此前返回 snake_case map，页面拿到的永远是 undefined。
 // 计数来自 Count 查询，不受列表分页上限影响（旧实现最多只看到 1000 行）。
 type SLAStatsResponse struct {
-	TotalDefinitions      int     `json:"totalDefinitions" example:"12"`
-	ActiveDefinitions     int     `json:"activeDefinitions" example:"10"`
-	TotalViolations       int     `json:"totalViolations" example:"37"`
-	OpenViolations        int     `json:"openViolations" example:"4"`
+	TotalDefinitions  int `json:"totalDefinitions" example:"12"`
+	ActiveDefinitions int `json:"activeDefinitions" example:"10"`
+	TotalViolations   int `json:"totalViolations" example:"37"`
+	OpenViolations    int `json:"openViolations" example:"4"`
+	// OverallComplianceRate 是合规率（%）。当 HasData=false 时该值为 0，
+	// 仅作占位兼容旧客户端；调用方必须依据 HasData 区分「无样本」与「0% 合规」，
+	// 不得把 0 直接展示为达成率（规范 §5.5：禁止把无样本展示为 0% 达成率）。
 	OverallComplianceRate float64 `json:"overallComplianceRate" example:"92.5"`
+	// HasData 表示合规率是否有可解释的样本：
+	// totalTickets>0（工单样本）或 totalViolations>0（违规处理率样本）时为 true。
+	// 二者皆 0 时为 false，前端应显示「暂无数据」而非 0%。
+	HasData bool `json:"hasData" example:"true"`
 }
 
 // Existing SLA report DTOs remain unchanged...

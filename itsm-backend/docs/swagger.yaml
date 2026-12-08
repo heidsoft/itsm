@@ -5952,10 +5952,21 @@ definitions:
       activeDefinitions:
         example: 10
         type: integer
+      hasData:
+        description: |-
+          HasData 表示合规率是否有可解释的样本：
+          totalTickets>0（工单样本）或 totalViolations>0（违规处理率样本）时为 true。
+          二者皆 0 时为 false，前端应显示「暂无数据」而非 0%。
+        example: true
+        type: boolean
       openViolations:
         example: 4
         type: integer
       overallComplianceRate:
+        description: |-
+          OverallComplianceRate 是合规率（%）。当 HasData=false 时该值为 0，
+          仅作占位兼容旧客户端；调用方必须依据 HasData 区分「无样本」与「0% 合规」，
+          不得把 0 直接展示为达成率（规范 §5.5：禁止把无样本展示为 0% 达成率）。
         example: 92.5
         type: number
       totalDefinitions:

@@ -80,3 +80,46 @@ func TestGetSLAStats_ZeroSamplesReportZero(t *testing.T) {
 	assert.Zero(t, stats.TotalDefinitions)
 	assert.Zero(t, stats.OverallComplianceRate)
 }
+
+// HasData 是「无样本 vs 0% 合规」的区分信号（规范 §5.5）：
+// 完全无样本时必须为 false，避免前端把 0% 当成真实达成率展示。
+func TestGetSLAStats_HasDataSignal(t *testing.T) {
+	t.Run("完全无样本: HasData=false", func(t *testing.T) {
+		svc := NewService(statsRepoStub{}, zaptest.NewLogger(t).Sugar())
+		stats, err := svc.GetSLAStats(context.Background(), 1)
+		require.NoError(t, err)
+		assert.False(t, stats.HasData)
+		assert.Zero(t, stats.OverallComplianceRate)
+	})
+
+	t.Run("有工单样本: HasData=true", func(t *testing.T) {
+		svc := NewService(statsRepoStub{
+			ticketTotal: 100, metSLA: 95,
+		}, zaptest.NewLogger(t).Sugar())
+		stats, err := svc.GetSLAStats(context.Background(), 1)
+		require.NoError(t, err)
+		assert.True(t, stats.HasData)
+		assert.Equal(t, 95.0, stats.OverallComplianceRate)
+	})
+
+	t.Run("仅历史违规无工单: HasData=true（违规处理率可解释）", func(t *testing.T) {
+		svc := NewService(statsRepoStub{
+			violations: 10, open: 2,
+		}, zaptest.NewLogger(t).Sugar())
+		stats, err := svc.GetSLAStats(context.Background(), 1)
+		require.NoError(t, err)
+		assert.True(t, stats.HasData)
+		assert.Equal(t, 80.0, stats.OverallComplianceRate)
+	})
+
+	t.Run("工单样本但全部不达标: HasData=true 且合规率 0", func(t *testing.T) {
+		// 这是真实的 0%：有样本但全不合规，不能与「无样本」混为一谈。
+		svc := NewService(statsRepoStub{
+			ticketTotal: 10, metSLA: 0,
+		}, zaptest.NewLogger(t).Sugar())
+		stats, err := svc.GetSLAStats(context.Background(), 1)
+		require.NoError(t, err)
+		assert.True(t, stats.HasData)
+		assert.Zero(t, stats.OverallComplianceRate)
+	})
+}

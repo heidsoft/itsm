@@ -75,12 +75,17 @@ const SLAMonitorPage = () => {
     totalViolations: 0,
     openViolations: 0,
     overallComplianceRate: 0,
+    // 合规率样本是否充分。后端明确给出该信号；false 时不得把 0 展示成达成率。
+    hasData: false,
   });
   const [violations, setViolations] = useState<SLAViolation[]>([]);
   const [serviceSLA, setServiceSLA] = useState<ServiceSLARow[]>([]);
 
   const fetchStats = async () => {
-    if (listLoading) return;
+    // 不要用 `if (listLoading) return` 做防重入：listLoading 初值为 true
+    // （为隐藏首帧假统计卡），useEffect 首次拉取会被它直接挡掉，导致页面
+    // 数据永不加载、统计卡被 !listLoading 永久隐藏。防重入交给刷新按钮的
+    // loading 态与 useEffect 空依赖（仅 mount 一次）。
     setListLoading(true);
     try {
       const [statsData, violationResp, definitionResp] = await Promise.all([
@@ -95,6 +100,7 @@ const SLAMonitorPage = () => {
         totalViolations: statsData.totalViolations || 0,
         openViolations: statsData.openViolations || 0,
         overallComplianceRate: statsData.overallComplianceRate || 0,
+        hasData: statsData.hasData === true,
       });
 
       const allViolations = violationResp?.items || [];
@@ -274,8 +280,9 @@ const SLAMonitorPage = () => {
       total: serviceSLA.length,
       active: serviceSLA.filter((s) => s.isActive).length,
       complianceRate: stats.overallComplianceRate || 0,
+      hasData: stats.hasData,
     }),
-    [serviceSLA, stats.overallComplianceRate],
+    [serviceSLA, stats.overallComplianceRate, stats.hasData],
   );
 
   return (
@@ -431,10 +438,12 @@ const SLAMonitorPage = () => {
                     <Col xs={24} sm={8}>
                       <Card size="small" className="bg-purple-50" style={{ height: '100%' }}>
                         <Statistic
-                          title="总体合规率"
-                          value={serviceSummary.complianceRate}
-                          precision={1}
-                          suffix="%"
+                          title={serviceSummary.hasData ? '总体合规率' : '总体合规率（暂无数据）'}
+                          // 无样本时不得展示 0.0%：那会被读成「全员不合规」。
+                          // 用字符串占位而非数字，避免 precision/suffix 拼出误导性的 0.0%。
+                          value={serviceSummary.hasData ? serviceSummary.complianceRate : '—'}
+                          precision={serviceSummary.hasData ? 1 : undefined}
+                          suffix={serviceSummary.hasData ? '%' : undefined}
                           prefix={<CheckCircle size={18} className="text-purple-500" />}
                           styles={{ content: { color: '#722ed1' } }}
                         />
