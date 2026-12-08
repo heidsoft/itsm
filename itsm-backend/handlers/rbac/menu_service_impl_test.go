@@ -188,6 +188,12 @@ func TestBackfillParentMenus_NoParentNoBackfill(t *testing.T) {
 	if len(backfilled) != 1 || backfilled[0].Path != "/standalone" {
 		t.Fatalf("子菜单全被过滤时不得回填父菜单，实际: %+v", pathsOf(backfilled))
 	}
+	// 没有回填发生，容器集合必须为空。这条**不是**凑数：若 backfillParentMenus
+	// 把「权限已通过但无子项存活」的父菜单也记进容器集合，前端就会把一个本来
+	// 合法的父菜单禁掉——症状与「漏标容器」相反，但同样是错的。
+	if len(navContainers) != 0 {
+		t.Fatalf("子菜单全被过滤、未发生回填时容器集合必须为空，实际: %+v", navContainers)
+	}
 
 	// 父菜单本来就存活：回填必须幂等，不得产生重复项
 	// （过滤结果 = /reports + /reports/usage + 无码恒保留的 /standalone，共 3 项）
