@@ -102,30 +102,34 @@ type EscalateMajorIncidentRequest struct {
 }
 
 type IncidentResponse struct {
-	ID                  int              `json:"id" example:"1"`
-	Title               string           `json:"title" example:"服务器CPU使用率过高"`
-	Description         string           `json:"description" binding:"omitempty,max=5000" example:"生产环境Web服务器CPU使用率持续超过90%"`
-	Status              string           `json:"status" example:"new"`
-	Priority            string           `json:"priority" example:"high"`
-	Severity            string           `json:"severity" example:"high"`
-	Impact              string           `json:"impact" example:"medium"`
-	Urgency             string           `json:"urgency" example:"medium"`
-	IncidentNumber      string           `json:"incidentNumber" example:"INC-000001"`
-	ReporterID          int              `json:"reporterId" example:"1"`
-	ReporterName        string           `json:"reporterName,omitempty" example:"张三"`
-	AssigneeID          *int             `json:"assigneeId" example:"2"`
-	AssigneeName        string           `json:"assigneeName,omitempty" example:"李四"`
-	AssignmentGroupID   *int             `json:"assignmentGroupId,omitempty"`
-	EmailConversationID *int             `json:"emailConversationId,omitempty"`
-	ConfigurationItemID *int             `json:"configurationItemId,omitempty" example:"3"`
-	RelatedCIs          []CIInfo         `json:"relatedCIs"`
-	Category            string           `json:"category" example:"performance"`
-	Subcategory         string           `json:"subcategory" example:"cpu"`
-	ServiceType         string           `json:"serviceType,omitempty" example:"application"`
-	FailureType         string           `json:"failureType,omitempty" example:"hardware"`
-	ImpactAnalysis      *ImpactAnalysis  `json:"impactAnalysis"`
-	RootCause           *RootCause       `json:"rootCause"`
-	ResolutionSteps     []ResolutionStep `json:"resolutionSteps"`
+	ID                  int      `json:"id" example:"1"`
+	Title               string   `json:"title" example:"服务器CPU使用率过高"`
+	Description         string   `json:"description" binding:"omitempty,max=5000" example:"生产环境Web服务器CPU使用率持续超过90%"`
+	Status              string   `json:"status" example:"new"`
+	Priority            string   `json:"priority" example:"high"`
+	Severity            string   `json:"severity" example:"high"`
+	Impact              string   `json:"impact" example:"medium"`
+	Urgency             string   `json:"urgency" example:"medium"`
+	IncidentNumber      string   `json:"incidentNumber" example:"INC-000001"`
+	ReporterID          int      `json:"reporterId" example:"1"`
+	ReporterName        string   `json:"reporterName,omitempty" example:"张三"`
+	AssigneeID          *int     `json:"assigneeId" example:"2"`
+	AssigneeName        string   `json:"assigneeName,omitempty" example:"李四"`
+	AssignmentGroupID   *int     `json:"assignmentGroupId,omitempty"`
+	EmailConversationID *int     `json:"emailConversationId,omitempty"`
+	ConfigurationItemID *int     `json:"configurationItemId,omitempty" example:"3"`
+	RelatedCIs          []CIInfo `json:"relatedCIs"`
+	// Problems 是事件升级/关联出的问题摘要。problem 侧已有 AssociatedIncidents
+	// 反向可见，这里补齐事件侧，避免 ITIL 事件→问题闭环在事件详情处断裂。
+	// 仅含当前租户的问题；无关联时是空数组（非 null）。
+	Problems        []*AssociatedItemResponse `json:"problems"`
+	Category        string                    `json:"category" example:"performance"`
+	Subcategory     string                    `json:"subcategory" example:"cpu"`
+	ServiceType     string                    `json:"serviceType,omitempty" example:"application"`
+	FailureType     string                    `json:"failureType,omitempty" example:"hardware"`
+	ImpactAnalysis  *ImpactAnalysis           `json:"impactAnalysis"`
+	RootCause       *RootCause                `json:"rootCause"`
+	ResolutionSteps []ResolutionStep          `json:"resolutionSteps"`
 	// Resolution 是解决说明的平字段，与工单的 resolution 对齐。
 	//
 	// 事件没有独立的 resolution 列：resolve 动作把说明写成 resolutionSteps

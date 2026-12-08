@@ -28678,6 +28678,13 @@
                     "type": "string",
                     "example": "high"
                 },
+                "problems": {
+                    "description": "Problems 是事件升级/关联出的问题摘要。problem 侧已有 AssociatedIncidents\n反向可见，这里补齐事件侧，避免 ITIL 事件→问题闭环在事件详情处断裂。\n仅含当前租户的问题；无关联时是空数组（非 null）。",
+                    "type": "array",
+                    "items": {
+                        "$ref": "#/definitions/dto.AssociatedItemResponse"
+                    }
+                },
                 "relatedCIs": {
                     "type": "array",
                     "items": {
