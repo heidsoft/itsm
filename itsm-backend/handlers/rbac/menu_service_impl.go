@@ -249,6 +249,31 @@ func (s *menuServiceImpl) UpdateMenu(ctx context.Context, id int, req *dto.Updat
 		return nil, fmt.Errorf("菜单不存在: %w", err)
 	}
 
+	// 禁用/隐藏带活跃子菜单的父级会让整棵子树从导航静默消失：
+	// GetUserMenus 只查 is_enabled=true && is_visible=true 的行，
+	// backfillParentMenus 无法从该集合里找回被关掉的父级，buildMenuTree
+	// 会把失去父节点的子菜单整枝丢弃。删除父菜单已有子项守卫，关闭父级
+	// 却没有任何提示——同属「管理员以为只是关了一项，实际关掉一整块导航」。
+	// 这里与 DeleteMenu 同口径：先要求处理子项，再允许关闭父级。
+	if (req.IsEnabled != nil && !*req.IsEnabled) || (req.IsVisible != nil && !*req.IsVisible) {
+		activeChildren, err := s.client.Menu.Query().
+			Where(
+				menu.ParentID(id),
+				menu.TenantID(tenantID),
+				menu.IsEnabled(true),
+				menu.IsVisible(true),
+			).
+			Count(ctx)
+		if err != nil {
+			return nil, fmt.Errorf("检查子菜单失败: %w", err)
+		}
+		if activeChildren > 0 {
+			return nil, common.NewBusinessError(common.ConflictCode,
+				"请先禁用或隐藏全部子菜单，再关闭父菜单",
+				fmt.Sprintf("menu_id=%d active_children=%d", id, activeChildren))
+		}
+	}
+
 	update := menuEntity.Update()
 
 	if req.Name != nil && *req.Name != "" {

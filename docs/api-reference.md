@@ -3518,6 +3518,7 @@ DELETE /api/v1/org/teams/{id}/members           # 移除成员，权限 team:wri
 | 上级菜单非法（跨租户 / 自身 / 后代） | 400 + code 4000 |
 | 未知或跨租户的 `{id}`（读/改/删） | 404 + code 4004 `资源不存在或已被删除` |
 | 删除仍有子菜单的菜单 | 409 + code 4090 `请先删除子菜单`，父子行都不受影响 |
+| 禁用或隐藏仍有「已启用且可见」子菜单的父菜单 | 409 + code 4090 `请先禁用或隐藏全部子菜单，再关闭父菜单`，父子行都不受影响 |
 
 领域校验走 `AppError(HTTP 400)`，业务码是 **4000**；只有路径 ID 非数字、`?tenantId=` 非法、
 请求体绑定失败这类纯参数错误才是 **1001**。删除不存在的菜单不再返回成功。
@@ -3533,7 +3534,10 @@ DELETE /api/v1/org/teams/{id}/members           # 移除成员，权限 team:wri
 `itsm-backend/service/menu_service_test.go`（`TestCreateMenu_DuplicatePathReturnsConflict`、
 `TestUpdateMenu_ParentAssignmentSemantics`、`TestDeleteMenu_StateAndTenantSemantics`）与
 `itsm-frontend/src/app/(main)/admin/menus/__tests__/page.test.tsx`（从 `items` 渲染与统计口径、
-搜索命中子项、错误态、编辑保存的显式清空 payload）。
+搜索命中子项、错误态、编辑保存的显式清空 payload、权限码中文名与代码同显）、
+`itsm-backend/handlers/rbac/menu_service_impl_test.go`（`TestUpdateMenu_ClosingParentWithActiveChildren`：
+禁用/隐藏父菜单时保护可见子项并被拒绝后不落库）、
+`itsm-frontend/tests/e2e/admin-menu-permission-readability.spec.ts`（真实浏览器回显与页面错误断言）。
 
 ## 资产管理接口
 

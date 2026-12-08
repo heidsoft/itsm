@@ -1,5 +1,7 @@
 ## [Unreleased]
 
+- 修复菜单管理：权限码改为同时显示中文名称与代码，编辑时按同一口径选择；关闭父菜单前若仍有可见子菜单会明确拦截，避免子菜单从侧栏消失。
+
 - **Fix（变更审批事务内自锁，V4.0 r25）**：审批人点「通过」/「驳回」后请求永不返回——`TransitionStatus` 开启事务后仍有两处读会重新向连接池要连接（审批链走 `database.WithTenantSQL`、审批决定走全局 `entClient`），池容量=1 时第二条永远借不到，请求静默挂死（无超时、无错误、无日志）；池容量>1 时并发审批把池占满，且会签求值读到事务外快照、看不到本事务刚写入的那一票。新增 `database.WithTenantSQLTx`（复用调用方 `*sql.Tx`，租户一致性校验原样保留）与 `ListByChangeTx` 系列原语，`TransitionStatus` 三处审批链读与审批决定读统一改用事务句柄；回滚清单门禁前置到开启事务之前。零 schema / 迁移 / 权限码 / 路由 / API 契约 / 前端改动。回归：单连接池判别用例（驳回全链路 + 仓储层事务内读）与 `WithTenantSQLTx` 四条契约守卫；三路反向注入（退回池读、退回全局 client、仓储层表面接 tx 实际走池）均精确变红后 `cmp` 逐字恢复。设计见 `docs/engineering/change-approval-tx-connection-selflock-design.md`。
 
 - **Fix（事件↔问题闭环 / API 契约，V4.0 r14）**：事件详情此前看不到自己升级/关联出的问题——`problem` 侧已有 `AssociatedIncidents` 反向可见，但 `IncidentResponse` 没有任何 problems 字段，也没有 `/incidents/:id/problems` 端点，ITIL 事件→问题闭环在事件侧断裂。现在 `repository.Get` 复用 ent schema 已有的 `incident.problems` 反向边预加载问题摘要（边查询再次按 `problem.tenant_id` 过滤，与主查询的事件租户谓词构成双条件，防止关联写路径被绕过时把异租户问题带进详情），经 domain `LinkedProblem` 贯通到 `IncidentResponse.Problems []*AssociatedItemResponse`（id/title/status/number）；无关联恒为 `[]` 而非 `null`。问题 schema 编号字段为 `problem_number`，与 problem 详情输出同源。**API 契约新增字段（非破坏性）**：`GET /api/v1/incidents/:id` 的 `data.problems`，Swagger 三件套已重生成。零 schema / 迁移 / 权限码 / 路由 / 前端改动。测试走真实 handler + ent 关联边：TDD 红前置（旧代码响应无 problems 键，三用例全红）；两路反向验证——去掉边查询租户过滤则异租户问题真实泄露、隔离用例精确红，DTO 映射不消费 domain Problems 则关联用例红，均 `cmp` 逐字恢复，证明「双条件租户谓词」与「贯通映射」两环都不可省。
