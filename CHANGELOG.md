@@ -1,6 +1,7 @@
 ## [Unreleased]
 
 - **Fix（事件↔问题闭环 / API 契约，V4.0 r14）**：事件详情此前看不到自己升级/关联出的问题——`problem` 侧已有 `AssociatedIncidents` 反向可见，但 `IncidentResponse` 没有任何 problems 字段，也没有 `/incidents/:id/problems` 端点，ITIL 事件→问题闭环在事件侧断裂。现在 `repository.Get` 复用 ent schema 已有的 `incident.problems` 反向边预加载问题摘要（边查询再次按 `problem.tenant_id` 过滤，与主查询的事件租户谓词构成双条件，防止关联写路径被绕过时把异租户问题带进详情），经 domain `LinkedProblem` 贯通到 `IncidentResponse.Problems []*AssociatedItemResponse`（id/title/status/number）；无关联恒为 `[]` 而非 `null`。问题 schema 编号字段为 `problem_number`，与 problem 详情输出同源。**API 契约新增字段（非破坏性）**：`GET /api/v1/incidents/:id` 的 `data.problems`，Swagger 三件套已重生成。零 schema / 迁移 / 权限码 / 路由 / 前端改动。测试走真实 handler + ent 关联边：TDD 红前置（旧代码响应无 problems 键，三用例全红）；两路反向验证——去掉边查询租户过滤则异租户问题真实泄露、隔离用例精确红，DTO 映射不消费 domain Problems 则关联用例红，均 `cmp` 逐字恢复，证明「双条件租户谓词」与「贯通映射」两环都不可省。
+- **Fix（能力矩阵验收基线对账）**：v1.6.73 发布后 `TestAcceptanceVersionIsNotBehindLatestRelease` 持续变红（基线 `2026.12.04` 早于发布日 `2026-12-08`），阻塞所有 PR 的 Test job。复核 `git diff 765e0421d HEAD -- itsm-backend/handlers/capability/` 为空、商业契约与 README 成熟度表无实质变化、capability 包 31 个守卫除本项外全绿——能力矩阵零变化，缺的只是「发版时重新确认」动作。基线推进到 `2026.12.08`（handler.go / 商业契约 / current-state 三处同改），未改任何成熟度等级、未放宽断言。反向验证：改回旧日期该用例立即红、恢复即绿。
 
 ## [1.6.73] - 2026-12-08
 
