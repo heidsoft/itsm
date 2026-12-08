@@ -116,11 +116,10 @@ func IsSensitiveFieldKey(key string) bool {
 	return false
 }
 
-// MaskSensitiveFields masks sensitive fields in JSON request bodies for logging/audit.
-//
-// 非 JSON 或字段值本身是 JSON 字符串时也能处理：匹配的是文本层面的键值对，
-// 不依赖整体能否反序列化。已脱敏的值不会被二次匹配。
-func MaskSensitiveFields(body string) string {
+// maskFields 是脱敏的唯一实现：body 为待脱敏正文，extraExact 是「本次请求
+// 额外视为敏感的精确键名」（已归一化）。通用名单恒定生效；extraExact 只由
+// 端点上下文注入，用于那些键名本身不带敏感语义、但在特定端点承载凭据的字段。
+func maskFields(body string, extraExact map[string]bool) string {
 	if body == "" {
 		return body
 	}
@@ -135,12 +134,52 @@ func MaskSensitiveFields(body string) string {
 		if err := json.Unmarshal([]byte(`"`+key+`"`), &decoded); err == nil {
 			key = decoded
 		}
-		if !IsSensitiveFieldKey(key) {
+		sensitive := IsSensitiveFieldKey(key) || extraExact[normalizeFieldKey(key)]
+		if !sensitive {
 			return match
 		}
 		// 值统一替换成字符串 "***"，保留原键名，便于审计里看出「哪个字段被脱敏」。
 		return `"` + sub[1] + `":"***"`
 	})
+}
+
+// MaskSensitiveFields masks sensitive fields in JSON request bodies for logging/audit.
+//
+// 非 JSON 或字段值本身是 JSON 字符串时也能处理：匹配的是文本层面的键值对，
+// 不依赖整体能否反序列化。已脱敏的值不会被二次匹配。
+func MaskSensitiveFields(body string) string {
+	return maskFields(body, nil)
+}
+
+// oauthCodeEndpoints 是「body 里的 code 具有 OAuth 授权码语义」的端点路径集合。
+//
+// 不把 code 加入通用名单的原因是全仓大量 DTO 用 code 表示业务编码（tenant
+// code、provider code、country code、response code），全局掩码会把审计正文里
+// 最关键的定位线索抹掉。这里按端点做精确匹配：只有这些 SSO 认证端点的 code
+// 才是一次性授权码，其余端点原样保留。
+//
+// 采用完整路径精确匹配（而非前缀/子串）：新增 SSO 端点时必须显式登记，避免
+// 一个泛化前缀把无关业务端点的 code 一起误伤。
+var oauthCodeEndpoints = map[string]bool{
+	"/api/v1/auth/sso/bind":     true,
+	"/api/v1/auth/sso/unbind":   true,
+	"/api/v1/auth/sso/callback": true,
+}
+
+// oauthCodeExtraKeys 是 OAuth 端点额外敏感的精确键名（已归一化）。
+// 只列 code：授权码是一次性凭据。state 是 CSRF 防护值、同样一次性，但当前
+// 审计契约与缺陷登记只针对 code；刻意不扩大范围以免超出本轮证据边界。
+var oauthCodeExtraKeys = map[string]bool{"code": true}
+
+// MaskSensitiveFieldsForAudit 按端点上下文脱敏审计正文。
+//
+// path 为 c.Request.URL.Path（不含 query）。通用敏感名单恒定生效；当 path
+// 命中 oauthCodeEndpoints 时，额外把 code 键按 OAuth 授权码脱敏。
+func MaskSensitiveFieldsForAudit(body, path string) string {
+	if oauthCodeEndpoints[path] {
+		return maskFields(body, oauthCodeExtraKeys)
+	}
+	return maskFields(body, nil)
 }
 
 // MaskResponseMiddleware is optional if we later log responses

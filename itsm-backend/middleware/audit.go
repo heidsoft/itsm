@@ -269,8 +269,9 @@ func AuditMiddleware(client *ent.Client) gin.HandlerFunc {
 		if len(requestBody) > maxAuditBodyBytes {
 			requestBody = requestBody[:maxAuditBodyBytes] + "...[truncated]"
 		}
-		// mask sensitive fields
-		requestBody = MaskSensitiveFields(requestBody)
+		// mask sensitive fields（按端点上下文：SSO 认证端点的 code 是 OAuth
+		// 授权码，需额外脱敏；其他端点的 code 多为业务编码，原样保留）。
+		requestBody = MaskSensitiveFieldsForAudit(requestBody, path)
 
 		// L5：MSP 跨租户操作必须记在被操作的客户租户名下。
 		// 旧实现只取 JWT claims 的租户（MSP 自身），客户租户审计视图永远看不到
