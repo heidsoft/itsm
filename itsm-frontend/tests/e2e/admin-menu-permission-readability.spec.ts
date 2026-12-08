@@ -11,6 +11,12 @@ test('menu permission code shows localized name and raw code', async ({ page }) 
   await loginAndReturn(page);
   await page.goto('/admin/menus');
 
+  // 使用提示只描述当前真实行为，不再给与新菜单默认值不符的 10/20/30 数字示例。
+  const tip = page.locator('.ant-alert').filter({ hasText: '使用提示' });
+  await expect(tip).toContainText('同级菜单按排序号从小到大排列。');
+  await expect(tip).toContainText('关闭父菜单前，需先关闭或隐藏其启用中的子菜单。');
+  await expect(tip).not.toContainText('10、20、30');
+
   const row = page.locator('.ant-table-tbody tr:not(.ant-table-measure-row)')
     .filter({ hasText: 'incident:read' }).first();
   await expect(row).toBeVisible();
