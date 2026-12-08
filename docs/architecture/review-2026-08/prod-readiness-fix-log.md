@@ -2,7 +2,7 @@
 
 > Status: current
 
-> 对应报告:`reports/prod-readiness/2026-08-29-production-readiness-assessment.md`(NO-GO,4 项 P0)
+> 对应报告为 2026-08-29 历史快照，已在 2026-12-07 过期文档清理中移除；本文保留当时的修复台账，当前状态以根目录 ROADMAP/CHANGELOG 为准。
 > 状态图例:✅代码已修并测试 🚧待部署验证 🔴未开始
 
 ## P0 修复

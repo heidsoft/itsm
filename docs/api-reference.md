@@ -1317,7 +1317,22 @@ Authorization: Bearer <accessToken>
 
 - **绑定路径**（2026-10-21 起）：服务请求创建即按 `service_type="service_request"` 匹配 SLA 定义并写入 `sla_states`（与工单/事件/问题同一引擎同一多态表）。服务请求无 priority 字段，定义匹配不带优先级；无匹配定义即不绑定——`bound=false` + `slaStatus="unbound"` 是「没配 SLA」的如实回答，调用方不得与「SLA 正常」混淆。SLA monitor 周期扫描自动覆盖 service_request。
 - **not-found 契约**（与该域 Get 一致）：跨租户/不存在返回 **HTTP 200 + 业务码 `404`**、无 `data`——不暴露资源存在性；非数字 ID `HTTP 400` + 业务码 `1001`；未认证 401。
-- 事件域对照：事件 SLA 状态内联在 `GET /incidents/{id}` 详情响应（`slaState` 字段），无独立 `/sla` 端点；工单/问题有独立端点。四域统一走同一 `sla_states` 存储。
+- 事件域对照：事件 SLA 自 2026-12-08 起也有独立读端点 `GET /incidents/{id}/sla`（与工单/问题同口径，见「事件 SLA」一节）；`GET /incidents/{id}` 详情响应里的 `slaState` 字段仍保留，两处同源同一 `sla_states` 存储，四域统一。
+
+### 事件 SLA
+
+```http
+GET /incidents/{id}/sla
+Authorization: Bearer <accessToken>
+```
+
+`200` 返回 `dto.IncidentSLAResponse`：`{incidentId, incidentNumber, priority, bound, slaDefinitionId, status, responseDeadline, resolutionDeadline, firstResponseAt, resolvedAt, pausedDurationSeconds, pausedAt, pauseReason, responseTimeLeftMinutes, isResponseBreached, resolutionTimeLeftMinutes, isResolutionBreached}`。
+
+- **与问题域严格同口径**：事件创建时按 `service_type="incident"` + 优先级匹配 SLA 定义并写入 `sla_states`（`aggregate_type="incident"`）。`bound=false` 且 `status="unbound"` 是「租户没配 event/该优先级无匹配定义」的如实回答——**不伪造 `active`/`ok`**，调用方必须把它与「已绑定且未超时」区分开。
+- **不编造 deadline**：无 `sla_states` 行时 `responseDeadline`/`resolutionDeadline` 一律缺省（不按 60/480 分钟凭空推算），避免调用方拿到假截止时间。
+- **暂停中冻结计时**：`status="paused"` 时剩余分钟按 `pausedAt`（而非请求时刻）计算，与 SLA 引擎 `sla.SLAStatus` 的暂停冻结口径同一真源；恢复后从 `pausedDurationSeconds` 抵扣。
+- **实时状态只做收紧**：`breached`/`warning` 由 `computeSLAWindow` 按 `now` 重判；已 `resolved` 的记录不再被时钟推进成新违约。违约标记语义与工单一致：响应违约 = 未响应且已超期，或首次响应晚于截止；解决违约同理。
+- 事件不存在或跨租户访问 `404`/`4004`，非数字 ID `400`/`1001`，未认证 `401`。回归见 `itsm-backend/router/incident_sla_route_test.go`（含「未接入 SLA 服务时如实 `bound=false`、接上后 `bound=true` 且剩余分钟在窗口内」两态）。
 
 ### 交付任务失败恢复
 

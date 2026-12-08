@@ -101,18 +101,9 @@ make dev-start-docker
 
 ---
 
-## 📊 当前状态（v1.1）
+## 📊 当前状态
 
-| 维度 | 现状 | 目标 | 进度 |
-|:---|:---|:---|:---:|
-| 核心代码 CI | 后端、前端分层验证 | 持续加固 | ✅ |
-| API 契约 | 路径静态校验 + 前端契约测试 | 扩大运行时覆盖 | 🟡 |
-| 组装验证 | Compose GA Gate + API 烟测 | 补充角色 E2E | 🟡 |
-| 安全扫描 | gosec、Trivy、npm audit、TruffleHog | 持续治理 | ✅ |
-| 文档站点 | MkDocs 构建 + GitHub Pages | 持续维护 | ✅ |
-| 依赖治理 | Dependabot 周更新，人工审核合并 | 保持 | ✅ |
-
-详见根目录 [Roadmap](../ROADMAP.md) 和 [覆盖率报告](testing/coverage-report.md)。
+当前发布版本、路线与能力成熟度以根目录 [ROADMAP.md](../ROADMAP.md) 和 [CHANGELOG.md](../CHANGELOG.md) 为准；运行时能力矩阵见 `GET /api/v1/capabilities`，文档事实源规则见 [文档状态与事实源](./documentation-governance.md)。
 
 ---
 

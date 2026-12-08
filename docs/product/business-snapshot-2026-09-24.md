@@ -218,7 +218,6 @@ grep -nE "变更" README.md docs/product/itsm-commercial-capability-contract.md
 |---|---|---|
 | 商业能力契约 | [`docs/product/itsm-commercial-capability-contract.md`](./itsm-commercial-capability-contract.md) | 12 域成熟度 + CONSTRAINTS + 主链路 + OPEN QUESTIONS |
 | 领域所有权 | [`docs/architecture/domain-ownership.md`](../architecture/domain-ownership.md) | 各域迁移状态、跨领域不变量 |
-| 审批/自动化收敛时间线 | [`docs/product/approval-convergence-timeline-2026-09-27.md`](./approval-convergence-timeline-2026-09-27.md) | D-1 的落地阶段与未解缺口（替代已删除的决策对话详写版） |
 | 产品权威清单 | `output/product-canonical-2026-09-16.md`（本地工作稿） | 已落地功能全图 + 证据 |
 | 漂移审计 | `output/product-drift-overdesign-audit-2026-09-22.md`（本地工作稿） | 9 漂移 + 10 过度设计 + 11 项 8 月评审对照 |
 | 决策备忘（简版） | `output/decision-memo-2026-09-23.md`（本地工作稿） | "我的倾向 + 简略理由" |
