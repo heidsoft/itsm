@@ -11,6 +11,7 @@ import (
 	"itsm-backend/ent/incident"
 	"itsm-backend/ent/incidentevent"
 	"itsm-backend/ent/incidentrule"
+	"itsm-backend/ent/problem"
 	"itsm-backend/ent/slaviolation"
 	"itsm-backend/ent/user"
 	"itsm-backend/internal/datascope"
@@ -52,6 +53,22 @@ func optionalID(id int) *int {
 	return &id
 }
 
+// linkedProblems 从预加载的 problems 边提取问题摘要。
+// 边未预加载（Create/Update/List 路径）时返回空 slice 而非 nil，
+// 保证 DTO 的 problems 恒为 JSON 数组，前端无需判 null。
+func linkedProblems(e *ent.Incident) []*LinkedProblem {
+	out := make([]*LinkedProblem, 0, len(e.Edges.Problems))
+	for _, p := range e.Edges.Problems {
+		out = append(out, &LinkedProblem{
+			ID:     p.ID,
+			Title:  p.Title,
+			Status: p.Status,
+			Number: p.ProblemNumber,
+		})
+	}
+	return out
+}
+
 // toDomain converts ent.Incident to domain Incident
 func (r *EntRepository) toDomain(e *ent.Incident) *Incident {
 	if e == nil {
@@ -67,6 +84,7 @@ func (r *EntRepository) toDomain(e *ent.Incident) *Incident {
 		Impact:                e.Impact,
 		Urgency:               e.Urgency,
 		IncidentNumber:        e.IncidentNumber,
+		Problems:              linkedProblems(e),
 		ReporterID:            e.ReporterID,
 		AssigneeID:            optionalID(e.AssigneeID),
 		ConfigurationItemID:   optionalID(e.ConfigurationItemID),
@@ -200,6 +218,13 @@ func (r *EntRepository) Create(ctx context.Context, i *Incident) (*Incident, err
 func (r *EntRepository) Get(ctx context.Context, id int, tenantID int) (*Incident, error) {
 	i, err := r.client.Incident.Query().
 		Where(incident.IDEQ(id), incident.TenantIDEQ(tenantID)).
+		// 事件→问题闭环的事件侧可见性：复用 schema 已有的 incident.problems
+		// 反向边。边查询再次按 problem.tenant_id 过滤（主查询已过滤事件租户），
+		// 避免关联写路径被绕过时把异租户问题带进事件详情。
+		WithProblems(func(q *ent.ProblemQuery) {
+			q.Where(problem.TenantIDEQ(tenantID)).
+				Select("id", "title", "status", "problem_number")
+		}).
 		Only(ctx)
 	if err != nil {
 		return nil, err

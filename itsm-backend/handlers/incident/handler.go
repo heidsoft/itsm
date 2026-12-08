@@ -1292,6 +1292,18 @@ func (h *IncidentHandler) toDTO(i *Incident, slaState *ent.SLAState) *dto.Incide
 		dto.MapSliceToStructSlice(i.ResolutionSteps, &resolutionSteps)
 	}
 
+	// 事件→问题闭环的事件侧可见性。domain 层的 Problems 由 repository.Get
+	// 预加载并按租户过滤；无关联时仍是空 slice，序列化为 [] 而非 null。
+	problems := make([]*dto.AssociatedItemResponse, 0, len(i.Problems))
+	for _, p := range i.Problems {
+		problems = append(problems, &dto.AssociatedItemResponse{
+			ID:     p.ID,
+			Title:  p.Title,
+			Status: p.Status,
+			Number: p.Number,
+		})
+	}
+
 	// 切读：SLA 字段从 sla_states 读取，降级到内联字段。
 	var slaDefinitionID *int
 	var slaResponseDeadline *time.Time
@@ -1346,6 +1358,7 @@ func (h *IncidentHandler) toDTO(i *Incident, slaState *ent.SLAState) *dto.Incide
 		Impact:                i.Impact,
 		Urgency:               i.Urgency,
 		IncidentNumber:        i.IncidentNumber,
+		Problems:              problems,
 		ReporterID:            i.ReporterID,
 		AssigneeID:            i.AssigneeID,
 		Category:              i.Category,

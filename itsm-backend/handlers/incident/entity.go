@@ -6,15 +6,18 @@ import (
 
 // Incident represents the core incident entity
 type Incident struct {
-	ID                    int
-	Title                 string
-	Description           string
-	Status                string // 取值见 common.IncidentStatus*，事件域没有 open
-	Priority              string // ent/schema/incident.go 校验：low/medium/high/critical
-	Severity              string // low, medium, high, critical
-	Impact                string // low, medium, high, critical
-	Urgency               string // low, medium, high, critical
-	IncidentNumber        string
+	ID             int
+	Title          string
+	Description    string
+	Status         string // 取值见 common.IncidentStatus*，事件域没有 open
+	Priority       string // ent/schema/incident.go 校验：low/medium/high/critical
+	Severity       string // low, medium, high, critical
+	Impact         string // low, medium, high, critical
+	Urgency        string // low, medium, high, critical
+	IncidentNumber string
+	// Problems 与本事件关联的问题摘要（ITIL 事件→问题闭环的事件侧可见性）。
+	// 由 repository 预加载 problems 边并按租户过滤后填充；无关联为空 slice。
+	Problems              []*LinkedProblem
 	ReporterID            int
 	AssigneeID            *int
 	ConfigurationItemID   *int
@@ -46,6 +49,15 @@ type Incident struct {
 	TenantID              int
 	CreatedAt             time.Time
 	UpdatedAt             time.Time
+}
+
+// LinkedProblem 是事件详情内联的问题摘要。
+// 领域层自带轻量结构，避免 handlers/incident 反向依赖 dto 包。
+type LinkedProblem struct {
+	ID     int
+	Title  string
+	Status string
+	Number string
 }
 
 // IncidentEvent represents an audit or activity log for an incident
