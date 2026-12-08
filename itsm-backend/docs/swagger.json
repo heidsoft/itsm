@@ -29618,6 +29618,10 @@
                 "isEnabled": {
                     "type": "boolean"
                 },
+                "isNavContainer": {
+                    "description": "IsNavContainer 标记「这一项是纯导航分组，不是一个可进入的页面」。\n\n唯一来源是回填父项（backfillParentMenus）：父菜单自身权限码不满足、但子菜单\n满足，为保住层级才把它补进结果集。它不代表授权，点进去必然 403。\n注意不要按「Path 为空 / 以 -group 结尾」再推一遍：当前基线里既没有空 Path\n也没有 -group 项（2026-12-08 核验），这条推断规则从来没有被数据验证过，\n写上反而会误导后来者以为存在第二种来源。\n\n前端据此对该项只展开、不导航。此前没有这个标记，前端只能按「有没有 children」\n判断，于是把回填父项也渲染成可点路由——end_user 因此看见「审计日志」入口并\n落到 403 页（2026-12-05 多租户实测 #9）。\n\n为 true 时 Path 仍照原样下发：前端做 key 推导与展开态记忆要用它，\n只是不允许把它当作跳转目标。",
+                    "type": "boolean"
+                },
                 "isVisible": {
                     "type": "boolean"
                 },

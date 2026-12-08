@@ -17,6 +17,14 @@ export interface MenuItem {
   isEnabled: boolean;
   description?: string;
   children?: MenuItem[];
+  /**
+   * 纯导航容器：这一项只是个分组，不是可进入的页面。
+   *
+   * 后端在两种情况下置 true：① 父菜单权限码不满足、但子菜单满足，为保住层级被
+   * 回填进结果集；② 基线里显式声明的分组容器。两种情况点击都必然 403。
+   * 字段缺失按 false 处理（旧版后端 / 管理面 CRUD 响应不带该字段）。
+   */
+  isNavContainer?: boolean;
 }
 
 /**

@@ -132,7 +132,7 @@ func TestBackfillParentMenus_OrphanedSubtreePreserved(t *testing.T) {
 		t.Fatalf("过滤后应只剩 /approvals/pending，实际: %+v", pathsOf(filtered))
 	}
 
-	backfilled := svc.backfillParentMenus(filtered, menus)
+	backfilled, navContainers := svc.backfillParentMenus(filtered, menus)
 	// 修复点：两级祖先都必须被回填，否则 buildMenuTree 找不到根节点仍丢子树
 	got := map[string]bool{}
 	for _, m := range backfilled {
@@ -146,9 +146,24 @@ func TestBackfillParentMenus_OrphanedSubtreePreserved(t *testing.T) {
 
 	// 行为断言：经回填后的建树必须让「待我审批」挂在树上可达
 	// （/workflow 按 isAdminMenu 归管理菜单桶，主/管理两桶都查）
-	main, admin := svc.buildMenuTree(backfilled)
+	main, admin := svc.buildMenuTree(backfilled, navContainers)
 	if !menuTreeHasPath(main, "/approvals/pending") && !menuTreeHasPath(admin, "/approvals/pending") {
 		t.Fatalf("改前缺陷：父节点被过滤导致 /approvals/pending 整棵丢失；回填后树中必须可达")
+	}
+
+	// 容器标记断言（2026-12-08 #9）：两个被回填的祖先都必须带上 IsNavContainer，
+	// 「待我审批」是权限通过的叶子，不得被标记。
+	// 反向判据：若把标记改成「有 children 就算容器」，/approvals/pending 是叶子无
+	// children 不受影响，但真实父菜单会被误标——那条由
+	// TestBackfillParentMenus_GrantedParentIsNotContainer 负责。
+	if v, ok := findMenuDTO(main, admin, "/approvals"); !ok || !v.IsNavContainer {
+		t.Fatalf("被回填的父菜单 /approvals 必须标记为导航容器，实际: %+v", v)
+	}
+	if v, ok := findMenuDTO(main, admin, "/workflow"); !ok || !v.IsNavContainer {
+		t.Fatalf("被回填的祖父菜单 /workflow 必须标记为导航容器，实际: %+v", v)
+	}
+	if v, ok := findMenuDTO(main, admin, "/approvals/pending"); !ok || v.IsNavContainer {
+		t.Fatalf("权限通过的叶子 /approvals/pending 不得被标记为容器，实际: %+v", v)
 	}
 }
 
@@ -169,7 +184,7 @@ func TestBackfillParentMenus_NoParentNoBackfill(t *testing.T) {
 		map[string]bool{"irrelevant:read": true},
 		map[string]bool{"end_user": true},
 	)
-	backfilled := svc.backfillParentMenus(filtered, menus)
+	backfilled, navContainers := svc.backfillParentMenus(filtered, menus)
 	if len(backfilled) != 1 || backfilled[0].Path != "/standalone" {
 		t.Fatalf("子菜单全被过滤时不得回填父菜单，实际: %+v", pathsOf(backfilled))
 	}
@@ -181,7 +196,7 @@ func TestBackfillParentMenus_NoParentNoBackfill(t *testing.T) {
 		map[string]bool{"report:read": true},
 		map[string]bool{"manager": true},
 	)
-	backfilled = svc.backfillParentMenus(filtered, menus)
+	backfilled, navContainers = svc.backfillParentMenus(filtered, menus)
 	if len(backfilled) != 3 {
 		t.Fatalf("已存活的父菜单回填后不得重复，实际: %+v", pathsOf(backfilled))
 	}
@@ -194,19 +209,87 @@ func TestBackfillParentMenus_NoParentNoBackfill(t *testing.T) {
 	if reportsCount != 1 {
 		t.Fatalf("/reports 在回填结果中必须恰好出现一次，实际 %d 次", reportsCount)
 	}
+	// 这一轮 /reports 是权限通过的，不是回填进来的 → 容器集合必须为空。
+	// 这条与上一轮的「全被过滤」互为反向：同一个 /reports 菜单，一条路径下它该
+	// 被标容器（若被回填），另一条路径下它不该被标。混用「有 children」判定会
+	// 让这里恒定失败或恒定通过，掩盖真正的区分。
+	if len(navContainers) != 0 {
+		t.Fatalf("权限通过的父菜单不得进入容器集合，实际: %+v", navContainers)
+	}
 }
 
 // menuTreeHasPath 深度优先判断菜单树中是否存在目标路径。
 func menuTreeHasPath(trees []dto.MenuDTO, target string) bool {
-	for _, node := range trees {
-		if node.Path == target {
-			return true
-		}
-		if menuTreeHasPath(node.Children, target) {
-			return true
+	_, ok := findMenuDTO(trees, nil, target)
+	return ok
+}
+
+// findMenuDTO 在主/管理两桶里深度优先查找目标路径，返回命中的 DTO 副本。
+// 返回副本而非指针，是为了让断言失败时的打印不随遍历顺序抖动。
+func findMenuDTO(main, admin []dto.MenuDTO, target string) (dto.MenuDTO, bool) {
+	for _, bucket := range [][]dto.MenuDTO{main, admin} {
+		if node, ok := findMenuDTOIn(bucket, target); ok {
+			return node, true
 		}
 	}
-	return false
+	return dto.MenuDTO{}, false
+}
+
+func findMenuDTOIn(trees []dto.MenuDTO, target string) (dto.MenuDTO, bool) {
+	for _, node := range trees {
+		if node.Path == target {
+			return node, true
+		}
+		if node, ok := findMenuDTOIn(node.Children, target); ok {
+			return node, true
+		}
+	}
+	return dto.MenuDTO{}, false
+}
+
+// TestBackfillParentMenus_GrantedParentIsNotContainer 是本批 #9 的核心反向用例：
+// 同一个父菜单路径，在「权限通过」与「因回填进入」两种情况下必须得到**不同**的
+// 容器标记。这是「靠 children 推断容器」无法满足的区分——两种情况下父菜单都有
+// children。只有 backfillParentMenus 直接回传的 ID 集合能区分它们。
+//
+// 若不区分，端到端后果是：end_user 与 admin 都会看到侧边栏父项不可点，或都不
+// 可点，二者必有一错。
+func TestBackfillParentMenus_GrantedParentIsNotContainer(t *testing.T) {
+	svc := &menuServiceImpl{}
+	parentID := 40
+	menus := []*ent.Menu{
+		{ID: parentID, Name: "审计日志", Path: "/audit-logs", PermissionCode: "audit:read"},
+		{Name: "AI 效果评估", Path: "/ai/audit", PermissionCode: "ai:read", ParentID: &parentID},
+	}
+
+	// 情形 A：用户同时持有 audit:read + ai:read —— 父菜单是自己有权进入的页面
+	filtered := svc.filterMenusByPermission(
+		menus,
+		map[string]bool{"audit:read": true, "ai:read": true},
+		map[string]bool{"audit_admin": true},
+	)
+	backfilledA, containersA := svc.backfillParentMenus(filtered, menus)
+	mainA, adminA := svc.buildMenuTree(backfilledA, containersA)
+	if v, ok := findMenuDTO(mainA, adminA, "/audit-logs"); !ok || v.IsNavContainer {
+		t.Fatalf("持 audit:read 时 /audit-logs 是合法可达页面，不得标记为容器；实际: %+v (found=%v)", v, ok)
+	}
+
+	// 情形 B：用户只持 ai:read（end_user 的真实画像）—— 父菜单被过滤，只能回填
+	filtered = svc.filterMenusByPermission(
+		menus,
+		map[string]bool{"ai:read": true},
+		map[string]bool{"end_user": true},
+	)
+	backfilledB, containersB := svc.backfillParentMenus(filtered, menus)
+	mainB, adminB := svc.buildMenuTree(backfilledB, containersB)
+	if v, ok := findMenuDTO(mainB, adminB, "/audit-logs"); !ok || !v.IsNavContainer {
+		t.Fatalf("只持 ai:read 时 /audit-logs 由回填进入，必须标记为容器；实际: %+v (found=%v)", v, ok)
+	}
+
+	// 关键区分：两桶的 /audit-logs 都带 children，唯一差别就是容器标记
+	if len(containersA) != 0 || len(containersB) != 1 {
+		t.Fatalf("容器集合必须按回填事实区分：A=%+v（应空） B=%+v（应含 %d）", containersA, containersB, parentID)
+	}
 }
 
 // TestCreateMenu_DuplicatePathReturnsConflict 修复回归：menus 按 (tenant, path) 业务唯一

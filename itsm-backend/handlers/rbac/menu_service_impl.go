@@ -371,10 +371,11 @@ func (s *menuServiceImpl) GetUserMenus(ctx context.Context, userID int, tenantID
 
 	// 回填父项：子菜单通过权限过滤但父菜单未通过时，保留父菜单作为导航容器，
 	// 否则 buildMenuTree 会因为找不到父节点而丢弃整棵子树。
-	filteredMenus = s.backfillParentMenus(filteredMenus, allMenus)
+	// 第二个返回值是被回填进来的父项 ID —— 它们不代表授权，前端必须只展开不导航。
+	filteredMenus, navContainers := s.backfillParentMenus(filteredMenus, allMenus)
 
 	// 构建菜单树
-	mainMenus, adminMenus := s.buildMenuTree(filteredMenus)
+	mainMenus, adminMenus := s.buildMenuTree(filteredMenus, navContainers)
 
 	// MSP 菜单要求服务商成员身份，与 MSPMiddleware 同口径：msp:read 是 12 个内置角色
 	// 共有的读码，只按权限码过滤会把非服务商成员导航进一个必然 403 的入口。
@@ -725,7 +726,12 @@ func splitPermission(permCode string) []string {
 // 将父菜单作为纯导航容器回填到结果集，以保证 buildMenuTree 能正确构建层级——
 // 否则 buildMenuTree 只从存活的根节点出发建树，存活子菜单会因父节点缺失被整棵丢弃。
 // 回填只是展示层导航容器：被回填的父菜单不代表授权，接口仍逐请求把关。
-func (s *menuServiceImpl) backfillParentMenus(filtered, all []*ent.Menu) []*ent.Menu {
+//
+// 返回值 navContainers 是被回填进来的父项 ID 集合（只含**因回填而进入**的项）。
+// 这个集合必须显式回传，不能靠「有 children 就算容器」在 DTO 层再推一遍：
+// 真实通过权限的父菜单同样有 children，但它是一个合法可进入的页面；两者混为一谈
+// 会让前端把真正该能点的父菜单也禁掉。ID 集合是唯一能区分二者的信息。
+func (s *menuServiceImpl) backfillParentMenus(filtered, all []*ent.Menu) ([]*ent.Menu, map[int]bool) {
 	kept := make(map[int]bool, len(filtered))
 	for _, m := range filtered {
 		kept[m.ID] = true
@@ -735,6 +741,9 @@ func (s *menuServiceImpl) backfillParentMenus(filtered, all []*ent.Menu) []*ent.
 	for _, m := range all {
 		allByID[m.ID] = m
 	}
+
+	// 只记录「因回填而加入」的项。初始 kept 里的都是权限通过的，不算容器。
+	navContainers := make(map[int]bool)
 
 	changed := true
 	for changed {
@@ -750,16 +759,19 @@ func (s *menuServiceImpl) backfillParentMenus(filtered, all []*ent.Menu) []*ent.
 			if parent, ok := allByID[pid]; ok {
 				filtered = append(filtered, parent)
 				kept[pid] = true
+				navContainers[pid] = true
 				changed = true
 			}
 		}
 	}
 
-	return filtered
+	return filtered, navContainers
 }
 
-// buildMenuTree 构建菜单树
-func (s *menuServiceImpl) buildMenuTree(menus []*ent.Menu) (mainMenus, adminMenus []dto.MenuDTO) {
+// buildMenuTree 构建菜单树。
+// navContainers 是需要标记为「纯导航容器」的菜单 ID 集合（见 backfillParentMenus），
+// nil 表示不标记任何项。
+func (s *menuServiceImpl) buildMenuTree(menus []*ent.Menu, navContainers map[int]bool) (mainMenus, adminMenus []dto.MenuDTO) {
 	mainMenus = []dto.MenuDTO{}
 	adminMenus = []dto.MenuDTO{}
 
@@ -782,6 +794,7 @@ func (s *menuServiceImpl) buildMenuTree(menus []*ent.Menu) (mainMenus, adminMenu
 
 		for _, child := range children {
 			childDTO := *s.toMenuDTO(child)
+			childDTO.IsNavContainer = navContainers[child.ID]
 			childDTO.Children = buildChildren(child.ID)
 			result = append(result, childDTO)
 		}
@@ -800,6 +813,7 @@ func (s *menuServiceImpl) buildMenuTree(menus []*ent.Menu) (mainMenus, adminMenu
 	// 分离主菜单和管理菜单
 	for _, m := range rootMenus {
 		dto := *s.toMenuDTO(m)
+		dto.IsNavContainer = navContainers[m.ID]
 		dto.Children = buildChildren(m.ID)
 
 		// 根据路径判断是管理菜单还是主菜单

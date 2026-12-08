@@ -24,6 +24,13 @@ export interface MenuItem {
   badge?: string;
   capabilityKey?: string;
   children?: MenuItem[];
+  /**
+   * 纯导航容器：只用于展开子项，自身不可导航。
+   *
+   * 与「有 children」是两个独立事实——真实通过权限的父菜单同样有 children，
+   * 但它是合法可进入的页面。渲染层必须按本字段而不是 children 推断。
+   */
+  isNavContainer?: boolean;
 }
 
 // Capability 与菜单路径的映射：用于 capability 治理（disabled / unready 屏蔽入口）

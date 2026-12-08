@@ -36,7 +36,7 @@
 
 | # | 现象 | 关键证据 |
 |---|------|---------|
-| 9 | 菜单回填把无权父菜单当可点击容器：end_user（权限集实测 17 码、无 `audit:read`）仍见「审计日志」入口并落 403 页；agent（48 码、有 `user:read`）见整个「系统管理」组 | `handlers/rbac/menu_service_impl.go` `backfillParentMenus` 回填父项后未标记“容器”，前端照常渲染成可点路由 |
+| 9 | 菜单回填把无权父菜单当可点击容器：end_user（权限集实测 17 码、无 `audit:read`）仍见「审计日志」入口并落 403 页；agent（48 码、有 `user:read`）见整个「系统管理」组 | `handlers/rbac/menu_service_impl.go` `backfillParentMenus` 回填父项后未标记“容器”，前端照常渲染成可点路由。**已修（2026-12-08）**：`MenuDTO` 增 `isNavContainer`，由回填 ID 集合驱动打标（不按「有 children」反推）；前端容器项只展开不导航。两个症状同源，均已覆盖。父级迁移部分**有意未做**，见 §4.1 第 2 项 |
 | 10 | end_user 可见租户级 AI 工具审批队列内容（工具名/风险/参数） | `GET /agent/tools/invocations` 仅 `ai:read` 闸（end_user 持有）；审批动作已正确拒绝（无 `ai:approve`） |
 | 11 | end_user 待办页对 `changes`/`service-requests` 审批接口反复 403 噪声 | 页签对无权资源无条件发起请求 |
 | 12 | 坐席无「待分配队列」：datascope `OwnedOrAssigned` 有意收窄，但未分配单在列表/流程待办/待领取三处均不可见 | agent 视角 total=0；叠加 #1 后坐席在标准流程中全程无单可接。**已修（2026-12-08）**：`GET /tickets` 增 `unassigned=true` + `DataScopeOwnedOrAssignedOrUnclaimed` 档，仅持 `ticket:assign` 且显式请求时放开；待办队列另见 §4.1 第 6 项 |
@@ -59,7 +59,7 @@
 2. **业务动作与流程认领的耦合错位**：BPMN 任务归属（assignee）与工单归属（assignee_id）是两个维度；回退分配（requester 兜底）是引擎的合理默认，但业务动作（分配/接单）必须能**回收**这个默认，而不是被它锁死。回收必须 CAS（乐观并发），显式认领必须不可偷——这两个边界本次都已用测试锁死。
 3. **守卫分层各自正确、组合后互相矛盾**：handler 允许 super_admin 跨租户开户、数据库守卫按上下文租户拦写入，两层规则都对，组合起来把产品主路径堵死。教训：**每条跨层业务路径（MSP 开户、平台代运维）都要有一条端到端回归测试穿过全部守卫层**，单元层全绿不等于路径通。
 4. **错误分类的“最后一公里”丢失**：`classifyError` 已把领域文案分类好，`FailWithErr` 却只取码、丢文案。可行动的错误信息（“已被他人认领，请刷新”）是运维和用户排障的第一现场，错误映射规范必须写明“码与文案同源”。
-5. **回填/兜底逻辑改变了权限语义**：`backfillParentMenus` 出发点是导航容器不丢子树，但它把“无权父菜单”变成了可点击入口。任何“为了 UX 完整性放宽展示”的逻辑，都必须同时携带语义标记（如 backfilled=true）并让消费方（前端）改变行为，否则等于静默放宽了权限边界。
+5. **回填/兜底逻辑改变了权限语义**：`backfillParentMenus` 出发点是导航容器不丢子树，但它把“无权父菜单”变成了可点击入口。任何“为了 UX 完整性放宽展示”的逻辑，都必须同时携带语义标记并让消费方（前端）改变行为，否则等于静默放宽了权限边界。**已落地（2026-12-08，见 #9）**：标记最终命名为 `isNavContainer` 而非本条最初设想的 `backfilled`——`backfilled` 描述的是「这条曾被回填过」的历史，消费方真正需要判断的是「这条现在能不能导航」，用名字对齐语义才不会在部分过滤场景下判错。落地时还确认了一个反面教训：**“有 children 就是容器”这条推断规则不成立**，真实通过权限的父菜单同样带 children，二者只能靠回传的 ID 集合区分。
 
 ### 2.2 测试方法经验
 
@@ -106,7 +106,9 @@
 1. **坐席待分配队列（#12）**：datascope 引入 `OwnedOrAssignedOrUnclaimed`——持 `ticket:assign` 的角色可见本租户未分配单；工单列表加 `unassigned=true` 过滤与“认领”动作入口。这是把 agent 从“旁观者”变成“一线接单角色”的最后一块，必须配跨租户拒绝测试。
    - **已落地（2026-12-08）**：`GET /api/v1/tickets?unassigned=true` + `datascope.ClaimableScope`；权限判定在 handler 层用全部生效角色（含 m2m 附加角色），默认列表口径不变以守住「统计同口径」不变量。认领动作复用既有 `POST /tickets/:id/assign`（已由 `ticket:assign` 闸，无需新端点）。回归 7 例 + 四路反向验证，见 `CHANGELOG.md` `[Unreleased]` V4.0 r19。
    - **仍未覆盖**：流程待办侧的「无主任务可见性」（`docs/product/workflow-domain-findings-2026-12-05.md` 第 62 行记载的「首个任务分配任务 assignee 为空 → 任何角色都看不到」）。该项与工单列表不同源（走 BPMN 任务读面），需单独切片。
-2. **菜单回填容器语义（#9）**：`backfillParentMenus` 产物打 `backfilled` 标记透传 DTO，前端 Sidebar 对容器项只做分组不做导航（禁点+无路由跳转）；同时审计菜单基线，把「AI 效果评估」从「审计日志」父级迁到 end_user 可达的父级。配断言：无权父菜单不可产生导航。
+2. **菜单回填容器语义（#9）**：`backfillParentMenus` 产物打 `isNavContainer` 标记透传 DTO，前端 Sidebar 对容器项只做分组不做导航（禁点+无路由跳转）。配断言：无权父菜单不可产生导航。
+   - **已落地（2026-12-08）**：`dto.MenuDTO.isNavContainer` + `backfillParentMenus` 回传「因回填而加入的 ID 集合」+ `buildMenuTree` 根/子两处打标；前端 `MenuItems` 按该字段决定是否绑导航（含子项分支与 `children` 被清空后的普通分支两处兜底），`Sidebar.filterByCapability` 丢弃子项全被过滤的空容器。原方案写的「打 `backfilled` 标记」更名 `isNavContainer`：`backfilled` 读起来像「这条曾被回填过」的历史事实，而消费方需要的语义是「这条现在不可导航」——两者在部分过滤场景下会分开，用名字准确的那个。回归前后端共 7 例 + 四路反向验证（把判定退化为「有 children 即容器」会红**合法父菜单**用例，这是与推断方案的真正分野），见 `CHANGELOG.md` `[Unreleased]` V4.0 r20。
+   - **有意未做：父级迁移**。原计划要求「把『AI 效果评估』从『审计日志』父级迁到 end_user 可达的父级」，**核查后判定不能按字面执行**：该页数据源是 `GET /api/v1/ai/audit-logs` 与 `GET /api/v1/ai/evaluation`，两者路由闸都只有 `ai:read`（end_user 默认持有），而 `AITelemetryService.ListAuditLogs` 的 SQL 只按 `tenant_id` 过滤、返回 `query`（原始 prompt 文本）、`decided_by`、`suggestion_body` 与指纹——**与 #10 是同一类读面缺陷**。若此时把它迁到 end_user 可达的父级，等于把「能看见」从「一个 403 入口」升级为「全租户 AI 提示词与决策底账」。正确顺序是先按 #10 的口径收窄该端点（持 `ai:approve` → 租户全量；否则只返回本人 `user_id` 的记录），迁移随后才有意义。当前容器不可导航后，end_user 已不会落到 403 页；#9 的交互层症状已消除，剩下的是独立的安全切片，不在本节闭合。
 3. **AI 审批队列读面收口（#10）**：`GET /agent/tools/invocations` 无 `ai:approve` 时只返回“本人发起的 invocation”；审批动作维持 `ai:approve` 闸不变。
 4. **待办页权限化请求（#11）**：前端按 auth store 的权限码条件发起 changes/service-requests 查询，无权页签显示“无权限查看”而非空态+报错。
 5. **switch-tenant 响应契约（#15）**：响应增加 `activeTenantId` 显式字段（保留 `user.tenantId` 为成员关系），前端租户切换器改读新字段。

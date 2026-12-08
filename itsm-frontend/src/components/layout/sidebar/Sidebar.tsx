@@ -44,6 +44,7 @@ function convertApiMenuToSidebar(menus: MenuItemType[]): MenuItem[] {
       permission: menu.permissionCode ?? undefined,
       description: menu.description,
       capabilityKey: capabilityForPath(menu.path),
+      isNavContainer: menu.isNavContainer,
       children: menu.children ? convertApiMenuToSidebar(menu.children) : undefined,
     };
     return item;
@@ -167,6 +168,13 @@ export const Sidebar: React.FC<SidebarProps> = ({ collapsed, onCollapse, mobile 
         return [];
       }
       const children = menu.children ? filterByCapability(menu.children) : undefined;
+      // 容器项的唯一职责是承载子项。若子项被 capability 全部过滤掉，这个容器就
+      // 没有任何可展开的内容——留着只会变成一个不可点的空壳（改前更糟：它会退化
+      // 成可点的叶项，把用户导到一个本就没有权限的路径）。整项丢弃。
+      // 普通菜单（非容器）即使暂时没有可见子项也要保留：它自身就是页面。
+      if (menu.isNavContainer === true && (!children || children.length === 0)) {
+        return [];
+      }
       return [{
         ...menu,
         badge: capability?.maturity === 'pilot' ? '预览' : menu.badge,

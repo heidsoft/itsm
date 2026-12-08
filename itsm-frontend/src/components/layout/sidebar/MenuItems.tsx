@@ -111,6 +111,15 @@ export function renderMenuItems(
       }
       usedKeys.add(uniqueParentKey);
 
+      // 纯导航容器：只展开、不导航。
+      //
+      // 此前这里无条件 `if (item.path) onMenuClick(item.path)`，对回填父项同样生效
+      // ——end_user 的「审计日志」父项没有 audit:read，点进去必然落 403 页
+      // （2026-12-05 多租户实测 #9）。判定必须用后端下发的 isNavContainer，
+      // 不能退化成「有 children 就是容器」：真实通过权限的父菜单也有 children，
+      // 它该能点。
+      const isContainer = item.isNavContainer === true;
+
       return {
         key: uniqueParentKey,
         icon: item.icon,
@@ -125,11 +134,18 @@ export function renderMenuItems(
                   ? item.label
                   : undefined
             }
-            onClick={() => {
-              if (item.path) {
-                onMenuClick(item.path);
-              }
-            }}
+            onClick={
+              isContainer
+                ? undefined
+                : () => {
+                    if (item.path) {
+                      onMenuClick(item.path);
+                    }
+                  }
+            }
+            // 容器项加一个可被测试与用户感知的标记：它不可点，不做视觉强调
+            data-nav-container={isContainer ? 'true' : undefined}
+            aria-disabled={isContainer ? 'true' : undefined}
           >
             <span className="truncate">{item.label}</span>
             {item.badge && <Badge count={item.badge} size="small" className={styles.menuItemBadge} />}
@@ -144,6 +160,10 @@ export function renderMenuItems(
           }
           usedKeys.add(uniqueChildKey);
 
+          // 子项同样可能是回填容器（祖父被过滤、父项被回填时，父项在子项循环里
+          // 就是一个 child）。同一套判定，不做例外。
+          const childIsContainer = child.isNavContainer === true;
+
           return {
             key: uniqueChildKey,
             icon: child.icon,
@@ -154,13 +174,15 @@ export function renderMenuItems(
                 // antd v6 items[].onClick 在 SubMenu 展开态下偶发不触发（rc-menu 内部
                 // 事件冒泡与 title 切换竞争），保留 label 层 onClick 兜底，跟父项同
                 // 一套机制，保证「变更管理 → 新建变更」这类子项一定可跳转。
-                onClick={() => onMenuClick(child.path || child.key)}
+                onClick={childIsContainer ? undefined : () => onMenuClick(child.path || child.key)}
+                data-nav-container={childIsContainer ? 'true' : undefined}
+                aria-disabled={childIsContainer ? 'true' : undefined}
               >
                 <span className="truncate">{child.label}</span>
                 {child.badge && <Badge count={child.badge} size="small" className={styles.menuItemBadge} />}
               </div>
             ),
-            onClick: () => onMenuClick(child.path || child.key),
+            onClick: childIsContainer ? undefined : () => onMenuClick(child.path || child.key),
           };
         }),
       };
@@ -174,6 +196,12 @@ export function renderMenuItems(
     }
     usedKeys.add(uniqueKey);
 
+    // 兜底层：无 children 的分支也可能拿到容器项——上游 filterByCapability 会把
+    // 子项全部过滤掉，容器的 children 变成空数组，于是它从「有 children」分支
+    // 掉到这里。若在此恢复可点导航，前面两处修复就被绕过，用户照样落 403。
+    // 正常路径下 Sidebar 已丢弃空容器，这里只是不让缺陷从别的调用方漏进来。
+    const leafIsContainer = item.isNavContainer === true;
+
     return {
       key: uniqueKey,
       icon: item.icon,
@@ -181,7 +209,7 @@ export function renderMenuItems(
       label: (
         <div
           className={styles.menuItemLabel}
-          onClick={() => onMenuClick(item.path || item.key)}
+          onClick={leafIsContainer ? undefined : () => onMenuClick(item.path || item.key)}
           title={
             typeof item.description === 'string'
               ? item.description
@@ -189,12 +217,14 @@ export function renderMenuItems(
                 ? item.label
                 : undefined
           }
+          data-nav-container={leafIsContainer ? 'true' : undefined}
+          aria-disabled={leafIsContainer ? 'true' : undefined}
         >
           <span className="truncate">{item.label}</span>
           {item.badge && <Badge count={item.badge} size="small" className={styles.menuItemBadge} />}
         </div>
       ),
-      onClick: () => onMenuClick(item.path || item.key),
+      onClick: leafIsContainer ? undefined : () => onMenuClick(item.path || item.key),
       className: styles.menuItem,
     };
   });
