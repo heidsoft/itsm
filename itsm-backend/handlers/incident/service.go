@@ -12,6 +12,7 @@ import (
 	"itsm-backend/ent"
 	"itsm-backend/internal/commandbus"
 	"itsm-backend/internal/datascope"
+	"itsm-backend/service/sla"
 
 	"go.uber.org/zap"
 )
@@ -156,6 +157,126 @@ func (s *Service) ResumeSLA(ctx context.Context, id, tenantID int) error {
 		return common.NewBusinessError(common.ServiceUnavailableCode, "SLA 计时服务未接入", "")
 	}
 	return s.slaMonitor.ResumeSLA(ctx, tenantID, "incident", id)
+}
+
+// GetIncidentSLA 返回事件的 SLA 读面（GET /api/v1/incidents/:id/sla，2026-12-08）。
+//
+// 事件域此前只有 pause/resume 写端点：值班人在事件详情里看不到剩余响应/解决
+// 时间，只能靠「有没有被催」推断是否接近违约。工单与问题域都有读端点，
+// 事件缺一条，能力在同一套 SLA 引擎上断掉。
+//
+// 口径与问题域严格一致：
+//   - 事件不存在或跨租户 → 404（不暴露 ID 可枚举信号）；
+//   - 无 sla_states 行 → bound=false + status=unbound（「没配 SLA」的如实回答，
+//     绝不伪造成 active/ok，否则「能力没接」会被读成「服务达标」）；
+//   - 有行 → 以 sla_states 为唯一事实源，实时状态只做 breached/warning 的收紧
+//     （暂停中与已解决不做推导，直接信任存储态，与问题域同一实现）。
+func (s *Service) GetIncidentSLA(ctx context.Context, id, tenantID int) (*dto.IncidentSLAResponse, error) {
+	inc, err := s.repo.Get(ctx, id, tenantID)
+	if err != nil {
+		return nil, err
+	}
+
+	resp := &dto.IncidentSLAResponse{
+		IncidentID:     inc.ID,
+		IncidentNumber: inc.IncidentNumber,
+		Priority:       inc.Priority,
+		Bound:          false,
+		Status:         "unbound",
+	}
+	if s.slaMonitor == nil {
+		// 未接入 SLA 计时服务：同样按「未绑定」如实回答，不编造 deadline。
+		return resp, nil
+	}
+
+	state, stateErr := s.slaMonitor.GetSLAState(ctx, tenantID, "incident", id)
+	if stateErr != nil || state == nil {
+		// 无 sla_state 行 = 未绑定（租户没配 incident 定义，或优先级无匹配）。
+		// 查询报错同样保守按未绑定处理：这里读不到 deadline 就不知道该催谁，
+		// 编一个「active」比说实话风险大得多。
+		return resp, nil
+	}
+
+	resp.Bound = true
+	resp.SLADefinitionID = state.SLADefinitionID
+	resp.Status = state.Status
+	resp.PausedDurationSec = state.PausedDurationSeconds
+	if !state.ResponseDeadline.IsZero() {
+		t := state.ResponseDeadline
+		resp.ResponseDeadline = &t
+	}
+	if !state.ResolutionDeadline.IsZero() {
+		t := state.ResolutionDeadline
+		resp.ResolutionDeadline = &t
+	}
+	if !state.FirstResponseAt.IsZero() {
+		t := state.FirstResponseAt
+		resp.FirstResponseAt = &t
+	}
+	if !state.ResolvedAt.IsZero() {
+		t := state.ResolvedAt
+		resp.ResolvedAt = &t
+	}
+	if !state.PausedAt.IsZero() {
+		t := state.PausedAt
+		resp.PausedAt = &t
+	}
+	resp.PauseReason = state.PauseReason
+
+	// 剩余分钟与违约标记：按截止时间与当前时刻计算（暂停中按暂停时刻冻结）。
+	now := time.Now()
+	if state.Status == "paused" && !state.PausedAt.IsZero() {
+		now = state.PausedAt
+	}
+	computeSLAWindow(resp, now, state.FirstResponseAt, state.ResolvedAt)
+
+	// 实时状态收紧：暂停中与已解决都信任存储态，不重新推导。
+	if state.Status != "paused" && state.ResolvedAt.IsZero() {
+		derived := sla.SLAStatus(now,
+			resp.ResponseDeadline, resp.ResolutionDeadline,
+			state.FirstResponseAt, state.ResolvedAt)
+		switch derived {
+		case "breached":
+			resp.Status = "breached"
+		case "warning":
+			if state.Status == "active" {
+				resp.Status = "warning"
+			}
+		}
+	}
+	return resp, nil
+}
+
+// computeSLAWindow 按参考时刻填充剩余分钟数与违约标记。
+//
+// 与工单 TicketSLAInfo 的字段语义一致（前端可复用同一套展示组件）：
+// 剩余分钟可为负（已超期），违约标记独立于剩余值（响应已超期但解决可能未超期）。
+func computeSLAWindow(resp *dto.IncidentSLAResponse, now time.Time, firstResponseAt, resolvedAt time.Time) {
+	if resp.ResponseDeadline != nil {
+		resp.ResponseTimeLeft = minutesUntil(*resp.ResponseDeadline, now)
+		// 响应违约：已超截止时间 + 尚未首次响应；或首次响应本身就晚于截止时间。
+		switch {
+		case firstResponseAt.IsZero() && now.After(*resp.ResponseDeadline):
+			resp.IsResponseBreached = true
+		case !firstResponseAt.IsZero() && firstResponseAt.After(*resp.ResponseDeadline):
+			resp.IsResponseBreached = true
+		}
+	}
+	if resp.ResolutionDeadline != nil {
+		resp.ResolutionTimeLeft = minutesUntil(*resp.ResolutionDeadline, now)
+		// 解决违约：已超截止时间 + 尚未解决；或解决本身晚于截止时间。
+		switch {
+		case resolvedAt.IsZero() && now.After(*resp.ResolutionDeadline):
+			resp.IsResolutionBreached = true
+		case !resolvedAt.IsZero() && resolvedAt.After(*resp.ResolutionDeadline):
+			resp.IsResolutionBreached = true
+		}
+	}
+}
+
+// minutesUntil 返回 deadline - now 的分钟数（负数表示已超期）。
+func minutesUntil(deadline, now time.Time) int {
+	return int(deadline.Sub(now).Minutes())
 }
 
 func (s *Service) CreateIncidentEvent(ctx context.Context, req *dto.CreateIncidentEventRequest, tenantID int) (*dto.IncidentEventResponse, error) {

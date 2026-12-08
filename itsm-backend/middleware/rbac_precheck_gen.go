@@ -302,6 +302,7 @@ func precheckRoutePermissions() map[string]map[string]Permission {
 			"/api/v1/incidents/*/impact-assessment":                {Resource: "incident", Action: "read"},
 			"/api/v1/incidents/*/metrics":                          {Resource: "incident", Action: "read"},
 			"/api/v1/incidents/*/root-cause":                       {Resource: "incident", Action: "read"},
+			"/api/v1/incidents/*/sla":                              {Resource: "incident", Action: "read"},
 			"/api/v1/incidents/alerts/active":                      {Resource: "incident", Action: "read"},
 			"/api/v1/incidents/alerts/statistics":                  {Resource: "incident", Action: "read"},
 			"/api/v1/incidents/configuration-items":                {Resource: "cmdb", Action: "read"},

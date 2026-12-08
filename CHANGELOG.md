@@ -17,6 +17,15 @@
 
 - 修复工单 SLA 统计：详情页「解决工单」入口此前不回写 SLA 状态，已解决的工单在 SLA 看板上仍被计为违约候选、解决率被低估；现在该入口与列表页解决入口在同一事务内收口 SLA。
 
+- **Fix（商业契约「宣称强于代码」五处门禁收口）**：2026-12-07 只读复核发现五条被商业契约列为上线门禁、但代码中并不成立的约束，本轮全部落到可执行判定，零 schema / 迁移 / 权限码变更。
+  1. **PIR 可永久缺席**：`POST /changes/:id/close` 此前不校验实施后复盘（PIR）是否存在，实施完成即可直接归档，契约写的「PIR 不可跳过」只在审计侧成立。现在 normal 变更关闭前必须有 PIR（`validatePIRBeforeClose`，缺则 422、查询失败 503 失败关闭、PIR 双谓词带租户校验，异租户 PIR 不顶替）；标准与紧急变更保留跳过通道并留 Warn 日志——这两类以快速恢复为先，强加复盘会诱导把紧急变更改标成 normal 操作，反而制造更差的记录。
+  2. **高风险变更可零回滚计划**：`validateSubmitGate` 此前只看是否绑定受影响 CI，`risk_level=high/critical` 但未绑 CI 的变更可零计划提交（未完成 CMDB 建模的紧急变更正落在这个缺口）。新增 `requiresBackoutPlan`：绑定 CI 或风险等级 high/critical 任一成立即强制实施+回滚计划。
+  3. **Known Error 无状态机**：`UpdateKnownError` 此前直接 `SetStatus`，草稿可一步跳「已解决」、已解决可任意退回、任意字符串都能落库。新增 `KnownErrorTransitions` 闭集（draft→active/deprecated、active→resolved/deprecated、resolved→active 回归/deprecated、deprecated 为终态），非法迁移 409，未知状态失败关闭；另补契约一直未强制的不变量：进入 resolved 必须至少填写临时规避或永久修复之一（均空/空白一律 422）。`IsValidKnownErrorTransition` 导出供新增 DTO 自检。
+  4. **事件域无 SLA 读端点**：工单与问题都有 `GET /:id/sla`，事件域只有 pause/resume 写端点，值班人在事件详情看不到剩余响应/解决时间。新增 `GET /api/v1/incidents/:id/sla`，与问题域严格同口径——`bound=false` 是「没配 SLA」的如实回答（绝不伪造 active/ok），无状态行不编造 deadline，暂停中按暂停时刻冻结计时，实时状态只做 breached/warning 收紧；返回剩余分钟数与响应/解决违约标记（与工单字段语义一致，前端可复用同一展示组件）。
+  5. **SSO 绑定/解绑零审计**：`router/sso_routes.go` 的账号自助组只有 AuthMiddleware，生产 `audit_logs` 里 `resource='sso'` 行数恒为 0——「把外部 IdP 身份挂到我的账号」是账号接管的核心动作，零审计等于事后无法追责。现在该组挂上 AuditMiddleware（与 `/auth/me`、`/auth/switch-tenant` 同一模式），实测成功与失败请求各留且只留 1 行。
+  验证：五条门禁各有正向放行路径 + 负例，共新增 29 例（change 10、known_error 11、incident SLA 路由 7 子例、SSO 审计 1 例），全部用真实 ent/真实路由装配而非内存 mock；五处反向验证逐条中和后精确变红、其余仍绿，`cmp` 逐字恢复。全量后端 134 包、`internal/layering` 分层守卫、`go vet` 均绿。
+  已知残余风险（未修，另案）：OAuth 授权码字段 `code` 在审计正文里仍是明文——全局掩码名单不能简单加 `code`（全仓大量 DTO 用 code 表示业务编码，一律掩码会抹掉最关键定位线索），需按端点上下文精确掩码的独立设计。
+
 ## [1.6.72] - 2026-12-04
 
 ### 发布说明

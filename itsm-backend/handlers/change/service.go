@@ -13,6 +13,7 @@ import (
 	"itsm-backend/dto"
 	"itsm-backend/ent"
 	"itsm-backend/ent/change"
+	"itsm-backend/ent/changepir"
 	"itsm-backend/ent/cirelationship"
 	"itsm-backend/ent/configurationitem"
 	"itsm-backend/ent/incident"
@@ -39,6 +40,10 @@ var (
 	ErrQuorumRequiresWorkflow = errors.New("approval quorum requires a running workflow instance")
 	// ErrOutcomeNoteRequired 实施失败/回滚未填写原因（Validation 语义，前端按可行动校验呈现）。
 	ErrOutcomeNoteRequired = errors.New("change outcome note is required")
+	// ErrPIRRequiredBeforeClose 关闭变更时缺少实施后复盘（PIR）记录（→ 422 Validation）。
+	ErrPIRRequiredBeforeClose = errors.New("change close requires a PIR record")
+	// ErrPIRUnavailable 关闭前无法查询 PIR 在场情况（→ 503，失败关闭）。
+	ErrPIRUnavailable = errors.New("PIR record unavailable")
 )
 
 type Service struct {
@@ -368,19 +373,41 @@ func (s *Service) validateImpactGate(ctx context.Context, changeID, tenantID int
 	return nil
 }
 
+// requiresBackoutPlan 判定该变更是否必须携带实施/回滚计划。
+//
+// 触发条件（任一成立即强制，失败关闭）：
+//
+//  1. 绑定了受影响 CI —— 受影响面已具象到具体配置项，实施动作可能直接改生产对象，
+//     没有计划等于「现场即兴操作」。
+//  2. 风险等级为 high/critical —— 这是 ITIL 变更管理最基础的一条硬规则，与「有没有绑定
+//     CI」无关。此前机制只看 AffectedCIs，导致一条 risk_level=critical 但未绑 CI 的变更
+//     可以零回滚计划直接提交审批（商业契约「高风险变更必须回滚计划」在代码中不成立）。
+//     真实场景很常见：影响面尚未完成 CMDB 建模的紧急变更，风险等级已由人工评估为高，
+//     正是最需要回滚计划的那一类。
+//
+// 纯文档型（无 CI）且低/中风险的变更不拦截。
+func requiresBackoutPlan(c *Change) bool {
+	if len(c.AffectedCIs) > 0 {
+		return true
+	}
+	switch c.RiskLevel {
+	case common.RiskLevelHigh, common.RiskLevelCritical:
+		return true
+	}
+	return false
+}
+
 // validateSubmitGate 提交前影响分析门禁。
 //
 // GetCMDBImpactSummary 产出的 RequiresReview / RequiresBackoutPlan 推荐若只用于前端展示
 // （WorkflowHints）而不被 SubmitChange 消费，绑定受影响 CI 的变更在实施/回滚计划为空时
 // 照样提交成功，风险分析与提交流程断链。
 //
-// 门禁规则（失败关闭，宁严勿松）：
-//   - AffectedCIs 非空 ⇒ RequiresBackoutPlan ⇒ 实施计划与回滚计划都必须非空。
-//   - 无受影响 CI 不拦截（纯文档型变更不强制绑定计划）。
+// 门禁规则（失败关闭，宁严勿松）：requiresBackoutPlan 为真 ⇒ 实施计划与回滚计划都必须非空。
 //
 // 返回 *AppError（Validation/422），由 handler 的 RespondError 语义分流。
 func (s *Service) validateSubmitGate(c *Change) error {
-	if len(c.AffectedCIs) == 0 {
+	if !requiresBackoutPlan(c) {
 		return nil
 	}
 	var missing []string
@@ -393,11 +420,72 @@ func (s *Service) validateSubmitGate(c *Change) error {
 	if len(missing) == 0 {
 		return nil
 	}
+	reason := fmt.Sprintf("该变更关联了 %d 个受影响 CI", len(c.AffectedCIs))
+	if len(c.AffectedCIs) == 0 {
+		reason = fmt.Sprintf("该变更风险等级为 '%s'", c.RiskLevel)
+	}
 	return common.NewValidationError(
-		fmt.Sprintf("该变更关联了 %d 个受影响 CI，提交审批前必须补齐：%s。请先在变更详情中完善计划，或先解除不需要的 CI 关联",
-			len(c.AffectedCIs), strings.Join(missing, "、")),
+		fmt.Sprintf("%s，提交审批前必须补齐：%s。请先在变更详情中完善计划（高风险变更的回滚计划不可省略）",
+			reason, strings.Join(missing, "、")),
 		ErrSubmitGateBlocked,
 	)
+}
+
+// validatePIRBeforeClose 关闭前强制实施后复盘（PIR）在场。
+//
+// 详见 TransitionStatus 中 closed 分支的调用注释。返回 *AppError（422 Validation），
+// 由 handler 的 RespondError 语义分流；PIR 查询失败走 503（与 validateImpactGate
+// 对「权威数据不可用」的处理保持一致——不可用不等于不存在，不能静默放行）。
+func (s *Service) validatePIRBeforeClose(ctx context.Context, c *Change, tenantID int) error {
+	// 标准/紧急变更保留跳过通道（理由见调用点）。
+	if c.Type == string(dto.ChangeTypeStandard) || c.Type == string(dto.ChangeTypeEmergency) {
+		if s.logger != nil {
+			existed, _ := s.pirExists(ctx, c.ID, tenantID)
+			s.logger.Warnw("TransitionStatus: 标准/紧急变更关闭时未强制 PIR",
+				"change_id", c.ID, "tenant_id", tenantID, "change_type", c.Type,
+				"pir_exists", existed)
+		}
+		return nil
+	}
+	if s.entClient == nil {
+		// 纯 legacy/单测装配（与 validateImpactGate 同一防御点）：无 ent 句柄无法查 PIR，
+		// 保留历史行为，不把装配形态变成业务阻断。
+		return nil
+	}
+	existed, err := s.pirExists(ctx, c.ID, tenantID)
+	if err != nil {
+		s.logger.Errorw("validatePIRBeforeClose: PIR 查询失败，阻断关闭",
+			"error", err, "change_id", c.ID, "tenant_id", tenantID)
+		return common.NewAppError(common.ErrCodeDatabaseError,
+			"实施后复盘（PIR）记录暂不可查，无法确认复盘是否已完成；请先修复后重试",
+			http.StatusServiceUnavailable, ErrPIRUnavailable)
+	}
+	if !existed {
+		return common.NewValidationError(
+			"关闭变更前必须先完成实施后复盘（PIR）：该变更尚未提交 PIR 记录。"+
+				"请先在变更详情中填写 PIR（实施结果、目标达成情况、经验教训）后再关闭；"+
+				"标准变更与紧急变更可按各自流程允许跳过",
+			ErrPIRRequiredBeforeClose,
+		)
+	}
+	return nil
+}
+
+// pirExists 查询该变更是否已有 PIR。返回 (是否存在, 查询错误)。
+//
+// 双谓词（change 边本租户 + PIR 行本租户）：只判 change 边不够——PIR 行自带
+// tenant_id，历史脏数据或越权写入可能留下「change 属本租户、PIR 记在别家」的行，
+// 那种行不能当作本租户的复盘证据。
+func (s *Service) pirExists(ctx context.Context, changeID, tenantID int) (bool, error) {
+	if s.entClient == nil {
+		return false, nil
+	}
+	return s.entClient.ChangePIR.Query().
+		Where(
+			changepir.TenantID(tenantID),
+			changepir.HasChangeWith(change.IDEQ(changeID), change.TenantIDEQ(tenantID)),
+		).
+		Exist(ctx)
 }
 
 // checkWindowConflict 排期窗口冲突检查。
@@ -1046,6 +1134,26 @@ func (s *Service) TransitionStatus(ctx context.Context, id, tenantID, userID int
 	// 所以进入 scheduled 时用实体当前窗口再查一次。查询失败降级放行（同口径）。
 	if targetStatus == "scheduled" {
 		if gateErr := s.checkWindowConflict(ctx, c); gateErr != nil {
+			return nil, gateErr
+		}
+	}
+
+	// PIR 缺席门禁（2026-12-08）。
+	//
+	// 商业契约把「PIR 不可跳过」列为变更上线门禁，但此前只有 PIR 创建侧收紧
+	// （须 completed/rolled_back/failed），关闭侧完全不管：实施完成 → 点关闭，
+	// 中间没有 PIR 也合法，于是 PIR 事实上可永久缺席，变更复盘链路整条断裂。
+	// 关闭是变更生命周期的最后一步，正是唯一能强制「先复盘再归档」的时点
+	// （在 complete 处强制会让还没到复盘窗口的变更卡住）。
+	//
+	// 口径：
+	//   - 正常变更（normal）关闭前必须有 PIR —— 严格 ITIL 流程不允许跳过复盘。
+	//   - 标准/紧急变更保留跳过通道：这两类以「快速恢复」为第一目标，强加复盘
+	//     会诱导操作人把紧急变更改标成 normal 之后再操作，反而制造更差的记录。
+	//     跳过时留 Warn 日志，让审计能定位「谁在什么单上跳过了复盘」。
+	//   - 已有 PIR 则放行；PIR 查询失败按失败关闭（宁严勿松，不可用不等于不存在）。
+	if targetStatus == common.ChangeStatusClosed {
+		if gateErr := s.validatePIRBeforeClose(ctx, c, tenantID); gateErr != nil {
 			return nil, gateErr
 		}
 	}

@@ -285,7 +285,39 @@ func (h *IncidentHandler) PauseSLA(c *gin.Context) {
 	common.Success(c, nil)
 }
 
-// ResumeSLA 事件管理-恢复SLA
+// GetIncidentSLA 事件管理-读取SLA
+//
+// @Summary 获取事件SLA
+// @Description 读取事件的 SLA 状态（2026-12-08 新增读面）。bound=false 表示该事件没有绑定任何 SLA 定义——「没配 SLA」与「SLA 正常且未超时」是两种语义，调用方不得混淆；status 取值 unbound/active/warning/breached/paused/met
+// @Tags 事件管理
+// @Produce json
+// @Security BearerAuth
+// @Param id path int true "事件ID"
+// @Success 200 {object} common.Response{data=dto.IncidentSLAResponse}
+// @Failure 400 {object} common.Response
+// @Failure 401 {object} common.Response
+// @Failure 404 {object} common.Response
+// @Router /api/v1/incidents/{id}/sla [get]
+func (h *IncidentHandler) GetIncidentSLA(c *gin.Context) {
+	if c.GetInt("tenant_id") <= 0 || c.GetInt("user_id") <= 0 {
+		common.AuthFailed(c, "缺少有效租户或用户上下文")
+		return
+	}
+
+	id, ok := incidentID(c)
+	if !ok {
+		return
+	}
+
+	resp, err := h.service.GetIncidentSLA(c.Request.Context(), id, c.GetInt("tenant_id"))
+	if err != nil {
+		failIncidentOperation(c, err)
+		return
+	}
+	common.Success(c, resp)
+}
+
+// PauseSLA 事件管理-暂停SLA
 // @Summary 恢复事件SLA
 // @Description 恢复指定事件的 SLA 计时
 // @Tags 事件管理

@@ -4,7 +4,10 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"net/http"
+	"strings"
 
+	"itsm-backend/common"
 	"itsm-backend/ent"
 	entknownerror "itsm-backend/ent/knownerror"
 	"itsm-backend/ent/problem"
@@ -111,9 +114,6 @@ func (s *Service) UpdateKnownError(ctx context.Context, tenantID, id int, input 
 	if input.Resolution != nil {
 		update.SetResolution(*input.Resolution)
 	}
-	if input.Status != nil {
-		update.SetStatus(*input.Status)
-	}
 	if input.Category != nil {
 		update.SetCategory(*input.Category)
 	}
@@ -129,8 +129,129 @@ func (s *Service) UpdateKnownError(ctx context.Context, tenantID, id int, input 
 	if input.Keywords != nil {
 		update.SetKeywords(*input.Keywords)
 	}
+
+	// 状态变更必须过状态机（2026-12-08）。
+	//
+	// 此前 UpdateKnownError 直接 SetStatus(*input.Status)：draft 可以一步跳到
+	// deprecated、resolved 可以退回 active、任意字符串都能落库，KE 生命周期
+	// 无从审计；契约里的不变量「KE 需要 workaround 和受影响范围」也没有任何代码
+	// 强制。KEDB 是「已知错误」这一知识资产的底账，状态若可任意跳变，
+	// 「有多少错误已被解决」这类指标就失去意义。
+	if input.Status != nil {
+		if err := s.applyStatusTransition(ctx, tenantID, id, *input.Status, input, update); err != nil {
+			return nil, err
+		}
+	}
 	return update.Save(ctx)
 }
+
+// KnownError 状态词表（与 ent/schema/known_error.go 的 comment 及前端状态选择器一致）。
+const (
+	KnownErrorStatusDraft      = "draft"
+	KnownErrorStatusActive     = "active"
+	KnownErrorStatusResolved   = "resolved"
+	KnownErrorStatusDeprecated = "deprecated"
+)
+
+// KnownErrorTransitions 是 KE 状态的合法迁移闭集。
+//
+// 规则按 ITIL KEDB 语义而非「随便改」：
+//   - draft → active：错误经确认（有 workaround 或 fix 才值得升为 active，见下方门禁）。
+//   - draft → deprecated：草稿直接作废，允许（不排错也能放弃）。
+//   - active → resolved：找到永久修复。
+//   - active → deprecated：问题不再值得跟踪（例如环境已下线）。
+//   - resolved → active：回归——同一错误再次发生，必须能退回调查中。
+//   - resolved → deprecated：修复方案被淘汰/环境下线。
+//   - deprecated 是终态：归档后不再复活（要重开请新建记录，保留历史边界）。
+//
+// 未列出的迁移一律拒绝（失败关闭），与变更域状态机同一口径。
+var KnownErrorTransitions = map[string][]string{
+	KnownErrorStatusDraft:      {KnownErrorStatusActive, KnownErrorStatusDeprecated},
+	KnownErrorStatusActive:     {KnownErrorStatusResolved, KnownErrorStatusDeprecated},
+	KnownErrorStatusResolved:   {KnownErrorStatusActive, KnownErrorStatusDeprecated},
+	KnownErrorStatusDeprecated: {},
+}
+
+// IsValidKnownErrorTransition 判断 KE 状态迁移是否合法（未知状态一律 false）。
+func IsValidKnownErrorTransition(from, to string) bool {
+	if from == to {
+		// 同状态写入（前端每次保存都回传 status 时不能报错），但必须状态本身合法。
+		_, known := KnownErrorTransitions[from]
+		return known
+	}
+	allowed, known := KnownErrorTransitions[from]
+	if !known {
+		return false
+	}
+	for _, s := range allowed {
+		if s == to {
+			return true
+		}
+	}
+	return false
+}
+
+// applyStatusTransition 校验迁移并挂到 update 上；进入 resolved 时强制补齐修复依据。
+//
+// 「进入 resolved 必须有 workaround 或 resolution」这条不变量契约写了但没有代码：
+// 没有临时规避、也没有永久修复的「已解决」记录，对下一次同样的故障毫无价值——
+// 值班人打开 KEDB 看到「已解决」，却拿不到任何可执行动作。
+func (s *Service) applyStatusTransition(ctx context.Context, tenantID, id int, target string, input *KnownErrorUpdateInput, update *ent.KnownErrorUpdateOne) error {
+	current, err := s.client.KnownError.Query().
+		Where(entknownerror.ID(id), entknownerror.TenantID(tenantID)).
+		Only(ctx)
+	if err != nil {
+		if ent.IsNotFound(err) {
+			// 与 handler 的 404 语义一致：不存在/跨租户不暴露差异。
+			return common.NewAppError(common.ErrCodeNotFound,
+				"已知错误不存在或不属于当前租户", http.StatusNotFound, ErrKnownErrorNotFound)
+		}
+		return err
+	}
+
+	if !IsValidKnownErrorTransition(current.Status, target) {
+		// 状态机违规是预期内的业务拒绝（409），不能掉进 handler 的 500 兜底：
+		// 那样告警会以为服务端故障，前端也无法给出「该状态不能这样跳」的提示。
+		return common.NewAppError(
+			common.ErrCodeConflict,
+			fmt.Sprintf("已知错误状态不允许从 '%s' 直接变为 '%s'（合法迁移见 KEDB 状态机）", current.Status, target),
+			http.StatusConflict,
+			ErrInvalidKnownErrorTransition,
+		)
+	}
+
+	if target == KnownErrorStatusResolved {
+		// 只看「本次写入 + 既有值」的有效结果：本次没传 workaround 就沿用库里已有的。
+		workaround := current.Workaround
+		if input.Workaround != nil {
+			workaround = *input.Workaround
+		}
+		resolution := current.Resolution
+		if input.Resolution != nil {
+			resolution = *input.Resolution
+		}
+		if strings.TrimSpace(workaround) == "" && strings.TrimSpace(resolution) == "" {
+			// 标记已解决却没有任何可执行依据，对下一次同类故障毫无价值。
+			return common.NewValidationError(
+				"标记为已解决（resolved）前必须至少填写临时规避（workaround）或永久修复（resolution）之一："+
+					"KEDB 的价值在于把「怎么绕过 / 怎么根治」留给下一次值班的人",
+				ErrResolutionRequiresFix,
+			)
+		}
+	}
+
+	update.SetStatus(target)
+	return nil
+}
+
+// ErrKnownErrorNotFound 已知错误不存在或不属于当前租户（→ 404）。
+var ErrKnownErrorNotFound = errors.New("known error not found")
+
+// ErrInvalidKnownErrorTransition 状态机不允许该迁移（→ 409）。
+var ErrInvalidKnownErrorTransition = errors.New("invalid known error status transition")
+
+// ErrResolutionRequiresFix 标记已解决但既无临时规避也无永久修复（→ 422）。
+var ErrResolutionRequiresFix = errors.New("resolved known error requires workaround or resolution")
 
 func (s *Service) DeleteKnownError(ctx context.Context, tenantID, id int) error {
 	_, err := s.client.KnownError.Delete().

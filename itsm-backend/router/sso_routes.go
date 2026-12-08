@@ -30,7 +30,18 @@ func SetupSSORoutes(r *gin.Engine, auth, public, tenant *gin.RouterGroup, config
 	public.GET("/auth/sso/providers", config.AuthHandler.SSOListEnabledProviders)
 
 	// 账号自助：绑定 / 解绑 / 我的绑定（仅认证，路径与 /auth/me 同组模式）。
+	//
+	// 审计必须挂上（2026-12-08）：setup 前这里只有 AuthMiddleware，于是
+	// POST /auth/sso/bind|unbind 在生产审计表里 resource='sso' 行数恒为 0——
+	// 「把外部身份绑到我的账号」「解绑别人的身份」是账号接管的核心动作，
+	// 零审计等于事后无法回答「谁在什么时间把这个 IdP 身份挂到了哪个账号」。
+	// 同族的 /auth/me、/auth/switch-tenant 在 SetupCommonSystemRoutes 里已挂
+	// AuditMiddleware，这里此前漏了，属同一模式的不一致。
+	//
+	// 与 common_system_routes 各自 Group 同一前缀是安全的：gin 按完整路径注册
+	// 路由，每个请求只命中一条链，不会产生重复审计行。
 	selfService := r.Group("/api/v1/auth")
+	selfService.Use(middleware.AuditMiddleware(config.Client))
 	{
 		selfService.POST("/sso/bind", middleware.AuthMiddleware(config.JWTSecret), config.AuthHandler.SSOBind)
 		selfService.POST("/sso/unbind", middleware.AuthMiddleware(config.JWTSecret), config.AuthHandler.SSOUnbind)
