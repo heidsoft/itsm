@@ -734,6 +734,36 @@ func (r *EntRepository) GetApprovalChain(ctx context.Context, changeID int, tena
 	return r.approvalChains.ListByChange(ctx, changeID, tenantID)
 }
 
+// GetApprovalChainTx 是 GetApprovalChain 的事务内版本：读审批链复用调用方的
+// WorkflowTx 原生句柄，不再从连接池借第二条连接。
+//
+// 为什么必须有它：TransitionStatus 在开启 WorkflowTx 之后仍要读审批链（审批人
+// 校验 + 会签求值两处）。走 GetApprovalChain 会二次借连接——池容量=1 时请求
+// 静默挂死（无超时、无错误），池容量>1 时并发把池占满，且读到的是事务外快照。
+func (r *EntRepository) GetApprovalChainTx(ctx context.Context, tx *WorkflowTx, changeID int, tenantID int) ([]*ApprovalChain, error) {
+	if r.approvalChains == nil {
+		return nil, fmt.Errorf("change approval chain repository not initialised")
+	}
+	if rawTx := tx.RawTx(); rawTx != nil {
+		return r.approvalChains.ListByChangeTx(ctx, rawTx, changeID, tenantID)
+	}
+	// 纯 ent 事务（mock/legacy 装配）没有原生句柄，退回池路径：
+	// 那里不存在"事务占着唯一连接"的前提，语义与改造前一致。
+	return r.approvalChains.ListByChange(ctx, changeID, tenantID)
+}
+
+// ListRollbackStepsTx 是 ListRollbackSteps 的事务内版本：复用调用方的原生
+// 事务句柄，不再二次借连接（rolled_back 是终态流转，校验发生在事务内）。
+func (r *EntRepository) ListRollbackStepsTx(ctx context.Context, tx *WorkflowTx, changeID int, tenantID int) ([]*RollbackStep, error) {
+	if r.rollbackSteps == nil {
+		return nil, fmt.Errorf("change rollback step repository not initialised")
+	}
+	if rawTx := tx.RawTx(); rawTx != nil {
+		return r.rollbackSteps.ListByChangeTx(ctx, rawTx, changeID, tenantID)
+	}
+	return r.rollbackSteps.ListByChange(ctx, changeID, tenantID)
+}
+
 func (r *EntRepository) DeleteApprovalChain(ctx context.Context, changeID int, tenantID int) error {
 	if r.approvalChains == nil {
 		return fmt.Errorf("change approval chain repository not initialised")
