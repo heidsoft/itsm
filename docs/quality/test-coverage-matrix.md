@@ -47,6 +47,21 @@ AI 准确率/命中率/Token 成本度量。
 | `go run mvdan.cc/gofumpt@v0.7.0 -l internal/layering/tx_connection_scope_guard_test.go` | 同上 | **PASS**，EXIT=0，零输出 | pinned 版本，非本地新版 |
 | `bash scripts/docs-gate/run-all.sh --strict` | 同上 | **PASS**，8 total / 0 failed | C.8 L.1 仍 124 个生产文件，未触发棘轮 |
 
+## 3b. r31（2026-12-09）本轮执行记录
+
+| 命令 | 环境 | 结果 | 备注 |
+|:---|:---|:---|:---|
+| `GATE_RUN_ID=r31fresh1 scripts/fresh-install-gate.sh` | 隔离 worktree；从源码构建 itsm-init 镜像；全新命名卷 | **PASS**，EXIT=0，12m50s | 迁移 98 / 空 checksum 0 / 流程定义 21 / 绑定 10 / 悬空 0 / 索引序列 4/4 / 重复索引 0 |
+| `GATE_RUN_ID=r31inspect1 GATE_BUILD=0 GATE_KEEP=1 scripts/fresh-install-gate.sh` | 同上，复用镜像并保留栈 | **PASS**，21s | 用于读取基线实测值（详见 `deployment-validation.md` §3） |
+| 判别性探针：一次性门禁库 `UPDATE users SET active=false`（admin）+ `DELETE FROM menus`（基线租户） | 同一临时库，随后 `down -v` | **非绿（预期）**：`admin=0`、`menus=0` | 证明新增两条断言不是恒真；未触碰 prod |
+| `GATE_RUN_ID=r31verify1 GATE_BUILD=0 scripts/fresh-install-gate.sh` | 增强后脚本，全新卷 | **PASS**，EXIT=0 | 新断言 roles≥15 / permissions≥100 / menus≥50 / role_permissions≥300 / departments≥5 / teams≥5 / catalogs≥10 / items≥10 |
+| `bash -n scripts/fresh-install-gate.sh` | 同上 | **PASS**，EXIT=0 | — |
+| `GATE_RUN_ID=r31final GATE_BUILD=0 scripts/fresh-install-gate.sh` | 汇总日志格式修正后最终复验 | **PASS**，EXIT=0 | `roles=20|permissions=173|menus=101|role_permissions=745|departments=14|teams=10|catalogs=22|catalog_items=16` |
+| `bash scripts/docs-gate/run-all.sh --strict` | 同上 | **PASS**，8 total / 0 failed | C.8 棘轮未触发 |
+
+**新增回归资产**：`scripts/fresh-install-gate.sh` 的 10 条身份/RBAC/服务目录断言，随 CI
+`fresh-install-gate` workflow 每次运行。r31 未执行 Go 测试、Playwright E2E、场景 A–G。
+
 ## 4. E2E 真实性纪律
 
 - 真实浏览器未执行的测试**不得**标记 E2E Passed；本轮没有执行浏览器用例。

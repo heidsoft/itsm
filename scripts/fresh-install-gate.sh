@@ -15,6 +15,9 @@
 #   3. process_definitions 有已部署的活跃模板（workflow-core 的校验对象）；
 #   4. 活跃 process_bindings 的悬空 key 必须为 0（与 seeder 的 verifyWorkflowTemplates 同一谓词）；
 #   5. 基线租户确实播种到了流程绑定（>0），防止整段 skip 伪装成功。
+#   6. 身份/RBAC/服务目录基线：平台租户、可登录的 super_admin、角色/权限/菜单/授权关系/组织/
+#      团队/服务目录及其条目均达到下限。此前只有 seeder 的 verifyIdentityRBAC 自查，门禁看不到；
+#      identity-rbac 组件被整体跳过（或 verify 被削弱）时 itsm-init 仍可能退出 0，Gate 5 假绿。
 #
 # 用法：
 #   scripts/fresh-install-gate.sh              # 构建镜像 + 空卷跑完并拆除
@@ -112,6 +115,26 @@ BINDINGS="$(psql_scalar 'SELECT count(*) FROM process_bindings WHERE is_active =
 DANGLING="$(psql_scalar 'SELECT count(*) FROM process_bindings b LEFT JOIN process_definitions d ON d.key = b.process_definition_key AND d.tenant_id = b.tenant_id AND d.is_active = true WHERE b.is_active = true AND d.id IS NULL')"
 [ "$DANGLING" = "0" ] || fail "有 $DANGLING 条活跃流程绑定指向未部署的流程定义（首装会在这条不变量上回滚）"
 
+# 身份/RBAC/服务目录基线。下限取 2026-12-09 空卷实测的保守比例（实测值见下方 PASS 行），
+# 不用精确等值：客户自定义配置只允许把基线越做越多，精确等值会在升级场景误报。
+# 注意 admin 的角色落在 users.role 字符串列（seedAdmin 写死 super_admin），
+# user_roles 关联表在首装里本就为空，不能拿它判断管理员是否可用。
+BASELINE_TENANT="$(psql_scalar "SELECT id FROM tenants WHERE code = 'default'")"
+[ -n "$BASELINE_TENANT" ] || fail "平台基线租户（code=default）缺失；管理员、角色、菜单无处安放"
+ADMIN="$(psql_scalar "SELECT count(*) FROM users WHERE username = 'admin' AND tenant_id = $BASELINE_TENANT AND active = true AND role = 'super_admin'")"
+[ "${ADMIN:-0}" -ge 1 ] || fail "平台租户没有启用的 super_admin 管理员；首装后无法登录管理后台"
+ROLE="$(psql_scalar "SELECT count(*) FROM roles WHERE code = 'super_admin' AND tenant_id = $BASELINE_TENANT")"
+[ "${ROLE:-0}" -ge 1 ] || fail "super_admin 角色未播种；管理员鉴权链缺环"
+
+# table:保守下限 —— 实测 20/173/101/745/14/10/22/16（2026-12-09，空卷首装）
+for baseline in roles:15 permissions:100 menus:50 role_permissions:300 \
+                departments:5 teams:5 service_catalogs:10 service_catalog_items:10; do
+  table="${baseline%%:*}"
+  minimum="${baseline##*:}"
+  count="$(psql_scalar "SELECT count(*) FROM $table WHERE tenant_id = $BASELINE_TENANT")"
+  [ "$count" -ge "$minimum" ] || fail "$table 仅播种 $count 条（下限 $minimum）；identity-rbac / 服务目录基线被跳过"
+done
+
 # 运营性索引/序列：不属于 ent schema，但承担正确性约束（事件编号唯一、SLA 违规防重）。
 # 这组 DDL 曾挂在数据库连接路径上——空卷首装时表还不存在，四条语句全部失败并被
 # "non-fatal" 日志吞掉且不再重试，于是全新安装永久缺这三个索引（2026-10-27 空库首装
@@ -168,5 +191,8 @@ ORDER BY a.tbl" >&2 || true
   fail "首装库存在 $DUP_INDEXES 对重复索引（见上方清单）；重复索引只增加写放大，不提供任何查询能力"
 fi
 
+# psql_scalar 会 tr 掉空白，所以汇总用 '|' 分隔，日志才可读。
+BASELINE_SUMMARY="$(psql_scalar "SELECT 'roles=' || (SELECT count(*) FROM roles WHERE tenant_id = $BASELINE_TENANT) || '|permissions=' || (SELECT count(*) FROM permissions WHERE tenant_id = $BASELINE_TENANT) || '|menus=' || (SELECT count(*) FROM menus WHERE tenant_id = $BASELINE_TENANT) || '|role_permissions=' || (SELECT count(*) FROM role_permissions WHERE tenant_id = $BASELINE_TENANT) || '|departments=' || (SELECT count(*) FROM departments WHERE tenant_id = $BASELINE_TENANT) || '|teams=' || (SELECT count(*) FROM teams WHERE tenant_id = $BASELINE_TENANT) || '|catalogs=' || (SELECT count(*) FROM service_catalogs WHERE tenant_id = $BASELINE_TENANT) || '|catalog_items=' || (SELECT count(*) FROM service_catalog_items WHERE tenant_id = $BASELINE_TENANT)")"
 log "PASS: 迁移 $MIGRATIONS 条（空 checksum 0）、活跃流程定义 ${DEFS}、活跃流程绑定 ${BINDINGS}（悬空 ${DANGLING}）、运营性索引/序列 4/4、重复索引 0 对"
+log "PASS: 身份/RBAC/服务目录基线 admin=1 super_admin=${ROLE} ${BASELINE_SUMMARY}（均为下限断言）"
 log "空卷首装链路与关键不变量成立"
