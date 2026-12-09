@@ -244,7 +244,10 @@ func TestSPRGatesStayStrongAfterRelocation(t *testing.T) {
 	// 2026-12-06 V4.0 r5 工单 workflow/resolve SLA 收口守卫新增
 	// internal/services/ticket_workflow_resolve_sla_postgres_test.go（真实 PG，
 	// DSN=ITSM_TICKET_WF_SLA_DSN），实测 382→383，基线与钉值同 commit 同步。
-	for _, needle := range []string{"service_go_files=0", "shared_services_go_files=383"} {
+	// 2026-12-09 V4.0 r23 配置项↔工单关联租户写守卫新增
+	// internal/services/ci_ticket_link_tenant_test.go + ci_ticket_link_tenant_postgres_test.go
+	//（真实 PG），零新增生产文件，实测 383→385，基线与钉值同 commit 同步。
+	for _, needle := range []string{"service_go_files=0", "shared_services_go_files=385"} {
 		if !strings.Contains(pb, needle) {
 			t.Errorf("C.6.4 基线缺少 %q（不得留旧上界或漏登记新目录）", needle)
 		}

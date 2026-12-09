@@ -380,6 +380,20 @@ type ConfigurationItemResponse struct {
 	SerialNumber string `json:"serialNumber,omitempty"`
 }
 
+// linkUpdateMutation 是一条「按 ci.ID 定位、只改关联边」的写语句。
+//
+// 为什么写操作要单独把租户谓词带进 UpdateOneID：ent 的 UpdateOneID 只按主键
+// 定位、**不会**追加任何条件（它的语义是「我确信这一行存在」）。前面那次
+// getConfigurationItemForAssociation 是读校验，读校验通过不等于写入语句本身
+// 受租户约束——一旦定位条件被放宽（例如有人把 getConfigurationItemForAssociation
+// 的租户过滤去掉，或改成只查 ID），写路径会直接变成跨租户边注入。把租户谓词
+// 钉在 UPDATE 上，使「校验」与「写入」共用同一个约束真源；谓词落空时 ent 返回
+// NotFoundError，翻成 not-found 而不是静默成功。
+func (s *TicketAssociationService) linkUpdateMutation(ci *ent.ConfigurationItem) *ent.ConfigurationItemUpdateOne {
+	return s.client.ConfigurationItem.UpdateOneID(ci.ID).
+		Where(configurationitem.TenantIDEQ(ci.TenantID))
+}
+
 // AddConfigurationItem 添加配置项关联
 func (s *TicketAssociationService) AddConfigurationItem(ctx context.Context, ticketID, ciID, tenantID int) error {
 	ticketEntity, err := s.getTicketForAssociation(ctx, ticketID, tenantID)
@@ -392,10 +406,12 @@ func (s *TicketAssociationService) AddConfigurationItem(ctx context.Context, tic
 		return err
 	}
 
-	_, err = s.client.ConfigurationItem.UpdateOneID(ci.ID).
-		AddTicketIDs(ticketID).
-		Save(ctx)
-	if err != nil {
+	if _, err := s.linkUpdateMutation(ci).
+		AddTicketIDs(ticketEntity.ID).
+		Save(ctx); err != nil {
+		if ent.IsNotFound(err) {
+			return common.NewBusinessError(common.NotFoundCode, "配置项不存在或无权访问", "")
+		}
 		return fmt.Errorf("添加配置项关联失败: %w", err)
 	}
 	return nil
@@ -413,10 +429,12 @@ func (s *TicketAssociationService) RemoveConfigurationItem(ctx context.Context, 
 		return err
 	}
 
-	_, err = s.client.ConfigurationItem.UpdateOneID(ci.ID).
-		RemoveTicketIDs(ticketID).
-		Save(ctx)
-	if err != nil {
+	if _, err := s.linkUpdateMutation(ci).
+		RemoveTicketIDs(ticketEntity.ID).
+		Save(ctx); err != nil {
+		if ent.IsNotFound(err) {
+			return common.NewBusinessError(common.NotFoundCode, "配置项不存在或无权访问", "")
+		}
 		return fmt.Errorf("移除配置项关联失败: %w", err)
 	}
 	return nil
