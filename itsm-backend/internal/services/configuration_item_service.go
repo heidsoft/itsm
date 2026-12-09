@@ -2055,10 +2055,16 @@ func (s *ConfigurationItemService) LinkTicketToCI(ctx context.Context, tenantID,
 		return common.NewBusinessError(common.NotFoundCode, "工单不存在或无权访问", "")
 	}
 
-	// 3) 写入外键关联
-	if err := s.client.ConfigurationItem.UpdateOneID(ciID).
+	// 3) 写入关联。UPDATE 自带租户谓词：上面的 Exist 是读校验，不能代替写入
+	// 定位条件（UpdateOneID 只按主键，不加租户就会在谓词被放宽时变成跨租户边注入）。
+	// 谓词落空时 ent 返回 NotFoundError，翻成与读校验同一个 not-found 口径。
+	if _, err := s.client.ConfigurationItem.UpdateOneID(ciID).
+		Where(configurationitem.TenantIDEQ(tenantID)).
 		AddTicketIDs(ticketID).
-		Exec(ctx); err != nil {
+		Save(ctx); err != nil {
+		if ent.IsNotFound(err) {
+			return common.NewBusinessError(common.NotFoundCode, "配置项不存在或无权访问", "")
+		}
 		return fmt.Errorf("关联工单到配置项失败: %w", err)
 	}
 
@@ -2086,9 +2092,13 @@ func (s *ConfigurationItemService) UnlinkTicketFromCI(ctx context.Context, tenan
 	if !ciExists {
 		return common.NewBusinessError(common.NotFoundCode, "配置项不存在或无权访问", "")
 	}
-	if err := s.client.ConfigurationItem.UpdateOneID(ciID).
+	if _, err := s.client.ConfigurationItem.UpdateOneID(ciID).
+		Where(configurationitem.TenantIDEQ(tenantID)).
 		RemoveTicketIDs(ticketID).
-		Exec(ctx); err != nil {
+		Save(ctx); err != nil {
+		if ent.IsNotFound(err) {
+			return common.NewBusinessError(common.NotFoundCode, "配置项不存在或无权访问", "")
+		}
 		return fmt.Errorf("解除工单关联失败: %w", err)
 	}
 	return nil

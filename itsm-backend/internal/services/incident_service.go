@@ -602,19 +602,31 @@ func (s *IncidentService) LinkIncidentCIs(ctx context.Context, incidentID int, c
 		return nil
 	}
 
+	// 去重后再比较：id 列在 **任意** 连接只能出现一次，重复入参会让
+	// `count != len(ciIDs)` 把合法请求判成「配置项不存在」。
+	uniqueCIIDs := make([]int, 0, len(ciIDs))
+	seenCI := make(map[int]struct{}, len(ciIDs))
+	for _, id := range ciIDs {
+		if _, dup := seenCI[id]; dup {
+			continue
+		}
+		seenCI[id] = struct{}{}
+		uniqueCIIDs = append(uniqueCIIDs, id)
+	}
+
 	count, err := s.client.ConfigurationItem.Query().
-		Where(configurationitem.IDIn(ciIDs...), configurationitem.TenantIDEQ(incidentEntity.TenantID)).
+		Where(configurationitem.IDIn(uniqueCIIDs...), configurationitem.TenantIDEQ(incidentEntity.TenantID)).
 		Count(ctx)
 	if err != nil {
 		return fmt.Errorf("failed to validate configuration items: %w", err)
 	}
-	if count != len(ciIDs) {
+	if count != len(uniqueCIIDs) {
 		return fmt.Errorf("one or more configuration items not found")
 	}
 
 	if _, err := s.client.Incident.UpdateOneID(incidentID).
 		Where(incident.TenantIDEQ(incidentEntity.TenantID), incident.DeletedAtIsNil()).
-		AddConfigurationItemIDs(ciIDs...).
+		AddConfigurationItemIDs(uniqueCIIDs...).
 		Save(ctx); err != nil {
 		return fmt.Errorf("failed to link configuration items: %w", err)
 	}
