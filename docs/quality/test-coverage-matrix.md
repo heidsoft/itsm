@@ -1,0 +1,57 @@
+# 自动化测试覆盖矩阵
+
+> 证据截止：2026-12-09 · 基线 `origin/main@8a6f9954c`
+>
+> 「有测试文件」≠「测试通过」≠「证明真实业务闭环」。本表区分**存量规模**与**本轮执行**。
+
+## 1. 存量测试资产
+
+| 层级 | 数量/入口 | 覆盖范围 | 证据 |
+|:---|:---|:---|:---|
+| Unit | 1008 个 `itsm-backend/**/*_test.go` | 领域状态机、SLA 计算、权限策略、幂等、租户范围 | `find itsm-backend -name '*_test.go'` |
+| Frontend Unit/Integration | 338 个 `*.test.*`（不含 node_modules） | 组件渲染、菜单权限、表单校验 | `find itsm-frontend -name '*.test.*'` |
+| E2E | 74 个 `*.spec.ts`；`tests/e2e/`、`scripts/e2e-isolated-stack.sh` | 真实浏览器流程 | `find . -name '*.spec.ts'` |
+| API Integration | `tests/api/`、`tests/fixtures/`、`scripts/itsm_api_runner.py` | 鉴权、持久化、租户隔离 | 目录与脚本存在 |
+| Security | 19 个 security 相关文件；`.github/workflows/security.yml` | 越权、XSS、SSRF、依赖漏洞 | 目录与 workflow |
+| Performance / DB | `tests/database/`、`.github/workflows/pg-pool-guard.yml`、`pg-bottleneck-guard.yml` | 连接池、慢查询 | workflow 存在 |
+| Scenario | `docs/acceptance/`、`scripts/acceptance/` | 跨域工作流验收 | 目录存在 |
+| 门禁 | 19 个 `.github/workflows/*.yml`；`scripts/docs-gate/` | 代码质量、契约、fresh install、GA | 文件清单 |
+
+**未覆盖/未证实**：100/500/1000 并发与 10 万/100 万数据的容量结论；场景 A–G 完整证据链；
+AI 准确率/命中率/Token 成本度量。
+
+## 2. 本轮新增测试
+
+| 测试 | 类型 | 判别力 |
+|:---|:---|:---|
+| `TestTxScopeGuardAnalyzerFixtures` | 单元（AST 自证） | 5 阳性夹具必须红、5 阴性夹具必须绿；分析器变弱即失败 |
+| `TestProductionCodeHasNoTxScopePoolBorrow` | 静态门禁 | 扫描数下限 200 防假绿；零违规断言 |
+
+**反向注入要求**（本轮做，结果回填 PR body）：
+1. 把 `database.WithTenantSQL` 放进带 `*sql.Tx` 参数的夹具 → 阳性用例必须红；
+2. 把判据改成前缀匹配（误伤 `WithTenantSQLTx`）→ 阴性用例必须红；
+3. 把扫描目录限制为单个文件 → `files < 200` 守卫必须红。
+
+## 3. 本轮执行记录
+
+> 仅下列命令的结果可视为本轮真实执行；其他轮次的历史数据在对应 PR 中。
+
+| 命令 | 环境 | 结果 | 备注 |
+|:---|:---|:---|:---|
+| `go test ./internal/layering/ -run 'TestTxScopeGuardAnalyzerFixtures\|TestProductionCodeHasNoTxScopePoolBorrow' -count=1` | 隔离 worktree `fix/v4-r30-tx-scope-guard` | **PASS**，11 夹具 + 全仓扫描，3.634s | 5 阳性 / 5 阴性夹具全绿 |
+| 反向注入：新增 `database/zzz_guard_probe_tmp.go`（tx 参数 + 池读） | 同上 | **FAIL（预期）**，精确定位 `database/zzz_guard_probe_tmp.go:10 (guardScopeProbe)`，EXIT=1 | 证明守卫有判别力 |
+| 删除探针后重跑上述守卫 | 同上 | **PASS**，EXIT=0 | 恢复后无残留违规 |
+| `go test ./... -count=1` | 同上 | **PASS**，EXIT=0，全包无 FAIL | 含 `tests/multi_tenant`、`tests/scenarios`、`tests/rbac`、`internal/services` |
+| `go build ./...` | 同上 | **PASS**，EXIT=0 | — |
+| `go vet ./...` | 同上 | **PASS**，EXIT=0 | — |
+| `go run mvdan.cc/gofumpt@v0.7.0 -l internal/layering/tx_connection_scope_guard_test.go` | 同上 | **PASS**，EXIT=0，零输出 | pinned 版本，非本地新版 |
+| `bash scripts/docs-gate/run-all.sh --strict` | 同上 | **PASS**，8 total / 0 failed | C.8 L.1 仍 124 个生产文件，未触发棘轮 |
+
+## 4. E2E 真实性纪律
+
+- 真实浏览器未执行的测试**不得**标记 E2E Passed；本轮没有执行浏览器用例。
+- 禁止用直接改数据库代替用户登录/建单/受理/关闭的用户操作。
+- 每个 E2E 必须采集：Screenshot、Trace、Network Log、Console Error、API Response、关键 DB 状态。
+- 本轮环境探测：Docker 29.6.1 可用；PostgreSQL 127.0.0.1:5433 accepting；
+  Playwright chromium 缓存存在；新 worktree 的 `node_modules` 缺失（按项目约定软链规范树）。
+  环境可用 ≠ 已执行。
