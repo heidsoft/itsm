@@ -166,8 +166,11 @@ describe('工作流版本页', () => {
     await screen.findByRole('table');
     fireEvent.click(screen.getByLabelText('比较版本 v1 与最新版本'));
 
+    // 版本号在 WorkflowAPI.compareVersions(processKey, baseVersion: string, targetVersion: string)
+    // 的签名里是字符串，页面按 compareVersionStrings 分段比较后下传，因此这里必须断言字符串。
+    // 旧断言写作数字 1/2，与签名不符，自版本号由 number 改为 string 后一直红。
     await waitFor(() =>
-      expect(WorkflowAPI.compareVersions).toHaveBeenCalledWith('incident_flow', 1, 2)
+      expect(WorkflowAPI.compareVersions).toHaveBeenCalledWith('incident_flow', '1', '2')
     );
 
     const dialog = await screen.findByRole('dialog');
