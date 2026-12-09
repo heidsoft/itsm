@@ -1108,6 +1108,9 @@ func (s *Service) TransitionStatus(ctx context.Context, id, tenantID, userID int
 	// 「已回滚」才第一次意味着「清单上的每一步都被某个具体的人确认过」。
 	// 清单为空时放行（应急回滚不能被"你还没编排清单"挡住）。
 	if targetStatus == "rolled_back" {
+		// 必须在开启 WorkflowTx **之前**校验：回滚清单是原生 SQL 读，若放到事务内
+		// 就会二次借连接（池容量=1 时挂死，见 database.WithTenantSQLTx 注释）；
+		// 而它是纯前置校验、不读事务内刚写入的行，前置执行既安全又不会自锁。
 		if gateErr := s.validateRollbackChecklist(ctx, id, tenantID); gateErr != nil {
 			return nil, gateErr
 		}
@@ -1194,12 +1197,20 @@ func (s *Service) TransitionStatus(ctx context.Context, id, tenantID, userID int
 
 	// For approval actions, verify user is the approver
 	if targetStatus == "approved" || targetStatus == "rejected" {
-		chain, err := s.repo.GetApprovalChain(ctx, id, tenantID)
+		chain, err := s.getApprovalChainInTx(ctx, tx, id, tenantID)
 		if err != nil {
 			s.logger.Errorw("TransitionStatus: failed to get approval chain", "error", err, "change_id", id, "tenant_id", tenantID)
 			return nil, fmt.Errorf("failed to get approval chain")
 		}
-		decisions, err := s.GetBPMNApprovalDecisions(ctx, id, tenantID)
+		// 必须用事务绑定的 client：审批决定是 ent 读，走 s.entClient 会向连接池
+		// 再借一条连接（当前事务正占着一条）——池容量=1 时请求永久挂死，池容量>1
+		// 时并发审批把池占满，且读不到本事务内刚写入的决策。tx 为 nil（纯 legacy
+		// 装配）时退回全局 client，与改造前一致。
+		var decisionsClient *ent.Client = s.entClient
+		if tx != nil {
+			decisionsClient = tx.Client()
+		}
+		decisions, err := s.bpmnApprovalDecisionsWithClient(ctx, decisionsClient, id, tenantID)
 		if err != nil {
 			s.logger.Errorw("TransitionStatus: failed to get approval decisions", "error", err, "change_id", id, "tenant_id", tenantID)
 			return nil, fmt.Errorf("failed to get approval decisions")
@@ -1313,7 +1324,7 @@ func (s *Service) TransitionStatus(ctx context.Context, id, tenantID, userID int
 	// 求值读的是 tx.Client() 的决策表：本次审批刚由桥接写入同一事务，若读出
 	// 事务外连接会看不到这一票，导致最后一票永远无法达标。
 	if targetStatus == "approved" && tx != nil && approvalDecidedByBridge {
-		chain, chainErr := s.repo.GetApprovalChain(ctx, id, tenantID)
+		chain, chainErr := s.getApprovalChainInTx(ctx, tx, id, tenantID)
 		if chainErr != nil {
 			return nil, fmt.Errorf("failed to get approval chain: %w", chainErr)
 		}
@@ -1351,7 +1362,7 @@ func (s *Service) TransitionStatus(ctx context.Context, id, tenantID, userID int
 	// 静默退化成「一个人批掉整单」——与其在文档里写一句"请配置模板"，不如让
 	// 缺失配置当场报错（与主路径 2026-10-22 修复的缺陷同源）。
 	if targetStatus == "approved" && !approvalDecidedByBridge {
-		chain, chainErr := s.repo.GetApprovalChain(ctx, id, tenantID)
+		chain, chainErr := s.getApprovalChainInTx(ctx, tx, id, tenantID)
 		if chainErr != nil {
 			return nil, fmt.Errorf("failed to get approval chain: %w", chainErr)
 		}
@@ -1497,6 +1508,31 @@ func (s *Service) TransitionStatus(ctx context.Context, id, tenantID, userID int
 	// 直接返回携带新状态的内存快照，不做任何二次落库。
 	c.Status = targetStatus
 	return c, nil
+}
+
+// getApprovalChainInTx 在事务内读取审批链。
+//
+// 事务内**禁止**走 repo.GetApprovalChain：那会经 database.WithTenantSQL 从连接池
+// 再借一条连接，而当前事务正占着一条——池容量=1 时请求永久挂死（无超时、无错误、
+// 无日志，前端表现为「点审批一直转圈」），池容量>1 时并发审批把池占满后整体阻塞，
+// 并且读到的是事务外快照（会签求值看不到本事务刚写入的那一票）。
+//
+// 事务句柄优先取原生 *sql.Tx；仓储不支持（mock/legacy 装配）时退回池路径——
+// 那里不存在「事务占着唯一连接」的前提，与改造前语义一致。
+func (s *Service) getApprovalChainInTx(ctx context.Context, tx *WorkflowTx, changeID, tenantID int) ([]*ApprovalChain, error) {
+	if tx != nil {
+		if reader, ok := s.repo.(approvalChainTxReader); ok {
+			return reader.GetApprovalChainTx(ctx, tx, changeID, tenantID)
+		}
+	}
+	return s.repo.GetApprovalChain(ctx, changeID, tenantID)
+}
+
+// approvalChainTxReader 由具备事务内审批链读能力的仓储实现（EntRepository）。
+// 用可选接口而不是加进 Repository 接口：mock 仓储没有原生句柄，强行加入会让
+// 所有既有 mock 编译失败，且语义上并不成立。
+type approvalChainTxReader interface {
+	GetApprovalChainTx(ctx context.Context, tx *WorkflowTx, changeID int, tenantID int) ([]*ApprovalChain, error)
 }
 
 // closeChainsDegraded 无事务句柄时的审批链收口兜底（mock/legacy 装配才可达：
