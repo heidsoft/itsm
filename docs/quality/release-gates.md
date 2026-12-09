@@ -1,0 +1,65 @@
+# Release Gate 定义与本轮状态
+
+> 任一强制门禁失败 → 版本不得标记为商业可交付。
+> 本表**不把「门禁脚本存在」等同于「门禁通过」**。
+
+## Gate 1 — 代码质量
+
+| 判据 | 可执行入口 | 本轮状态 |
+|:---|:---|:---|
+| 编译 | `go build ./...` | **PASS**（EXIT=0，本轮隔离树） |
+| Lint | pinned `gofumpt v0.7.0 -l` 新增文件、`go vet ./...` | **PASS**（两者 EXIT=0，无输出） |
+| 单元测试 | `go test ./... -count=1` | **PASS**（EXIT=0，全包无 FAIL） |
+| 文档门禁 | `docs-gate --strict` | **PASS**（8 total / 0 failed） |
+| 依赖安全 | `.github/workflows/security.yml`（NPM audit / Trivy） | 本轮未执行；r24 已修 dompurify + ws |
+
+## Gate 2 — 领域逻辑
+
+| 判据 | 证据 | 本轮状态 |
+|:---|:---|:---|
+| 工单状态机 / CAS | `handlers/ticket` 测试、r5/r20 用例 | 存量证据；本轮未重跑 |
+| 权限策略 / 菜单后端一致 | `internal/layering/*contract_test.go`、r11/r13/r20 | 存量证据；本轮未重跑 |
+| 工作流执行语义 | `scripts/acceptance/workflow-cross-domain-acceptance.sh` | 本轮未执行 |
+| CMDB 关系 | r23 真实 PG 判别用例（5 子例） | 存量证据；PR #218 OPEN |
+| SLA 计算 | r18 未绑定/单侧配置判别用例 | 存量证据 |
+
+## Gate 3 — 业务闭环
+
+| 判据 | 本轮状态 |
+|:---|:---|
+| P0-01 员工工单闭环（建单→受理→分派→处理→确认→关闭） | 未通过端到端验证 |
+| P0-02 空数据库首装 | 门禁存在（`scripts/fresh-install-gate.sh`），本轮未执行 |
+| P0-03 菜单/权限一致 | 存量契约测试；未做权限变化后 UI 复验 |
+| P0-04 两租户 IDOR 隔离 | 部分静态/单测证据；完整负向矩阵未执行 |
+| 场景 A–G | 未执行 |
+
+## Gate 4 — 安全
+
+| 判据 | 本轮状态 |
+|:---|:---|
+| 无已确认未缓解 P0/P1 安全缺陷 | QA-0303 是能力缺口非安全缺陷；QA-0304 是流程风险 |
+| 租户隔离测试 | 部分证据；完整负向用例待补 |
+| 审计绕过 / Agent Tool Abuse | r18/r27/r29 已有守卫；本轮未重跑 |
+| 新增静态守卫 | QA-0301 本轮实现：11 夹具 + 全仓零违规 + 反向注入精确红/恢复绿 |
+
+## Gate 5 — 交付
+
+| 判据 | 入口 | 本轮状态 |
+|:---|:---|:---|
+| 全新环境安装 | `scripts/fresh-install-gate.sh` | 未执行（Docker 可用但未跑） |
+| 升级预检 | `scripts/preflight.sh`（r28 已接入发布流程，PR #227 OPEN） | 未执行 |
+| 备份恢复 | `scripts/prod-backup.sh` / `prod-restore-drill.sh` | 未执行 |
+| 迁移幂等 | 101 个迁移 + 版本化迁移测试 | 静态证据；本轮未跑 PG |
+
+## Gate 6 — 客户验收
+
+| 判据 | 本轮状态 |
+|:---|:---|
+| 完整证据包（Scenario→Case→API→DB→UI→Audit） | **不完整**；见 `customer-acceptance.md` |
+| 人工签字支持材料 | 未生成 |
+
+## 门禁增加纪律
+
+新增守卫只能**收紧**，不能为「让 CI 变绿」放宽判据或删除断言。
+本轮新增的 AST 守卫是 Gate 1 的附加判据，不是 Gate 4 的替代品。
+`[Unreleased]` 段必须永久保留（`docs-gate` C.5），压缩条目 ≠ 发版。
