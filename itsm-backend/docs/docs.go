@@ -31413,11 +31413,17 @@ const docTemplate = `{
                     "type": "integer",
                     "example": 10
                 },
+                "hasData": {
+                    "description": "HasData 表示合规率是否有可解释的样本：\ntotalTickets\u003e0（工单样本）或 totalViolations\u003e0（违规处理率样本）时为 true。\n二者皆 0 时为 false，前端应显示「暂无数据」而非 0%。",
+                    "type": "boolean",
+                    "example": true
+                },
                 "openViolations": {
                     "type": "integer",
                     "example": 4
                 },
                 "overallComplianceRate": {
+                    "description": "OverallComplianceRate 是合规率（%）。当 HasData=false 时该值为 0，\n仅作占位兼容旧客户端；调用方必须依据 HasData 区分「无样本」与「0% 合规」，\n不得把 0 直接展示为达成率（规范 §5.5：禁止把无样本展示为 0% 达成率）。",
                     "type": "number",
                     "example": 92.5
                 },

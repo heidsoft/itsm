@@ -438,11 +438,14 @@ func (s *Service) GetSLAStats(ctx context.Context, tenantID int) (*dto.SLAStatsR
 	if err != nil {
 		return nil, fmt.Errorf("统计工单达标情况失败: %w", err)
 	}
+	// hasData 标记合规率是否有可解释样本，供调用方区分「无样本」与「真实 0% 合规」。
+	// 规范 §5.5：无样本不得展示为 0% 达成率；单靠 complianceRate=0 无法区分两者。
+	hasData := totalTickets > 0 || totalViolations > 0
 	if totalTickets > 0 {
 		complianceRate = float64(metSLA) / float64(totalTickets) * 100
 	} else if totalViolations > 0 {
 		// 完全没有工单样本但存在历史违规时，按违规处理率给出可解释的读数；
-		// 两者都为 0 则诚实返回 0（暂无数据），不伪装成 100% 合规。
+		// 两者都为 0 则诚实返回 0（HasData=false = 暂无数据），不伪装成 100% 合规。
 		complianceRate = float64(totalViolations-openViolations) / float64(totalViolations) * 100
 	}
 	// 保留一位小数，避免前端展示原始浮点噪声
@@ -454,6 +457,7 @@ func (s *Service) GetSLAStats(ctx context.Context, tenantID int) (*dto.SLAStatsR
 		TotalViolations:       totalViolations,
 		OpenViolations:        openViolations,
 		OverallComplianceRate: complianceRate,
+		HasData:               hasData,
 	}, nil
 }
 
