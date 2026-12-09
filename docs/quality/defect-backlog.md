@@ -14,6 +14,25 @@
 - **回归**：`escalation_multilevel_test.go` 两例——单次扫描推进到 L3、重复扫描幂等不越级；并复跑 `TestEscalateToLevelByMatrix_ClaimOnce` 证明去重未破坏。
 - **验收证据**：修复前两断言精确红（停在 L1/L2）；反向注入移除该赋值行（匹配数=1）后两例精确红、EXIT=1；`cp`+`cmp` 逐字恢复后全绿。详见 `test-coverage-matrix.md` §4。
 
+## QA-0307 — 升级矩阵配置软删后重存丢失（P1，API 成功但状态错误）
+
+- **影响范围**：SLA 升级策略配置（`escalation.matrix`）。管理员经 `DELETE /system-configs/:id` 软删该配置后，
+  再通过 `PUT /escalation-matrices` 重新保存：HTTP 200，但下一步 `Load` 仍返回「未配置」→ 静默回落到默认矩阵。
+  运维以为自定义升级链已生效，实际回归默认值；故障升级策略在真正需要时不会按配置执行。
+- **复现步骤**：① 租户 A 保存自定义升级矩阵；② 用 system-configs 删除端点软删该行（`deleted_at` 置非 NULL）；
+  ③ 再次保存新矩阵（返回成功）；④ 读回矩阵 → 得到默认矩阵。
+- **根因**：`Load` 以 `DeletedAtIsNil()` 判定可见行，而 `Save` 的「存在性」查询只按 `(tenant_id, key)` 定位，
+  命中软删行后只更新 value、`deleted_at` 不清空 → 行仍对 `Load` 不可见。`Delete` 同样不过滤软删行，
+  把历史软删行物理删除，抹掉审计痕迹。
+- **涉及代码**：`itsm-backend/handlers/escalation_matrix/escalation_matrix_store.go`（`Save` / `Delete`）；
+  唯一索引 `uq_system_configs_tenant_key` 是 `WHERE deleted_at IS NULL` 部分索引，软删行与可见行可共存。
+- **修复**：`Save` 与 `Delete` 的存在性查询统一加 `systemconfig.DeletedAtIsNil()`，与 `Load` 同口径；
+  `Save` 走创建分支时由部分唯一索引保证同租户仅一行可见。
+- **回归**：`escalation_matrix_store_softdelete_test.go` 三例——软删后重存可读回、Delete 不清物理软删行、
+  租户隔离对照。
+- **验收证据**：修复前两断言精确红；反向注入分别移除 Save/Delete 谓词各精确红，`cmp` 逐字恢复；
+  修复后三例全绿、相关三包 `go test` 全绿。详见 `test-coverage-matrix.md` §5。
+
 ## QA-0301 — 事务内二次借连接缺少静态防线（P1）
 
 - **影响范围**：任何「已开启 `*sql.Tx`/`*ent.Tx` 后调用 `database.WithTenantSQL`」的代码路径。

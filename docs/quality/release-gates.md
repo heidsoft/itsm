@@ -60,6 +60,17 @@
 
 ## 门禁增加纪律
 
+## V4.0 r32 增补（QA-0307，隔离树 `fix/v4-r32-escalation-config-revive`）
+
+| 门禁 | 本轮增量 | 状态 |
+|:---|:---|:---|
+| Gate 1 代码质量 | `go build ./...`、`go vet ./handlers/escalation_matrix/...`、pinned gofumpt v0.7.0 | **PASS**，三者 EXIT=0；docs-gate `--strict` 8/8 |
+| Gate 2 领域逻辑 | 升级矩阵软删/重存/删除/租户隔离三用例 + 两路反向注入精确红 + `cmp` 恢复 | **PASS**；相关三包 `go test` 全绿（`internal/services` 含真实 PG 子例） |
+| Gate 3/5/6 | 场景 A–G、E2E、空卷首装、升级预检、备份恢复 | **本轮未执行**，不因上述 PASS 转绿 |
+
+**注意**：Gate 1/2 的本轮 PASS 只覆盖 `handlers/escalation_matrix` 及相关包；
+其余门禁沿用上方基线记录，不重复宣称。
+
 新增守卫只能**收紧**，不能为「让 CI 变绿」放宽判据或删除断言。
 本轮新增的 AST 守卫是 Gate 1 的附加判据，不是 Gate 4 的替代品。
 `[Unreleased]` 段必须永久保留（`docs-gate` C.5），压缩条目 ≠ 发版。

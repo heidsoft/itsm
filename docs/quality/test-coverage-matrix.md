@@ -91,3 +91,22 @@ AI 准确率/命中率/Token 成本度量。
 - 本轮环境探测：Docker 29.6.1 可用；PostgreSQL 127.0.0.1:5433 accepting；
   Playwright chromium 缓存存在；新 worktree 的 `node_modules` 缺失（按项目约定软链规范树）。
   环境可用 ≠ 已执行。
+
+## 5. V4.0 r32 — 升级矩阵配置软删复活回归（QA-0307）
+
+> 证据对应隔离 worktree `fix/v4-r32-escalation-config-revive`，基于 `origin/main@3ce450f1c`。
+> 本轮只跑 Go 层；场景 A–G / E2E / 空卷首装 / 备份恢复**本轮未执行**。
+
+| 命令 | 环境 | 结果 | 备注 |
+|:---|:---|:---|:---|
+| `go test ./handlers/escalation_matrix -run 'TestEscalationMatrixStore_(ReSaveAfterSoftDelete\|DeleteIgnoresSoftDeletedRow\|TenantIsolation)' -count=1 -v` | 修复前隔离树 | **FAIL（预期）** | 两断言红：`ReSave` Load 得到 nil；`Delete` 物理清除软删行；租户隔离用例绿作对照 |
+| `go test ./handlers/escalation_matrix -run 'TestEscalationMatrixStore_ReSaveAfterSoftDelete' -count=1` | 反向注入：移除 Save 的 `DeletedAtIsNil()` | **FAIL（预期）**，精确红在「软删后再次保存必须可读回」 | 证明主用例有判别力 |
+| `go test ./handlers/escalation_matrix -run 'TestEscalationMatrixStore_DeleteIgnoresSoftDeletedRow' -count=1` | 反向注入：移除 Delete 的 `DeletedAtIsNil()` | **FAIL（预期）**，精确红在「不物理清除软删行」 | 证明第二用例有判别力 |
+| `cp` 恢复 + `cmp` | 同上 | **CMP_IDENTICAL=YES** | 与修复后备份逐字一致 |
+| 上述 3 用例重跑 | 修复后隔离树 | **PASS**，0.285s | 全部绿 |
+| `go test ./handlers/escalation_matrix ./handlers/systemconfig ./internal/services -count=1` | 修复后隔离树 | **PASS**，3 包 ok（`internal/services` 104s，含真实 PG 子例） | — |
+
+**新增用例**（`itsm-backend/handlers/escalation_matrix/escalation_matrix_store_softdelete_test.go`）：
+- `TestEscalationMatrixStore_ReSaveAfterSoftDelete`：软删 → 重存 → 读回，锁定「API 成功必须状态正确」。
+- `TestEscalationMatrixStore_DeleteIgnoresSoftDeletedRow`：Delete 不物理清除软删历史行。
+- `TestEscalationMatrixStore_TenantIsolation`：A 租户软删/重存不影响 B 租户配置（租户边界对照）。

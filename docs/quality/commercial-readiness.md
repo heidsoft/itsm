@@ -53,7 +53,15 @@ r30 的 Go 全量测试结果仍是存量证据，r31 未重跑 Go 测试（只�
 **注意**：空卷首装现在有真实执行证据（P0-02 通过），但**不等于** Gate 3/5/6 均已满足——
 场景 A–G、真实浏览器 E2E、升级预检、备份恢复仍未执行。
 
-### 4.2 r34（SLA 多级升级）
+### 4.2 r32（升级矩阵软删后重存）
+
+- 本轮分支：`fix/v4-r32-escalation-config-revive`（独立 worktree，基于 `origin/main@3ce450f1c`，未合并/未部署）。
+- 修复 QA-0307（P1）：升级矩阵配置软删后重存丢失、Delete 抹除软删历史；两处存在性查询与 `Load` 对齐 `DeletedAtIsNil()`。
+- 验证：新回归三例修复前两红一绿 → 两路反向注入精确红 → `cmp` 逐字恢复 → 修复后全绿；
+  相关三包 `go test` 全绿；build/vet/pinned gofumpt EXIT=0；docs-gate `--strict` 8/8。
+- **本轮未执行**：场景 A–G、Playwright E2E、空卷首装、升级预检、备份恢复；Gate 3/5/6 状态不变。
+
+### 4.3 r34（SLA 多级升级）
 
 r34 隔离 worktree 中执行：`go test ./... -count=1`（全量全绿，EXIT=0，4m20s，含 `tests/multi_tenant`、`tests/rbac`、`tests/scenarios`、`tests/contract`）、
 `go test ./handlers/escalation_matrix/ -count=1`（全绿，0.946s）、`go build ./...`（EXIT=0）、
