@@ -279,14 +279,24 @@ const TicketAnalytics: React.FC = () => {
                 <Text type="secondary" className="mb-1">
                   SLA 达标率
                 </Text>
-                <Progress
-                  type="circle"
-                  size={72}
-                  percent={Math.round(stats.sla.complianceRate)}
-                />
-                <Text type="secondary" className="mt-1 text-xs">
-                  样本 {stats.sla.sampledTickets} 张，违约 {stats.sla.violatedTickets} 张
-                </Text>
+                {stats.sla.sampledTickets > 0 ? (
+                  <>
+                    <Progress
+                      type="circle"
+                      size={72}
+                      percent={Math.round(stats.sla.complianceRate)}
+                    />
+                    <Text type="secondary" className="mt-1 text-xs">
+                      样本 {stats.sla.sampledTickets} 张，违约 {stats.sla.violatedTickets} 张
+                    </Text>
+                  </>
+                ) : (
+                  // 窗口内没有可统计工单：后端 complianceRate 保持零值，画 0% 圆环
+                  // 会被误读成「全员不合规」。规范 §5.5 要求无样本时展示「不适用」。
+                  <Text type="secondary" className="text-xs">
+                    SLA 达标率暂无样本（窗口内无可统计工单）
+                  </Text>
+                )}
               </div>
             </Col>
             <Col xs={12} lg={6}>
