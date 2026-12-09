@@ -215,6 +215,54 @@ init_prod_env() {
 }
 
 # ============================================================
+# Phase 1.5: Upgrade preflight (DB drift / index guard)
+# ============================================================
+# 2026-09-10 事故驱动的升级前预检（scripts/preflight.sh，Upgrade Guard C1）：
+# 内置轻量 preflight_checks 只查 docker/compose/env/端口/磁盘，并不查
+# schema 漂移（SERIAL/IDENTITY）与索引缺口——而那次事故正是 workflow_templates
+# 的 SERIAL/IDENTITY 漂移让 itsm-init 硬失败。这里把 preflight 真正接进发布流程。
+#
+# 三条不可退让的语义：
+#   1. 只在升级场景执行：itsm-postgres-prod 在跑才说明是升级；全新安装容器未起时
+#      跑 --db-only 会假报 BLOCKER，必须跳过（与 backup_database 同口径）。
+#   2. exit code：0=通过；1=BLOCKER（中止部署）；2=仅 WARN（放行但记录）。
+#      set -e 下必须用 if 包裹捕获，不能让 exit 2 直接终止脚本。
+#   3. dry-run 只打印意图，不执行真实检查。
+upgrade_preflight() {
+    log_phase "Phase 1.5/5: Upgrade Preflight (DB drift / index guard)"
+
+    if $DRY_RUN; then
+        echo -e "  ${YELLOW}[DRY-RUN]${NC} ${SCRIPT_DIR}/preflight.sh --db-only (upgrade preflight)"
+        return 0
+    fi
+
+    # 全新安装：DB 容器尚未创建，preflight 的 check 4/5 会假 BLOCKER → 跳过。
+    if ! container_running "itsm-postgres-prod"; then
+        log_warn "PostgreSQL container not running (fresh install) — skipping upgrade preflight"
+        return 0
+    fi
+
+    local preflight="${SCRIPT_DIR}/preflight.sh"
+    if [[ ! -f "$preflight" ]]; then
+        log_warn "preflight.sh not found — skipping upgrade preflight"
+        return 0
+    fi
+
+    local rc=0
+    if bash "$preflight" --db-only; then
+        log_success "Upgrade preflight passed"
+    else
+        rc=$?
+        case "$rc" in
+            2) log_warn "Upgrade preflight passed with WARN (exit 2) — review before next upgrade" ;;
+            *) log_error "Upgrade preflight BLOCKED (exit ${rc}) — refusing to deploy on a drifting schema"
+               return 1 ;;
+        esac
+    fi
+    return 0
+}
+
+# ============================================================
 # Phase 1: Pre-flight validation
 # ============================================================
 preflight_checks() {
@@ -696,6 +744,12 @@ full_deploy() {
     # Phase 1
     if ! preflight_checks; then
         log_error "Deployment aborted: pre-flight checks failed"
+        exit 1
+    fi
+
+    # Phase 1.5 — DB drift / index preflight (升级场景；全新安装自动跳过)
+    if ! upgrade_preflight; then
+        log_error "Deployment aborted: upgrade preflight blocked (DB schema drift)"
         exit 1
     fi
 
