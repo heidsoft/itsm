@@ -81,7 +81,9 @@ POST /api/v1/ai/tickets/{id}/investigate
 
 `PATCH` 可携带 `suggestionFingerprint`（决策方从 `GET` 读到的指纹）。服务端重算库内当前指纹并比对，**失配即返回 409 / `4090` 且零写入**——这正是「如果审批后操作参数发生变化，必须重新评估并重新审批」的落点：操作者看到的是旧内容却要批新内容时，必须先重新查看再重新决策。不携带指纹时跳过比对（兼容旧客户端），该路径**不提供**内容保护。存量行没有绑定值时 `suggestionBody` / `suggestionFingerprint` **缺失**（不是空串——「没有内容」与「内容是空串」是两种不同语义）。
 
-需要 `ai:read` 权限，租户范围只取认证上下文，查询参数中的同名字段不生效。
+需要 `ai:read` 权限（入口闸），租户范围只取认证上下文，查询参数中的同名字段不生效。
+
+**读面范围分段（V4.0 r27）**：`ai:read` 是 `end_user` 也持有的入口权限，而审计行带 `suggestionBody`/`decidedBy`/`notes` 等敏感内容，因此列表按决策权限 `ai:write`（与 `PATCH /ai/audit-logs/{auditId}` 同一码）分段：持 `ai:write`（管理员/知识管理员）→ 全租户（原行为不变）；不持 → **只返回本人发起的审计行**（不是 403——查自己的是合理需求）。判定走多角色 `AuthorizeResource`，附加角色授予的 `ai:write` 同样生效；RBAC 真源不可读（`entClient` 为 nil）时 fail-closed 收窄到本人。缺 `user_id` 返回 401 / `2001` 且零数据，不得静默按租户全量。收窄在 SQL 层完成（`user_id` 谓词与 `total` 同步收窄），不是查全量后在内存丢弃。「管理审计」与「我的 AI 操作」是两个独立前端入口，各自语义由入口决定，响应不另加范围字段。
 
 ```http
 GET /api/v1/ai/audit-logs?page=1&pageSize=20&days=90&kind=triage

@@ -295,8 +295,27 @@ func (s *AITelemetryService) loadPlatformStats(ctx context.Context, lookbackDays
 // 由 RecordAudit 写入 ai_feedbacks.notes，此处解析为结构化字段。
 
 // ListAuditLogs 分页查询租户的 AI 审计记录（item_type='ai_audit'）。
+// 保持历史签名（非 HTTP 调用方/内部聚合沿用租户全量视图）；HTTP 读面收口
+// 走 ListAuditLogsForUser，按 ownerUserID 收窄到本人。
 // kind 过滤通过占位符参数化，查询骨架为固定字符串，不拼接用户输入。
 func (s *AITelemetryService) ListAuditLogs(ctx context.Context, tenantID int, page, pageSize int, kind string, lookbackDays int) ([]AIAuditEntry, int, error) {
+	return s.listAuditLogs(ctx, tenantID, 0, page, pageSize, kind, lookbackDays)
+}
+
+// ListAuditLogsForUser 是 /api/v1/ai/audit-logs 的读面收口入口。
+// ownerUserID > 0 时只返回该用户自己产生的审计行（SQL 层收窄，total 同步收窄，
+// 不是查全量后在内存里丢弃——后者会让分页与 total 口径分叉，且他人正文已经
+// 越过 DB 边界进了进程）。ownerUserID=0 表示不按发起人过滤（管理视图/内部调用）。
+//
+// 收窄谓词写成 `AND ($N = 0 OR user_id = $N)` 并整体参数化：ownerUserID 来自
+// 认证上下文（int），不接受用户输入拼接；0 值让同一条 SQL 兼容两种视图，
+// 避免为两种口径维护两套骨架而漂移。
+func (s *AITelemetryService) ListAuditLogsForUser(ctx context.Context, tenantID, ownerUserID int, page, pageSize int, kind string, lookbackDays int) ([]AIAuditEntry, int, error) {
+	return s.listAuditLogs(ctx, tenantID, ownerUserID, page, pageSize, kind, lookbackDays)
+}
+
+// listAuditLogs 是两种视图共用的唯一查询实现。
+func (s *AITelemetryService) listAuditLogs(ctx context.Context, tenantID, ownerUserID int, page, pageSize int, kind string, lookbackDays int) ([]AIAuditEntry, int, error) {
 	// 页长只有 common 一个所有者：这里只兜非 HTTP 调用方，不再自建 20/200 字面量。
 	page, pageSize = common.ValidatePagination(page, pageSize)
 	if lookbackDays <= 0 {
@@ -304,17 +323,21 @@ func (s *AITelemetryService) ListAuditLogs(ctx context.Context, tenantID int, pa
 	}
 	since := time.Now().AddDate(0, 0, -lookbackDays)
 
-	const countSQL = "SELECT COUNT(*) FROM ai_feedbacks WHERE tenant_id = $1 AND item_type = 'ai_audit' AND created_at >= $2"
-	const countSQLKind = "SELECT COUNT(*) FROM ai_feedbacks WHERE tenant_id = $1 AND item_type = 'ai_audit' AND created_at >= $2 AND kind = $3"
-	const listSQL = "SELECT id, created_at, tenant_id, user_id, request_id, kind, COALESCE(query, ''), accepted, COALESCE(score, 0), COALESCE(notes, ''), decided_by, decided_at, COALESCE(suggestion_body, ''), COALESCE(suggestion_fingerprint, '') FROM ai_feedbacks WHERE tenant_id = $1 AND item_type = 'ai_audit' AND created_at >= $2 ORDER BY created_at DESC, id DESC LIMIT $3 OFFSET $4"
-	const listSQLKind = "SELECT id, created_at, tenant_id, user_id, request_id, kind, COALESCE(query, ''), accepted, COALESCE(score, 0), COALESCE(notes, ''), decided_by, decided_at, COALESCE(suggestion_body, ''), COALESCE(suggestion_fingerprint, '') FROM ai_feedbacks WHERE tenant_id = $1 AND item_type = 'ai_audit' AND created_at >= $2 AND kind = $3 ORDER BY created_at DESC, id DESC LIMIT $4 OFFSET $5"
+	// owner 过滤占位符位置：无 kind 时 $3，有 kind 时 $4（kind 占用 $3）。
+	const ownerPred = " AND ($3 = 0 OR user_id = $3)"
+	const ownerPredKind = " AND ($4 = 0 OR user_id = $4)"
+	countSQL := "SELECT COUNT(*) FROM ai_feedbacks WHERE tenant_id = $1 AND item_type = 'ai_audit' AND created_at >= $2" + ownerPred
+	countSQLKind := "SELECT COUNT(*) FROM ai_feedbacks WHERE tenant_id = $1 AND item_type = 'ai_audit' AND created_at >= $2 AND kind = $3" + ownerPredKind
+	colsSQL := "SELECT id, created_at, tenant_id, user_id, request_id, kind, COALESCE(query, ''), accepted, COALESCE(score, 0), COALESCE(notes, ''), decided_by, decided_at, COALESCE(suggestion_body, ''), COALESCE(suggestion_fingerprint, '') FROM ai_feedbacks WHERE tenant_id = $1 AND item_type = 'ai_audit' AND created_at >= $2"
+	listSQL := colsSQL + ownerPred + " ORDER BY created_at DESC, id DESC LIMIT $4 OFFSET $5"
+	listSQLKind := colsSQL + " AND kind = $3" + ownerPredKind + " ORDER BY created_at DESC, id DESC LIMIT $5 OFFSET $6"
 
 	var total int
 	var err error
 	if kind != "" {
-		err = s.db.QueryRowContext(ctx, countSQLKind, tenantID, since, kind).Scan(&total)
+		err = s.db.QueryRowContext(ctx, countSQLKind, tenantID, since, kind, ownerUserID).Scan(&total)
 	} else {
-		err = s.db.QueryRowContext(ctx, countSQL, tenantID, since).Scan(&total)
+		err = s.db.QueryRowContext(ctx, countSQL, tenantID, since, ownerUserID).Scan(&total)
 	}
 	if err != nil {
 		return nil, 0, fmt.Errorf("failed to count audit logs: %w", err)
@@ -327,9 +350,9 @@ func (s *AITelemetryService) ListAuditLogs(ctx context.Context, tenantID int, pa
 		Close() error
 	}
 	if kind != "" {
-		rows, err = s.db.QueryContext(ctx, listSQLKind, tenantID, since, kind, pageSize, (page-1)*pageSize)
+		rows, err = s.db.QueryContext(ctx, listSQLKind, tenantID, since, kind, ownerUserID, pageSize, (page-1)*pageSize)
 	} else {
-		rows, err = s.db.QueryContext(ctx, listSQL, tenantID, since, pageSize, (page-1)*pageSize)
+		rows, err = s.db.QueryContext(ctx, listSQL, tenantID, since, ownerUserID, pageSize, (page-1)*pageSize)
 	}
 	if err != nil {
 		return nil, 0, fmt.Errorf("failed to list audit logs: %w", err)
