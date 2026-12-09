@@ -73,6 +73,8 @@
 - **Dry-run**：迁移在脱敏副本上演练（已有 `cmd/migration-lint` + 脱敏副本 SQL 生成能力可复用）。
 - **一键回滚 + 证据包**：升级完成后产出 SHA/digest/迁移结果/耗时/E2E 结论的不可变证据包。
 
+**落地状态（V4.0 r28）**：`Pre-upgrade Check` 的只读实现是 `scripts/preflight.sh --db-only`（schema 漂移 + 索引缺口）。它现已真正接进 `scripts/deploy-prod.sh` 的 `full_deploy`：Phase 1 轻量预检之后、数据库备份之前调用 `upgrade_preflight`。仅在升级场景（`itsm-postgres-prod` 在跑）执行；全新安装容器未起或 `dry-run` 时跳过；exit `0` 通过、`2`（仅 WARN）放行并记录、`1`（BLOCKER）中止部署。守卫见 `scripts/__tests__/preflight-wiring.test.js`（CI `Script Guard Tests` 自动跑）。尚未落地的是本节的「兼容性自愈 / 脱敏副本 dry-run / 不可变证据包」，仍属设计。
+
 **用户故事**：作为运维负责人，我要在业务窗口前拿到「这次升级能不能过、要多久、最坏怎么退回去」的书面结论，再向上级申请窗口。
 
 **验收标准**：对含数据的历史库，`pre-upgrade check` 能 100% 命中今天 B1/B4 两类问题；升级失败可一键回到升级前镜像 + 库快照，RTO < 10 分钟。
