@@ -1,6 +1,7 @@
 package contract
 
 import (
+	"context"
 	"database/sql"
 	"encoding/json"
 	"fmt"
@@ -10,6 +11,7 @@ import (
 	"testing"
 	"time"
 
+	"itsm-backend/ent/enttest"
 	aidomain "itsm-backend/handlers/ai"
 	"itsm-backend/internal/services"
 	"itsm-backend/middleware"
@@ -37,6 +39,26 @@ func newDecisionBindingRouter(t *testing.T, db *sql.DB, tenantID, userID int) *g
 
 	telemetry := service.NewAITelemetryService(db)
 	svc := aidomain.NewService(nil, zap.NewNop().Sugar(), nil, nil, nil, nil, nil, nil, nil, telemetry)
+
+	// V4.0 r27：GET /ai/audit-logs 读面按 ai:write 分段。这些用例测的是决策绑定
+	// 落库与回显（不是读面收口），router 必须复现「admin 管理视图」这一真实前提：
+	// 注入带 ai:write 的 RBAC 真源，否则 handler 会因无 entClient 而 fail-closed
+	// 降级到「只看本人」，而本夹具的 userID 是决策者（!= seed 行作者 1），读面自然
+	// 为空——那测的就不是决策绑定了。补真源不改变任何断言，只是让夹具语义自洽。
+	entClient := enttest.Open(t, "sqlite3", "file:"+t.Name()+"_db_rbac?mode=memory&cache=shared&_fk=1")
+	t.Cleanup(func() { _ = entClient.Close() })
+	ctx := context.Background()
+	role, rerr := entClient.Role.Create().SetCode("admin").SetName("admin").
+		SetTenantID(tenantID).SetIsActive(true).Save(ctx)
+	require.NoError(t, rerr)
+	perm, perr := entClient.Permission.Create().SetCode("ai:write").SetName("ai:write").
+		SetResource("ai").SetAction("write").SetTenantID(tenantID).Save(ctx)
+	require.NoError(t, perr)
+	_, perr = entClient.RolePermission.Create().SetRoleID(role.ID).SetPermissionID(perm.ID).
+		SetTenantID(tenantID).Save(ctx)
+	require.NoError(t, perr)
+	middleware.InvalidateAllPermissionCaches()
+	svc.SetEntClient(entClient)
 	h := aidomain.NewHandler(svc)
 
 	gin.SetMode(gin.TestMode)
@@ -47,6 +69,7 @@ func newDecisionBindingRouter(t *testing.T, db *sql.DB, tenantID, userID int) *g
 		if userID > 0 {
 			c.Set("user_id", userID)
 		}
+		// GetContextRoles 读 c.GetString("role")；admin 角色持 ai:write → 管理视图全量。
 		c.Set("role", "admin")
 		c.Next()
 	})

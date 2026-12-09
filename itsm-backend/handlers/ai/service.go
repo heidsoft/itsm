@@ -2080,6 +2080,15 @@ func (s *Service) ListAuditLogs(ctx context.Context, tenantID, page, pageSize in
 	return s.aiTelemetryService.ListAuditLogs(ctx, tenantID, page, pageSize, kind, days)
 }
 
+// ListAuditLogsForUser delegates to AITelemetryService.ListAuditLogsForUser.
+// ownerUserID>0 收窄到本人；nil telemetry 时返回空集（fail-closed，绝不退化成租户全量）。
+func (s *Service) ListAuditLogsForUser(ctx context.Context, tenantID, ownerUserID int, page, pageSize int, kind string, days int) ([]dto.AIAuditEntry, int, error) {
+	if s.aiTelemetryService == nil {
+		return []dto.AIAuditEntry{}, 0, nil
+	}
+	return s.aiTelemetryService.ListAuditLogsForUser(ctx, tenantID, ownerUserID, page, pageSize, kind, days)
+}
+
 // ExposeResultTraceForTest 供包外测试验证 aiResultTrace 的类型提取逻辑。
 func ExposeResultTraceForTest(result interface{}) (float64, string, bool) {
 	return aiResultTrace(result)

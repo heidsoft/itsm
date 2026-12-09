@@ -59,6 +59,10 @@ type AITelemetryFacade interface {
 	Evaluate(ctx context.Context, tenantID int, lookbackDays int) (*dto.AIEvaluationReport, error)
 	GetMetrics(ctx context.Context, tenantID int, lookbackDays int) (*dto.AIMetrics, error)
 	ListAuditLogs(ctx context.Context, tenantID int, page, pageSize int, kind string, lookbackDays int) ([]dto.AIAuditEntry, int, error)
+	// ListAuditLogsForUser 是审计读面收口入口：ownerUserID>0 只返回该用户自己的
+	// 审计行（SQL 层收窄，total 同步收窄）。HTTP 端点按 ai:write 决定传 0（管理
+	// 全量）还是当前 user_id（自查）。生产实现与 ListAuditLogs 共用同一条查询骨架。
+	ListAuditLogsForUser(ctx context.Context, tenantID, ownerUserID int, page, pageSize int, kind string, lookbackDays int) ([]dto.AIAuditEntry, int, error)
 	SaveFeedback(ctx context.Context, tenantID, userID int, reqID, kind, query, itemType string, itemID *int, useful bool, score *int, notes *string, accepted *bool) error
 	UpdateAuditAccepted(ctx context.Context, tenantID int, id int64, actorID int, accepted bool, expectedFingerprint string) error
 	RecordDecisionAudit(ctx context.Context, tenantID, userID int, reqID, scenario, inputRef, promptVersion, model string, confidence float64, suggestion map[string]interface{}, suggestionBody string) (int64, error)

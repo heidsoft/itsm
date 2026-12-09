@@ -313,6 +313,9 @@ func TestAIServiceContractShapes(t *testing.T) {
 		"Evaluate(ctx context.Context, tenantID int, lookbackDays int) (*dto.AIEvaluationReport, error)",
 		"GetMetrics(ctx context.Context, tenantID int, lookbackDays int) (*dto.AIMetrics, error)",
 		"ListAuditLogs(ctx context.Context, tenantID int, page, pageSize int, kind string, lookbackDays int) ([]dto.AIAuditEntry, int, error)",
+		// 审计读面收口（V4.0 r27）：ownerUserID>0 收窄到本人，SQL 层过滤并同步
+		// total。签名回退到无 ownerUserID 的形态即视为漂移（读面重新开放全租户）。
+		"ListAuditLogsForUser(ctx context.Context, tenantID, ownerUserID int, page, pageSize int, kind string, lookbackDays int) ([]dto.AIAuditEntry, int, error)",
 		// 决策绑定（V3.0 §10）：actorID 是决策者身份参数，缺它就无法把
 		// 「谁批的」落库。签名回退到无 actorID 的形态即视为漂移。
 		"UpdateAuditAccepted(ctx context.Context, tenantID int, id int64, actorID int, accepted bool, expectedFingerprint string) error",

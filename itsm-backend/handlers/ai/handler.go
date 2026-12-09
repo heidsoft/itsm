@@ -896,6 +896,21 @@ func (h *Handler) GetEvaluation(c *gin.Context) {
 
 // GetAuditLogs handles GET /api/v1/ai/audit-logs.
 // 分页查询 AI 审计记录（item_type='ai_audit'），可按场景 kind 过滤。
+//
+// 读面收口（V4.0 r27）：路由闸 ai:read 是 end_user 也持有的入口权限，审计行里
+// 却有 suggestionBody/decidedBy/notes 等全租户敏感内容。与 r18 的 tool
+// invocations 同一判据——「能看见」与「能决策」是两个层次，动作受 ai:write
+// 门控不等于读面安全。这里按决策端点 PATCH /ai/audit-logs/:id 的同一权限码
+// ai:write 分段：
+//   - 持 ai:write（管理员/知识管理员）→ 原全量行为不变；
+//   - 不持 → 只返回本人发起的审计行（不是 403：查自己的是合理需求）；
+//   - entClient 为 nil（RBAC 真源不可读）→ fail-closed 收窄到本人；
+//   - 缺 user_id → 401，不得静默按租户全量。
+//
+// 判定走 middleware.AuthorizeResource（多角色），不用单角色便捷入口——否则
+// 附加角色授予的 ai:write 会被忽略，管理员被误降级成只看自己的。
+// 信封保持平台标准五键不变（不另加 scope 键）：前端「我的 AI 操作」与
+// 管理审计页是两个独立入口，各自语义由入口决定，无需在响应体重复声明范围。
 func (h *Handler) GetAuditLogs(c *gin.Context) {
 	pg := common.GetPaginationFromQuery(c)
 	days := queryInt(c, "days", 90)
@@ -905,7 +920,21 @@ func (h *Handler) GetAuditLogs(c *gin.Context) {
 		// ResolveTenantID 已按中间件契约写入 401/403/500，不能再写第二个响应体。
 		return
 	}
-	entries, total, err := h.svc.ListAuditLogs(c.Request.Context(), tenantID, pg.Page, pg.PageSize, kind, days)
+	userID := c.GetInt("user_id")
+	if userID <= 0 {
+		common.Fail(c, common.AuthFailedCode, "用户信息缺失")
+		return
+	}
+
+	canAuditAll := h.svc.entClient != nil &&
+		middleware.AuthorizeResource(c.Request.Context(), h.svc.entClient,
+			middleware.GetContextRoles(c), "ai", "write", tenantID)
+	ownerUserID := userID
+	if canAuditAll {
+		ownerUserID = 0 // 管理视图：不按发起人收窄
+	}
+
+	entries, total, err := h.svc.ListAuditLogsForUser(c.Request.Context(), tenantID, ownerUserID, pg.Page, pg.PageSize, kind, days)
 	if err != nil {
 		common.FailWithErr(c, err, "操作失败")
 		return
