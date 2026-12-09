@@ -68,7 +68,7 @@ export default function MenuManagementPage() {
   );
   const [showModal, setShowModal] = useState(false);
   const [editing, setEditing] = useState<MenuItem | null>(null);
-  const [permissionOptions, setPermissionOptions] = useState<{ value: string }[]>([]);
+  const [permissionCatalog, setPermissionCatalog] = useState<{ code: string; name: string }[]>([]);
   const [iconPickerOpen, setIconPickerOpen] = useState(false);
   const [form] = Form.useForm();
   // 编辑已有菜单时，若当前权限码不在候选里（例如候选接口失败），也要把它保留在选项中，
@@ -94,12 +94,20 @@ export default function MenuManagementPage() {
     loadMenus();
   }, []);
 
-  // 加载权限注册表中已登记的权限码：菜单权限码只能从闭集里选，不接受自由输入
+  // 加载权限注册表：菜单权限码只能从闭集里选，不接受自由输入。
+  // 同时取中文名称——管理员在菜单表里看到裸 `ticket_type:manage` 无法判断
+  // 它对应哪个功能，配置时只能靠猜；闭集仍以 code 为值，不改变提交契约。
   useEffect(() => {
-    RoleAPI.getPermissions()
-      .then(perms => setPermissionOptions((perms || []).map(p => ({ value: p }))))
-      .catch(() => setPermissionOptions([]));
+    RoleAPI.getPermissionCatalog()
+      .then(items => setPermissionCatalog((items || []).map(i => ({ code: i.code, name: i.name }))))
+      .catch(() => setPermissionCatalog([]));
   }, []);
+
+  const permissionNameByCode = useMemo(() => {
+    const map: Record<string, string> = {};
+    permissionCatalog.forEach(i => { map[i.code] = i.name; });
+    return map;
+  }, [permissionCatalog]);
 
   // 过滤后的列表（后端已按 sortOrder 升序返回整份租户菜单，树形组装时再按同口径排序）
   const filteredMenus = useMemo(() => {
@@ -247,12 +255,15 @@ export default function MenuManagementPage() {
   }, [menus, editing]);
 
   const permissionSelectOptions = useMemo(() => {
-    const codes = permissionOptions.map(p => p.value);
+    const codes = permissionCatalog.map(p => p.code);
     if (watchedPermissionCode && !codes.includes(watchedPermissionCode)) {
       codes.push(watchedPermissionCode);
     }
-    return codes.map(code => ({ value: code, label: code }));
-  }, [permissionOptions, watchedPermissionCode]);
+    return codes.map(code => {
+      const name = permissionNameByCode[code];
+      return { value: code, label: name ? `${name}（${code}）` : code };
+    });
+  }, [permissionCatalog, permissionNameByCode, watchedPermissionCode]);
 
   const columns: ColumnsType<MenuItem> = [
     {
@@ -305,8 +316,18 @@ export default function MenuManagementPage() {
       title: t('menus.permissionCode'),
       dataIndex: 'permissionCode',
       width: 160,
-      render: (v?: string) =>
-        v ? <Tag color="purple">{v}</Tag> : <span className="text-gray-400">{t('menus.none')}</span>,
+      render: (v?: string) => {
+        if (!v) return <span className="text-gray-400">{t('menus.none')}</span>;
+        const name = permissionNameByCode[v];
+        return (
+          <Tooltip title={name ? `${name} · ${v}` : v}>
+            <div className="code-token" style={{ display: 'flex', flexDirection: 'column', alignItems: 'flex-start', gap: 0 }}>
+              {name ? <Text style={{ fontSize: 12, lineHeight: 1.2 }}>{name}</Text> : null}
+              <Tag color="purple" style={{ marginInlineEnd: 0 }}>{v}</Tag>
+            </div>
+          </Tooltip>
+        );
+      },
       },
     {
       title: t('menus.statusColumn'),
@@ -513,7 +534,9 @@ export default function MenuManagementPage() {
         cancelText={t('common.cancel')}
         width={680}
       >
-        <Form form={form} layout="vertical" className="mt-4" preserve={false}>
+        {/* 不要设 preserve={false}：Modal 首次打开时字段才挂载，antd v6 会在注册阶段
+            丢掉 setFieldsValue 预置的值，导致编辑弹窗所有字段（含权限码）空白。 */}
+        <Form form={form} layout="vertical" className="mt-4">
           <Row gutter={16}>
             <Col span={12}>
               <Form.Item

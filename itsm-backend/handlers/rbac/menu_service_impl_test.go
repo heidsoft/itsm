@@ -571,3 +571,57 @@ func TestMenuDepthConvergesToTwoLevels(t *testing.T) {
 	require.NoError(t, err)
 	require.Equal(t, other.ID, *dbChild.ParentID)
 }
+
+// TestUpdateMenu_ClosingParentWithActiveChildren 锁住「关父菜单=关掉整棵子树」的交互守卫。
+// GetUserMenus 只消费 enabled+visible 的行并回填父节点；父级一旦被禁用或隐藏，
+// 子菜单就失去父节点而被 buildMenuTree 丢弃——界面上只改了一个开关，
+// 实际消失了整个功能分组。这里要求与删除同口径：先处理子项。
+func TestUpdateMenu_ClosingParentWithActiveChildren(t *testing.T) {
+	client := enttest.Open(t, "sqlite3", testDSN())
+	defer client.Close()
+	svc := NewMenuService(client, zaptest.NewLogger(t).Sugar())
+	ctx := context.Background()
+	no := false
+	yes := true
+
+	tenant, err := client.Tenant.Create().
+		SetName("Menu Parent Guard").SetCode("menu-parent-guard").
+		SetDomain("menu-parent-guard.example.com").SetStatus("active").Save(ctx)
+	require.NoError(t, err)
+
+	parent, err := svc.CreateMenu(ctx, &dto.CreateMenuRequest{Name: "工单管理", Path: "/tickets"}, tenant.ID)
+	require.NoError(t, err)
+	child, err := svc.CreateMenu(ctx, &dto.CreateMenuRequest{
+		Name: "我的工单", Path: "/tickets/mine", ParentID: intRef(parent.ID),
+	}, tenant.ID)
+	require.NoError(t, err)
+
+	assertConflict := func(req *dto.UpdateMenuRequest) {
+		t.Helper()
+		_, err := svc.UpdateMenu(ctx, parent.ID, req, tenant.ID)
+		var bizErr *common.BusinessError
+		require.True(t, errors.As(err, &bizErr), "应返回业务 conflict，实际: %v", err)
+		require.Equal(t, common.ConflictCode, bizErr.Code)
+		require.Contains(t, bizErr.Message, "子菜单")
+		dbParent, dbErr := client.Menu.Get(ctx, parent.ID)
+		require.NoError(t, dbErr)
+		require.True(t, dbParent.IsEnabled, "被拒绝的关闭不得改启用态")
+		require.True(t, dbParent.IsVisible, "被拒绝的关闭不得改可见态")
+	}
+
+	assertConflict(&dto.UpdateMenuRequest{IsEnabled: &no})
+	assertConflict(&dto.UpdateMenuRequest{IsVisible: &no})
+	assertConflict(&dto.UpdateMenuRequest{IsEnabled: &no, IsVisible: &no})
+
+	// 子项先关掉后，父级可以关闭；叶子菜单没有子项，也允许直接关闭。
+	_, err = svc.UpdateMenu(ctx, child.ID, &dto.UpdateMenuRequest{IsEnabled: &no}, tenant.ID)
+	require.NoError(t, err)
+	_, err = svc.UpdateMenu(ctx, parent.ID, &dto.UpdateMenuRequest{IsEnabled: &no}, tenant.ID)
+	require.NoError(t, err)
+	dbParent, err := client.Menu.Get(ctx, parent.ID)
+	require.NoError(t, err)
+	require.False(t, dbParent.IsEnabled)
+
+	_, err = svc.UpdateMenu(ctx, child.ID, &dto.UpdateMenuRequest{IsEnabled: &yes}, tenant.ID)
+	require.NoError(t, err, "叶子菜单重新启用不应被父菜单守卫拦截")
+}

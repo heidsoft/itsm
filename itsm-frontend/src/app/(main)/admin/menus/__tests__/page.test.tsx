@@ -19,11 +19,11 @@ jest.mock('@/lib/api/menu-api', () => ({
 }));
 
 jest.mock('@/lib/api/role-api', () => ({
-  RoleAPI: { getPermissions: jest.fn() },
+  RoleAPI: { getPermissionCatalog: jest.fn() },
 }));
 
 const mockedMenuAPI = MenuAdminAPI as jest.Mocked<typeof MenuAdminAPI>;
-const mockedGetPermissions = RoleAPI.getPermissions as jest.Mock;
+const mockedGetPermissionCatalog = RoleAPI.getPermissionCatalog as jest.Mock;
 
 // antd Table + Form 在 jsdom 下挂载慢，默认 5s 预算不够。
 jest.setTimeout(30000);
@@ -68,7 +68,7 @@ function listResult(items: MenuItem[]) {
 describe('菜单管理页 — 列表契约', () => {
   beforeEach(() => {
     jest.clearAllMocks();
-    mockedGetPermissions.mockResolvedValue(['incident:read']);
+    mockedGetPermissionCatalog.mockResolvedValue([{ code: 'incident:read', name: '事件读取' }]);
   });
 
   it('按后端 items 信封渲染整份菜单，不再读取已废弃的 menus 字段', async () => {
@@ -143,5 +143,29 @@ describe('菜单管理页 — 列表契约', () => {
       1,
       expect.objectContaining({ parentId: 0, permissionCode: '', icon: 'LayoutDashboard' }),
     );
+  }, 30000);
+
+  it('权限码同时展示中文名称与代码，编辑选项也使用同一口径', async () => {
+    // 用顶级菜单：树表默认折叠子项，子菜单在测试里不可见。
+    const coded = { ...dashboard, id: 4, name: '权限可读菜单', permissionCode: 'incident:read' };
+    mockedMenuAPI.list.mockResolvedValue(listResult([coded]));
+
+    render(
+      <App>
+        <MenusPage />
+      </App>
+    );
+
+    // 列表里既有中文名也有原始 code，管理员不必猜 ticket_type:manage 对应什么。
+    await screen.findByText('权限可读菜单', {}, { timeout: 30000 });
+    expect(await screen.findByText('事件读取', {}, { timeout: 30000 })).toBeInTheDocument();
+    expect(screen.getByText('incident:read')).toBeInTheDocument();
+
+    const row = (await screen.findByText('权限可读菜单')).closest('tr') as HTMLElement;
+    fireEvent.click(within(row).getByRole('button', { name: '编辑' }));
+    await screen.findByText('编辑菜单项');
+
+    // 选择器标签也是「中文名（code）」，搜索与回显仍是 code，提交值不变。
+    expect(await screen.findByText('事件读取（incident:read）')).toBeInTheDocument();
   }, 30000);
 });
