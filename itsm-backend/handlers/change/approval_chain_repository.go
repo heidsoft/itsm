@@ -3,6 +3,7 @@ package change
 import (
 	"context"
 	"database/sql"
+	"fmt"
 	"time"
 
 	"itsm-backend/database"
@@ -23,32 +24,63 @@ func newChangeApprovalChainRepository(db *sql.DB) *changeApprovalChainRepository
 	return &changeApprovalChainRepository{db: db}
 }
 
+// approvalChainSelect 是审批链读面唯一的一份列清单。
+// 抽成常量而非各写一遍：列顺序与 scanApprovalChains 的 Scan 参数一一对应，
+// 两处漂移会让「新增一列」变成静默的错位读取。
+const approvalChainSelect = `
+	SELECT c.id, c.level, c.approver_id, u.name as approver_name, c.role, c.status,
+	       c.is_required, c.approval_type, c.threshold, c.created_at
+	FROM change_approval_chains c
+	LEFT JOIN users u ON c.approver_id = u.id
+	WHERE c.change_id = $1 AND c.tenant_id = $2
+	ORDER BY c.level ASC
+`
+
+// scanApprovalChains 消费查询结果。返回空切片而非 nil：避免 JSON 序列化为
+// null 导致前端崩溃。
+func scanApprovalChains(rows *sql.Rows, changeID, tenantID int) ([]*ApprovalChain, error) {
+	defer rows.Close()
+	chain := make([]*ApprovalChain, 0)
+	for rows.Next() {
+		var item ApprovalChain
+		if err := rows.Scan(&item.ID, &item.Level, &item.ApproverID, &item.ApproverName, &item.Role,
+			&item.Status, &item.IsRequired, &item.ApprovalType, &item.Threshold, &item.CreatedAt); err != nil {
+			return nil, err
+		}
+		item.ChangeID, item.TenantID = changeID, tenantID
+		chain = append(chain, &item)
+	}
+	return chain, rows.Err()
+}
+
 // ListByChange 返回审批链中每个 step（含审批人姓名）。
-// 返回空切片而非 nil：避免 JSON 序列化为 null 导致前端崩溃。
 func (r *changeApprovalChainRepository) ListByChange(ctx context.Context, changeID, tenantID int) ([]*ApprovalChain, error) {
-	const query = `
-		SELECT c.id, c.level, c.approver_id, u.name as approver_name, c.role, c.status, c.is_required, c.approval_type, c.threshold, c.created_at
-		FROM change_approval_chains c
-		LEFT JOIN users u ON c.approver_id = u.id
-		WHERE c.change_id = $1 AND c.tenant_id = $2
-		ORDER BY c.level ASC
-	`
 	return database.WithTenantSQL(ctx, r.db, tenantID, func(q database.SQLExecutor) ([]*ApprovalChain, error) {
-		rows, err := q.QueryContext(ctx, query, changeID, tenantID)
+		rows, err := q.QueryContext(ctx, approvalChainSelect, changeID, tenantID)
 		if err != nil {
 			return nil, err
 		}
-		defer rows.Close()
-		chain := make([]*ApprovalChain, 0)
-		for rows.Next() {
-			var item ApprovalChain
-			if err := rows.Scan(&item.ID, &item.Level, &item.ApproverID, &item.ApproverName, &item.Role, &item.Status, &item.IsRequired, &item.ApprovalType, &item.Threshold, &item.CreatedAt); err != nil {
-				return nil, err
-			}
-			item.ChangeID, item.TenantID = changeID, tenantID
-			chain = append(chain, &item)
+		return scanApprovalChains(rows, changeID, tenantID)
+	})
+}
+
+// ListByChangeTx 是 ListByChange 的事务内版本：复用调用方的 *sql.Tx，
+// **不**再从连接池借第二条连接。
+//
+// 必须存在的原因见 database.WithTenantSQLTx 的注释：变更审批链路把
+// 「BPMN 桥接 + 状态 CAS + 审批链收口」收进同一个 WorkflowTx 之后，任何
+// 事务内再走 WithTenantSQL 的读都会在池容量=1 时静默挂死，在池容量>1 时
+// 把池占满并读到事务外快照。
+func (r *changeApprovalChainRepository) ListByChangeTx(ctx context.Context, tx *sql.Tx, changeID, tenantID int) ([]*ApprovalChain, error) {
+	if r == nil {
+		return nil, fmt.Errorf("change approval chain repository not initialised")
+	}
+	return database.WithTenantSQLTx(ctx, tx, tenantID, func(q database.SQLExecutor) ([]*ApprovalChain, error) {
+		rows, err := q.QueryContext(ctx, approvalChainSelect, changeID, tenantID)
+		if err != nil {
+			return nil, err
 		}
-		return chain, rows.Err()
+		return scanApprovalChains(rows, changeID, tenantID)
 	})
 }
 
