@@ -132,7 +132,7 @@ for baseline in roles:15 permissions:100 menus:50 role_permissions:300 \
   table="${baseline%%:*}"
   minimum="${baseline##*:}"
   count="$(psql_scalar "SELECT count(*) FROM $table WHERE tenant_id = $BASELINE_TENANT")"
-  [ "$count" -ge "$minimum" ] || fail "$table 仅播种 $count 条（下限 $minimum）；identity-rbac / 服务目录基线被跳过"
+  [ "$count" -ge "$minimum" ] || fail "${table} 仅播种 ${count} 条（下限 ${minimum}）；identity-rbac / 服务目录基线被跳过"
 done
 
 # 运营性索引/序列：不属于 ent schema，但承担正确性约束（事件编号唯一、SLA 违规防重）。
