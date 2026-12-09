@@ -136,6 +136,15 @@ func TestUpdateTicketToolEnforcesTrustedActorRowScope(t *testing.T) {
 		require.NoError(t, err)
 		return string(got.Status)
 	}
+	// V4.0 r29：update_ticket 必须携带乐观锁基线 version（缺省即拒绝，见
+	// TestUpdateTicketToolHonoursApprovalSnapshotVersion）。本用例测的是行级范围，
+	// 与 version 无关，因此按真实调用形态补上当前版本，断言语义保持不变。
+	versionOf := func(id int) float64 {
+		t.Helper()
+		got, err := client.Ticket.Get(ctx, id)
+		require.NoError(t, err)
+		return float64(got.Version)
+	}
 
 	t.Run("non-owner actor cannot update another user's ticket", func(t *testing.T) {
 		actorCtx := datascope.WithActor(ctx, datascope.Actor{
@@ -145,6 +154,7 @@ func TestUpdateTicketToolEnforcesTrustedActorRowScope(t *testing.T) {
 			"ticketId":   float64(bobTicket.ID),
 			"status":     "in_progress",
 			"resolution": "should not be written",
+			"version":    versionOf(bobTicket.ID),
 		})
 		require.Error(t, err, "row scope must deny a non-owner update")
 		assert.Contains(t, err.Error(), "无权限")
@@ -159,6 +169,7 @@ func TestUpdateTicketToolEnforcesTrustedActorRowScope(t *testing.T) {
 			"ticketId":   float64(bobTicket.ID),
 			"status":     "in_progress",
 			"resolution": "owner update",
+			"version":    versionOf(bobTicket.ID),
 		})
 		require.NoError(t, err)
 		resp, ok := res.(*dto.TicketResponse)
@@ -171,6 +182,7 @@ func TestUpdateTicketToolEnforcesTrustedActorRowScope(t *testing.T) {
 		_, err := reg.Execute(ctx, tenant.ID, "update_ticket", map[string]interface{}{
 			"ticketId": float64(aliceTicket.ID),
 			"status":   "in_progress",
+			"version":  versionOf(aliceTicket.ID),
 		})
 		require.Error(t, err, "a missing trusted actor must never fall back to system scope")
 		assert.Contains(t, err.Error(), "update_ticket: authenticated actor context is missing")
@@ -184,6 +196,7 @@ func TestUpdateTicketToolEnforcesTrustedActorRowScope(t *testing.T) {
 		_, err := reg.Execute(wrongCtx, tenant.ID, "update_ticket", map[string]interface{}{
 			"ticketId": float64(aliceTicket.ID),
 			"status":   "in_progress",
+			"version":  versionOf(aliceTicket.ID),
 		})
 		require.Error(t, err)
 		assert.Contains(t, err.Error(), "tenant mismatch")
@@ -198,6 +211,7 @@ func TestUpdateTicketToolEnforcesTrustedActorRowScope(t *testing.T) {
 			"ticketId":   float64(aliceTicket.ID),
 			"status":     "in_progress",
 			"resolution": "admin update",
+			"version":    versionOf(aliceTicket.ID),
 		})
 		require.NoError(t, err)
 		assert.Equal(t, "in_progress", statusOf(aliceTicket.ID))

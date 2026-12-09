@@ -292,7 +292,7 @@ func (t *ToolRegistry) ListTools() []ToolDefinition {
 					"priority":   map[string]interface{}{"type": "string", "enum": []any{"low", "medium", "high", "critical", "urgent"}},
 					"resolution": map[string]interface{}{"type": "string", "description": "解决说明"},
 					"assigneeId": map[string]interface{}{"type": "integer", "description": "处理人用户 ID"},
-					"version":    map[string]interface{}{"type": "integer", "description": "工单版本号（乐观锁），缺省时读取当前版本"},
+					"version":    map[string]interface{}{"type": "integer", "description": "工单版本号（乐观锁基线）。缺省时由服务端按发起时刻的当前版本补一份快照；显式提供则以你给的为准。该版本即审批与执行之间的 CAS 基线，工单在此期间被他人推进则执行报版本冲突并拒绝（不静默覆盖）"},
 				},
 				"required": []string{"ticketId"},
 			},
@@ -754,24 +754,31 @@ func (t *ToolRegistry) Execute(ctx context.Context, tenantID int, name string, a
 		if v, ok := args["assigneeId"].(float64); ok {
 			assigneeID = int(v)
 		}
-		// UpdateTicket 要求显式版本号；调用方没带时读当前版本再 CAS，
-		// 与并发写冲突时仍由乐观锁返回 conflict，不会静默覆盖。
+		// 乐观锁版本必须由调用方显式携带（= 发起/审批时看到的工单快照版本）。
+		//
+		// 为什么不能「缺省就读当前版本再 CAS」：AI 写工具要走人工审批，审批人批准的是
+		// 「把工单 X 改为状态 S」，而审批与执行之间工单可能已被他人推进。若执行时用
+		// 「执行瞬间」的版本做 CAS，冲突永远不会暴露，被批准的变更会被强加在已经变化的
+		// 资源上——审批形同虚设。TicketService.UpdateTicket 也明令「禁止回退到
+		// current.Version 绕过检查」，这里曾是该禁令的唯一漏网路径。
+		//
+		// 缺 version 即拒绝（fail-closed）：宁可让调用方重发并带上版本，也不静默
+		// 改写一个未经审批人确认的状态基线。
+		//
+		// 校验顺序：行级范围由 TicketService.UpdateTicket 内的 enforceTicketRowScope
+		// 判定，发生在真正写库时；此处先校验参数完整性，参数缺失的调用不会到达行级
+		// 判定——但错误文案必须让调用方一眼看出是「缺 version」而不是「没权限」。
 		version := 0
-		if v, ok := args["version"].(float64); ok {
+		switch v := args["version"].(type) {
+		case float64:
+			version = int(v)
+		case int:
+			version = v
+		case int64:
 			version = int(v)
 		}
 		if version <= 0 {
-			if t.client == nil {
-				return nil, fmt.Errorf("update_ticket: ticket client not initialized")
-			}
-			current, err := t.client.Ticket.Query().
-				Where(ticket.IDEQ(ticketID), ticket.TenantIDEQ(tenantID)).
-				Select(ticket.FieldVersion).
-				Only(ctx)
-			if err != nil {
-				return nil, err
-			}
-			version = current.Version
+			return nil, fmt.Errorf("update_ticket: version is required")
 		}
 		req := &dto.UpdateTicketRequest{
 			Status:     status,
