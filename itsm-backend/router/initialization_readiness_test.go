@@ -26,6 +26,7 @@ func (readinessBlockingConn) Prepare(string) (driver.Stmt, error) {
 }
 func (readinessBlockingConn) Close() error              { return nil }
 func (readinessBlockingConn) Begin() (driver.Tx, error) { return nil, errors.New("not implemented") }
+
 func (c readinessBlockingConn) QueryContext(ctx context.Context, _ string, _ []driver.NamedValue) (driver.Rows, error) {
 	<-ctx.Done()
 	return nil, ctx.Err()
