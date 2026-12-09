@@ -127,6 +127,49 @@ describe('工单统计页加载语义', () => {
     expect(screen.queryByText('0%')).not.toBeInTheDocument();
   });
 
+  // 后端在无样本时 complianceRate 保持零值、sampledTickets=0。此时画 0% 圆环会把
+  // 「窗口内没有可统计工单」误读成「全员不合规」，规范 §5.5 明令禁止。
+  it('SLA 零样本时显示暂无样本占位而不是 0% 圆环', async () => {
+    mockGetTicketStats.mockResolvedValue(
+      statsFixture({
+        sla: {
+          complianceRate: 0,
+          sampledTickets: 0,
+          violatedTickets: 0,
+          avgResponseMinutes: 0,
+          avgResolutionHours: 0,
+          windowDays: 30,
+          scope: 'tenant',
+        },
+      })
+    );
+    render(<TicketAnalyticsPage />);
+
+    expect(await screen.findByText(/SLA 达标率暂无样本/)).toBeInTheDocument();
+    expect(screen.queryByText('0%')).not.toBeInTheDocument();
+  });
+
+  // 反向保护：确实有样本且全部违约时，0% 是真实结论，不能被占位掩盖。
+  it('SLA 有样本但真实 0% 达标率时仍显示 0%', async () => {
+    mockGetTicketStats.mockResolvedValue(
+      statsFixture({
+        sla: {
+          complianceRate: 0,
+          sampledTickets: 5,
+          violatedTickets: 5,
+          avgResponseMinutes: 30,
+          avgResolutionHours: 4,
+          windowDays: 30,
+          scope: 'tenant',
+        },
+      })
+    );
+    render(<TicketAnalyticsPage />);
+
+    expect(await screen.findByText('0%')).toBeInTheDocument();
+    expect(screen.queryByText(/SLA 达标率暂无样本/)).not.toBeInTheDocument();
+  });
+
   // 后端把「未取趋势」（缺省）和「窗口内没有工单」（空数组）区分开，前端必须分别呈现。
   it('趋势序列缺省时说明后端未启用窗口趋势', async () => {
     mockGetTicketStats.mockResolvedValue(statsFixture({ dailyTrend: undefined }));
