@@ -61,6 +61,11 @@ func (t *WorkflowTx) Rollback() error {
 //
 // 只有拿到原生事务句柄时才能执行；纯 ent 事务（测试/legacy 装配）返回
 // errRawTxUnavailable，由调用方退化为提交后收口并记日志。
+//
+// 归属说明：此前这里是事务内唯一一条原生 SQL，改审批链表要「另外找一条连接」。
+// 现在审批链的原生读写统一经 EntRepository.GetApprovalChainTx /
+// approvalChainTxRepository 复用同一个 sqlTx（见 database.WithTenantSQLTx），
+// 本方法保留为同一句柄上的第三条写语句，二者不再争抢连接。
 func (t *WorkflowTx) ClosePendingApprovalChains(ctx context.Context, changeID, tenantID int) error {
 	if t.sqlTx == nil {
 		return errRawTxUnavailable
@@ -72,6 +77,15 @@ func (t *WorkflowTx) ClosePendingApprovalChains(ctx context.Context, changeID, t
 	`
 	_, err := t.sqlTx.ExecContext(ctx, query, changeID, tenantID)
 	return err
+}
+
+// RawTx 返回原生事务句柄；纯 ent 事务（mock/legacy 装配）返回 nil。
+// 供仓储在事务内复用调用方连接执行原生 SQL，避免二次借连接（见 WithTenantSQLTx）。
+func (t *WorkflowTx) RawTx() *sql.Tx {
+	if t == nil {
+		return nil
+	}
+	return t.sqlTx
 }
 
 // BeginWorkflowTx 开启原始事务，并返回绑定该事务的 ent 客户端。

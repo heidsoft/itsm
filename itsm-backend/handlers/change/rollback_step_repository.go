@@ -33,6 +33,24 @@ func newChangeRollbackStepRepository(db *sql.DB) *changeRollbackStepRepository {
 // 返回空切片而非 nil：前端对 null 做 map 会崩，且「没有清单」与「读失败」
 // 必须在下游可区分（读失败返回 error）。
 func (r *changeRollbackStepRepository) ListByChange(ctx context.Context, changeID, tenantID int) ([]*RollbackStep, error) {
+	return database.WithTenantSQL(ctx, r.db, tenantID, func(q database.SQLExecutor) ([]*RollbackStep, error) {
+		return queryRollbackSteps(ctx, q, changeID, tenantID)
+	})
+}
+
+// ListByChangeTx 是 ListByChange 的事务内版本：复用调用方的 *sql.Tx，
+// 不再从连接池借第二条连接（见 database.WithTenantSQLTx 的注释）。
+func (r *changeRollbackStepRepository) ListByChangeTx(ctx context.Context, tx *sql.Tx, changeID, tenantID int) ([]*RollbackStep, error) {
+	if r == nil {
+		return nil, fmt.Errorf("change rollback step repository not initialised")
+	}
+	return database.WithTenantSQLTx(ctx, tx, tenantID, func(q database.SQLExecutor) ([]*RollbackStep, error) {
+		return queryRollbackSteps(ctx, q, changeID, tenantID)
+	})
+}
+
+// queryRollbackSteps 是回滚清单读面的唯一查询实现，供池路径与事务路径共用。
+func queryRollbackSteps(ctx context.Context, q database.SQLExecutor, changeID, tenantID int) ([]*RollbackStep, error) {
 	const query = `
 		SELECT s.id, s.change_id, s.tenant_id, s.step_no, s.description, s.status,
 		       COALESCE(s.note, ''), s.resolved_by, COALESCE(u.name, ''), s.resolved_at,
@@ -42,36 +60,34 @@ func (r *changeRollbackStepRepository) ListByChange(ctx context.Context, changeI
 		WHERE s.change_id = $1 AND s.tenant_id = $2
 		ORDER BY s.step_no ASC
 	`
-	return database.WithTenantSQL(ctx, r.db, tenantID, func(q database.SQLExecutor) ([]*RollbackStep, error) {
-		rows, err := q.QueryContext(ctx, query, changeID, tenantID)
-		if err != nil {
+	rows, err := q.QueryContext(ctx, query, changeID, tenantID)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	steps := make([]*RollbackStep, 0)
+	for rows.Next() {
+		var (
+			step       RollbackStep
+			resolvedBy sql.NullInt64
+			resolvedAt sql.NullTime
+		)
+		if err := rows.Scan(&step.ID, &step.ChangeID, &step.TenantID, &step.StepNo,
+			&step.Description, &step.Status, &step.Note, &resolvedBy, &step.ResolvedByName,
+			&resolvedAt, &step.CreatedAt, &step.UpdatedAt); err != nil {
 			return nil, err
 		}
-		defer rows.Close()
-		steps := make([]*RollbackStep, 0)
-		for rows.Next() {
-			var (
-				step       RollbackStep
-				resolvedBy sql.NullInt64
-				resolvedAt sql.NullTime
-			)
-			if err := rows.Scan(&step.ID, &step.ChangeID, &step.TenantID, &step.StepNo,
-				&step.Description, &step.Status, &step.Note, &resolvedBy, &step.ResolvedByName,
-				&resolvedAt, &step.CreatedAt, &step.UpdatedAt); err != nil {
-				return nil, err
-			}
-			if resolvedBy.Valid {
-				id := int(resolvedBy.Int64)
-				step.ResolvedBy = &id
-			}
-			if resolvedAt.Valid {
-				at := resolvedAt.Time
-				step.ResolvedAt = &at
-			}
-			steps = append(steps, &step)
+		if resolvedBy.Valid {
+			id := int(resolvedBy.Int64)
+			step.ResolvedBy = &id
 		}
-		return steps, rows.Err()
-	})
+		if resolvedAt.Valid {
+			at := resolvedAt.Time
+			step.ResolvedAt = &at
+		}
+		steps = append(steps, &step)
+	}
+	return steps, rows.Err()
 }
 
 // Replace 事务内清空并重写整张清单（replace 语义必须原子，否则中途失败会
