@@ -435,6 +435,12 @@ func (s *Service) ExecuteTool(ctx context.Context, userID, tenantID int, role, n
 	// 写工具：创建 pending invocation，等待审批。
 	// arguments 内嵌服务端主体信封：审批人与 Worker 据此恢复真实 principal，
 	// 不再靠 policy_version / approval_state 间接推断（会把 service 错认成 agent）。
+	//
+	// 乐观锁基线（version）在落库前补齐：工具层已要求 update_ticket 必须携带
+	// version（缺省即拒绝，避免静默覆盖审批与执行之间的他人变更）。模型常常不会
+	// 主动带 version，这里按发起时刻的工单当前版本补一份快照写进 arguments：
+	// 审批人能看到「批准的是哪个版本」，执行时该版本即 CAS 基线。
+	args = s.withToolVersionSnapshot(ctx, tenantID, name, args)
 	argsStr, encErr := invocationid.Encode(args, principal)
 	if encErr != nil {
 		return nil, 0, fmt.Errorf("%w: %v", ErrToolPermissionDenied, encErr)
@@ -470,6 +476,81 @@ func (s *Service) ExecuteTool(ctx context.Context, userID, tenantID int, role, n
 	}
 
 	return nil, inv.ID, nil
+}
+
+// withToolVersionSnapshot 为需要乐观锁基线的写工具补齐工单版本快照。
+//
+// 背景（V4.0 r29）：update_ticket 的工具实现已改为强制携带 version（缺省即拒绝），
+// 目的是让「审批人批准的版本」成为执行时 CAS 的基线，避免审批与执行之间工单被他人
+// 推进后，被批准的变更仍被强加上去（静默覆盖）。但模型不会稳定地主动带 version，
+// 若直接拒绝，AI 写路径会整体不可用。
+//
+// 因此在落库前按「发起时刻」补一份当前版本快照写进 arguments：
+//   - 审批人能在待办里看到批准的是哪个版本（可判断）；
+//   - 执行时该版本即 CAS 基线，目标资源漂移即冲突暴露（fail-closed）；
+//   - 查不到版本时不臆造：保持缺省，由工具层按既定口径拒绝并要求重发。
+//
+// 只对 update_ticket 生效：其余写工具不携带乐观锁基线，不做无谓查询。
+func (s *Service) withToolVersionSnapshot(ctx context.Context, tenantID int, name string, args map[string]interface{}) map[string]interface{} {
+	if name != "update_ticket" || s.entClient == nil || args == nil {
+		return args
+	}
+	// 调用方已显式给出版本时不得覆盖：那是调用方自己看到的基线（可能更早，
+	// 也可能是刻意复现一次冲突），擅自替换会篡改审批语义。
+	if v, ok := args["version"]; ok {
+		switch n := v.(type) {
+		case float64:
+			if n > 0 {
+				return args
+			}
+		case int:
+			if n > 0 {
+				return args
+			}
+		case int64:
+			if n > 0 {
+				return args
+			}
+		case json.Number:
+			if i, err := n.Int64(); err == nil && i > 0 {
+				return args
+			}
+		}
+	}
+	ticketID := 0
+	switch n := args["ticketId"].(type) {
+	case float64:
+		ticketID = int(n)
+	case int:
+		ticketID = n
+	case int64:
+		ticketID = int(n)
+	case json.Number:
+		if i, err := n.Int64(); err == nil {
+			ticketID = int(i)
+		}
+	}
+	if ticketID <= 0 {
+		return args
+	}
+	// 租户谓词必须与工单查询一致：异租户工单查不到 → 不补版本 → 工具层按
+	// 缺 version 拒绝，绝不把别家工单的版本写进本租户的审批记录。
+	row, err := s.entClient.Ticket.Query().
+		Where(ticket.IDEQ(ticketID), ticket.TenantIDEQ(tenantID), ticket.DeletedAtIsNil()).
+		Select(ticket.FieldVersion).
+		Only(ctx)
+	if err != nil {
+		// 查不到版本不阻断流程：交给工具层按既定口径拒绝（fail-closed），
+		// 不在这里编造一个 version。
+		return args
+	}
+	// 复制后再写：args 可能被调用方复用，原地修改会造成跨调用污染。
+	out := make(map[string]interface{}, len(args)+1)
+	for k, v := range args {
+		out[k] = v
+	}
+	out["version"] = row.Version
+	return out
 }
 
 // businessRefsFromArgs 从工具参数中提取业务单据 ID（camelCase）。

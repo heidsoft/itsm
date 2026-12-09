@@ -139,9 +139,24 @@ func TestE2E_AILocatesCIAndCreatesLinkedTicket(t *testing.T) {
 	require.Equal(t, "HIS-DB-01 连接超时", list[0]["title"])
 }
 
-// TestE2E_UpdateTicketResolvesCurrentVersion 工具参数缺 version 时必须读取当前版本再 CAS；
-// 否则 UpdateTicket 会以「缺少 version 字段」拒绝每次 AI 更新。
-func TestE2E_UpdateTicketResolvesCurrentVersion(t *testing.T) {
+// TestE2E_UpdateTicketCarriesApprovalSnapshotVersion 端到端验证 AI 更新工单时
+// 乐观锁基线来自**调用方携带的快照版本**，而不是工具层在执行瞬间自取的当前版本。
+//
+// V4.0 r29 口径变更（重要，勿回退）：
+//
+//	旧口径：参数缺 version 时工具层自动读工单当前版本再 CAS。
+//	新口径：缺 version 即拒绝；调用方必须携带版本。
+//
+// 变更理由不是「收紧得更严」而是「旧口径与既有禁令直接冲突」：
+// TicketService.UpdateTicket 明令「乐观锁要求客户端必须传入 version，禁止回退到
+// current.Version 绕过检查」，而工具层的自动兜底正是这条禁令的唯一漏网路径。
+// 对审批流后果更严重：审批人批准的是「把工单 X 改为状态 S」，审批与执行之间
+// 工单可能已被他人推进；用执行瞬间的版本做 CAS，冲突永远不会暴露，被批准的变更
+// 会被强加在已经变化的资源上——审批形同虚设。
+//
+// 因此本用例断言「携带快照版本即成功」，且该用例保留 e2e 意图：AI 更新工单的
+// 主链路仍然可用（不是把功能改成不可用）。
+func TestE2E_UpdateTicketCarriesApprovalSnapshotVersion(t *testing.T) {
 	client, reg, ctx, tenantID, userID, _ := setupOntologyE2E(t)
 	defer client.Close()
 
@@ -154,10 +169,14 @@ func TestE2E_UpdateTicketResolvesCurrentVersion(t *testing.T) {
 	ticketResp, ok := res.(*dto.TicketResponse)
 	require.True(t, ok)
 
+	// 发起时刻的工单版本 = 审批快照基线。
+	snapshotVersion := float64(ticketResp.Version)
+
 	updated, err := reg.Execute(ctx, tenantID, "update_ticket", map[string]interface{}{
 		"ticketId":   float64(ticketResp.ID),
 		"status":     "in_progress",
 		"resolution": "已定位到网关配置",
+		"version":    snapshotVersion,
 	})
 	require.NoError(t, err)
 	updatedResp, ok := updated.(*dto.TicketResponse)
