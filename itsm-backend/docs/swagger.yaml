@@ -13952,6 +13952,51 @@ paths:
       summary: 删除事件评论
       tags:
       - 事件管理
+  /api/v1/incidents/{id}/confirm-recovery:
+    post:
+      consumes:
+      - application/json
+      description: 业务人员确认业务已恢复，记录确认人与说明，经权威生命周期解决并关闭事件
+      parameters:
+      - description: 事件ID
+        in: path
+        name: id
+        required: true
+        type: integer
+      - description: 恢复确认请求（note）
+        in: body
+        name: request
+        required: true
+        schema:
+          type: object
+      produces:
+      - application/json
+      responses:
+        "200":
+          description: OK
+          schema:
+            $ref: '#/definitions/common.Response'
+        "400":
+          description: Bad Request
+          schema:
+            $ref: '#/definitions/common.Response'
+        "403":
+          description: Forbidden
+          schema:
+            $ref: '#/definitions/common.Response'
+        "404":
+          description: Not Found
+          schema:
+            $ref: '#/definitions/common.Response'
+        "409":
+          description: Conflict
+          schema:
+            $ref: '#/definitions/common.Response'
+      security:
+      - BearerAuth: []
+      summary: 业务恢复确认
+      tags:
+      - 事件管理
   /api/v1/incidents/{id}/convert-to-problem:
     post:
       consumes:
