@@ -1029,11 +1029,9 @@ func publishBlockers(cand *ent.SkillCandidate, evals []*ent.SkillEvaluation, app
 func previewBlockers(cand *ent.SkillCandidate, evals []*ent.SkillEvaluation) []string {
 	// 用一个不可能等于 creator 的哨兵审批人跑同一套门禁，再剔除与审批人相关的项。
 	blockers := publishBlockers(cand, evals, "\x00preview")
-	out := make([]string, 0, len(blockers))
-	for _, b := range blockers {
-		out = append(out, b)
-	}
-	return out
+	// 拷贝一份返回：blockers 的底层数组属本次调用，但显式拷贝可避免调用方就地追加时
+	// 意外改动发布门禁链表（后续若把预览结果与真实结果合并会踩到）。
+	return append(make([]string, 0, len(blockers)), blockers...)
 }
 
 // summarizeEvaluations 汇总门禁相关结论（只读展示，不参与判定）。
