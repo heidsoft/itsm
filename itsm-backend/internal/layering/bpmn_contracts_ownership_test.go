@@ -47,10 +47,10 @@ var (
 	_ service.BPMNElement        = (*bpmncontracts.BPMNUserTask)(nil)
 	_ bpmncontracts.BPMNElement  = (*service.BPMNUserTask)(nil)
 
-	_ service.ProcessTriggerServiceInterface        = (bpmncontracts.ProcessTriggerServiceInterface)(nil)
-	_ bpmncontracts.ProcessTriggerServiceInterface  = (service.ProcessTriggerServiceInterface)(nil)
-	_ service.ServiceTaskHandlerInterface           = (bpmncontracts.ServiceTaskHandlerInterface)(nil)
-	_ bpmncontracts.ProcessCallbackServiceInterface = (service.ProcessCallbackServiceInterface)(nil)
+	_ service.ProcessTriggerServiceInterface        = bpmncontracts.ProcessTriggerServiceInterface(nil)
+	_ bpmncontracts.ProcessTriggerServiceInterface  = service.ProcessTriggerServiceInterface(nil)
+	_ service.ServiceTaskHandlerInterface           = bpmncontracts.ServiceTaskHandlerInterface(nil)
+	_ bpmncontracts.ProcessCallbackServiceInterface = service.ProcessCallbackServiceInterface(nil)
 )
 
 func bcReadBackend(t *testing.T, parts ...string) string {

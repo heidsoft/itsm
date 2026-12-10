@@ -36,6 +36,7 @@ func (c *incidentSeqStubConn) Prepare(string) (driver.Stmt, error) {
 }
 func (c *incidentSeqStubConn) Close() error              { return nil }
 func (c *incidentSeqStubConn) Begin() (driver.Tx, error) { return nil, errors.New("not implemented") }
+
 func (c *incidentSeqStubConn) QueryContext(_ context.Context, query string, _ []driver.NamedValue) (driver.Rows, error) {
 	if !strings.Contains(query, "nextval('incident_number_seq')") {
 		return nil, fmt.Errorf("unexpected query: %s", query)

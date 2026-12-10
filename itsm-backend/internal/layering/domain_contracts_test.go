@@ -99,7 +99,7 @@ var (
 	_ ticket.TicketSLAMonitor                           = (*service.SLAMonitorService)(nil)
 	// 共享层是接口而非指针类型：接口到接口赋值同样在编译期检查方法集，
 	// 这能锁住 List/Stats 的 dto 值类型身份不被换成另一份同名结构。
-	_ timer.TimerReadStore = (service.TimerStore)(nil)
+	_ timer.TimerReadStore = service.TimerStore(nil)
 	// 批次 3 第 1 步：bpmn 域只有 workflow_template.go 归零，不能进 contractDomains
 	// （那个守卫逐文件扫整个域，其余 7 个文件仍依赖共享层）；这里单独锁窄契约。
 	_ bpmn.WorkflowTemplateCatalog = (*service.BPMNWorkflowTemplateCatalog)(nil)
@@ -117,7 +117,7 @@ var (
 	// 批次 3 第 4 步：组 1 引擎 / 版本 / AI 生成器三个窄契约。
 	// ProcessEngine 本身是接口，用接口到接口赋值锁住「三个访问器的返回类型
 	// 与域内契约完全一致」——若共享层偷偷把访问器改回包内命名接口，这里先红。
-	_ bpmn.WorkflowEngine     = (service.ProcessEngine)(nil)
+	_ bpmn.WorkflowEngine     = service.ProcessEngine(nil)
 	_ bpmn.VersionCatalog     = (*service.BPMNVersionService)(nil)
 	_ bpmn.AIGeneratorCatalog = (*service.BPMNAIGeneratorService)(nil)
 	// 批次 3 第 5 步：lint.go 的窄契约与 inventory.go 的注入函数类型。
