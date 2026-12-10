@@ -134,10 +134,14 @@ func listEnvelope(c *gin.Context, items interface{}, total, page, pageSize int) 
 	})
 }
 
+// pagination 统一走 common.GetPaginationFromQuery 这一单一所有者：
+// 分页页长的默认值与上界只允许在一个地方定义（common.DefaultPageSize=20、
+// common.MaxPageSize=100）。handler 自建 DefaultQuery 读点会让契约分叉
+// （tests/contract 的 page_size_owner_ratchet_test.go 即守此约束）。
 func pagination(c *gin.Context) (int, int) {
-	page, _ := strconv.Atoi(c.DefaultQuery("page", "1"))
-	pageSize, _ := strconv.Atoi(c.DefaultQuery("pageSize", "20"))
-	return normalizePagination(page, pageSize)
+	p := common.GetPaginationFromQuery(c)
+	page, pageSize := normalizePagination(p.Page, p.PageSize)
+	return page, pageSize
 }
 
 // ---------------------------------------------------------------------------
@@ -152,7 +156,7 @@ func (h *Handler) CreateSkillVersion(c *gin.Context) {
 	}
 	var req CreateSkillVersionRequest
 	if err := c.ShouldBindJSON(&req); err != nil {
-		common.Fail(c, common.ParamErrorCode, "请求体非法："+err.Error())
+		common.ParamErrorWithErr(c, err, "请求体非法")
 		return
 	}
 	resp, err := h.svc.CreateSkillVersion(c.Request.Context(), actor, req)
@@ -209,7 +213,7 @@ func (h *Handler) CreateDataset(c *gin.Context) {
 	}
 	var req CreateDatasetRequest
 	if err := c.ShouldBindJSON(&req); err != nil {
-		common.Fail(c, common.ParamErrorCode, "请求体非法："+err.Error())
+		common.ParamErrorWithErr(c, err, "请求体非法")
 		return
 	}
 	resp, err := h.svc.CreateDataset(c.Request.Context(), actor, req)
@@ -265,7 +269,7 @@ func (h *Handler) CreateJob(c *gin.Context) {
 	}
 	var req CreateJobRequest
 	if err := c.ShouldBindJSON(&req); err != nil {
-		common.Fail(c, common.ParamErrorCode, "请求体非法："+err.Error())
+		common.ParamErrorWithErr(c, err, "请求体非法")
 		return
 	}
 	resp, created, err := h.svc.CreateJob(c.Request.Context(), actor, req)
@@ -325,7 +329,7 @@ func (h *Handler) ClaimJob(c *gin.Context) {
 	}
 	var req ClaimJobRequest
 	if err := c.ShouldBindJSON(&req); err != nil {
-		common.Fail(c, common.ParamErrorCode, "请求体非法："+err.Error())
+		common.ParamErrorWithErr(c, err, "请求体非法")
 		return
 	}
 	resp, err := h.svc.ClaimJob(c.Request.Context(), actor, req)
@@ -370,7 +374,7 @@ func (h *Handler) Heartbeat(c *gin.Context) {
 	}
 	var req HeartbeatRequest
 	if err := c.ShouldBindJSON(&req); err != nil {
-		common.Fail(c, common.ParamErrorCode, "请求体非法："+err.Error())
+		common.ParamErrorWithErr(c, err, "请求体非法")
 		return
 	}
 	resp, err := h.svc.Heartbeat(c.Request.Context(), actor, id, req)
@@ -393,7 +397,7 @@ func (h *Handler) CompleteJob(c *gin.Context) {
 	}
 	var req CompleteJobRequest
 	if err := c.ShouldBindJSON(&req); err != nil {
-		common.Fail(c, common.ParamErrorCode, "请求体非法："+err.Error())
+		common.ParamErrorWithErr(c, err, "请求体非法")
 		return
 	}
 	resp, err := h.svc.CompleteJob(c.Request.Context(), actor, id, req)
@@ -416,7 +420,7 @@ func (h *Handler) FailJob(c *gin.Context) {
 	}
 	var req FailJobRequest
 	if err := c.ShouldBindJSON(&req); err != nil {
-		common.Fail(c, common.ParamErrorCode, "请求体非法："+err.Error())
+		common.ParamErrorWithErr(c, err, "请求体非法")
 		return
 	}
 	resp, err := h.svc.FailJob(c.Request.Context(), actor, id, req)
@@ -477,7 +481,7 @@ func (h *Handler) RejectCandidate(c *gin.Context) {
 	}
 	var req RejectCandidateRequest
 	if err := c.ShouldBindJSON(&req); err != nil {
-		common.Fail(c, common.ParamErrorCode, "请求体非法："+err.Error())
+		common.ParamErrorWithErr(c, err, "请求体非法")
 		return
 	}
 	resp, err := h.svc.RejectCandidate(c.Request.Context(), actor, id, req)
@@ -500,7 +504,7 @@ func (h *Handler) PublishCandidate(c *gin.Context) {
 	}
 	var req PublishCandidateRequest
 	if err := c.ShouldBindJSON(&req); err != nil {
-		common.Fail(c, common.ParamErrorCode, "请求体非法："+err.Error())
+		common.ParamErrorWithErr(c, err, "请求体非法")
 		return
 	}
 	resp, err := h.svc.PublishCandidate(c.Request.Context(), actor, id, req)
