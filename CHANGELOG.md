@@ -165,6 +165,8 @@ fix(incident): keep business recovery confirmation retryable)
 
 - **Fix（全局搜索行级读权限，V4.0 r38）**：全局搜索 `GET /api/v1/global-search` 此前只按角色判定「能否搜某个域」，却对工单/事件/问题/变更的查询只加租户谓词、没有行级归属过滤。由于 `dashboard:read` 基线授予普通终端用户，同租户普通用户可一次搜索捞走全租户单据的标题、描述正文与单号。现在按各域列表读面同一口径在 SQL 层收窄：普通角色仅可见本人创建或受理的单据，管理角色仍看全租户，身份缺失时 fail-closed 返回空集。不影响超管，不改变响应结构与排序。
 
+- **Fix（全局搜索知识域分类可见性 / 信息泄露，V4.0 r39）**：`GET /api/v1/global-search` 的**知识域**此前只按 `tenant_id + is_published + deleted_at` 过滤，没有接入 `knowledgeaccess.Guard` 的分类级可见性——管理员纳管受限分类（如「财务制度」）后，文章在知识库列表/详情里已不可见，却仍能被同租户普通用户经全局搜索一次搜出**标题 + 正文全文**（`SearchResult.Description` 直接取 `Content`）。这与 r18/r27/r36/r38 同属「同一域多个读面只修了一个」——**列表安全不等于聚合读面安全**。现在把知识库私有的 SQL 收窄谓词提升为单一真源 `knowledgeaccess.ApplyArticleVisibility`（知识库列表委托它、全局搜索调用它，杜绝两处拼装漂移），全局搜索知识域在 SQL 层先算 `DeniedCategories` 再收窄（**先过滤再 `Limit`**，隐藏文章不占 top-N 配额、正文不越过 DB 边界，权限查询失败即 fail-closed）；handler 注入 `Viewer{UserID, Role}` 供判定，与知识库读面同口径。bootstrap 注入共享 Guard 实例，纳管变更后缓存失效立即对搜索生效。作者本人仍可读自己写的受限分类，持 `knowledge_category:read:<分类>` 的角色放行，未纳管分类与无分类文章照常可见，草稿仍不可见。零 schema / 迁移 / 权限码 / 路由 / API 契约 / 前端改动。回归：TDD 红前置（他人受限分类被搜出、匿名可读、HTTP 正文外泄三例）+ 反保护四例 + 真实路由端到端（响应正文不含受限标题/Content）；反向验证中和谓词调用后三条越权断言精确红、反保护保持绿，`cmp` 逐字恢复。设计见 `docs/engineering/global-search-knowledge-visibility-design.md`。
+
 ## [1.6.73] - 2026-12-08
 
 ### 发布说明

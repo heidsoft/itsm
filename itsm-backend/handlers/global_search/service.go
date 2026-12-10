@@ -10,6 +10,7 @@ import (
 	"itsm-backend/ent/problem"
 	"itsm-backend/ent/ticket"
 	"itsm-backend/internal/datascope"
+	"itsm-backend/internal/knowledgeaccess"
 	"itsm-backend/middleware"
 )
 
@@ -18,9 +19,20 @@ const perTypeLimit = 10
 // Service owns the tenant-scoped global-search use case.
 type Service struct {
 	client *ent.Client
+	// guard 知识分类可见性守卫，与知识库读面同一套分类纳管判定。
+	// 由 NewService 默认装配（fail-closed 安全默认）；bootstrap 可注入共享实例。
+	guard *knowledgeaccess.Guard
 }
 
-func NewService(client *ent.Client) *Service { return &Service{client: client} }
+func NewService(client *ent.Client) *Service {
+	return &Service{client: client, guard: knowledgeaccess.NewGuard(client, nil)}
+}
+
+// NewServiceWithGuard 用共享的知识分类可见性守卫构造服务，使纳管变更后的
+// 缓存失效与知识库/AI 检索联动（推荐装配方式）。g 为 nil 时退化为无分类过滤。
+func NewServiceWithGuard(client *ent.Client, g *knowledgeaccess.Guard) *Service {
+	return &Service{client: client, guard: g}
+}
 
 // searchDomain 把搜索结果类型映射到该域的读权限码资源名。
 //
@@ -164,14 +176,26 @@ func (s *Service) Search(ctx context.Context, tenantID int, keyword string, role
 	if allowed["knowledge"] {
 		// 只搜已发布文章：草稿与评审中的内容尚未对外可见，
 		// 搜索结果会带正文片段，等于绕过评审门禁泄出未发布内容。
-		articles, err := s.client.KnowledgeArticle.Query().Where(
+		query := s.client.KnowledgeArticle.Query().Where(
 			knowledgearticle.TenantID(tenantID),
 			knowledgearticle.DeletedAtIsNil(),
 			knowledgearticle.IsPublished(true),
 			knowledgearticle.Or(
 				knowledgearticle.TitleContainsFold(keyword), knowledgearticle.ContentContainsFold(keyword),
 			),
-		).Limit(perTypeLimit).All(ctx)
+		)
+		// 分类级可见性：与知识库列表/详情/AI 检索同一套 Guard 判定。
+		// 受限分类（如财务制度）在知识库里看不到，就绝不能经全局搜索
+		// 把标题+正文搜出来——那是绕过分类纳管的另一条读面。
+		// 收窄在 SQL 层（先过滤再 Limit），权限查询失败即 fail-closed。
+		if s.guard != nil {
+			denied, err := s.guard.DeniedCategories(ctx, tenantID)
+			if err != nil {
+				return nil, err
+			}
+			query = knowledgeaccess.ApplyArticleVisibility(query, denied, userID)
+		}
+		articles, err := query.Limit(perTypeLimit).All(ctx)
 		if err != nil {
 			return nil, err
 		}

@@ -1538,7 +1538,10 @@ func NewApplication() *Application {
 		MCPHandler: mcpHandler,
 
 		// Global Search
-		GlobalSearchHandler: globalSearchHandler.NewHandler(globalSearchHandler.NewService(client)),
+		// 注入共享的知识分类可见性守卫：全局搜索知识域与知识库/AI 检索用同一
+		// 份判定与缓存，纳管变更后的 Invalidate 立即对搜索生效，不会出现
+		// 「知识库里看不到但全局搜索仍能搜出正文」的读面漂移。
+		GlobalSearchHandler: globalSearchHandler.NewHandler(globalSearchHandler.NewServiceWithGuard(client, knowledgeGuard)),
 
 		// Workbench (统一工作台)
 		// 注入 client：跨域聚合面的域级权限过滤需要读 role_permissions
