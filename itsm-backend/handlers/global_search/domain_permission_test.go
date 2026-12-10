@@ -37,7 +37,7 @@ func TestGlobalSearchDomainPermissionFilter(t *testing.T) {
 	ticketReader := seedSearchRole(t, client, tenantID, "gs-ticket-reader", []string{"ticket:read"})
 
 	t.Run("只持 ticket:read 只搜到工单域", func(t *testing.T) {
-		resp, err := NewService(client).Search(ctx, tenantID, "关键词", []string{ticketReader})
+		resp, err := NewService(client).Search(ctx, tenantID, "关键词", []string{ticketReader}, userID)
 		require.NoError(t, err)
 		require.NotEmpty(t, resp.Results, "有 ticket:read 至少应搜到工单")
 		for _, r := range resp.Results {
@@ -47,7 +47,7 @@ func TestGlobalSearchDomainPermissionFilter(t *testing.T) {
 
 	t.Run("无任何域权限返回空结果", func(t *testing.T) {
 		noPerm := seedSearchRole(t, client, tenantID, "gs-noperm", nil)
-		resp, err := NewService(client).Search(ctx, tenantID, "关键词", []string{noPerm})
+		resp, err := NewService(client).Search(ctx, tenantID, "关键词", []string{noPerm}, userID)
 		require.NoError(t, err)
 		assert.Empty(t, resp.Results)
 		assert.Equal(t, 0, resp.Total)
@@ -55,7 +55,7 @@ func TestGlobalSearchDomainPermissionFilter(t *testing.T) {
 
 	t.Run("草稿知识不可被搜出（未发布内容不外泄）", func(t *testing.T) {
 		knowledgeReader := seedSearchRole(t, client, tenantID, "gs-knowledge-reader", []string{"knowledge:read"})
-		resp, err := NewService(client).Search(ctx, tenantID, "关键词", []string{knowledgeReader})
+		resp, err := NewService(client).Search(ctx, tenantID, "关键词", []string{knowledgeReader}, userID)
 		require.NoError(t, err)
 		require.NotEmpty(t, resp.Results, "已发布知识应可搜到")
 		for _, r := range resp.Results {
@@ -67,7 +67,7 @@ func TestGlobalSearchDomainPermissionFilter(t *testing.T) {
 
 	t.Run("多角色并集可见两域", func(t *testing.T) {
 		incidentReader := seedSearchRole(t, client, tenantID, "gs-incident-reader", []string{"incident:read"})
-		resp, err := NewService(client).Search(ctx, tenantID, "关键词", []string{ticketReader, incidentReader})
+		resp, err := NewService(client).Search(ctx, tenantID, "关键词", []string{ticketReader, incidentReader}, userID)
 		require.NoError(t, err)
 		types := map[string]bool{}
 		for _, r := range resp.Results {
@@ -79,7 +79,7 @@ func TestGlobalSearchDomainPermissionFilter(t *testing.T) {
 	})
 
 	t.Run("super_admin 全域可见且草稿仍不外泄", func(t *testing.T) {
-		resp, err := NewService(client).Search(ctx, tenantID, "关键词", []string{"super_admin"})
+		resp, err := NewService(client).Search(ctx, tenantID, "关键词", []string{"super_admin"}, userID)
 		require.NoError(t, err)
 		types := map[string]bool{}
 		for _, r := range resp.Results {
