@@ -185,3 +185,26 @@ fix(incident): keep business recovery confirmation retryable)
 
 **新增用例**（`itsm-backend/internal/services/ticket_workflow_service_test.go`）：
 - `TestTicketWorkflowService_ReopenTicket_ClearsResolutionTimestamps`：resolved 工单带非空 `resolved_at`/`closed_at`，重开后断言 status=open、版本 +1、两时间字段清零。为不触发 C.6.4 产物面棘轮，用例并入既有测试文件而非新建 `.go`。
+
+## 6. V4.0 r42 — 实例详情页错误诚实性回归（QA-0309）
+
+> 证据对应隔离 worktree `fix/v4-r42-instance-detail-error-honesty`，基于 `origin/main@68090d869`。
+> 本轮只跑前端组件层；场景 A–G / E2E / 空卷首装 / 备份恢复 / Go 全量**本轮未执行**。
+
+| 命令 | 环境 | 结果 | 备注 |
+|:---|:---|:---|:---|
+| `npx jest --coverage=false --runTestsByPath '.../WorkflowInstanceDetail.error-honesty.test.tsx'` | 修复前隔离树 | **FAIL：3/3** | 摘要失败无「实例信息加载失败」、任务失败无「任务列表加载失败」、历史重试按钮无重发请求 |
+| 反向注入 1：移除 `setInstanceFailed(...)` | 修复后隔离树 | **FAIL：1/3（精确）** | 仅摘要用例红 |
+| 反向注入 2：移除 `setTasksFailed(...)` | 修复后隔离树 | **FAIL：1/3（精确）** | 仅任务用例红 |
+| 反向注入 3：移除执行历史 `onAction` | 修复后隔离树 | **FAIL：1/3（精确）** | 仅历史重试用例红 |
+| `cp` 恢复 + `cmp` | 同上 | **逐字一致** | 三次注入后均恢复 |
+| 同命令重跑 | 修复后隔离树 | **PASS：3/3** | — |
+| `npx jest --coverage=false --runTestsByPath <4 个 Detail 测试文件>` | 修复后隔离树 | **PASS：4 suites / 29 tests** | 含既有进度/终态回归 |
+| `npx jest --coverage=false src/components/workflow/__tests__` | 修复后隔离树 | **PASS：14 suites / 175 tests** | 工作流组件全集 |
+| `npx tsc --noEmit` | 修复后隔离树 | **EXIT=0** | — |
+| `npm run lint:check` | 修复后隔离树 | **EXIT=0**（0 errors / 11 warnings） | warnings 均为存量未使用 disable 指令，本轮 diff 未触及 |
+| `npm run lint:antd` | 修复后隔离树 | **EXIT=0** | 存量均在基线内 |
+| `DOCS_GATE_ARGS=--strict make docs-gate` | 修复后隔离树 | **PASS：8 total / 0 failed** | C.1–C.8 全绿 |
+
+**新增用例**：`itsm-frontend/src/components/workflow/__tests__/WorkflowInstanceDetail.error-honesty.test.tsx`，
+三例分别锁定「摘要失败 ≠ 加载中 / 旧快照」「任务失败 ≠ 暂无任务」「历史重试必须重发请求」。

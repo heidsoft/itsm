@@ -84,3 +84,13 @@
 新增守卫只能**收紧**，不能为「让 CI 变绿」放宽判据或删除断言。
 本轮新增的 AST 守卫是 Gate 1 的附加判据，不是 Gate 4 的替代品。
 `[Unreleased]` 段必须永久保留（`docs-gate` C.5），压缩条目 ≠ 发版。
+
+## V4.0 r42 增补（QA-0309，隔离树 `fix/v4-r42-instance-detail-error-honesty`）
+
+| 门禁 | 本轮增量 | 状态 |
+|:---|:---|:---|
+| Gate 1 代码质量 | `tsc --noEmit`、`lint:check`（0 errors）、`lint:antd`、docs-gate `--strict` | **PASS**，EXIT=0；docs-gate 8/8 |
+| Gate 2 领域逻辑 | 三例错误诚实性回归 + 三路反向注入各精确红 1 例 + `cmp` 恢复 | **PASS**；工作流组件 14 suites / 175 tests 全绿 |
+| Gate 3/5/6 | 场景 A–G、E2E、空卷首装、升级预检、备份恢复 | **本轮未执行**，不因上述 PASS 转绿 |
+
+**注意**：Gate 1/2 的本轮 PASS 只覆盖工作流详情页组件及相关测试；其余门禁沿用上方基线记录，不重复宣称。
