@@ -107,6 +107,13 @@ type BPMNProcessMetrics struct {
 	TerminatedInstances int     `json:"terminatedInstances"`
 	CompletionRate      float64 `json:"completionRate"`
 	SLAComplianceRate   float64 `json:"slaComplianceRate"`
+	// SLACompliantSamples/SLATotalSamples 暴露单定义合规率的样本量，口径与
+	// DashboardMetrics 同源：合规率的分母只算「已完成/已终止」的流程实例，
+	// 一个都没有时 SLAComplianceRate 恒为 0。调用方必须用 SLATotalSamples==0
+	// 区分「暂无样本」与「真实 0% 合规」——两者在报表上长得一模一样，
+	// 但管理动作方向相反（前者该去配 SLA，后者该去查超时）。
+	SLACompliantSamples int     `json:"slaCompliantSamples"`
+	SLATotalSamples     int     `json:"slaTotalSamples"`
 	AvgCompletionTime   float64 `json:"avgCompletionTimeMinutes"`
 }
 

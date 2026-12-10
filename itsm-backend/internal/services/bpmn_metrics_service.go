@@ -404,9 +404,13 @@ func (s *BPMNMetricsService) GetProcessMetrics(ctx context.Context, processDefin
 	}
 
 	// SLA合规率（无样本时为 0，表示暂无数据，而非 100% 合规）
-	slaRate, _, _, err := s.slaService.GetSLAComplianceRate(ctx, processDefinitionKey, startTime, endTime, tenantID)
+	//
+	// 样本量必须一并透出：只回 rate 时调用方无法区分「零样本」与「真实 0%」，
+	// 界面只能把两者都画成 0% 合规。err 非空时同样不编造样本量——
+	// 查询失败不是「没有超时」，rate 与样本量一起归零，由调用方按零样本呈现。
+	slaRate, slaCompliant, slaTotal, err := s.slaService.GetSLAComplianceRate(ctx, processDefinitionKey, startTime, endTime, tenantID)
 	if err != nil {
-		slaRate = 0
+		slaRate, slaCompliant, slaTotal = 0, 0, 0
 	}
 
 	// 平均处理时间
@@ -423,8 +427,10 @@ func (s *BPMNMetricsService) GetProcessMetrics(ctx context.Context, processDefin
 			}
 			return round1(float64(completedInstances) / float64(totalInstances) * 100)
 		}(),
-		SLAComplianceRate: slaRate,
-		AvgCompletionTime: avgDuration,
+		SLAComplianceRate:   slaRate,
+		SLACompliantSamples: slaCompliant,
+		SLATotalSamples:     slaTotal,
+		AvgCompletionTime:   avgDuration,
 	}, nil
 }
 

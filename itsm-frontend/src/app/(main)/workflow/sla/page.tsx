@@ -134,6 +134,10 @@ export default function SLAMonitoringPage() {
     }
   };
 
+  // 样本量缺失（旧后端/字段未回填）时不能当成「暂无数据」——那会把真实合规率
+  // 也显示成占位符。只在字段明确为 0 时才走占位分支。
+  const slaHasSamples = processMetrics?.slaTotalSamples !== 0;
+
   const violationColumns = [
     {
       title: '工单',
@@ -263,13 +267,23 @@ export default function SLAMonitoringPage() {
             </Col>
             <Col xs={12} sm={8}>
               <Statistic
-                title={t('workflow.sla.slaComplianceRate') || 'SLA合规率'}
-                value={processMetrics.slaComplianceRate}
-                suffix='%'
+                title={
+                  slaHasSamples
+                    ? t('workflow.sla.slaComplianceRate') || 'SLA合规率'
+                    : `${t('workflow.sla.slaComplianceRate') || 'SLA合规率'}（暂无数据）`
+                }
+                // 合规率的分母只算已完成/已终止实例。零样本时后端如实返回 0，
+                // 直接画成 0% 会被读成「全员不合规」——与真实 0% 在报表上无法区分，
+                // 但管理动作方向相反。用字符串占位而非数字，避免 suffix 拼出误导性的 0.0%。
+                value={slaHasSamples ? processMetrics.slaComplianceRate : '—'}
+                precision={slaHasSamples ? 1 : undefined}
+                suffix={slaHasSamples ? '%' : undefined}
                 styles={{
                   content: {
-                    color:
-                      processMetrics.slaComplianceRate >= 90
+                    // 无样本时不给红/黄/绿判定色：颜色本身就是结论，样本不足时不构成结论。
+                    color: !slaHasSamples
+                      ? '#8c8c8c'
+                      : processMetrics.slaComplianceRate >= 90
                         ? '#52c41a'
                         : processMetrics.slaComplianceRate >= 70
                           ? '#faad14'
@@ -277,6 +291,12 @@ export default function SLAMonitoringPage() {
                   },
                 }}
               />
+              {slaHasSamples && (
+                <p className='text-xs text-gray-500 mt-1'>
+                  {processMetrics.slaCompliantSamples}/{processMetrics.slaTotalSamples}{' '}
+                  个已完成实例达标
+                </p>
+              )}
             </Col>
             <Col xs={12} sm={8}>
               <Statistic
