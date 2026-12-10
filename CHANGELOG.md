@@ -3,6 +3,24 @@
 - **Fix（Ent 产物漂移检查的触发范围，V4.0 r33）**：`Ent generated code drift` 此前按 `go.mod`/`go.sum` **整体**触发，导致每次普通依赖升级都报一个它自己修不了的漂移——只升 `prometheus/client_model` 一个补丁版本（生成器根本不 import 它）也会产出完全相同的 6 文件差异（`mutation.go` / `runtime.go` / `servicerequest{,/where,_create,_update}.go`）。现在触发条件收窄为「真正决定生成器输出的输入」：`ent/schema/**`、`cmd/entgen/**`、`scripts/entgen.sh`、`Makefile`、`ent/generate.go`，外加 `go.mod` 里 **`entgo.io/ent` 这一行的版本变化**。普通依赖升级不再触发，ent 工具链变化仍然触发。五场景实测：只升非 ent 依赖 → 不触发；只改 ent 版本 → 触发；改 schema → 触发；只改 go.sum → 不触发；首次推送（base 全零）→ 不触发。
 - **Fix（数据库 / 写路径租户守卫只覆盖 Create 且 fail-open）**：`database/security.go` 的 `RegisterTenantWriteGuard` 此前只处理 `ent.OpCreate`，而且注入逻辑只在**显式** `SetTenantID(0)` 时生效——未设置字段时直接落到 builder 的 `missing required field "tenant_id"`，「自动注入」实际没覆盖主路径；类型分支只有 `int`/`int64`，其他类型静默放行；Update 可以 `SetTenantID(他租户)`、`ClearTenantID()`、`AddTenantID(n)`，把本租户行改挂走。修复：① Create 在实体带 `tenant_id` 且未设置或为 0 时注入上下文租户，显式他租户仍拒绝；② Update/UpdateOne 拒绝改成他租户、清空、对 `tenant_id` 做非零增量；③ 类型归一化覆盖 `int/int32/int64/uint*/json.Number/字符串`，未知类型 fail-closed；④ 新增 `TENANT_GUARD_STRICT=1`（默认 off）：无 tenant ctx 且非 system bypass 时，拒绝带 `tenant_id` 实体的写入，`tenants`/`messages`/`prompt_templates` 等非租户实体不受影响；⑤ “实体是否带 tenant_id”由生成 mutation 的 `TenantID()` 方法判定并按 concrete 类型缓存，`database/tenant_write_guard_test.go` 用 `entc/load` 把「132 个 tenant_id schema」钉到「132 个 `TenantID()` 方法」防反射判定漂移。**行为变化**：在租户上下文里写 5 个 optional `tenant_id` 实体（`approval_chains`/`system_configs`/`conversations`/`audit_logs`/`permission_definitions`）而未显式设置 tenant_id 时，不再静默落成全局行，而是注入当前租户；需要写全局行必须显式 `tenantctx.SystemContext`。**边界**：`ent.Mutation` 不暴露 `Where()`，拦截器仍看不到 Update/Delete 谓词，行级隔离继续依赖业务层 `TenantIDEQ` 与 RLS（enforce 仍默认 off）；strict 开启前必须先盘点未设置 tenant ctx 的 worker。回归 `database/tenant_write_guard_test.go` 11 例覆盖注入、跨租户 Create/Update、自增、清空、system bypass、strict 开/关、`CreateBulk` 任一行越界整体零落库、开关解析与 schema 漂移。反向验证 5 次（禁用 Update 跨租户检查、禁用清空检查、禁用自增检查、禁用 strict 分支、关闭未设置字段注入）均精确变红，`cmp` 恢复后复绿。零 schema / 零迁移 / 零路由 / 零权限码。未 push、未部署、未打 tag。
 
+- **Fix（通知投递 / 结果回写缺租户谓词）**：`notification_delivery_command_handler.go` 的
+  `deliverConnector` 在发送后用 `UpdateOneID(delivery.ID)` 回写 `sent`/`failed`，链上没有任何
+  租户条件；`existing` 行虽在 `Handle` 里按 `TenantIDEQ(cmd.TenantID)` 查出，但回写不复查租户，
+  一旦上层查询谓词被放宽（或被别的调用方直传一个异租户行），状态回写就会改写别人的投递记录与
+  `ticket_notifications` 状态。修复给四处回写（delivery failed / ticket-notification failed /
+  delivery sent / ticket-notification sent）统一补 `Where(TenantIDEQ(cmd.TenantID))`，语义是
+  fail-closed 防御而非行为变更（正常路径下行租户恒等于命令租户）。这也是 `make tenant-audit-strict`
+  在本批第一次跑出的两条真实新发现（`notification_delivery_command_handler.go` 的 `sent` 链与
+  `ticket_notifications` 链）。回归 `TestNotificationDeliveryResultWriteRequiresMatchingTenant`：
+  构造一条挂在同一 `operational_command` 上但属于异租户的投递行，断言 `Send` 仍发生、而该行状态
+  停留 `pending` 不被回写。反向验证：摘掉 `sent` 回写的谓词 → 用例精确红在「expected pending,
+  actual sent」，`cmp` 逐字恢复后复绿。**基线同步**：删掉 7 条在当前代码树上已无对应语句的陈旧键
+  （2 条即本次修好的投递回写、3 条 `configuration_item_service`/`ticketassociationservice` 的
+  `AddTicketIDs`/`RemoveTicketIDs` 链已由主线补上谓词、1 条属第 2 步 learning plane、1 条重复哈希），
+  基线从 143 行 / 138 键收敛为 136 行 / 131 键；删减结果与 `-write-baseline` 自动生成结果逐字一致
+  （仅注释头差异），证明只删不增。`make tenant-audit-strict` → findings 136 / baseline 131 / 0 新增。
+  零 schema / 零迁移 / 零路由 / 零权限码。未 push、未部署、未打 tag。
+
 - **Feat（数据库 / 写路径只读审计脚本）**：P0-2b。`ent.Mutation` 不暴露 `Where()`，拦截器层
   看不到 Update/Delete 的 WHERE 谓词；P0-2 的守卫只拦「显式写错租户」，不拦「业务层忘挂
   TenantIDEQ」，后者只能靠审计脚本把关。新增 `itsm-backend/cmd/tenant-write-audit`：用 `go/ast`

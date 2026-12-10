@@ -657,3 +657,47 @@ func TestNotifySLAAlertLevelChangedTxCommits(t *testing.T) {
 	require.NotNil(t, commands[0].Payload)
 	require.Equal(t, "sla_alert", commands[0].Payload["type"])
 }
+
+// TestNotificationDeliveryResultWriteRequiresMatchingTenant 是 P0 租户硬化在
+// 「投递结果回写」路径上的负例：deliverConnector 原先用 UpdateOneID(delivery.ID)
+// 回写 sent/failed 状态，没有租户谓词——一旦传入的 existing 行属于异租户，
+// 回写就会越界改到别人的投递记录。补 Where(TenantIDEQ(cmd.TenantID)) 后，
+// 该行不得被改动（停留在 pending），且 Send 本身仍已发生。
+//
+// 反向验证靶子：去掉那 4 处 Where 谓词，本用例必须红在「status 仍是 pending」。
+func TestNotificationDeliveryResultWriteRequiresMatchingTenant(t *testing.T) {
+	client, ctx, tenantID, userID, ticketID := notificationDeliveryFixture(t)
+	otherTenant, err := client.Tenant.Create().SetName("OtherDelivery").SetCode("other-delivery").SetDomain("other-delivery.example.com").SetStatus("active").Save(ctx)
+	require.NoError(t, err)
+	_, err = client.User.UpdateOneID(userID).SetFeishuOpenID("ou_tenant_scope_probe").Save(ctx)
+	require.NoError(t, err)
+	fake := &notificationTestConnector{}
+	registry := connector.NewRegistry()
+	registry.Register(func() connector.Connector { return fake })
+	manager := connector.NewManager(registry, zap.NewNop().Sugar())
+	require.NoError(t, manager.Provision(ctx, connector.Config{TenantID: tenantID, Name: "feishu", Provider: "test", Enabled: true}))
+	cmd, err := commandbus.Enqueue(ctx, client, commandbus.EnqueueRequest{
+		TenantID: tenantID, CommandType: commandbus.CommandDeliverNotification,
+		AggregateType: "ticket", AggregateID: ticketID, IdempotencyKey: "tenant-scope-write",
+		Payload: map[string]interface{}{"ticketId": ticketID, "recipientId": userID, "type": "assigned", "channel": "feishu", "content": "跨租户回写探针"},
+	})
+	require.NoError(t, err)
+	cmd.Attempt = 1
+	// 构造一条「属于异租户」但挂在同一个 operational_command 上的投递行。
+	foreignDelivery, err := client.NotificationDelivery.Create().
+		SetTenantID(otherTenant.ID).SetOperationalCommandID(cmd.ID).
+		SetRecipientID(userID).SetChannel("feishu").SetTargetMasked("ou_***").
+		SetStatus("pending").SetAttempt(1).Save(ctx)
+	require.NoError(t, err)
+	tk, err := client.Ticket.Get(ctx, ticketID)
+	require.NoError(t, err)
+	recipient, err := client.User.Get(ctx, userID)
+	require.NoError(t, err)
+	handler := NewNotificationDeliveryCommandHandler(client, manager, zap.NewNop().Sugar())
+	require.NoError(t, handler.deliverConnector(ctx, cmd, tk, recipient, "feishu", "assigned", "跨租户回写探针", "", "", "ticket", ticketID, foreignDelivery))
+	require.Equal(t, int32(1), fake.sent.Load(), "Send 本身应当已发生（谓词只管回写，不管发送）")
+	stored, err := client.NotificationDelivery.Get(ctx, foreignDelivery.ID)
+	require.NoError(t, err)
+	require.Equal(t, "pending", stored.Status,
+		"异租户投递行的状态不得被本租户命令回写（expected pending, actual %s）", stored.Status)
+}

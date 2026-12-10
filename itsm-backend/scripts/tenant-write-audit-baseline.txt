@@ -55,8 +55,6 @@ change_review/service.go|DeleteOneID|606453d110b788d5
 change_review/service.go|UpdateOneID|505b28d40d0da5c0
 config_inheritance_service.go|UpdateOneID|e8ba8f47bba51616
 configuration_item_service.go|UpdateOneID|0a77ba5e80a407ab
-configuration_item_service.go|UpdateOneID|979c3e8ee3424135
-configuration_item_service.go|UpdateOneID|a76c1b0df2c7e0dd
 configuration_item_service.go|UpdateOneID|d7f6e787fe286ba7
 dashboard/config_store.go|DeleteOneID|372e0695eb0fb8ea
 dashboard/config_store.go|UpdateOneID|0b5411eab6caea67
@@ -81,12 +79,9 @@ knowledge_service.go|UpdateOneID|37c53d16d53d2e9a
 knowledge_service.go|UpdateOneID|451b48b487473eba
 knowledge_service.go|Update|3e35c8b37c263489
 knowledge_service.go|Update|e899b0fc460db201
-learning/service.go|Update|b67beff8b066a19d
 legacy_approval_migration_service.go|UpdateOneID|9d1c05e2c1be8d08
 msp/allocation_service_impl.go|Update|159fb808ec35a4a4
 notification/preference_service.go|Update|96655f53a3c2e129
-notification_delivery_command_handler.go|UpdateOneID|334c5d23d28ca3ce
-notification_delivery_command_handler.go|UpdateOneID|a58c402b5d8a2f10
 on_call/service.go|UpdateOneID|df6714e1ef88e552
 problem/repository_impl.go|UpdateOneID|5d1a7893218adda2
 process_routing_service.go|UpdateOneID|a16ed2052743c094
@@ -135,8 +130,6 @@ ticket_workflow_service.go|UpdateOneID|e9c30b103bf1956f
 ticket_workflow_service.go|UpdateOneID|fc26f0cb198b9004
 ticket_workflow_service.go|UpdateOneID|fc26f0cb198b9004
 ticketassociationservice.go|UpdateOneID|15bcedc1dd48572e
-ticketassociationservice.go|UpdateOneID|2fd09679d35f6d48
-ticketassociationservice.go|UpdateOneID|b1b68f33e7cec7b2
 timer_event_handler.go|Update|d7bce1c812e6651d
 timer_store.go|Update|782d05e110f00125
 timer_store.go|Update|90893b0f74b4b227

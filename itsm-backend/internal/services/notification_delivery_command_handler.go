@@ -14,6 +14,7 @@ import (
 	"itsm-backend/ent/notificationpreference"
 	"itsm-backend/ent/servicerequest"
 	"itsm-backend/ent/ticket"
+	"itsm-backend/ent/ticketnotification"
 	"itsm-backend/ent/user"
 
 	"go.uber.org/zap"
@@ -309,10 +310,12 @@ func (h *NotificationDeliveryCommandHandler) deliverConnector(ctx context.Contex
 	})
 	if err != nil {
 		safeErr := fmt.Errorf("connector %s delivery failed", channel)
-		_, _ = h.client.NotificationDelivery.UpdateOneID(delivery.ID).SetStatus("failed").SetAttempt(cmd.Attempt).
+		_, _ = h.client.NotificationDelivery.UpdateOneID(delivery.ID).Where(notificationdelivery.TenantIDEQ(cmd.TenantID)).
+			SetStatus("failed").SetAttempt(cmd.Attempt).
 			SetErrorCode("connector_send_failed").SetErrorMessage(safeDeliveryError(safeErr)).Save(ctx)
 		if ticketNotificationID > 0 {
-			_, _ = h.client.TicketNotification.UpdateOneID(ticketNotificationID).SetStatus("failed").Save(ctx)
+			_, _ = h.client.TicketNotification.UpdateOneID(ticketNotificationID).Where(ticketnotification.TenantIDEQ(cmd.TenantID)).
+				SetStatus("failed").Save(ctx)
 		}
 		h.logger.Warnw("connector notification delivery failed", "channel", channel, "tenant_id", cmd.TenantID,
 			"command_id", cmd.ID, "recipient_id", recipient.ID, "error_type", fmt.Sprintf("%T", err))
@@ -321,7 +324,8 @@ func (h *NotificationDeliveryCommandHandler) deliverConnector(ctx context.Contex
 	now := time.Now()
 	// Send 已成功，消息已送达。状态更新失败不应触发重试，否则会导致重复投递。
 	// 此处 best-effort 更新并记录告警，由运维/对账任务兜底修复状态。
-	_, err = h.client.NotificationDelivery.UpdateOneID(delivery.ID).SetStatus("sent").SetAttempt(cmd.Attempt).
+	_, err = h.client.NotificationDelivery.UpdateOneID(delivery.ID).Where(notificationdelivery.TenantIDEQ(cmd.TenantID)).
+		SetStatus("sent").SetAttempt(cmd.Attempt).
 		SetProviderMessageID(messageID).ClearErrorCode().ClearErrorMessage().SetSentAt(now).Save(ctx)
 	if err != nil {
 		h.logger.Errorw("failed to mark notification delivery as sent after successful send (message already delivered)",
@@ -330,7 +334,8 @@ func (h *NotificationDeliveryCommandHandler) deliverConnector(ctx context.Contex
 		return nil
 	}
 	if ticketNotificationID > 0 {
-		if _, err = h.client.TicketNotification.UpdateOneID(ticketNotificationID).SetStatus("sent").SetSentAt(now).Save(ctx); err != nil {
+		if _, err = h.client.TicketNotification.UpdateOneID(ticketNotificationID).Where(ticketnotification.TenantIDEQ(cmd.TenantID)).
+			SetStatus("sent").SetSentAt(now).Save(ctx); err != nil {
 			h.logger.Warnw("failed to mark ticket notification as sent",
 				"ticket_notification_id", ticketNotificationID, "error", err)
 		}
