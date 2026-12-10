@@ -72,12 +72,17 @@ func (s *SystemConfigEscalationMatrixStore) Save(ctx context.Context, tenantID i
 	now := time.Now()
 
 	// 先查后写：按 (tenant_id, key) 定位现有行。
+	// 必须带 DeletedAtIsNil —— 与 Load 同口径：软删行对业务不可见，
+	// 若命中软删行更新 value 却不复活，会「保存成功但读回仍是默认矩阵」。
+	// 唯一索引 uq_system_configs_tenant_key 是带 WHERE deleted_at IS NULL 的
+	// 部分索引，软删行与新建行可共存，故走创建分支是安全的。
 	// 不依赖 ent 的 upsert —— 本项目 ent 未开启 sql/upsert，生成代码没有
 	// OnConflict/ResolveWithIgnore，写了也编译不过。
 	existing, err := s.client.SystemConfig.Query().
 		Where(
 			systemconfig.KeyEQ(escalationMatrixConfigKey),
 			systemconfig.TenantIDEQ(tenantID),
+			systemconfig.DeletedAtIsNil(),
 		).
 		Only(ctx)
 
@@ -118,10 +123,13 @@ func (s *SystemConfigEscalationMatrixStore) Save(ctx context.Context, tenantID i
 // Delete 清除该租户的自定义矩阵（回落默认矩阵）。
 // 行不存在视为已删除，幂等返回 nil。
 func (s *SystemConfigEscalationMatrixStore) Delete(ctx context.Context, tenantID int) error {
+	// 与 Load/Save 同口径：只清理可见行。软删行是历史，不在此期间物理删除，
+	// 否则管理员的普通「删除配置」会抹掉此前软删留下的痕迹。
 	existing, err := s.client.SystemConfig.Query().
 		Where(
 			systemconfig.KeyEQ(escalationMatrixConfigKey),
 			systemconfig.TenantIDEQ(tenantID),
+			systemconfig.DeletedAtIsNil(),
 		).
 		Only(ctx)
 	if err != nil {
