@@ -23,7 +23,7 @@ import (
 // ciTypeDeleteFixture 搭建「一个类型 + 若干引用它的 CI」的最小场景。
 // SQLite 打开了 _fk=1，因此配置项外键会被真实强制——这正是本组测试要覆盖的路径。
 //
-// 关键：必须挂上生产的读拦截器（database.RegisterSecurityInterceptors），
+// 关键：必须挂上生产的读拦截器（database.RegisterSoftDeleteInterceptors），
 // 否则 enttest 裸 client 能看到 scrapped 行，测试就锁不住「rawDB 不可省略」这一点——
 // 去掉 rawDB 分支后测试仍然全绿，等于没有守住缺陷。
 type ciTypeDeleteFixture struct {
@@ -40,7 +40,7 @@ func newCITypeDeleteFixture(t *testing.T) *ciTypeDeleteFixture {
 	client := enttest.Open(t, "sqlite3", dsn)
 	t.Cleanup(func() { client.Close() })
 	// 与生产同口径：ConfigurationItemQuery 自动附加 lifecycle_status != 'scrapped'。
-	database.RegisterSecurityInterceptors(client, "off")
+	database.RegisterSoftDeleteInterceptors(client)
 
 	ctx := context.Background()
 	tenant := client.Tenant.Create().

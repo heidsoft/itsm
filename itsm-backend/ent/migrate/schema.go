@@ -620,9 +620,9 @@ var (
 				Columns: []*schema.Column{CiRelationshipsColumns[5]},
 			},
 			{
-				Name:    "cirelationship_source_ci_id_target_ci_id_relationship_type",
+				Name:    "cirelationship_tenant_source_target_type",
 				Unique:  true,
-				Columns: []*schema.Column{CiRelationshipsColumns[11], CiRelationshipsColumns[12], CiRelationshipsColumns[2]},
+				Columns: []*schema.Column{CiRelationshipsColumns[1], CiRelationshipsColumns[11], CiRelationshipsColumns[12], CiRelationshipsColumns[2]},
 			},
 		},
 	}
@@ -5761,7 +5761,7 @@ var (
 	UsersColumns = []*schema.Column{
 		{Name: "id", Type: field.TypeInt, Increment: true},
 		{Name: "username", Type: field.TypeString},
-		{Name: "email", Type: field.TypeString, Unique: true},
+		{Name: "email", Type: field.TypeString},
 		{Name: "name", Type: field.TypeString},
 		{Name: "role", Type: field.TypeEnum, Enums: []string{"super_admin", "admin", "sysadmin", "security_admin", "audit_admin", "it_admin", "manager", "agent", "technician", "end_user"}, Default: "end_user"},
 		{Name: "department", Type: field.TypeString, Nullable: true},

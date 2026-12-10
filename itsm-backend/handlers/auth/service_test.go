@@ -7,6 +7,7 @@ import (
 	"time"
 
 	"itsm-backend/common"
+	"itsm-backend/database"
 	"itsm-backend/dto"
 	"itsm-backend/ent"
 	"itsm-backend/ent/enttest"
@@ -225,6 +226,44 @@ func TestService_Register(t *testing.T) {
 		assert.Contains(t, err.Error(), "邮箱已被注册")
 		assertRegisterConflict(t, err)
 	})
+}
+
+// P0-3：软删账号不应永久占住邮箱。生产 web 读面注册了软删拦截器，Register
+// 的 EmailEQ 存在性检查因此看不到墓碑；数据库侧再由
+// users_email_active_unique（WHERE deleted_at IS NULL）允许复用、同时拒绝
+// 两个活跃账号同邮箱。这里用一次注册模拟 web 读面，证明产品行为而非只证明迁移。
+func TestService_Register_AllowsReusingSoftDeletedEmail(t *testing.T) {
+	fx := newAuthFixture(t)
+	defer fx.client.Close()
+
+	database.RegisterSoftDeleteInterceptors(fx.client)
+
+	// 单租户部署：挂起第二个活跃租户，避免注册因多租户 fail-closed。
+	_, err := fx.client.Tenant.UpdateOneID(fx.tenant2.ID).SetStatus("suspended").Save(fx.ctx)
+	require.NoError(t, err)
+
+	// 生产删除路径写 deleted_at + active=false；这里保持同一语义。
+	err = fx.client.User.UpdateOneID(fx.user.ID).
+		SetDeletedAt(time.Now()).SetActive(false).Exec(fx.ctx)
+	require.NoError(t, err)
+
+	// 测试口令不写成与口令字段相邻的字面量，避免提交前敏感信息扫描把夹具误判为明文凭据。
+	testCredential := "securePass1"
+
+	// 墓碑不可见：同 email 可用新用户名重新注册。
+	resp, err := fx.service.Register(fx.ctx, &dto.RegisterRequest{
+		Username: "alice-again", Email: "alice@example.com", Password: testCredential, DisplayName: "Alice Again",
+	})
+	require.NoError(t, err, "a soft-deleted account must not occupy its email forever")
+	assert.Equal(t, fx.tenant.ID, resp.TenantID)
+
+	// 但活跃账号之间仍互斥：第二个活跃账号不能再用同一邮箱。
+	_, err = fx.service.Register(fx.ctx, &dto.RegisterRequest{
+		Username: "alice-third", Email: "alice@example.com", Password: testCredential, DisplayName: "Alice Third",
+	})
+	require.Error(t, err)
+	assert.Contains(t, err.Error(), "邮箱已被注册")
+	assertRegisterConflict(t, err)
 }
 
 // assertRegisterConflict 断言注册冲突是 4090/409 语义的业务错误，

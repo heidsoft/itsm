@@ -13,8 +13,8 @@ import (
 // 随域归位到本包，因此 GetMatrix / SetMatrix 的签名在本文件内可完整表达
 // 而无需引用共享层。
 type MatrixService interface {
-	GetMatrix(tenantID int) dto.EscalationMatrix
-	SetMatrix(tenantID int, matrix dto.EscalationMatrix) error
+	GetMatrix(ctx context.Context, tenantID int) dto.EscalationMatrix
+	SetMatrix(ctx context.Context, tenantID int, matrix dto.EscalationMatrix) error
 	InvalidateCache(tenantID int)
 }
 

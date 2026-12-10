@@ -27,7 +27,9 @@ import (
 func newGuardedClient(t *testing.T) *ent.Client {
 	t.Helper()
 	client := enttest.Open(t, "sqlite3", "file:tenantinit?mode=memory&cache=shared&_fk=1")
-	database.RegisterSecurityInterceptors(client, "off")
+	// 生产 web 运行时同款：连接层装写守卫，web 入口显式装软删过滤。
+	database.RegisterTenantWriteGuard(client)
+	database.RegisterSoftDeleteInterceptors(client)
 	return client
 }
 

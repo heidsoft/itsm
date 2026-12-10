@@ -222,8 +222,8 @@ func (s *ProcessBindingService) UpdateBinding(ctx context.Context, id int, bindi
 // 指错了资源，不是服务端故障。
 func (s *ProcessBindingService) validateBindingReferences(ctx context.Context, tenantID int, binding *dto.ProcessBinding) error {
 	if binding.DepartmentID > 0 {
-		// department 带软删但不在 RegisterSoftDeleteInterceptors 清单内，
-		// 读面靠显式 DeletedAtIsNil——校验必须同口径，已删部门不可再引用。
+		// 校验必须与读面同口径：department 已被统一软删过滤覆盖，这里仍显式
+		// 加 DeletedAtIsNil()，避免依赖装配顺序（纵深防御，已删部门不可再引用）。
 		ok, err := s.client.Department.Query().
 			Where(
 				department.ID(binding.DepartmentID),

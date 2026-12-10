@@ -17,8 +17,9 @@ import (
 //
 // 修复前：DeleteUser 与 ChangeUserStatus(false) 同态（都只写 active=false）——
 // 列表仍能看到「已删除」的用户，且 toggle 启用可以复活已删除账号。
-// 修复后：删除写 deleted_at，读路径经 RegisterSoftDeleteInterceptors（生产
-// 由 internal/bootstrap 注册）统一屏蔽；停用语义不变（仍可见可启用）。
+// 修复后：删除写 deleted_at，读路径经 RegisterSoftDeleteInterceptors（生产由
+// internal/bootstrap 显式注册，软删过滤与写守卫分开装配）统一屏蔽；
+// 停用语义不变（仍可见可启用）。
 //
 // 本测试显式注册拦截器对齐生产读路径，断言的结果在修复前的实现上必然失败
 // （列表过滤与「复活拒绝」都不会发生），即修复前红/修复后绿。
