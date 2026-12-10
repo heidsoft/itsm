@@ -357,6 +357,42 @@ func (s *Store) RecordResolutionInTx(ctx context.Context, tx *ent.Tx, tenantID i
 	return err
 }
 
+// ReopenInTx 在调用方事务内把已收口的 SLA 重新激活，与业务对象的重开同生共死。
+//
+// 必要性：FindOverdueAggregateIDs 只扫描 status=active 的 sla_states；解决时
+// RecordResolutionInTx 已把行改成 met/breached 并写入 resolved_at。业务侧重开
+// 若不回写权威表，这条工单就永远退出逾期列表和看板分母，即使重开后早已超期。
+// 截止时间保持原值：重开是恢复计时，不是重新起算，超期事实应当立即被扫描到。
+// 未绑定 SLA（无行）与已激活（resolved_at 为空）都是合法状态，按幂等跳过。
+func (s *Store) ReopenInTx(ctx context.Context, tx *ent.Tx, tenantID int, aggregateType string, aggregateID int) error {
+	state, err := tx.SLAState.Query().
+		Where(
+			slastate.TenantID(tenantID),
+			slastate.AggregateType(aggregateType),
+			slastate.AggregateID(aggregateID),
+		).
+		Only(ctx)
+	if err != nil {
+		if ent.IsNotFound(err) {
+			return nil
+		}
+		return err
+	}
+	if state.ResolvedAt.IsZero() {
+		return nil
+	}
+	_, err = tx.SLAState.Update().
+		Where(
+			slastate.ID(state.ID),
+			slastate.TenantID(tenantID),
+			slastate.ResolvedAtNotNil(),
+		).
+		ClearResolvedAt().
+		SetStatus("active").
+		Save(ctx)
+	return err
+}
+
 // resolutionStatus 是两条解决路径的唯一判定源，与扫描器 BreachCheck 共用 SLAStatus。
 // 不能依赖扫描器先标记 breached，否则扫描间隙内解决会永久漏报。
 func resolutionStatus(state *ent.SLAState, at time.Time) string {

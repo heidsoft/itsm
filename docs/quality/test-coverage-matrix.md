@@ -234,3 +234,22 @@ fix(incident): keep business recovery confirmation retryable)
 - `实例接口失败时显示错误态并可重试，不伪装成空列表`：断言错误标题出现、空态不出现、分页器不出现、重试能重新拉数并回到正常空态。
 
 **未执行**：浏览器 E2E（无 Screenshot/Trace/Network Log）、场景 A–G、真实 PG 集成、首装/升级/备份恢复；Gate 3/4/5/6 不因本轮转绿。
+
+## 5. r45 执行记录（QA-0311，隔离树 `fix/v4-r45-scoped-hardening`）
+
+> 基线 `origin/main@68090d869`（未合并、未部署）。只跑 Go 层；场景 A–G / Playwright E2E / 空卷首装 / 升级预检 / 备份恢复**本轮未执行**，Gate 3/4/5/6 状态不变。
+
+| 命令 | 环境 | 结果 | 备注 |
+|:---|:---|:---|:---|
+| `go test ./internal/services/ -run 'TestTicketWorkflowService_ReopenTicket_(ReactivatesSLAState\|WithoutSLABinding)' -count=1` | 修复前隔离树 | **FAIL**，EXIT=1 | 三项精确红：SLA 状态 `met≠active`、`resolved_at` 非空、逾期扫描返回 `[]int{}`；无绑定用例绿作对照 |
+| 反向注入 1：脚本移除 `ReopenTicket` 中的 `recordWorkflowReopenSLA` 调用（`MATCH_COUNT=1`） | 修复后代码 | **FAIL（预期）**，EXIT=1 | 同三项精确红，证明事务 hook 是判别点 |
+| 反向注入 2：脚本移除 `ReopenInTx` 的 `ClearResolvedAt()`（`MATCH_COUNT=1`） | 修复后代码 | **FAIL（预期）**，EXIT=1 | 仅 `resolved_at` 断言红，证明清时间戳是独立判别点 |
+| `cp` + `cmp` 逐字恢复 | 两文件 | **RESTORE_BYTE_IDENTICAL=YES** | 无残留注入 |
+| `go test ./internal/services/ -run 'TestTicketWorkflowService_ReopenTicket' -count=1` | 修复后 | **PASS**，0.281s | 含既有 closed 终态用例 |
+| `go test ./internal/services/ ./service/sla/ ./handlers/ticket/ -count=1` | 修复后 | **PASS**，3 包 ok（`internal/services` 109.95s） | 相关领域全包回归 |
+| `go build ./...`、`go vet ./internal/services/ ./service/sla/ ./handlers/ticket/`、`go run mvdan.cc/gofumpt@v0.7.0 -l`（三文件） | 修复后 | **PASS**：`BUILD_OK` / `VET_OK` / `GOFUMPT_CLEAN`（零输出） | 冷缓存 11m41s |
+| `bash scripts/docs-gate/run-all.sh --strict` | 修复后 | **PASS**，8 total / 0 failed，EXIT=0 | C.8 分层收敛 0 failures / 0 warnings |
+
+**新增用例**（并入 `itsm-backend/internal/services/ticket_workflow_service_test.go`）：
+- `TestTicketWorkflowService_ReopenTicket_ReactivatesSLAState`：重开后权威状态回 `active`、`resolved_at` 清空、已超期工单重新进入 `FindOverdueAggregateIDs`。
+- `TestTicketWorkflowService_ReopenTicket_WithoutSLABinding`：未绑定 SLA 的工单重开不失败（降级语义对照）。

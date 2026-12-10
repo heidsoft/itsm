@@ -137,3 +137,11 @@ claim-once 去重用例仍绿。
 - 修复 QA-0309（P1）：实例列表固定只取 50 条并本地切页，第 51 条起不可达；接口失败显示「暂无工作流实例」且统计卡保留旧值。现以服务端 `page/pageSize/total` 驱动受控分页，失败进入错误态并清空列表/统计，保留重试入口。
 - 验证：两条新例修复前精确红、两路反向注入各精确红 1 例、`cmp` 逐字恢复后 4/4 绿；相关目录 Jest 4/4、全量 Jest 335/340 suites（失败为存量时序不稳定，干净基线更多）、`tsc`/eslint/lint:antd 干净、docs-gate `--strict` 8/8。命令与数字见 `test-coverage-matrix.md` §6。
 - **本轮未执行**：场景 A–G、Playwright E2E、Go 全量、真实 PG 集成、空卷首装、升级预检、备份恢复；Gate 3/5/6 状态不变。
+
+## 4.4 r45（工单重开后 SLA 权威状态回写）
+
+- 本轮分支 `fix/v4-r45-scoped-hardening`（隔离 worktree，基于 `origin/main@68090d869`，未合并/未部署）。
+- 修复 QA-0311（P1）：`POST /tickets/workflow/reopen` 只改工单表，`sla_states` 仍是 `met`/`breached` 且保留 `resolved_at`，`FindOverdueAggregateIDs` 不再扫描该工单。修复在同事务调用 `sla.Store.ReopenInTx`（清 `resolved_at` + 回 `active`，截止时间不变），未绑定 SLA 幂等跳过。
+- 验证：修复前三项精确红；两路反向注入各精确红、`cmp` 逐字恢复后复绿；相关三包 `go test` 全绿（109.95s / 1.70s / 1.09s）；`go build ./...`、`go vet`、pinned gofumpt v0.7.0、docs-gate `--strict` 8/8 全绿。
+- **本轮未执行**：场景 A–G、Playwright E2E、真实 PG 集成、空卷首装、升级预检、备份恢复；Gate 3/4/5/6 不因此转绿。
+- 未覆盖同类路径：`PUT /tickets/:id/status` 的列表页重开、incident/problem 域重开回写；列入下一轮 Backlog。

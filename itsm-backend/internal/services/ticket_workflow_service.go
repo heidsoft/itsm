@@ -105,6 +105,17 @@ func (s *TicketWorkflowService) recordWorkflowResolutionSLA(ctx context.Context,
 	return s.slaStore.RecordResolutionInTx(ctx, tx, tenantID, "ticket", ticketID, at)
 }
 
+// recordWorkflowReopenSLA 在 workflow 重开事务内重新激活 SLA 权威状态。
+// 未注入 recorder / 未绑定 SLA 均按降级跳过，不阻断业务重开。
+func (s *TicketWorkflowService) recordWorkflowReopenSLA(ctx context.Context, tx *ent.Tx, tenantID, ticketID int) error {
+	if s.slaStore == nil {
+		s.logger.Warnw("workflow 路径重开工单未回写 SLA：未注入 TicketWorkflowSLARecorder",
+			"ticket_id", ticketID, "tenant_id", tenantID)
+		return nil
+	}
+	return s.slaStore.ReopenInTx(ctx, tx, tenantID, "ticket", ticketID)
+}
+
 // AcceptTicket 接单（事务保护，保证工单状态更新与流转记录的原子性）
 func (s *TicketWorkflowService) AcceptTicket(ctx context.Context, req *dto.AcceptTicketRequest, userID, tenantID int) error {
 	s.logger.Infow("Accepting ticket", "ticket_id", req.TicketID, "user_id", userID)
@@ -1199,6 +1210,13 @@ func (s *TicketWorkflowService) ReopenTicket(ctx context.Context, req *dto.Reope
 		Save(ctx)
 	if err != nil {
 		txErr = mapTicketSaveErr(err, req.TicketID, tk.Version)
+		return txErr
+	}
+
+	// SLA 权威状态与工单重开同事务恢复：不清 resolved_at / 不回 active，
+	// 逾期扫描会永久漏掉已重开且已超期的工单（QA-0311）。
+	if err := s.recordWorkflowReopenSLA(ctx, tx, tenantID, req.TicketID); err != nil {
+		txErr = fmt.Errorf("恢复 SLA 计时失败: %w", err)
 		return txErr
 	}
 
