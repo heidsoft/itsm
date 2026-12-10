@@ -163,7 +163,7 @@ func TestToolReceipt_MatchesPersistedApprovalState(t *testing.T) {
 	require.NotZero(t, resp.Data.InvocationID)
 
 	// 通过 handler 暴露的读面回读同一条 invocation，确认两处口径一致。
-	status, detail := getInvocation(t, h, tenantID, resp.Data.InvocationID)
+	status, detail := getInvocation(t, h, tenantID, userID, resp.Data.InvocationID)
 	require.Equal(t, http.StatusOK, status)
 	require.Equal(t, resp.Data.ApprovalState, detail.Data.ApprovalState,
 		"执行回执与详情读面的 approvalState 必须一致（同一落库值）")
@@ -178,11 +178,16 @@ type invocationDetail struct {
 	} `json:"data"`
 }
 
-func getInvocation(t *testing.T, h *ai.Handler, tenantID, id int) (int, invocationDetail) {
+// getInvocation 取单条调用的详情。
+//
+// userID 必须传入：详情读面按发起人收窄（V4.0 r36），缺失 user_id 会被
+// handler 判为身份缺失（401）。
+func getInvocation(t *testing.T, h *ai.Handler, tenantID, userID, id int) (int, invocationDetail) {
 	t.Helper()
 	r := gin.New()
 	r.GET("/api/v1/agent/tools/:id", func(c *gin.Context) {
 		c.Set("tenant_id", tenantID)
+		c.Set("user_id", userID)
 		h.GetToolInvocation(c)
 	})
 	w := httptest.NewRecorder()

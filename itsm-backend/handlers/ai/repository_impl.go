@@ -209,6 +209,27 @@ func (r *EntRepository) GetToolInvocation(ctx context.Context, id int, tenantID 
 	return toToolInvocationDomain(e), nil
 }
 
+// GetToolInvocationScoped 是详情读面的收口入口。
+//
+// ownerUserID > 0 时在 SQL 层加 `user_id = ownerUserID` 谓词：收窄必须发生在
+// 数据库边界内。若改成「查全量再在内存里比对 user_id」，他人的参数已经越过
+// DB 边界进了进程——那时即便最终不返回，也已经不满足「不读走」的要求。
+//
+// 查不到时返回 ent.NotFoundError：详情端点按 id 精确寻址，「不存在」与
+// 「存在但不属于你」必须同码，否则调用方能从错误差异反推某个 id 是否存在。
+func (r *EntRepository) GetToolInvocationScoped(ctx context.Context, id, tenantID, ownerUserID int) (*ToolInvocation, error) {
+	q := r.client.ToolInvocation.Query().
+		Where(toolinvocation.ID(id), toolinvocation.TenantID(tenantID))
+	if ownerUserID > 0 {
+		q = q.Where(toolinvocation.UserIDEQ(ownerUserID))
+	}
+	e, err := q.Only(ctx)
+	if err != nil {
+		return nil, err
+	}
+	return toToolInvocationDomain(e), nil
+}
+
 // ListToolInvocationsByRun 按运行轮次取出该轮全部工具调用，按创建时间正序。
 //
 // 正序而非倒序：调用链要按「先判定、再审批、后执行」的时间顺序读，
@@ -217,14 +238,27 @@ func (r *EntRepository) GetToolInvocation(ctx context.Context, id int, tenantID 
 // runID 为空时返回空集而不是全表：空串语义是「不属于任何运行轮次」，
 // 按它查询没有意义，若落进全表扫描等于把租户内所有历史调用都吐出来。
 func (r *EntRepository) ListToolInvocationsByRun(ctx context.Context, tenantID int, runID string) ([]*ToolInvocation, error) {
+	return r.ListToolInvocationsByRunScoped(ctx, tenantID, runID, 0)
+}
+
+// ListToolInvocationsByRunScoped 是轮次读面的收口入口。
+//
+// ownerUserID > 0 时只返回该用户自己发起的调用。与详情读面同理，收窄必须在
+// SQL 层：轮次读面的语义是「这一轮 Agent 做了哪几步」，在内存里过滤会让
+// 返回的条数与真实步骤数不符，审计回放据此推断出的因果链就是错的。
+func (r *EntRepository) ListToolInvocationsByRunScoped(ctx context.Context, tenantID int, runID string, ownerUserID int) ([]*ToolInvocation, error) {
 	if strings.TrimSpace(runID) == "" || tenantID <= 0 {
 		return []*ToolInvocation{}, nil
 	}
-	invocations, err := r.client.ToolInvocation.Query().
+	q := r.client.ToolInvocation.Query().
 		Where(
 			toolinvocation.TenantIDEQ(tenantID),
 			toolinvocation.RunIDEQ(runID),
-		).
+		)
+	if ownerUserID > 0 {
+		q = q.Where(toolinvocation.UserIDEQ(ownerUserID))
+	}
+	invocations, err := q.
 		Order(ent.Asc(toolinvocation.FieldCreatedAt), ent.Asc(toolinvocation.FieldID)).
 		All(ctx)
 	if err != nil {
