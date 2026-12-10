@@ -1,0 +1,1010 @@
+[
+ {
+  "id": "tkt-0100",
+  "title": "root cause analysis for recurring sharepoint failures",
+  "body": "User reports issue with sharepoint. Category hint unknown. ref#100.",
+  "gold_category": "problem",
+  "split": "train"
+ },
+ {
+  "id": "tkt-0151",
+  "title": "email server has a dead disk",
+  "body": "User reports issue with email. Category hint unknown. ref#151.",
+  "gold_category": "hardware",
+  "split": "train"
+ },
+ {
+  "id": "tkt-0183",
+  "title": "VPN cannot connect to crm",
+  "body": "User reports issue with crm. Category hint unknown. ref#183.",
+  "gold_category": "network",
+  "split": "train"
+ },
+ {
+  "id": "tkt-0113",
+  "title": "why does crm keep flapping",
+  "body": "User reports issue with crm. Category hint unknown. ref#113.",
+  "gold_category": "problem",
+  "split": "train"
+ },
+ {
+  "id": "tkt-0125",
+  "title": "suspected data breach on wiki",
+  "body": "User reports issue with wiki. Category hint unknown. ref#125.",
+  "gold_category": "security",
+  "split": "train"
+ },
+ {
+  "id": "tkt-0174",
+  "title": "erp machine won't power on",
+  "body": "User reports issue with erp. Category hint unknown. ref#174.",
+  "gold_category": "hardware",
+  "split": "train"
+ },
+ {
+  "id": "tkt-0185",
+  "title": "VPN cannot connect to wiki",
+  "body": "User reports issue with wiki. Category hint unknown. ref#185.",
+  "gold_category": "network",
+  "split": "train"
+ },
+ {
+  "id": "tkt-0166",
+  "title": "replace keyboard for workstation git",
+  "body": "User reports issue with git. Category hint unknown. ref#166.",
+  "gold_category": "hardware",
+  "split": "train"
+ },
+ {
+  "id": "tkt-0078",
+  "title": "change hr firewall rule",
+  "body": "User reports issue with hr. Category hint unknown. ref#78.",
+  "gold_category": "change",
+  "split": "train"
+ },
+ {
+  "id": "tkt-0103",
+  "title": "known error investigation on crm",
+  "body": "User reports issue with crm. Category hint unknown. ref#103.",
+  "gold_category": "problem",
+  "split": "train"
+ },
+ {
+  "id": "tkt-0204",
+  "title": "intermittent packet loss on erp link",
+  "body": "User reports issue with erp. Category hint unknown. ref#204.",
+  "gold_category": "network",
+  "split": "train"
+ },
+ {
+  "id": "tkt-0203",
+  "title": "intermittent packet loss on crm link",
+  "body": "User reports issue with crm. Category hint unknown. ref#203.",
+  "gold_category": "network",
+  "split": "train"
+ },
+ {
+  "id": "tkt-0178",
+  "title": "hr machine won't power on",
+  "body": "User reports issue with hr. Category hint unknown. ref#178.",
+  "gold_category": "hardware",
+  "split": "train"
+ },
+ {
+  "id": "tkt-0234",
+  "title": "general inquiry regarding erp",
+  "body": "User reports issue with erp. Category hint unknown. ref#234.",
+  "gold_category": "other",
+  "split": "train"
+ },
+ {
+  "id": "tkt-0187",
+  "title": "VPN cannot connect to chat",
+  "body": "User reports issue with chat. Category hint unknown. ref#187.",
+  "gold_category": "network",
+  "split": "train"
+ },
+ {
+  "id": "tkt-0097",
+  "title": "root cause analysis for recurring chat failures",
+  "body": "User reports issue with chat. Category hint unknown. ref#97.",
+  "gold_category": "problem",
+  "split": "train"
+ },
+ {
+  "id": "tkt-0050",
+  "title": "set up a new account for sharepoint",
+  "body": "User reports issue with sharepoint. Category hint unknown. ref#50.",
+  "gold_category": "service_request",
+  "split": "train"
+ },
+ {
+  "id": "tkt-0114",
+  "title": "why does erp keep flapping",
+  "body": "User reports issue with erp. Category hint unknown. ref#114.",
+  "gold_category": "problem",
+  "split": "train"
+ },
+ {
+  "id": "tkt-0006",
+  "title": "production git is down, users see 500 errors",
+  "body": "User reports issue with git. Category hint unknown. ref#6.",
+  "gold_category": "incident",
+  "split": "train"
+ },
+ {
+  "id": "tkt-0190",
+  "title": "VPN cannot connect to sharepoint",
+  "body": "User reports issue with sharepoint. Category hint unknown. ref#190.",
+  "gold_category": "network",
+  "split": "train"
+ },
+ {
+  "id": "tkt-0009",
+  "title": "production payroll is down, users see 500 errors",
+  "body": "User reports issue with payroll. Category hint unknown. ref#9.",
+  "gold_category": "incident",
+  "split": "train"
+ },
+ {
+  "id": "tkt-0206",
+  "title": "intermittent packet loss on git link",
+  "body": "User reports issue with git. Category hint unknown. ref#206.",
+  "gold_category": "network",
+  "split": "train"
+ },
+ {
+  "id": "tkt-0067",
+  "title": "deploy chat version 2.3 to prod",
+  "body": "User reports issue with chat. Category hint unknown. ref#67.",
+  "gold_category": "change",
+  "split": "train"
+ },
+ {
+  "id": "tkt-0042",
+  "title": "set up a new account for vpn",
+  "body": "User reports issue with vpn. Category hint unknown. ref#42.",
+  "gold_category": "service_request",
+  "split": "train"
+ },
+ {
+  "id": "tkt-0160",
+  "title": "sharepoint server has a dead disk",
+  "body": "User reports issue with sharepoint. Category hint unknown. ref#160.",
+  "gold_category": "hardware",
+  "split": "train"
+ },
+ {
+  "id": "tkt-0038",
+  "title": "please grant me access to hr",
+  "body": "User reports issue with hr. Category hint unknown. ref#38.",
+  "gold_category": "service_request",
+  "split": "train"
+ },
+ {
+  "id": "tkt-0082",
+  "title": "schedule maintenance window for vpn",
+  "body": "User reports issue with vpn. Category hint unknown. ref#82.",
+  "gold_category": "change",
+  "split": "train"
+ },
+ {
+  "id": "tkt-0087",
+  "title": "schedule maintenance window for chat",
+  "body": "User reports issue with chat. Category hint unknown. ref#87.",
+  "gold_category": "change",
+  "split": "train"
+ },
+ {
+  "id": "tkt-0163",
+  "title": "replace keyboard for workstation crm",
+  "body": "User reports issue with crm. Category hint unknown. ref#163.",
+  "gold_category": "hardware",
+  "split": "train"
+ },
+ {
+  "id": "tkt-0133",
+  "title": "phishing email referencing crm",
+  "body": "User reports issue with crm. Category hint unknown. ref#133.",
+  "gold_category": "security",
+  "split": "train"
+ },
+ {
+  "id": "tkt-0118",
+  "title": "why does hr keep flapping",
+  "body": "User reports issue with hr. Category hint unknown. ref#118.",
+  "gold_category": "problem",
+  "split": "train"
+ },
+ {
+  "id": "tkt-0033",
+  "title": "please grant me access to crm",
+  "body": "User reports issue with crm. Category hint unknown. ref#33.",
+  "gold_category": "service_request",
+  "split": "train"
+ },
+ {
+  "id": "tkt-0227",
+  "title": "documentation request for chat",
+  "body": "User reports issue with chat. Category hint unknown. ref#227.",
+  "gold_category": "other",
+  "split": "train"
+ },
+ {
+  "id": "tkt-0154",
+  "title": "erp server has a dead disk",
+  "body": "User reports issue with erp. Category hint unknown. ref#154.",
+  "gold_category": "hardware",
+  "split": "train"
+ },
+ {
+  "id": "tkt-0045",
+  "title": "set up a new account for wiki",
+  "body": "User reports issue with wiki. Category hint unknown. ref#45.",
+  "gold_category": "service_request",
+  "split": "train"
+ },
+ {
+  "id": "tkt-0197",
+  "title": "DNS resolution failing for chat",
+  "body": "User reports issue with chat. Category hint unknown. ref#197.",
+  "gold_category": "network",
+  "split": "train"
+ },
+ {
+  "id": "tkt-0200",
+  "title": "DNS resolution failing for sharepoint",
+  "body": "User reports issue with sharepoint. Category hint unknown. ref#200.",
+  "gold_category": "network",
+  "split": "train"
+ },
+ {
+  "id": "tkt-0084",
+  "title": "schedule maintenance window for erp",
+  "body": "User reports issue with erp. Category hint unknown. ref#84.",
+  "gold_category": "change",
+  "split": "train"
+ },
+ {
+  "id": "tkt-0184",
+  "title": "VPN cannot connect to erp",
+  "body": "User reports issue with erp. Category hint unknown. ref#184.",
+  "gold_category": "network",
+  "split": "train"
+ },
+ {
+  "id": "tkt-0044",
+  "title": "set up a new account for erp",
+  "body": "User reports issue with erp. Category hint unknown. ref#44.",
+  "gold_category": "service_request",
+  "split": "train"
+ },
+ {
+  "id": "tkt-0107",
+  "title": "known error investigation on chat",
+  "body": "User reports issue with chat. Category hint unknown. ref#107.",
+  "gold_category": "problem",
+  "split": "train"
+ },
+ {
+  "id": "tkt-0136",
+  "title": "phishing email referencing git",
+  "body": "User reports issue with git. Category hint unknown. ref#136.",
+  "gold_category": "security",
+  "split": "train"
+ },
+ {
+  "id": "tkt-0086",
+  "title": "schedule maintenance window for git",
+  "body": "User reports issue with git. Category hint unknown. ref#86.",
+  "gold_category": "change",
+  "split": "train"
+ },
+ {
+  "id": "tkt-0040",
+  "title": "please grant me access to sharepoint",
+  "body": "User reports issue with sharepoint. Category hint unknown. ref#40.",
+  "gold_category": "service_request",
+  "split": "train"
+ },
+ {
+  "id": "tkt-0240",
+  "title": "general inquiry regarding sharepoint",
+  "body": "User reports issue with sharepoint. Category hint unknown. ref#240.",
+  "gold_category": "other",
+  "split": "train"
+ },
+ {
+  "id": "tkt-0072",
+  "title": "change vpn firewall rule",
+  "body": "User reports issue with vpn. Category hint unknown. ref#72.",
+  "gold_category": "change",
+  "split": "train"
+ },
+ {
+  "id": "tkt-0201",
+  "title": "intermittent packet loss on email link",
+  "body": "User reports issue with email. Category hint unknown. ref#201.",
+  "gold_category": "network",
+  "split": "train"
+ },
+ {
+  "id": "tkt-0226",
+  "title": "documentation request for git",
+  "body": "User reports issue with git. Category hint unknown. ref#226.",
+  "gold_category": "other",
+  "split": "train"
+ },
+ {
+  "id": "tkt-0193",
+  "title": "DNS resolution failing for crm",
+  "body": "User reports issue with crm. Category hint unknown. ref#193.",
+  "gold_category": "network",
+  "split": "train"
+ },
+ {
+  "id": "tkt-0153",
+  "title": "crm server has a dead disk",
+  "body": "User reports issue with crm. Category hint unknown. ref#153.",
+  "gold_category": "hardware",
+  "split": "train"
+ },
+ {
+  "id": "tkt-0101",
+  "title": "known error investigation on email",
+  "body": "User reports issue with email. Category hint unknown. ref#101.",
+  "gold_category": "problem",
+  "split": "train"
+ },
+ {
+  "id": "tkt-0061",
+  "title": "deploy email version 2.3 to prod",
+  "body": "User reports issue with email. Category hint unknown. ref#61.",
+  "gold_category": "change",
+  "split": "train"
+ },
+ {
+  "id": "tkt-0189",
+  "title": "VPN cannot connect to payroll",
+  "body": "User reports issue with payroll. Category hint unknown. ref#189.",
+  "gold_category": "network",
+  "split": "train"
+ },
+ {
+  "id": "tkt-0188",
+  "title": "VPN cannot connect to hr",
+  "body": "User reports issue with hr. Category hint unknown. ref#188.",
+  "gold_category": "network",
+  "split": "train"
+ },
+ {
+  "id": "tkt-0119",
+  "title": "why does payroll keep flapping",
+  "body": "User reports issue with payroll. Category hint unknown. ref#119.",
+  "gold_category": "problem",
+  "split": "train"
+ },
+ {
+  "id": "tkt-0092",
+  "title": "root cause analysis for recurring vpn failures",
+  "body": "User reports issue with vpn. Category hint unknown. ref#92.",
+  "gold_category": "problem",
+  "split": "train"
+ },
+ {
+  "id": "tkt-0029",
+  "title": "outage: cannot reach payroll",
+  "body": "User reports issue with payroll. Category hint unknown. ref#29.",
+  "gold_category": "incident",
+  "split": "train"
+ },
+ {
+  "id": "tkt-0065",
+  "title": "deploy wiki version 2.3 to prod",
+  "body": "User reports issue with wiki. Category hint unknown. ref#65.",
+  "gold_category": "change",
+  "split": "train"
+ },
+ {
+  "id": "tkt-0005",
+  "title": "production wiki is down, users see 500 errors",
+  "body": "User reports issue with wiki. Category hint unknown. ref#5.",
+  "gold_category": "incident",
+  "split": "train"
+ },
+ {
+  "id": "tkt-0205",
+  "title": "intermittent packet loss on wiki link",
+  "body": "User reports issue with wiki. Category hint unknown. ref#205.",
+  "gold_category": "network",
+  "split": "train"
+ },
+ {
+  "id": "tkt-0004",
+  "title": "production erp is down, users see 500 errors",
+  "body": "User reports issue with erp. Category hint unknown. ref#4.",
+  "gold_category": "incident",
+  "split": "train"
+ },
+ {
+  "id": "tkt-0026",
+  "title": "outage: cannot reach git",
+  "body": "User reports issue with git. Category hint unknown. ref#26.",
+  "gold_category": "incident",
+  "split": "train"
+ },
+ {
+  "id": "tkt-0157",
+  "title": "chat server has a dead disk",
+  "body": "User reports issue with chat. Category hint unknown. ref#157.",
+  "gold_category": "hardware",
+  "split": "train"
+ },
+ {
+  "id": "tkt-0221",
+  "title": "documentation request for email",
+  "body": "User reports issue with email. Category hint unknown. ref#221.",
+  "gold_category": "other",
+  "split": "train"
+ },
+ {
+  "id": "tkt-0014",
+  "title": "erp crashed, paging on-call",
+  "body": "User reports issue with erp. Category hint unknown. ref#14.",
+  "gold_category": "incident",
+  "split": "train"
+ },
+ {
+  "id": "tkt-0068",
+  "title": "deploy hr version 2.3 to prod",
+  "body": "User reports issue with hr. Category hint unknown. ref#68.",
+  "gold_category": "change",
+  "split": "train"
+ },
+ {
+  "id": "tkt-0106",
+  "title": "known error investigation on git",
+  "body": "User reports issue with git. Category hint unknown. ref#106.",
+  "gold_category": "problem",
+  "split": "train"
+ },
+ {
+  "id": "tkt-0216",
+  "title": "question about git business hours",
+  "body": "User reports issue with git. Category hint unknown. ref#216.",
+  "gold_category": "other",
+  "split": "train"
+ },
+ {
+  "id": "tkt-0111",
+  "title": "why does email keep flapping",
+  "body": "User reports issue with email. Category hint unknown. ref#111.",
+  "gold_category": "problem",
+  "split": "train"
+ },
+ {
+  "id": "tkt-0059",
+  "title": "install payroll on my laptop",
+  "body": "User reports issue with payroll. Category hint unknown. ref#59.",
+  "gold_category": "service_request",
+  "split": "train"
+ },
+ {
+  "id": "tkt-0007",
+  "title": "production chat is down, users see 500 errors",
+  "body": "User reports issue with chat. Category hint unknown. ref#7.",
+  "gold_category": "incident",
+  "split": "train"
+ },
+ {
+  "id": "tkt-0066",
+  "title": "deploy git version 2.3 to prod",
+  "body": "User reports issue with git. Category hint unknown. ref#66.",
+  "gold_category": "change",
+  "split": "train"
+ },
+ {
+  "id": "tkt-0131",
+  "title": "phishing email referencing email",
+  "body": "User reports issue with email. Category hint unknown. ref#131.",
+  "gold_category": "security",
+  "split": "train"
+ },
+ {
+  "id": "tkt-0041",
+  "title": "set up a new account for email",
+  "body": "User reports issue with email. Category hint unknown. ref#41.",
+  "gold_category": "service_request",
+  "split": "train"
+ },
+ {
+  "id": "tkt-0228",
+  "title": "documentation request for hr",
+  "body": "User reports issue with hr. Category hint unknown. ref#228.",
+  "gold_category": "other",
+  "split": "train"
+ },
+ {
+  "id": "tkt-0048",
+  "title": "set up a new account for hr",
+  "body": "User reports issue with hr. Category hint unknown. ref#48.",
+  "gold_category": "service_request",
+  "split": "train"
+ },
+ {
+  "id": "tkt-0069",
+  "title": "deploy payroll version 2.3 to prod",
+  "body": "User reports issue with payroll. Category hint unknown. ref#69.",
+  "gold_category": "change",
+  "split": "train"
+ },
+ {
+  "id": "tkt-0098",
+  "title": "root cause analysis for recurring hr failures",
+  "body": "User reports issue with hr. Category hint unknown. ref#98.",
+  "gold_category": "problem",
+  "split": "train"
+ },
+ {
+  "id": "tkt-0155",
+  "title": "wiki server has a dead disk",
+  "body": "User reports issue with wiki. Category hint unknown. ref#155.",
+  "gold_category": "hardware",
+  "split": "train"
+ },
+ {
+  "id": "tkt-0001",
+  "title": "production email is down, users see 500 errors",
+  "body": "User reports issue with email. Category hint unknown. ref#1.",
+  "gold_category": "incident",
+  "split": "train"
+ },
+ {
+  "id": "tkt-0116",
+  "title": "why does git keep flapping",
+  "body": "User reports issue with git. Category hint unknown. ref#116.",
+  "gold_category": "problem",
+  "split": "train"
+ },
+ {
+  "id": "tkt-0034",
+  "title": "please grant me access to erp",
+  "body": "User reports issue with erp. Category hint unknown. ref#34.",
+  "gold_category": "service_request",
+  "split": "train"
+ },
+ {
+  "id": "tkt-0176",
+  "title": "git machine won't power on",
+  "body": "User reports issue with git. Category hint unknown. ref#176.",
+  "gold_category": "hardware",
+  "split": "train"
+ },
+ {
+  "id": "tkt-0076",
+  "title": "change git firewall rule",
+  "body": "User reports issue with git. Category hint unknown. ref#76.",
+  "gold_category": "change",
+  "split": "train"
+ },
+ {
+  "id": "tkt-0165",
+  "title": "replace keyboard for workstation wiki",
+  "body": "User reports issue with wiki. Category hint unknown. ref#165.",
+  "gold_category": "hardware",
+  "split": "train"
+ },
+ {
+  "id": "tkt-0002",
+  "title": "production vpn is down, users see 500 errors",
+  "body": "User reports issue with vpn. Category hint unknown. ref#2.",
+  "gold_category": "incident",
+  "split": "train"
+ },
+ {
+  "id": "tkt-0140",
+  "title": "phishing email referencing sharepoint",
+  "body": "User reports issue with sharepoint. Category hint unknown. ref#140.",
+  "gold_category": "security",
+  "split": "train"
+ },
+ {
+  "id": "tkt-0085",
+  "title": "schedule maintenance window for wiki",
+  "body": "User reports issue with wiki. Category hint unknown. ref#85.",
+  "gold_category": "change",
+  "split": "train"
+ },
+ {
+  "id": "tkt-0231",
+  "title": "general inquiry regarding email",
+  "body": "User reports issue with email. Category hint unknown. ref#231.",
+  "gold_category": "other",
+  "split": "train"
+ },
+ {
+  "id": "tkt-0169",
+  "title": "replace keyboard for workstation payroll",
+  "body": "User reports issue with payroll. Category hint unknown. ref#169.",
+  "gold_category": "hardware",
+  "split": "train"
+ },
+ {
+  "id": "tkt-0225",
+  "title": "documentation request for wiki",
+  "body": "User reports issue with wiki. Category hint unknown. ref#225.",
+  "gold_category": "other",
+  "split": "train"
+ },
+ {
+  "id": "tkt-0218",
+  "title": "question about hr business hours",
+  "body": "User reports issue with hr. Category hint unknown. ref#218.",
+  "gold_category": "other",
+  "split": "train"
+ },
+ {
+  "id": "tkt-0181",
+  "title": "VPN cannot connect to email",
+  "body": "User reports issue with email. Category hint unknown. ref#181.",
+  "gold_category": "network",
+  "split": "train"
+ },
+ {
+  "id": "tkt-0030",
+  "title": "outage: cannot reach sharepoint",
+  "body": "User reports issue with sharepoint. Category hint unknown. ref#30.",
+  "gold_category": "incident",
+  "split": "train"
+ },
+ {
+  "id": "tkt-0186",
+  "title": "VPN cannot connect to git",
+  "body": "User reports issue with git. Category hint unknown. ref#186.",
+  "gold_category": "network",
+  "split": "train"
+ },
+ {
+  "id": "tkt-0219",
+  "title": "question about payroll business hours",
+  "body": "User reports issue with payroll. Category hint unknown. ref#219.",
+  "gold_category": "other",
+  "split": "train"
+ },
+ {
+  "id": "tkt-0124",
+  "title": "suspected data breach on erp",
+  "body": "User reports issue with erp. Category hint unknown. ref#124.",
+  "gold_category": "security",
+  "split": "train"
+ },
+ {
+  "id": "tkt-0054",
+  "title": "install erp on my laptop",
+  "body": "User reports issue with erp. Category hint unknown. ref#54.",
+  "gold_category": "service_request",
+  "split": "train"
+ },
+ {
+  "id": "tkt-0091",
+  "title": "root cause analysis for recurring email failures",
+  "body": "User reports issue with email. Category hint unknown. ref#91.",
+  "gold_category": "problem",
+  "split": "train"
+ },
+ {
+  "id": "tkt-0104",
+  "title": "known error investigation on erp",
+  "body": "User reports issue with erp. Category hint unknown. ref#104.",
+  "gold_category": "problem",
+  "split": "train"
+ },
+ {
+  "id": "tkt-0105",
+  "title": "known error investigation on wiki",
+  "body": "User reports issue with wiki. Category hint unknown. ref#105.",
+  "gold_category": "problem",
+  "split": "train"
+ },
+ {
+  "id": "tkt-0056",
+  "title": "install git on my laptop",
+  "body": "User reports issue with git. Category hint unknown. ref#56.",
+  "gold_category": "service_request",
+  "split": "train"
+ },
+ {
+  "id": "tkt-0233",
+  "title": "general inquiry regarding crm",
+  "body": "User reports issue with crm. Category hint unknown. ref#233.",
+  "gold_category": "other",
+  "split": "train"
+ },
+ {
+  "id": "tkt-0036",
+  "title": "please grant me access to git",
+  "body": "User reports issue with git. Category hint unknown. ref#36.",
+  "gold_category": "service_request",
+  "split": "train"
+ },
+ {
+  "id": "tkt-0071",
+  "title": "change email firewall rule",
+  "body": "User reports issue with email. Category hint unknown. ref#71.",
+  "gold_category": "change",
+  "split": "train"
+ },
+ {
+  "id": "tkt-0052",
+  "title": "install vpn on my laptop",
+  "body": "User reports issue with vpn. Category hint unknown. ref#52.",
+  "gold_category": "service_request",
+  "split": "train"
+ },
+ {
+  "id": "tkt-0213",
+  "title": "question about crm business hours",
+  "body": "User reports issue with crm. Category hint unknown. ref#213.",
+  "gold_category": "other",
+  "split": "train"
+ },
+ {
+  "id": "tkt-0123",
+  "title": "suspected data breach on crm",
+  "body": "User reports issue with crm. Category hint unknown. ref#123.",
+  "gold_category": "security",
+  "split": "train"
+ },
+ {
+  "id": "tkt-0146",
+  "title": "unauthorized access attempt on git",
+  "body": "User reports issue with git. Category hint unknown. ref#146.",
+  "gold_category": "security",
+  "split": "train"
+ },
+ {
+  "id": "tkt-0172",
+  "title": "vpn machine won't power on",
+  "body": "User reports issue with vpn. Category hint unknown. ref#172.",
+  "gold_category": "hardware",
+  "split": "train"
+ },
+ {
+  "id": "tkt-0224",
+  "title": "documentation request for erp",
+  "body": "User reports issue with erp. Category hint unknown. ref#224.",
+  "gold_category": "other",
+  "split": "train"
+ },
+ {
+  "id": "tkt-0051",
+  "title": "install email on my laptop",
+  "body": "User reports issue with email. Category hint unknown. ref#51.",
+  "gold_category": "service_request",
+  "split": "train"
+ },
+ {
+  "id": "tkt-0214",
+  "title": "question about erp business hours",
+  "body": "User reports issue with erp. Category hint unknown. ref#214.",
+  "gold_category": "other",
+  "split": "train"
+ },
+ {
+  "id": "tkt-0095",
+  "title": "root cause analysis for recurring wiki failures",
+  "body": "User reports issue with wiki. Category hint unknown. ref#95.",
+  "gold_category": "problem",
+  "split": "train"
+ },
+ {
+  "id": "tkt-0134",
+  "title": "phishing email referencing erp",
+  "body": "User reports issue with erp. Category hint unknown. ref#134.",
+  "gold_category": "security",
+  "split": "train"
+ },
+ {
+  "id": "tkt-0198",
+  "title": "DNS resolution failing for hr",
+  "body": "User reports issue with hr. Category hint unknown. ref#198.",
+  "gold_category": "network",
+  "split": "train"
+ },
+ {
+  "id": "tkt-0129",
+  "title": "suspected data breach on payroll",
+  "body": "User reports issue with payroll. Category hint unknown. ref#129.",
+  "gold_category": "security",
+  "split": "train"
+ },
+ {
+  "id": "tkt-0028",
+  "title": "outage: cannot reach hr",
+  "body": "User reports issue with hr. Category hint unknown. ref#28.",
+  "gold_category": "incident",
+  "split": "train"
+ },
+ {
+  "id": "tkt-0008",
+  "title": "production hr is down, users see 500 errors",
+  "body": "User reports issue with hr. Category hint unknown. ref#8.",
+  "gold_category": "incident",
+  "split": "train"
+ },
+ {
+  "id": "tkt-0237",
+  "title": "general inquiry regarding chat",
+  "body": "User reports issue with chat. Category hint unknown. ref#237.",
+  "gold_category": "other",
+  "split": "train"
+ },
+ {
+  "id": "tkt-0229",
+  "title": "documentation request for payroll",
+  "body": "User reports issue with payroll. Category hint unknown. ref#229.",
+  "gold_category": "other",
+  "split": "train"
+ },
+ {
+  "id": "tkt-0194",
+  "title": "DNS resolution failing for erp",
+  "body": "User reports issue with erp. Category hint unknown. ref#194.",
+  "gold_category": "network",
+  "split": "train"
+ },
+ {
+  "id": "tkt-0022",
+  "title": "outage: cannot reach vpn",
+  "body": "User reports issue with vpn. Category hint unknown. ref#22.",
+  "gold_category": "incident",
+  "split": "train"
+ },
+ {
+  "id": "tkt-0046",
+  "title": "set up a new account for git",
+  "body": "User reports issue with git. Category hint unknown. ref#46.",
+  "gold_category": "service_request",
+  "split": "train"
+ },
+ {
+  "id": "tkt-0060",
+  "title": "install sharepoint on my laptop",
+  "body": "User reports issue with sharepoint. Category hint unknown. ref#60.",
+  "gold_category": "service_request",
+  "split": "train"
+ },
+ {
+  "id": "tkt-0121",
+  "title": "suspected data breach on email",
+  "body": "User reports issue with email. Category hint unknown. ref#121.",
+  "gold_category": "security",
+  "split": "train"
+ },
+ {
+  "id": "tkt-0003",
+  "title": "production crm is down, users see 500 errors",
+  "body": "User reports issue with crm. Category hint unknown. ref#3.",
+  "gold_category": "incident",
+  "split": "train"
+ },
+ {
+  "id": "tkt-0089",
+  "title": "schedule maintenance window for payroll",
+  "body": "User reports issue with payroll. Category hint unknown. ref#89.",
+  "gold_category": "change",
+  "split": "train"
+ },
+ {
+  "id": "tkt-0099",
+  "title": "root cause analysis for recurring payroll failures",
+  "body": "User reports issue with payroll. Category hint unknown. ref#99.",
+  "gold_category": "problem",
+  "split": "train"
+ },
+ {
+  "id": "tkt-0073",
+  "title": "change crm firewall rule",
+  "body": "User reports issue with crm. Category hint unknown. ref#73.",
+  "gold_category": "change",
+  "split": "train"
+ },
+ {
+  "id": "tkt-0158",
+  "title": "hr server has a dead disk",
+  "body": "User reports issue with hr. Category hint unknown. ref#158.",
+  "gold_category": "hardware",
+  "split": "train"
+ },
+ {
+  "id": "tkt-0080",
+  "title": "change sharepoint firewall rule",
+  "body": "User reports issue with sharepoint. Category hint unknown. ref#80.",
+  "gold_category": "change",
+  "split": "train"
+ },
+ {
+  "id": "tkt-0180",
+  "title": "sharepoint machine won't power on",
+  "body": "User reports issue with sharepoint. Category hint unknown. ref#180.",
+  "gold_category": "hardware",
+  "split": "train"
+ },
+ {
+  "id": "tkt-0182",
+  "title": "VPN cannot connect to vpn",
+  "body": "User reports issue with vpn. Category hint unknown. ref#182.",
+  "gold_category": "network",
+  "split": "train"
+ },
+ {
+  "id": "tkt-0122",
+  "title": "suspected data breach on vpn",
+  "body": "User reports issue with vpn. Category hint unknown. ref#122.",
+  "gold_category": "security",
+  "split": "train"
+ },
+ {
+  "id": "tkt-0070",
+  "title": "deploy sharepoint version 2.3 to prod",
+  "body": "User reports issue with sharepoint. Category hint unknown. ref#70.",
+  "gold_category": "change",
+  "split": "train"
+ },
+ {
+  "id": "tkt-0220",
+  "title": "question about sharepoint business hours",
+  "body": "User reports issue with sharepoint. Category hint unknown. ref#220.",
+  "gold_category": "other",
+  "split": "train"
+ },
+ {
+  "id": "tkt-0222",
+  "title": "documentation request for vpn",
+  "body": "User reports issue with vpn. Category hint unknown. ref#222.",
+  "gold_category": "other",
+  "split": "train"
+ },
+ {
+  "id": "tkt-0170",
+  "title": "replace keyboard for workstation sharepoint",
+  "body": "User reports issue with sharepoint. Category hint unknown. ref#170.",
+  "gold_category": "hardware",
+  "split": "train"
+ },
+ {
+  "id": "tkt-0177",
+  "title": "chat machine won't power on",
+  "body": "User reports issue with chat. Category hint unknown. ref#177.",
+  "gold_category": "hardware",
+  "split": "train"
+ },
+ {
+  "id": "tkt-0090",
+  "title": "schedule maintenance window for sharepoint",
+  "body": "User reports issue with sharepoint. Category hint unknown. ref#90.",
+  "gold_category": "change",
+  "split": "train"
+ },
+ {
+  "id": "tkt-0171",
+  "title": "email machine won't power on",
+  "body": "User reports issue with email. Category hint unknown. ref#171.",
+  "gold_category": "hardware",
+  "split": "train"
+ },
+ {
+  "id": "tkt-0173",
+  "title": "crm machine won't power on",
+  "body": "User reports issue with crm. Category hint unknown. ref#173.",
+  "gold_category": "hardware",
+  "split": "train"
+ },
+ {
+  "id": "tkt-0202",
+  "title": "intermittent packet loss on vpn link",
+  "body": "User reports issue with vpn. Category hint unknown. ref#202.",
+  "gold_category": "network",
+  "split": "train"
+ }
+]

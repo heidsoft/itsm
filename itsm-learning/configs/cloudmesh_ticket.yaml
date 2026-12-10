@@ -1,0 +1,40 @@
+env: cloudmesh_ticket
+train_env: cloudmesh_ticket
+skill_init: skills/cloudmesh_baseline.md
+out_root: runs
+name: cloudmesh_ticket_poc
+split_dir: data/split
+split_mode: split_dir
+tenant_id: 1
+max_completion_tokens: 16
+# my env reads these top-level (also passed to upstream model backend separately)
+openai_compatible_base_url: http://127.0.0.1:11434/v1
+openai_compatible_api_key: ollama
+ollama_model: qwen2.5-0.5b-local:latest
+model:
+  backend: openai_compatible
+  openai_compatible_base_url: http://127.0.0.1:11434/v1
+  openai_compatible_api_key: ollama
+  openai_compatible_model: qwen2.5-0.5b-local:latest
+train:
+  num_epochs: 1
+  batch_size: 2
+  accumulation: 1
+  seed: 42
+  limit: 2
+gradient:
+  minibatch_size: 1
+  merge_batch_size: 1
+  analyst_workers: 1
+  failure_only: false
+optimizer:
+  learning_rate: 1
+  min_learning_rate: 1
+  lr_scheduler: constant
+  edit_budget: 1
+  max_skill_tokens: 2000
+evaluation:
+  enabled: true
+  split: val
+  max_items: 2
+  seed: 42

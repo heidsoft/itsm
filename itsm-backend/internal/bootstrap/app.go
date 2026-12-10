@@ -63,6 +63,7 @@ import (
 	"itsm-backend/handlers/incident"
 	"itsm-backend/handlers/knowledge"
 	"itsm-backend/handlers/known_error"
+	"itsm-backend/handlers/learning"
 	mspHandler "itsm-backend/handlers/msp"
 	notificationHandler "itsm-backend/handlers/notification"
 	"itsm-backend/handlers/on_call"
@@ -1153,6 +1154,10 @@ func NewApplication() *Application {
 	// 与 AI 建议底账同表同写口，生产装配缺了它 skill 调用就不可追溯。
 	skillHandler.SetDecisionAuditWriter(aiTelemetryService)
 
+	// Agent Learning Plane 控制面：只依赖 ent client，算法执行在 Python Worker。
+	// 装配失败不阻断进程——学习面是可选能力，核心 ITSM 流程不依赖它。
+	learningHandler := learning.NewHandler(learning.NewService(client), sugar)
+
 	// Skill 元数据持久化（批次 C）：内置技能按 checksum 幂等 seed 进
 	// skill_definitions，租户自定义技能从库里恢复进运行时注册表——重启
 	// 不丢自定义技能。DB 是持久化真源；启动期同步失败不阻断进程（注册表
@@ -1522,7 +1527,8 @@ func NewApplication() *Application {
 		// 但 ChangeOwnPassword 强制校验旧密码，权限面独立）。
 		AccountHandler: accountHandler.NewHandler(userService),
 
-		SkillHandler: skillHandler,
+		SkillHandler:    skillHandler,
+		LearningHandler: learningHandler,
 
 		// MCP 服务端（对外协议出口）：复用既有工具面、执行链与交付门禁，
 		// 不新增业务能力。装配失败已在上面 fail-fast，不会出现空壳路由。

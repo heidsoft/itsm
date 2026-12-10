@@ -1,5 +1,42 @@
 ## [Unreleased]
 
+- **Feat（AI / Agent Learning Plane 学习控制面）**：原 PR #203 的第 2/3 步。把「技能自我改进」从
+  一次性脚本变成有状态、可审计、可回滚的控制面：技能版本不可变（无 Update 路径，回滚靠
+  `parent_version_id` 指向旧版本）、数据集必须 train/val/test 三份非空且不得跨租户泄漏、训练任务以
+  `idempotency_key` 去重、评价按 split 分表存（同一候选同一 split 只保留一条正式评价）、候选发布需
+  双人审批。新增 5 个 ent schema（`learning_dataset` / `learning_job` / `skill_candidate` /
+  `skill_evaluation` / `skill_version`）与 `handlers/learning` 域包，路径
+  `/api/v1/learning/{skill-versions,datasets,jobs,candidates}`，权限**复用既有** `ai:read` /
+  `ai:write` / `ai:approve`（零新增权限码）。`RouterConfig.LearningHandler` 为 nil 时不注册路由，
+  未启用学习的部署形态行为不变。算法执行留在 Python Worker（`itsm-learning/`，同批进主仓作为官方
+  SkillOpt 工具链），Go 进程只做控制面。
+  **表结构与迁移的分工**：5 张表由既有 `client.Schema.Create`（`ITSM_AUTO_MIGRATE`）创建——与
+  存量 137 张表同一机制，非本批新引入；版本化迁移 `migrations/20261129_learning_plane_constraints.sql`
+  只补 ent 表达不了的两类对象：5 个 `status`/`split` CHECK 约束（状态机真源在 Go service，数据库层
+  仍要拒绝非法枚举，否则一次手工 UPDATE 就能写入 service 不认识的状态、之后所有流转静默失败）+ 2 个
+  部分索引（`skill_candidates` 的 accepted+gate_passed 发布队列、`learning_jobs` 的 pending 待办队列），
+  让唯一的待办面查询不随历史数据线性变慢。迁移全部用 `IF NOT EXISTS` 语义，可重复执行。
+  **ent 生成物的合并方式**：`mutation.go`（6350KB / 53237 行 diff）不是手工合并，而是取原 PR 分支的
+  生成产物。先在形态上证明可安全覆盖：① `origin/main` 自分叉点 `635eb93949` 起**完全没有触碰**过
+  ent 生成物（`git diff --name-only 635eb93949 origin/main -- ent/*.go ent/migrate ent/hook` 为空），
+  不存在回退其他 PR 修复的风险；② 用 struct 名集合验证位移：删除侧 32 个 `<X>Mutation struct`、
+  新增侧 37 个，集合差集**零丢失**、只多 5 个 learning 实体；`migrate/schema.go` 的表定义集合同样
+  零丢失、只多 5 张表。即 53237 行差异纯属「新增 5 实体导致的字母序整体后移」。
+  **仓库噪声清理**：`itsm-learning/runs/` 是本地/夜间跑的 rollout 日志（`step_NNNN/summary.json`、
+  `predictions/`、`best_skill.md`），随实验次数线性增长。原 PR 提交了 247 个这类文件（11065 插入行、
+  占全 PR diff 13%、零业务价值），本批全部剔除并加 `.gitignore`（`itsm-learning/runs/`、
+  `.cache/`、`__pycache__/`），只保留 19 个真实工具链文件。
+  **验证**：`go build ./ent/ ./handlers/learning/`、`go vet ./handlers/learning/ ./internal/bootstrap/`
+  通过；`handlers/learning` 回归 31 例 PASS（含 `TestHTTPUnauthenticatedFailClosed`、
+  `TestHTTPApproveRequiresAiApprovePermission`、`TestHTTPPublishHappyPathAndTwoPerson`、
+  `TestHTTPCrossTenant404`、`TestTenantIsolation`、`TestDatasetLeakageRejected`、
+  `TestSkillVersionChecksumTamperDetected`、`TestSkillVersionParentMustBeSameTenant`、
+  `TestJobIdempotency` 等）。迁移 SQL 在真实 PostgreSQL 17.12 上实跑：用 ent 建全表后执行两遍，
+  第一遍创建 5 个 CHECK + 2 个部分索引、第二遍全部 `NOTICE ... skipping`（幂等成立）；再核验约束
+  是失败关闭的——`status='bogus'` 被 `skill_versions_status_check` 拒绝、`status='draft'` 正常插入。
+  `internal/layering` 棘轮 ok；`scripts/docs-gate/run-all.sh` 8 gate 0 failed（C.6 的
+  `handlers_dirs` 70→71、`ent_schema_files` 137→142 两处钉值同 commit 上调并写明理由）。
+
 - **Fix（Ent 产物漂移检查的触发范围，V4.0 r33）**：`Ent generated code drift` 此前按 `go.mod`/`go.sum` **整体**触发，导致每次普通依赖升级都报一个它自己修不了的漂移——只升 `prometheus/client_model` 一个补丁版本（生成器根本不 import 它）也会产出完全相同的 6 文件差异（`mutation.go` / `runtime.go` / `servicerequest{,/where,_create,_update}.go`）。现在触发条件收窄为「真正决定生成器输出的输入」：`ent/schema/**`、`cmd/entgen/**`、`scripts/entgen.sh`、`Makefile`、`ent/generate.go`，外加 `go.mod` 里 **`entgo.io/ent` 这一行的版本变化**。普通依赖升级不再触发，ent 工具链变化仍然触发。五场景实测：只升非 ent 依赖 → 不触发；只改 ent 版本 → 触发；改 schema → 触发；只改 go.sum → 不触发；首次推送（base 全零）→ 不触发。
 - **Fix（数据库 / 写路径租户守卫只覆盖 Create 且 fail-open）**：`database/security.go` 的 `RegisterTenantWriteGuard` 此前只处理 `ent.OpCreate`，而且注入逻辑只在**显式** `SetTenantID(0)` 时生效——未设置字段时直接落到 builder 的 `missing required field "tenant_id"`，「自动注入」实际没覆盖主路径；类型分支只有 `int`/`int64`，其他类型静默放行；Update 可以 `SetTenantID(他租户)`、`ClearTenantID()`、`AddTenantID(n)`，把本租户行改挂走。修复：① Create 在实体带 `tenant_id` 且未设置或为 0 时注入上下文租户，显式他租户仍拒绝；② Update/UpdateOne 拒绝改成他租户、清空、对 `tenant_id` 做非零增量；③ 类型归一化覆盖 `int/int32/int64/uint*/json.Number/字符串`，未知类型 fail-closed；④ 新增 `TENANT_GUARD_STRICT=1`（默认 off）：无 tenant ctx 且非 system bypass 时，拒绝带 `tenant_id` 实体的写入，`tenants`/`messages`/`prompt_templates` 等非租户实体不受影响；⑤ “实体是否带 tenant_id”由生成 mutation 的 `TenantID()` 方法判定并按 concrete 类型缓存，`database/tenant_write_guard_test.go` 用 `entc/load` 把「132 个 tenant_id schema」钉到「132 个 `TenantID()` 方法」防反射判定漂移。**行为变化**：在租户上下文里写 5 个 optional `tenant_id` 实体（`approval_chains`/`system_configs`/`conversations`/`audit_logs`/`permission_definitions`）而未显式设置 tenant_id 时，不再静默落成全局行，而是注入当前租户；需要写全局行必须显式 `tenantctx.SystemContext`。**边界**：`ent.Mutation` 不暴露 `Where()`，拦截器仍看不到 Update/Delete 谓词，行级隔离继续依赖业务层 `TenantIDEQ` 与 RLS（enforce 仍默认 off）；strict 开启前必须先盘点未设置 tenant ctx 的 worker。回归 `database/tenant_write_guard_test.go` 11 例覆盖注入、跨租户 Create/Update、自增、清空、system bypass、strict 开/关、`CreateBulk` 任一行越界整体零落库、开关解析与 schema 漂移。反向验证 5 次（禁用 Update 跨租户检查、禁用清空检查、禁用自增检查、禁用 strict 分支、关闭未设置字段注入）均精确变红，`cmp` 恢复后复绿。零 schema / 零迁移 / 零路由 / 零权限码。未 push、未部署、未打 tag。
 

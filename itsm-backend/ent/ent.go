@@ -67,6 +67,8 @@ import (
 	"itsm-backend/ent/knowledgearticlesession"
 	"itsm-backend/ent/knowledgearticleversion"
 	"itsm-backend/ent/knownerror"
+	"itsm-backend/ent/learningdataset"
+	"itsm-backend/ent/learningjob"
 	"itsm-backend/ent/marketplaceitem"
 	"itsm-backend/ent/menu"
 	"itsm-backend/ent/message"
@@ -107,6 +109,9 @@ import (
 	"itsm-backend/ent/servicecustomer"
 	"itsm-backend/ent/servicerequest"
 	"itsm-backend/ent/servicerequestapproval"
+	"itsm-backend/ent/skillcandidate"
+	"itsm-backend/ent/skillevaluation"
+	"itsm-backend/ent/skillversion"
 	"itsm-backend/ent/slaalerthistory"
 	"itsm-backend/ent/slaalertrule"
 	"itsm-backend/ent/sladefinition"
@@ -271,6 +276,8 @@ func checkColumn(t, c string) error {
 			knowledgearticlesession.Table:     knowledgearticlesession.ValidColumn,
 			knowledgearticleversion.Table:     knowledgearticleversion.ValidColumn,
 			knownerror.Table:                  knownerror.ValidColumn,
+			learningdataset.Table:             learningdataset.ValidColumn,
+			learningjob.Table:                 learningjob.ValidColumn,
 			mspallocation.Table:               mspallocation.ValidColumn,
 			marketplaceitem.Table:             marketplaceitem.ValidColumn,
 			menu.Table:                        menu.ValidColumn,
@@ -320,6 +327,9 @@ func checkColumn(t, c string) error {
 			servicecustomer.Table:             servicecustomer.ValidColumn,
 			servicerequest.Table:              servicerequest.ValidColumn,
 			servicerequestapproval.Table:      servicerequestapproval.ValidColumn,
+			skillcandidate.Table:              skillcandidate.ValidColumn,
+			skillevaluation.Table:             skillevaluation.ValidColumn,
+			skillversion.Table:                skillversion.ValidColumn,
 			sourceorganization.Table:          sourceorganization.ValidColumn,
 			standardchange.Table:              standardchange.ValidColumn,
 			supportcontract.Table:             supportcontract.ValidColumn,

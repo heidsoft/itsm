@@ -338,3 +338,11 @@ itsm-backend/aliyun-sdk-api-verify
 itsm-backend/aliyun-oss-api-verify
 # 本地 Redis 的 RDB 转储（开发栈意外落盘），运行产物不入库。
 dump.rdb
+
+# itsm-learning SkillOpt 实验产物：runs/ 是本地/夜间跑的 rollout 日志
+# （step_NNNN/summary.json、predictions/、best_skill.md 等），随实验次数线性增长。
+# 原 PR #203 曾把 247 个这类文件（11065 插入行、占 diff 13%）提交进仓库，
+# 属于零业务价值的噪声。工具链进主仓，产物不入库。
+itsm-learning/runs/
+itsm-learning/.cache/
+itsm-learning/**/__pycache__/
