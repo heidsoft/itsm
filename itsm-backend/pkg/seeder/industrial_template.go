@@ -119,6 +119,24 @@ func industrialTicketFingerprint(ticket ent.TicketType) (string, error) {
 func (i *industrialTemplate) Name() string           { return industrialComponent }
 func (i *industrialTemplate) Dependencies() []string { return nil }
 
+// industrialTemplateClient 组装工业模板专用 ent 客户端。
+//
+// 种子/初始化客户端**只装写守卫，不装软删读过滤**（保持全量可见），
+// 这正是 P0 硬化把 RegisterSecurityInterceptors 拆成两个函数的原因，
+// 见 database/security.go 的 RegisterTenantWriteGuard 注释。
+// Apply 路径的 ctx 已由 IsSystemBypass 校验为审计型系统上下文，写守卫放行；
+// 但装配仍必须显式装上——否则这条种子路径就成了绕过 tenant guard 的通道，
+// 且「漏装」在编译期完全不可见（旧函数名曾被别处引用，拆分后此处漏改
+// 只会编译报错一次、修完即长期静默）。
+//
+// 抽成独立函数是为了让回归测试能直接调用**真实装配点**，
+// 而不是在自己的测试里复刻一份（复刻式测试无法捕获本函数被改坏）。
+func industrialTemplateClient(secureDriver dialect.Driver) *ent.Client {
+	client := ent.NewClient(ent.Driver(secureDriver))
+	database.RegisterTenantWriteGuard(client)
+	return client
+}
+
 func (i *industrialTemplate) Plan(_ context.Context, scope initialization.Scope) (initialization.Plan, error) {
 	if scope.Type != "tenant" {
 		return initialization.Plan{}, fmt.Errorf("industrial template requires tenant scope")
@@ -142,8 +160,7 @@ func (i *industrialTemplate) Apply(ctx context.Context, scope initialization.Sco
 	if err != nil {
 		return initialization.Result{}, err
 	}
-	client := ent.NewClient(ent.Driver(secureDriver))
-	database.RegisterSecurityInterceptors(client, mode)
+	client := industrialTemplateClient(secureDriver)
 	tenantID := int(scope.ID)
 	if _, err := client.Tenant.Get(ctx, tenantID); err != nil {
 		return initialization.Result{}, fmt.Errorf("load industrial template tenant: %w", err)
