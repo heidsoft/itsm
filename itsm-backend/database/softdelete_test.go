@@ -161,7 +161,8 @@ func TestSoftDeleteFilterAppliesToDepartmentUserChange(t *testing.T) {
 
 	count := func(name string, q interface {
 		Count(context.Context) (int, error)
-	}) int {
+	},
+	) int {
 		n, err := q.Count(ctx)
 		require.NoErrorf(t, err, "count %s", name)
 		return n
