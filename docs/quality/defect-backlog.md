@@ -2,6 +2,17 @@
 
 > 每项必须有：ID / 级别 / 影响范围 / 复现 / 根因 / 涉及代码 / 修复 / 回归 / 验收证据。
 > 未验证的修复写「待回填」，不得预写「已通过」。
+> r34 更新：本轮基于 `origin/main@d5f538a3`（r31/r32 仍在各自未合并 PR 中），新增 QA-0308。
+
+## QA-0308 — SLA 多级升级一次扫描只升到 L1（P1，超时升级失效）
+
+- **影响范围**：`EscalationService.processSLAEscalations` 的多级连续升级。默认 critical 矩阵 L1/L2/L3 分别在 15/30/60 分钟触发；一条已跨多级的告警在单次扫描中只推进到 L1，L2/L3 的通知与升级被推迟到后续轮询周期，严重时故障升级永远到不了正确的责任层级。
+- **复现步骤**：① 创建 critical 工单 + 启用升级的 SLA 规则；② 建一条 `escalation_level=0`、`created_at` 为 70 分钟前的告警（跨 L1/L2/L3）；③ 调用一次 `processSLAEscalations`；④ 读回告警 → 级别停在 1 而非 3。日志把 L2 误记为 "claimed by concurrent scan"。
+- **根因**：`escalateToLevelByMatrix` 的 claim-once CAS 以 `alert.EscalationLevel` 为期望值做条件更新；循环内 L1 成功后落库为 1，但内存快照 `alert` 从未更新，下一轮 L2 的 CAS 仍以 0 为期望值 → 0 行命中 → `ErrEscalationLevelClaimed` → `break`，循环提前终止。日志据此误判为并发副本抢先。
+- **涉及代码**：`itsm-backend/handlers/escalation_matrix/escalation_service.go`（`processSLAEscalations` 循环）。
+- **修复**：仅在拿到推进权后，循环内同步 `alert.EscalationLevel = nextLevel.Level`，使下一次 CAS 以最新落库级别为期望值；落败副本仍走原 `break` 跳过语义，claim-once 去重不变。零 schema/迁移/权限码/路由/API 契约变更。
+- **回归**：`escalation_multilevel_test.go` 两例——单次扫描推进到 L3、重复扫描幂等不越级；并复跑 `TestEscalateToLevelByMatrix_ClaimOnce` 证明去重未破坏。
+- **验收证据**：修复前两断言精确红（停在 L1/L2）；反向注入移除该赋值行（匹配数=1）后两例精确红、EXIT=1；`cp`+`cmp` 逐字恢复后全绿。详见 `test-coverage-matrix.md` §4。
 
 ## QA-0301 — 事务内二次借连接缺少静态防线（P1）
 

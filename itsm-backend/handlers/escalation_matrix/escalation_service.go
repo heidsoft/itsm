@@ -140,6 +140,12 @@ func (e *EscalationService) processSLAEscalations(ctx context.Context, tenantID 
 						"error", err)
 					break
 				}
+				// escalateToLevelByMatrix 的 claim-once CAS 以 alert.EscalationLevel
+				// 作为期望值。推进成功后必须同步这个内存快照，否则下一次迭代的
+				// CAS 仍用旧级别，0 行命中 → ErrEscalationLevelClaimed → 循环提前
+				// 中断，多级升级永远停在 L1。只在本副本已拿到推进权后更新，
+				// 不影响落败副本的跳过语义。
+				alert.EscalationLevel = nextLevel.Level
 				currentMax = nextLevel.Level
 				e.logger.Infow(
 					"Alert escalated via matrix",
