@@ -14,6 +14,19 @@
 - **回归**：`handlers/learning/publish_candidate_cas_test.go` 一例——注入并发拒绝后发布必须报错、候选保持 `rejected`、`published_version_id==0`、无残留版本；既有 31 例发布/两原则/租户/校验全绿。
 - **验收证据**：修复前精确定位红（`An error is expected but got nil`）；反向注入移除 CAS 条件与 0 行守卫（`MATCH_COUNT=1/1`）再次精确红；`cp`+`cmp` 逐字恢复后复绿；`go build ./...`、`go vet ./handlers/learning/`、pinned gofumpt v0.7.0、docs-gate `--strict` 全绿。
 
+> r34 更新：本轮基于 `origin/main@d5f538a3`（r31/r32 仍在各自未合并 PR 中），新增 QA-0308。
+> r47 更新：基于 `origin/main@9195502ec`，新增 QA-0313。
+
+## QA-0313 — 并发发布被拒绝操作静默覆盖（P1，HITL 审批结果不一致）
+
+- **影响范围**：Agent Learning Plane 的技能候选双人审批。`RejectCandidate` 读快照判定「未发布」后，另一位审批人可在写回前完成发布；接口返回 200，但 `status` 被改回 `rejected`，而 `published_version_id` 与已发布 `skill_versions` 仍然存在，技能市场与审计读到互相矛盾的状态。
+- **复现步骤**：① 构造一个已 `accepted` 且通过六道发布门禁的候选；② 在 `RejectCandidate` 完成快照读取、尚未写回时，用第二个数据库连接执行 `PublishCandidate`；③ 观察拒绝返回成功；④ 读回候选 → `status=rejected`、`published_version_id` 非 0、版本仍为 `published`。
+- **根因**：`status != published` 只在事务外的快照上判定；写回 UPDATE 仅带 `IDEQ + TenantIDEQ`，无乐观锁，TOCTOU 窗口内并发发布被覆盖。
+- **涉及代码**：`itsm-backend/handlers/learning/service.go`（`RejectCandidate`）。
+- **修复**：写回 UPDATE 增加 `StatusNEQ(CandidateStatusPublished)`，`n==0` 返回 `StateConflictError`；正常拒绝（accepted→rejected）不变。零 schema / 迁移 / 路由 / 权限码 / API 契约变更。
+- **回归**：`handlers/learning/reject_candidate_cas_test.go` 两例——并发发布后拒绝必须失败且已发布版本保留；普通 accepted 拒绝仍成功。共享内存 SQLite 双连接 + `s.now()` 注入点确定性复现，无 goroutine。
+- **验收证据**：修复前竞态用例精确红（期望 error 得到 nil），正常用例绿；修复后两例全绿；反向注入分别移除 CAS 谓词与 `n==0` 守卫（`MATCH_COUNT=1`）各精确红，`cp`+`cmp` 逐字恢复后复绿。详见 `test-coverage-matrix.md` §5。
+
 ## QA-0308 — SLA 多级升级一次扫描只升到 L1（P1，超时升级失效）
 
 - **影响范围**：`EscalationService.processSLAEscalations` 的多级连续升级。默认 critical 矩阵 L1/L2/L3 分别在 15/30/60 分钟触发；一条已跨多级的告警在单次扫描中只推进到 L1，L2/L3 的通知与升级被推迟到后续轮询周期，严重时故障升级永远到不了正确的责任层级。
