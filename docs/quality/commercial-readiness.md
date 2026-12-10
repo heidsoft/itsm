@@ -80,6 +80,13 @@ r30 的 Go 全量测试结果仍是存量证据，r31 未重跑 Go 测试（只�
   相关三包 `go test` 全绿；build/vet/pinned gofumpt EXIT=0；docs-gate `--strict` 8/8。
 - **本轮未执行**：场景 A–G、Playwright E2E、空卷首装、升级预检、备份恢复；Gate 3/5/6 状态不变。
 
+### 4.4 r44（工单重开时间戳清理）
+
+- 本轮分支：`fix/v4-r44-ticket-reopen-state`（独立 worktree，基于 `origin/main@68090d869`，未合并/未部署）。
+- 修复 QA-0310（P1）：工作流 `ReopenTicket` 重开后遗留 `resolved_at`/`closed_at`，与 SLA 报表/状态展示分叉；在同一 CAS 更新补 `ClearResolvedAt().ClearClosedAt()`，对齐生命周期与事件重开路径。
+- 验证：新回归用例修复前精确红 → 反向注入移除两行修复再次精确红 → `cp`/`cmp` 逐字恢复 → 修复后 reopen 2/2、相关三包 `go test` 全绿；build/vet/pinned gofumpt EXIT=0；docs-gate `--strict` 8/8。
+- **本轮未执行**：场景 A–G、Playwright E2E、空卷首装、升级预检、备份恢复；Gate 3/5/6 状态不变。
+
 ### 4.3 r34（SLA 多级升级）
 
 r34 隔离 worktree 中执行：`go test ./... -count=1`（全量全绿，EXIT=0，4m20s，含 `tests/multi_tenant`、`tests/rbac`、`tests/scenarios`、`tests/contract`）、

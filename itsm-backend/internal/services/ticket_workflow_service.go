@@ -1184,10 +1184,17 @@ func (s *TicketWorkflowService) ReopenTicket(ctx context.Context, req *dto.Reope
 
 	txClient := tx.Client()
 
-	// 更新工单状态（CAS：租户 + 版本条件更新，防止并发覆盖与 TOCTOU）
+	// 更新工单状态（CAS：租户 + 版本条件更新，防止并发覆盖与 TOCTOU）。
+	// 重开意味着解决结论失效，必须在同一 CAS 更新里清掉 resolved_at/closed_at：
+	// 否则工单虽回到 open，SLA 解决耗时与报表仍读旧时间戳，出现
+	// 「已重开的工单仍显示已解决」的状态分叉。与生命周期路径
+	// TicketLifecycleService.UpdateStatus(open) 及 IncidentService.ReopenIncident
+	// 的清理语义保持一致。
 	_, err = txClient.Ticket.UpdateOneID(req.TicketID).
 		Where(ticket.TenantIDEQ(tenantID), ticket.DeletedAtIsNil(), ticket.VersionEQ(tk.Version)).
 		SetStatus("open").
+		ClearResolvedAt().
+		ClearClosedAt().
 		SetVersion(tk.Version + 1).
 		Save(ctx)
 	if err != nil {
