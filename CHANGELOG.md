@@ -2,6 +2,8 @@
 
 - **Fix（Ent 产物漂移检查的触发范围，V4.0 r33）**：`Ent generated code drift` 此前按 `go.mod`/`go.sum` **整体**触发，导致每次普通依赖升级都报一个它自己修不了的漂移——只升 `prometheus/client_model` 一个补丁版本（生成器根本不 import 它）也会产出完全相同的 6 文件差异（`mutation.go` / `runtime.go` / `servicerequest{,/where,_create,_update}.go`）。现在触发条件收窄为「真正决定生成器输出的输入」：`ent/schema/**`、`cmd/entgen/**`、`scripts/entgen.sh`、`Makefile`、`ent/generate.go`，外加 `go.mod` 里 **`entgo.io/ent` 这一行的版本变化**。普通依赖升级不再触发，ent 工具链变化仍然触发。五场景实测：只升非 ent 依赖 → 不触发；只改 ent 版本 → 触发；改 schema → 触发；只改 go.sum → 不触发；首次推送（base 全零）→ 不触发。
 
+- 修复 SLA 升级：跨多个级别的告警现在一次就能逐级升级并通知到位，不再只升到第一级就停下。
+
 - 修复菜单管理：权限码改为同时显示中文名称与代码，编辑时按同一口径选择；关闭父菜单前若仍有可见子菜单会明确拦截，避免子菜单从侧栏消失。
 - 修正菜单使用提示：去掉与实际默认值不符的排序号示例，改为按权限与显隐状态说明实际行为。
 

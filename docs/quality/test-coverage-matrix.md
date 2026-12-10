@@ -20,7 +20,28 @@
 **未覆盖/未证实**：100/500/1000 并发与 10 万/100 万数据的容量结论；场景 A–G 完整证据链；
 AI 准确率/命中率/Token 成本度量。
 
+## 4. r34 执行记录（SLA 多级升级 QA-0308）
+
+> 隔离 worktree `fix/v4-r34-tenant-write-guard`，基线 `origin/main@d5f538a3`（未合并、未部署）。
+
+| 命令 | 结果 | 备注 |
+|:---|:---|:---|
+| `go test ./handlers/escalation_matrix/ -run 'TestProcessSLAEscalations_MultiLevel' -count=1 -v`（修复前） | **FAIL**，EXIT=1 | 两例精确红：L1=1≠3 / L2=2≠3；日志 `Alert escalation skipped (claimed by concurrent scan)` 在 L2 误报 |
+| 反向注入：脚本移除 `alert.EscalationLevel = nextLevel.Level`（`MATCH_COUNT=1` 断言） | **FAIL（预期）**，两例精确红，EXIT=1 | 证明测试对新缺失效锁有判别力，非假绿 |
+| `cp` 恢复 + `cmp` 逐字校验 | `RESTORE_BYTE_IDENTICAL=YES` | 无残留改动 |
+| 修复后同命令 + `TestEscalateToLevelByMatrix_ClaimOnce` | **PASS**，0.279s | 多级推进到 L3、幂等不越级、claim-once 去重仍绿 |
+| `go test ./handlers/escalation_matrix/ -count=1` | **PASS**，0.946s | 全包回归 |
+| `go test ./... -count=1` | **PASS**，EXIT=0，4m20s | 全后端包无 FAIL，含 `tests/{multi_tenant,rbac,scenarios,contract}` |
+| `go build ./...` | EXIT=0 | 全模块编译 |
+| `go vet ./handlers/escalation_matrix/` | EXIT=0 | 静态检查 |
+| `go run mvdan.cc/gofumpt@v0.7.0 -l`（两文件） | 无输出 | pinned 版本格式干净 |
+| `bash scripts/docs-gate/run-all.sh --strict` | 8/8 gate PASS，EXIT=0 | docs-gate 全绿 |
+
+未执行：场景 A–G、Playwright E2E、真实 PostgreSQL 集成、空卷首装、升级预检、备份恢复（Gate 3/4/5/6 状态不变）。
+
 ## 2. 本轮新增测试
+
+> r34 更新（基于 `origin/main@d5f538a3`）：下表 r30 条目为历史记录；r34 条目见 §4。
 
 | 测试 | 类型 | 判别力 |
 |:---|:---|:---|

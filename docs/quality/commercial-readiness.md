@@ -1,6 +1,6 @@
 # CloudMesh ITSM 商业化成熟度基线
 
-> 证据截止：2026-12-09 · 基线：`origin/main@8a6f9954c`（v1.6.73）
+> 证据截止：2026-12-10 · 基线：`origin/main@0b92515a1`（r34；r31 已并入 main，r32 仍在未合并 PR 中）
 >
 > 本文件只记录**可核查的事实**：代码路径、可执行门禁、已实际跑过的测试。
 > 菜单存在、API 返回 200、设计文档写明「已实现」都不构成通过证据。
@@ -13,7 +13,7 @@
 | 当前版本 | v1.6.73 | `itsm-frontend/package.json:3`；`CHANGELOG.md` `[1.6.73] - 2026-12-08` |
 | 官方定位 | **生产加固阶段，尚未 GA** | `README.md:90`、README §能力与成熟度 |
 | 能力矩阵 | 已发布并绑定验收基线（2026.12.08） | `handlers/capability/`、`docs/product/` 三处同改 |
-| 本轮分支 | `fix/v4-r30-tx-scope-guard`（独立 worktree，未合并、未部署） | `git worktree list` |
+| 本轮分支 | `fix/v4-r34-sla-multilevel-escalation`（独立 worktree，未合并、未部署） | `git worktree list` |
 | 商业可交付结论 | **否**——Gate 4/5/6 缺本轮可复现证据，场景 A–G 未端到端跑通 | 见 `release-gates.md` |
 
 ## 2. 已通过 / 未通过的核心场景
@@ -37,18 +37,33 @@
 | QA-0303 | P0（能力缺口） | 未实现 | 值班「人员确认」闭环：无确认入口，SLA 计时无法由正式受理触发 |
 | QA-0304 | P1（流程） | 持续隔离 | 主工作树有并行会话未提交 WIP，直接提交会产生编译不过的快照 |
 | QA-0306 | P1（门禁漏检） | **r31 修复** | 首装门禁不校验管理员/角色/权限/菜单/服务目录基线，seed 组件整体跳过仍会假绿 |
+| QA-0308 | P1 | **r34 修复 + 判别性回归** | SLA 多级升级一次扫描只升到 L1，超时升级链滞后；claim-once CAS 用未推进的旧快照 |
 
 详见 `defect-backlog.md`。
 
-## 4. 本轮（r31）新增验证
+## 4. 近期轮次新增验证
+
+### 4.1 r31（空卷首装门禁）
 
 隔离 worktree 中执行：空卷首装门禁三轮（源码构建镜像 1 次、增强后复验 2 次）全部 PASS；
 新断言的判别性探针精确变红（admin=0 / menus=0）；`docs-gate --strict` 8/8；`bash -n` 通过。
-r30 的 Go 全量测试结果仍是存量证据，本轮未重跑 Go 测试（只改 bash 门禁与文档）。
+r30 的 Go 全量测试结果仍是存量证据，r31 未重跑 Go 测试（只改 bash 门禁与文档）。
 完整命令与结果见 `test-coverage-matrix.md`；未在该表出现的命令均不得视为已执行。
 
 **注意**：空卷首装现在有真实执行证据（P0-02 通过），但**不等于** Gate 3/5/6 均已满足——
 场景 A–G、真实浏览器 E2E、升级预检、备份恢复仍未执行。
+
+### 4.2 r34（SLA 多级升级）
+
+r34 隔离 worktree 中执行：`go test ./... -count=1`（全量全绿，EXIT=0，4m20s，含 `tests/multi_tenant`、`tests/rbac`、`tests/scenarios`、`tests/contract`）、
+`go test ./handlers/escalation_matrix/ -count=1`（全绿，0.946s）、`go build ./...`（EXIT=0）、
+`go vet ./handlers/escalation_matrix/`（EXIT=0）、pinned gofumpt v0.7.0（零输出）、`docs-gate --strict`（8/8）。
+新增 SLA 多级升级两例：修复前精确红、反向注入移除修复行再次精确红（EXIT=1）、逐字恢复后复绿，
+claim-once 去重用例仍绿。
+完整命令与结果见 `test-coverage-matrix.md`；未在该表出现的命令均不得视为已执行。
+
+**注意**：上述通过的门禁**只覆盖代码质量与领域/契约单测**；
+场景 A–G、真实浏览器 E2E、空卷首装、升级预检、备份恢复在 r34 仍未执行，Gate 3/5/6 不因此转为通过。
 
 ## 5. 主要交付风险
 
