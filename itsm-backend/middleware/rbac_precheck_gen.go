@@ -665,6 +665,7 @@ func precheckRoutePermissions() map[string]map[string]Permission {
 			"/api/v1/incidents/*/assign":                             {Resource: "incident", Action: "write"},
 			"/api/v1/incidents/*/close":                              {Resource: "incident", Action: "write"},
 			"/api/v1/incidents/*/comments":                           {Resource: "incident", Action: "write"},
+			"/api/v1/incidents/*/confirm-recovery":                   {Resource: "incident", Action: "write"},
 			"/api/v1/incidents/*/convert-to-problem":                 {Resource: "incident", Action: "write"},
 			"/api/v1/incidents/*/escalate":                           {Resource: "incident", Action: "write"},
 			"/api/v1/incidents/*/major-incident":                     {Resource: "incident", Action: "write"},

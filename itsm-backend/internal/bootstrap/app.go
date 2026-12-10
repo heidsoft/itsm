@@ -1000,6 +1000,8 @@ func NewApplication() *Application {
 		sugar.Warnw("cloud alert bridge disabled: CLOUD_SIGNAL_AUTOMATION_REPORTER_ID is not set")
 	}
 
+	wireAlertPromotion(cfg, alertHandler, client, incidentService, ticketService, ticketAssociationService, inboundDedup, sugar)
+
 	// Approval Chain Service（供服务请求审批链求值引擎消费）
 	approvalChainService := service.NewApprovalChainService(client, sugar)
 	// 将审批链求值器注入 BPMN Service Task handler（配置与编排分离）
@@ -1224,6 +1226,7 @@ func NewApplication() *Application {
 		sugar.Fatalw("Failed to register email intake process handler", "error", err)
 	}
 	emailIntakeHandler.SetOrchestrator(emailIntakeOrchestrator)
+	wireEmailRepairTickets(emailIntakeOrchestrator, ticketService)
 	// 值班排班：独立领域服务，同时被 /on-call/*（规范入口）与 /email-intake/on-call/*
 	// （历史入口）消费。两处共用同一个实例，避免语义分叉。
 	onCallService := on_call.NewService(client)

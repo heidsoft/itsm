@@ -51,6 +51,14 @@ func TestEmailIntakeExtractorValidatesStructuredOutput(t *testing.T) {
 	require.Equal(t, 0.96, result.Confidence)
 }
 
+func TestEmailIntakeExtractorAcceptsRepairRequestIntent(t *testing.T) {
+	extractor := NewEmailIntakeExtractor(fakeEmailLLM{output: `{"intent":"repair_request","customerName":"株洲硬质合金","reportedContractNumber":"SUP-REPAIR-1","title":"机床主轴报修","description":"主轴异响需上门","impact":"high","urgency":"high","missingFields":[],"confidence":0.93}`}, "test-model")
+	result, _, err := extractor.Extract(context.Background(), "设备报修", "主轴异响")
+	require.NoError(t, err)
+	require.Equal(t, IntentRepairRequest, result.Intent)
+	require.Equal(t, IntentRepairRequest, result.IntakeFields().Intent)
+}
+
 func TestEmailIntakeExtractorRejectsInvalidEnumsAndConfidence(t *testing.T) {
 	extractor := NewEmailIntakeExtractor(fakeEmailLLM{output: `{"intent":"delete_database","customerName":"A","reportedContractNumber":"1","title":"x","description":"x","impact":"extreme","urgency":"high","confidence":2}`}, "test-model")
 	_, _, err := extractor.Extract(context.Background(), "x", "x")
