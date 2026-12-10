@@ -2229,13 +2229,14 @@ func (s *Service) persistAIResult(ctx context.Context, analysisType string, tena
 }
 
 // ListAIAnalysisResults returns analysis history for the tenant.
-func (s *Service) ListAIAnalysisResults(ctx context.Context, tenantID int, analysisType string, limit int) ([]*AIAnalysisResult, error) {
-	return s.repo.ListAIAnalysisResults(ctx, tenantID, analysisType, limit)
+// scope 做行级归属收窄（见 AnalysisReadScope）：无 ai:approve 的角色只看自己发起的分析。
+func (s *Service) ListAIAnalysisResults(ctx context.Context, tenantID int, analysisType string, limit int, scope AnalysisReadScope) ([]*AIAnalysisResult, error) {
+	return s.repo.ListAIAnalysisResults(ctx, tenantID, analysisType, limit, scope)
 }
 
 // GetAIAnalysisResult returns a single analysis result by ID.
-func (s *Service) GetAIAnalysisResult(ctx context.Context, id int, tenantID int) (*AIAnalysisResult, error) {
-	return s.repo.GetAIAnalysisResult(ctx, id, tenantID)
+func (s *Service) GetAIAnalysisResult(ctx context.Context, id int, tenantID int, scope AnalysisReadScope) (*AIAnalysisResult, error) {
+	return s.repo.GetAIAnalysisResult(ctx, id, tenantID, scope)
 }
 
 // DeleteAIAnalysisResult deletes an analysis result record.

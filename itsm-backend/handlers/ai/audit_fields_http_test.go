@@ -159,11 +159,11 @@ func (r *auditFieldsRepo) SaveAIAnalysisResult(_ context.Context, a *ai.AIAnalys
 	return a, nil
 }
 
-func (r *auditFieldsRepo) ListAIAnalysisResults(_ context.Context, _ int, _ string, _ int) ([]*ai.AIAnalysisResult, error) {
+func (r *auditFieldsRepo) ListAIAnalysisResults(_ context.Context, _ int, _ string, _ int, _ ai.AnalysisReadScope) ([]*ai.AIAnalysisResult, error) {
 	return nil, nil
 }
 
-func (r *auditFieldsRepo) GetAIAnalysisResult(_ context.Context, id, _ int) (*ai.AIAnalysisResult, error) {
+func (r *auditFieldsRepo) GetAIAnalysisResult(_ context.Context, id, _ int, _ ai.AnalysisReadScope) (*ai.AIAnalysisResult, error) {
 	return &ai.AIAnalysisResult{ID: id}, nil
 }
 func (r *auditFieldsRepo) DeleteAIAnalysisResult(_ context.Context, _, _ int) error { return nil }
