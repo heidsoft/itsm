@@ -17,7 +17,7 @@ fix(incident): keep business recovery confirmation retryable)
 | 当前版本 | v1.6.73 | `itsm-frontend/package.json:3`；`CHANGELOG.md` `[1.6.73] - 2026-12-08` |
 | 官方定位 | **生产加固阶段，尚未 GA** | `README.md:90`、README §能力与成熟度 |
 | 能力矩阵 | 已发布并绑定验收基线（2026.12.08） | `handlers/capability/`、`docs/product/` 三处同改 |
-| 本轮分支 | `fix/v4-r34-sla-multilevel-escalation`（独立 worktree，未合并、未部署） | `git worktree list` |
+| 本轮分支 | `fix/v4-r41-workflow-instance-pagination`（独立 worktree，未合并、未部署） | `git worktree list` |
 | 商业可交付结论 | **否**——Gate 4/5/6 缺本轮可复现证据，场景 A–G 未端到端跑通 | 见 `release-gates.md` |
 
 ## 2. 已通过 / 未通过的核心场景
@@ -128,3 +128,12 @@ claim-once 去重用例仍绿。
 - 验证：3 个新用例修复前精确红 → 三路反向注入各精确红 1 例 → `cmp` 逐字恢复 → 修复后全绿；
   工作流组件 14 suites / 175 tests 全绿；tsc / lint:check / lint:antd EXIT=0；docs-gate `--strict` 8/8。
 - **本轮未执行**：场景 A–G、Playwright E2E、空卷首装、升级预检、备份恢复；Gate 3/5/6 状态不变。
+
+> 证据截止：2026-12-10 · 基线：`origin/main@977ec54b1`（r41；r31/r32/r34 已并入 main，r36–r40 仍在各自未合并 PR 中）
+| QA-0309 | P1 | **r41 修复 + 判别性回归** | 工作流实例列表第 51 条起不可达；接口失败显示为空且统计卡不刷新 |
+### 4.4 r41（工作流实例列表分页与错误态）
+
+- 本轮分支：`fix/v4-r41-workflow-instance-pagination`（独立 worktree，基于 `origin/main@977ec54b1`，未合并/未部署）。
+- 修复 QA-0309（P1）：实例列表固定只取 50 条并本地切页，第 51 条起不可达；接口失败显示「暂无工作流实例」且统计卡保留旧值。现以服务端 `page/pageSize/total` 驱动受控分页，失败进入错误态并清空列表/统计，保留重试入口。
+- 验证：两条新例修复前精确红、两路反向注入各精确红 1 例、`cmp` 逐字恢复后 4/4 绿；相关目录 Jest 4/4、全量 Jest 335/340 suites（失败为存量时序不稳定，干净基线更多）、`tsc`/eslint/lint:antd 干净、docs-gate `--strict` 8/8。命令与数字见 `test-coverage-matrix.md` §6。
+- **本轮未执行**：场景 A–G、Playwright E2E、Go 全量、真实 PG 集成、空卷首装、升级预检、备份恢复；Gate 3/5/6 状态不变。

@@ -186,3 +186,15 @@ fix(incident): keep business recovery confirmation retryable)
 - **修复**：在同一 CAS 更新链上补 `ClearResolvedAt().ClearClosedAt()`，与生命周期 / 事件重开语义对齐；零 schema / 零迁移 / 零路由 / 零权限码 / 零 API 契约变更。
 - **回归用例**：`itsm-backend/internal/services/ticket_workflow_service_test.go::TestTicketWorkflowService_ReopenTicket_ClearsResolutionTimestamps`（断言 status=open、版本 +1、两个时间字段清零；并入既有文件以不触发产物面棘轮）。
 - **验收证据**：修复前精确红（两断言 failure）；反向注入移除两行修复后再次精确红；`cp` + `cmp` 逐字恢复；修复后 2 个 reopen 用例全绿，三包 `go test` ok；详见 `test-coverage-matrix.md` §6、`release-gates.md` r44 增补。
+
+> r41 更新：本轮基于 `origin/main@977ec54b1`（r36–r40 仍在各自未合并 PR 中），新增 QA-0309。
+
+## QA-0309 — 工作流实例列表不可达第 51 条起、接口失败伪装为空（P1，可观测性失真）
+
+- **影响范围**：`/workflow/instances` 运维监控页。后端 `GET /api/v1/bpmn/process-instances` 已支持 page/pageSize 与 total，但页面固定 `page:1,pageSize:50`、Table 用本地 `pageSize:10`，第 51 条起无任何入口可达；实例接口失败时 `setInstances([])` 且渲染无 error 分支，显示「暂无工作流实例」而统计卡仍保留上次数字——把「拉取失败」谎报成「没有实例」。
+- **复现步骤**：① 造 >50 条实例，打开页面 → 分页器只覆盖 50 条、无第 6 页；② mock `getInstances` reject → 页面显示空态、统计卡未清零。
+- **根因**：服务端 `total` 被丢弃 + 本地分页；catch 分支只清列表不清错误态，渲染三元表达式无 `listError`。
+- **涉及代码**：`itsm-frontend/src/app/(main)/workflow/instances/page.tsx`（`loadData`、Table `pagination`、`LoadingEmptyError` state）。
+- **修复**：页长统一为 10，`loadData(page=1)` 传服务端分页并消费 `total`；分页器受控翻页，失败时进入 error 态、清空列表/total/统计并保留重试入口。零 schema/迁移/权限码/路由/API 契约变更。
+- **回归**：`workflow/instances/__tests__/page.test.tsx` 新增两例（服务端分页可达第 2 页、失败错误态与重试），原有防抖/乱序两例保留。
+- **验收证据**：修复前 2 新例精确红（pageSize=50≠10；找不到「实例列表加载失败」），既有 2 例绿；两路反向注入各精确红 1 例、`cmp` 逐字恢复后 4/4 绿；`tsc`/eslint/lint:antd 干净。详见 `test-coverage-matrix.md` §6。
