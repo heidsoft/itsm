@@ -2,7 +2,17 @@
 
 > 每项必须有：ID / 级别 / 影响范围 / 复现 / 根因 / 涉及代码 / 修复 / 回归 / 验收证据。
 > 未验证的修复写「待回填」，不得预写「已通过」。
-> r34 更新：本轮基于 `origin/main@d5f538a3`（r31/r32 仍在各自未合并 PR 中），新增 QA-0308。
+> r46 更新：本轮基于 `origin/main@9195502ec`（CI 绿），新增 QA-0312（Agent Learning Plane 发布门禁 TOCTOU）。
+
+## QA-0312 — 技能发布可覆盖并发拒绝结果（P1，审批门禁被绕过）
+
+- **影响范围**：`POST /api/v1/learning/candidates/:id/publish`。审批人 A 在详情页看到候选 `accepted` 后、点击发布前后，审批人 B 通过 `/reject` 把候选置 `rejected`；A 的发布仍返回成功，候选被改回 `published`，并凭空生成一条 `skill_versions` 已发布版本，`published_version_id` 指向该版本。双人审批与时间顺序失效——「接口 200 但数据库状态被污染」，是 Phase 6 HITL 治理门禁的可绕过缺陷。
+- **复现步骤**：① 构造 gatePassed + test split 通过的 accepted 候选；② 在 `PublishCandidate` 事务外快照读之后、状态写入之前，用第二条 DB 连接把候选 UPDATE 为 `rejected`（测试用共享内存 SQLite 的 `SkillVersion.Create` hook 精确注入该窗口）；③ 观察发布返回 nil error，候选状态变 `published`，`skill_versions` 多出一行。
+- **根因**：`PublishCandidate` 的六道门禁（`publishBlockers`）全部基于事务外读到的 `row`/`evals` 快照判定；`tx.SkillCandidate.Update()` 只带 `IDEQ + TenantIDEQ`，没有以 `status=accepted` 做 CAS，也没有检查受影响行数。竞态窗口内任何状态变更都会被静默覆盖。
+- **涉及代码**：`itsm-backend/handlers/learning/service.go`（`PublishCandidate` 状态写入）。
+- **修复**：同一 UPDATE 增加 `skillcandidate.StatusEQ(CandidateStatusAccepted)` 乐观锁条件；`n==0`（状态在窗口内已变）返回 `StateConflictError`，由既有 `defer tx.Rollback()` 连带回滚新建的版本行。零 schema / 迁移 / 路由 / 权限码 / API 契约变更。
+- **回归**：`handlers/learning/publish_candidate_cas_test.go` 一例——注入并发拒绝后发布必须报错、候选保持 `rejected`、`published_version_id==0`、无残留版本；既有 31 例发布/两原则/租户/校验全绿。
+- **验收证据**：修复前精确定位红（`An error is expected but got nil`）；反向注入移除 CAS 条件与 0 行守卫（`MATCH_COUNT=1/1`）再次精确红；`cp`+`cmp` 逐字恢复后复绿；`go build ./...`、`go vet ./handlers/learning/`、pinned gofumpt v0.7.0、docs-gate `--strict` 全绿。
 
 ## QA-0308 — SLA 多级升级一次扫描只升到 L1（P1，超时升级失效）
 

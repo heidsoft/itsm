@@ -962,16 +962,30 @@ func (s *Service) PublishCandidate(ctx context.Context, actor Actor, id int, req
 	if err != nil {
 		return nil, fmt.Errorf("publish skill version: %w", err)
 	}
-	if _, err := tx.SkillCandidate.Update().
-		Where(skillcandidate.IDEQ(row.ID), skillcandidate.TenantIDEQ(actor.TenantID)).
+	// 六道门禁在事务外读快照判定，写回时必须在同一条 UPDATE 上以
+	// status=accepted 做乐观锁：否则「读 accepted → 并发 RejectCandidate →
+	// 本请求覆盖写 published」会把拒绝结果静默冲掉，并凭空产出已发布版本。
+	// 0 行命中即状态已在窗口内改变，返回冲突并让 defer 回滚整笔（含新建版本）。
+	n, err := tx.SkillCandidate.Update().
+		Where(
+			skillcandidate.IDEQ(row.ID),
+			skillcandidate.TenantIDEQ(actor.TenantID),
+			skillcandidate.StatusEQ(CandidateStatusAccepted),
+		).
 		SetStatus(CandidateStatusPublished).
 		SetApprovedBy(approver).
 		SetApprovedAt(now).
 		SetApprovalNote(truncate(req.Note, 1000)).
 		SetPublishedVersionID(newVersion.ID).
 		SetPublishedAt(now).
-		Save(ctx); err != nil {
+		Save(ctx)
+	if err != nil {
 		return nil, err
+	}
+	if n == 0 {
+		return nil, common.NewStateConflictError(
+			"候选状态在审批期间已变更，发布未生效，请刷新后重试",
+			fmt.Sprintf("candidate=%d", row.ID))
 	}
 	s.auditTx(ctx, tx.Client(), actor, "skill_candidate", "publish", row.ID, map[string]interface{}{
 		"skillCode": row.SkillCode, "version": version, "newVersionId": newVersion.ID,

@@ -110,3 +110,17 @@ AI 准确率/命中率/Token 成本度量。
 - `TestEscalationMatrixStore_ReSaveAfterSoftDelete`：软删 → 重存 → 读回，锁定「API 成功必须状态正确」。
 - `TestEscalationMatrixStore_DeleteIgnoresSoftDeletedRow`：Delete 不物理清除软删历史行。
 - `TestEscalationMatrixStore_TenantIsolation`：A 租户软删/重存不影响 B 租户配置（租户边界对照）。
+
+## 6. r46 — 技能发布 CAS 门禁判别性回归
+
+| 命令 | 环境 | 结果 |
+|:---|:---|:---|
+| `go test ./handlers/learning/ -run TestPublishCandidate_ConcurrentRejectionMustNotBePublished -count=1` | 修复前 | **FAIL**，精确定位 `An error is expected but got nil` |
+| 反向注入：移除 `StatusEQ(accepted)` + 0 行守卫（`MATCH_COUNT=1/1`） | 修复后代码 | **FAIL**，同一断言精确红 |
+| `cp` + `cmp` 逐字恢复 | — | `RESTORE_BYTE_IDENTICAL=YES` |
+| 同上测试 | 修复后 | **PASS** |
+| `go test ./handlers/learning/ -count=1` | 修复后 | **PASS**（含既有 31 例） |
+| `go build ./...` / `go vet ./handlers/learning/` / pinned gofumpt v0.7.0 | 修复后 | 见本轮 quality report |
+| `bash scripts/docs-gate/run-all.sh --strict` | 修复后 | 见本轮 quality report |
+
+环境：隔离 worktree，共享内存 SQLite（两连接经 `SkillVersion.Create` hook 精确注入 TOCTOU 窗口）；**未使用真实 PostgreSQL，未启动浏览器，未部署服务**。
