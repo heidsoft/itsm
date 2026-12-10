@@ -119,19 +119,19 @@ CREATE TABLE `+pq.QuoteIdentifier(schema)+`.tool_invocations (
 	}
 
 	const (
-		tenantA      = 101
-		tenantB      = 202
-		userA1       = 11
-		userA2       = 12
-		userB1       = 21
-		sharedRun    = "run_pg_shared"
-		otherArgsA   = `{"endpoint":"http://10.0.0.7:8080"}`
-		ownArgs      = `{"ticket_id":1}`
-		otherArgsB   = `{"endpoint":"http://10.0.0.8:8080"}`
+		tenantA    = 101
+		tenantB    = 202
+		userA1     = 11
+		userA2     = 12
+		userB1     = 21
+		sharedRun  = "run_pg_shared"
+		otherArgsA = `{"endpoint":"http://10.0.0.7:8080"}`
+		ownArgs    = `{"ticket_id":1}`
+		otherArgsB = `{"endpoint":"http://10.0.0.8:8080"}`
 	)
-	invA1 := seed(tenantA, userA1, sharedRun, ownArgs)     // 本人
-	invA2 := seed(tenantA, userA2, sharedRun, otherArgsA)  // 他人（同租户）
-	invB1 := seed(tenantB, userB1, sharedRun, otherArgsB)  // 他人（异租户，同 run）
+	invA1 := seed(tenantA, userA1, sharedRun, ownArgs)    // 本人
+	invA2 := seed(tenantA, userA2, sharedRun, otherArgsA) // 他人（同租户）
+	invB1 := seed(tenantB, userB1, sharedRun, otherArgsB) // 他人（异租户，同 run）
 
 	// 用独立 schema 打开连接（search_path 固定），再包成 ent client。
 	parsed, err := url.Parse(dsn)
