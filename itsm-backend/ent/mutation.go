@@ -6,9 +6,6 @@ import (
 	"context"
 	"errors"
 	"fmt"
-	"sync"
-	"time"
-
 	"itsm-backend/ent/aianalysisresult"
 	"itsm-backend/ent/alert"
 	"itsm-backend/ent/application"
@@ -70,6 +67,8 @@ import (
 	"itsm-backend/ent/knowledgearticlesession"
 	"itsm-backend/ent/knowledgearticleversion"
 	"itsm-backend/ent/knownerror"
+	"itsm-backend/ent/learningdataset"
+	"itsm-backend/ent/learningjob"
 	"itsm-backend/ent/marketplaceitem"
 	"itsm-backend/ent/menu"
 	"itsm-backend/ent/message"
@@ -112,6 +111,9 @@ import (
 	"itsm-backend/ent/servicecustomer"
 	"itsm-backend/ent/servicerequest"
 	"itsm-backend/ent/servicerequestapproval"
+	"itsm-backend/ent/skillcandidate"
+	"itsm-backend/ent/skillevaluation"
+	"itsm-backend/ent/skillversion"
 	"itsm-backend/ent/slaalerthistory"
 	"itsm-backend/ent/slaalertrule"
 	"itsm-backend/ent/sladefinition"
@@ -149,6 +151,8 @@ import (
 	"itsm-backend/ent/user"
 	"itsm-backend/ent/vendor"
 	"itsm-backend/ent/workflowtemplate"
+	"sync"
+	"time"
 
 	"entgo.io/ent"
 	"entgo.io/ent/dialect/sql"
@@ -224,6 +228,8 @@ const (
 	TypeKnowledgeArticleSession     = "KnowledgeArticleSession"
 	TypeKnowledgeArticleVersion     = "KnowledgeArticleVersion"
 	TypeKnownError                  = "KnownError"
+	TypeLearningDataset             = "LearningDataset"
+	TypeLearningJob                 = "LearningJob"
 	TypeMSPAllocation               = "MSPAllocation"
 	TypeMarketplaceItem             = "MarketplaceItem"
 	TypeMenu                        = "Menu"
@@ -273,6 +279,9 @@ const (
 	TypeServiceCustomer             = "ServiceCustomer"
 	TypeServiceRequest              = "ServiceRequest"
 	TypeServiceRequestApproval      = "ServiceRequestApproval"
+	TypeSkillCandidate              = "SkillCandidate"
+	TypeSkillEvaluation             = "SkillEvaluation"
+	TypeSkillVersion                = "SkillVersion"
 	TypeSourceOrganization          = "SourceOrganization"
 	TypeStandardChange              = "StandardChange"
 	TypeSupportContract             = "SupportContract"
@@ -86656,6 +86665,3325 @@ func (m *KnownErrorMutation) ResetEdge(name string) error {
 	return fmt.Errorf("unknown KnownError edge %s", name)
 }
 
+// LearningDatasetMutation represents an operation that mutates the LearningDataset nodes in the graph.
+type LearningDatasetMutation struct {
+	config
+	op               Op
+	typ              string
+	id               *int
+	tenant_id        *int
+	addtenant_id     *int
+	name             *string
+	version          *string
+	task_type        *string
+	source           *string
+	train_count      *int
+	addtrain_count   *int
+	val_count        *int
+	addval_count     *int
+	test_count       *int
+	addtest_count    *int
+	split_manifest   *map[string][]string
+	content_checksum *string
+	leakage_checked  *bool
+	leakage_report   *string
+	status           *string
+	created_by       *string
+	created_at       *time.Time
+	updated_at       *time.Time
+	clearedFields    map[string]struct{}
+	done             bool
+	oldValue         func(context.Context) (*LearningDataset, error)
+	predicates       []predicate.LearningDataset
+}
+
+var _ ent.Mutation = (*LearningDatasetMutation)(nil)
+
+// learningdatasetOption allows management of the mutation configuration using functional options.
+type learningdatasetOption func(*LearningDatasetMutation)
+
+// newLearningDatasetMutation creates new mutation for the LearningDataset entity.
+func newLearningDatasetMutation(c config, op Op, opts ...learningdatasetOption) *LearningDatasetMutation {
+	m := &LearningDatasetMutation{
+		config:        c,
+		op:            op,
+		typ:           TypeLearningDataset,
+		clearedFields: make(map[string]struct{}),
+	}
+	for _, opt := range opts {
+		opt(m)
+	}
+	return m
+}
+
+// withLearningDatasetID sets the ID field of the mutation.
+func withLearningDatasetID(id int) learningdatasetOption {
+	return func(m *LearningDatasetMutation) {
+		var (
+			err   error
+			once  sync.Once
+			value *LearningDataset
+		)
+		m.oldValue = func(ctx context.Context) (*LearningDataset, error) {
+			once.Do(func() {
+				if m.done {
+					err = errors.New("querying old values post mutation is not allowed")
+				} else {
+					value, err = m.Client().LearningDataset.Get(ctx, id)
+				}
+			})
+			return value, err
+		}
+		m.id = &id
+	}
+}
+
+// withLearningDataset sets the old LearningDataset of the mutation.
+func withLearningDataset(node *LearningDataset) learningdatasetOption {
+	return func(m *LearningDatasetMutation) {
+		m.oldValue = func(context.Context) (*LearningDataset, error) {
+			return node, nil
+		}
+		m.id = &node.ID
+	}
+}
+
+// Client returns a new `ent.Client` from the mutation. If the mutation was
+// executed in a transaction (ent.Tx), a transactional client is returned.
+func (m LearningDatasetMutation) Client() *Client {
+	client := &Client{config: m.config}
+	client.init()
+	return client
+}
+
+// Tx returns an `ent.Tx` for mutations that were executed in transactions;
+// it returns an error otherwise.
+func (m LearningDatasetMutation) Tx() (*Tx, error) {
+	if _, ok := m.driver.(*txDriver); !ok {
+		return nil, errors.New("ent: mutation is not running in a transaction")
+	}
+	tx := &Tx{config: m.config}
+	tx.init()
+	return tx, nil
+}
+
+// ID returns the ID value in the mutation. Note that the ID is only available
+// if it was provided to the builder or after it was returned from the database.
+func (m *LearningDatasetMutation) ID() (id int, exists bool) {
+	if m.id == nil {
+		return
+	}
+	return *m.id, true
+}
+
+// IDs queries the database and returns the entity ids that match the mutation's predicate.
+// That means, if the mutation is applied within a transaction with an isolation level such
+// as sql.LevelSerializable, the returned ids match the ids of the rows that will be updated
+// or updated by the mutation.
+func (m *LearningDatasetMutation) IDs(ctx context.Context) ([]int, error) {
+	switch {
+	case m.op.Is(OpUpdateOne | OpDeleteOne):
+		id, exists := m.ID()
+		if exists {
+			return []int{id}, nil
+		}
+		fallthrough
+	case m.op.Is(OpUpdate | OpDelete):
+		return m.Client().LearningDataset.Query().Where(m.predicates...).IDs(ctx)
+	default:
+		return nil, fmt.Errorf("IDs is not allowed on %s operations", m.op)
+	}
+}
+
+// SetTenantID sets the "tenant_id" field.
+func (m *LearningDatasetMutation) SetTenantID(i int) {
+	m.tenant_id = &i
+	m.addtenant_id = nil
+}
+
+// TenantID returns the value of the "tenant_id" field in the mutation.
+func (m *LearningDatasetMutation) TenantID() (r int, exists bool) {
+	v := m.tenant_id
+	if v == nil {
+		return
+	}
+	return *v, true
+}
+
+// OldTenantID returns the old "tenant_id" field's value of the LearningDataset entity.
+// If the LearningDataset object wasn't provided to the builder, the object is fetched from the database.
+// An error is returned if the mutation operation is not UpdateOne, or the database query fails.
+func (m *LearningDatasetMutation) OldTenantID(ctx context.Context) (v int, err error) {
+	if !m.op.Is(OpUpdateOne) {
+		return v, errors.New("OldTenantID is only allowed on UpdateOne operations")
+	}
+	if m.id == nil || m.oldValue == nil {
+		return v, errors.New("OldTenantID requires an ID field in the mutation")
+	}
+	oldValue, err := m.oldValue(ctx)
+	if err != nil {
+		return v, fmt.Errorf("querying old value for OldTenantID: %w", err)
+	}
+	return oldValue.TenantID, nil
+}
+
+// AddTenantID adds i to the "tenant_id" field.
+func (m *LearningDatasetMutation) AddTenantID(i int) {
+	if m.addtenant_id != nil {
+		*m.addtenant_id += i
+	} else {
+		m.addtenant_id = &i
+	}
+}
+
+// AddedTenantID returns the value that was added to the "tenant_id" field in this mutation.
+func (m *LearningDatasetMutation) AddedTenantID() (r int, exists bool) {
+	v := m.addtenant_id
+	if v == nil {
+		return
+	}
+	return *v, true
+}
+
+// ResetTenantID resets all changes to the "tenant_id" field.
+func (m *LearningDatasetMutation) ResetTenantID() {
+	m.tenant_id = nil
+	m.addtenant_id = nil
+}
+
+// SetName sets the "name" field.
+func (m *LearningDatasetMutation) SetName(s string) {
+	m.name = &s
+}
+
+// Name returns the value of the "name" field in the mutation.
+func (m *LearningDatasetMutation) Name() (r string, exists bool) {
+	v := m.name
+	if v == nil {
+		return
+	}
+	return *v, true
+}
+
+// OldName returns the old "name" field's value of the LearningDataset entity.
+// If the LearningDataset object wasn't provided to the builder, the object is fetched from the database.
+// An error is returned if the mutation operation is not UpdateOne, or the database query fails.
+func (m *LearningDatasetMutation) OldName(ctx context.Context) (v string, err error) {
+	if !m.op.Is(OpUpdateOne) {
+		return v, errors.New("OldName is only allowed on UpdateOne operations")
+	}
+	if m.id == nil || m.oldValue == nil {
+		return v, errors.New("OldName requires an ID field in the mutation")
+	}
+	oldValue, err := m.oldValue(ctx)
+	if err != nil {
+		return v, fmt.Errorf("querying old value for OldName: %w", err)
+	}
+	return oldValue.Name, nil
+}
+
+// ResetName resets all changes to the "name" field.
+func (m *LearningDatasetMutation) ResetName() {
+	m.name = nil
+}
+
+// SetVersion sets the "version" field.
+func (m *LearningDatasetMutation) SetVersion(s string) {
+	m.version = &s
+}
+
+// Version returns the value of the "version" field in the mutation.
+func (m *LearningDatasetMutation) Version() (r string, exists bool) {
+	v := m.version
+	if v == nil {
+		return
+	}
+	return *v, true
+}
+
+// OldVersion returns the old "version" field's value of the LearningDataset entity.
+// If the LearningDataset object wasn't provided to the builder, the object is fetched from the database.
+// An error is returned if the mutation operation is not UpdateOne, or the database query fails.
+func (m *LearningDatasetMutation) OldVersion(ctx context.Context) (v string, err error) {
+	if !m.op.Is(OpUpdateOne) {
+		return v, errors.New("OldVersion is only allowed on UpdateOne operations")
+	}
+	if m.id == nil || m.oldValue == nil {
+		return v, errors.New("OldVersion requires an ID field in the mutation")
+	}
+	oldValue, err := m.oldValue(ctx)
+	if err != nil {
+		return v, fmt.Errorf("querying old value for OldVersion: %w", err)
+	}
+	return oldValue.Version, nil
+}
+
+// ResetVersion resets all changes to the "version" field.
+func (m *LearningDatasetMutation) ResetVersion() {
+	m.version = nil
+}
+
+// SetTaskType sets the "task_type" field.
+func (m *LearningDatasetMutation) SetTaskType(s string) {
+	m.task_type = &s
+}
+
+// TaskType returns the value of the "task_type" field in the mutation.
+func (m *LearningDatasetMutation) TaskType() (r string, exists bool) {
+	v := m.task_type
+	if v == nil {
+		return
+	}
+	return *v, true
+}
+
+// OldTaskType returns the old "task_type" field's value of the LearningDataset entity.
+// If the LearningDataset object wasn't provided to the builder, the object is fetched from the database.
+// An error is returned if the mutation operation is not UpdateOne, or the database query fails.
+func (m *LearningDatasetMutation) OldTaskType(ctx context.Context) (v string, err error) {
+	if !m.op.Is(OpUpdateOne) {
+		return v, errors.New("OldTaskType is only allowed on UpdateOne operations")
+	}
+	if m.id == nil || m.oldValue == nil {
+		return v, errors.New("OldTaskType requires an ID field in the mutation")
+	}
+	oldValue, err := m.oldValue(ctx)
+	if err != nil {
+		return v, fmt.Errorf("querying old value for OldTaskType: %w", err)
+	}
+	return oldValue.TaskType, nil
+}
+
+// ResetTaskType resets all changes to the "task_type" field.
+func (m *LearningDatasetMutation) ResetTaskType() {
+	m.task_type = nil
+}
+
+// SetSource sets the "source" field.
+func (m *LearningDatasetMutation) SetSource(s string) {
+	m.source = &s
+}
+
+// Source returns the value of the "source" field in the mutation.
+func (m *LearningDatasetMutation) Source() (r string, exists bool) {
+	v := m.source
+	if v == nil {
+		return
+	}
+	return *v, true
+}
+
+// OldSource returns the old "source" field's value of the LearningDataset entity.
+// If the LearningDataset object wasn't provided to the builder, the object is fetched from the database.
+// An error is returned if the mutation operation is not UpdateOne, or the database query fails.
+func (m *LearningDatasetMutation) OldSource(ctx context.Context) (v string, err error) {
+	if !m.op.Is(OpUpdateOne) {
+		return v, errors.New("OldSource is only allowed on UpdateOne operations")
+	}
+	if m.id == nil || m.oldValue == nil {
+		return v, errors.New("OldSource requires an ID field in the mutation")
+	}
+	oldValue, err := m.oldValue(ctx)
+	if err != nil {
+		return v, fmt.Errorf("querying old value for OldSource: %w", err)
+	}
+	return oldValue.Source, nil
+}
+
+// ResetSource resets all changes to the "source" field.
+func (m *LearningDatasetMutation) ResetSource() {
+	m.source = nil
+}
+
+// SetTrainCount sets the "train_count" field.
+func (m *LearningDatasetMutation) SetTrainCount(i int) {
+	m.train_count = &i
+	m.addtrain_count = nil
+}
+
+// TrainCount returns the value of the "train_count" field in the mutation.
+func (m *LearningDatasetMutation) TrainCount() (r int, exists bool) {
+	v := m.train_count
+	if v == nil {
+		return
+	}
+	return *v, true
+}
+
+// OldTrainCount returns the old "train_count" field's value of the LearningDataset entity.
+// If the LearningDataset object wasn't provided to the builder, the object is fetched from the database.
+// An error is returned if the mutation operation is not UpdateOne, or the database query fails.
+func (m *LearningDatasetMutation) OldTrainCount(ctx context.Context) (v int, err error) {
+	if !m.op.Is(OpUpdateOne) {
+		return v, errors.New("OldTrainCount is only allowed on UpdateOne operations")
+	}
+	if m.id == nil || m.oldValue == nil {
+		return v, errors.New("OldTrainCount requires an ID field in the mutation")
+	}
+	oldValue, err := m.oldValue(ctx)
+	if err != nil {
+		return v, fmt.Errorf("querying old value for OldTrainCount: %w", err)
+	}
+	return oldValue.TrainCount, nil
+}
+
+// AddTrainCount adds i to the "train_count" field.
+func (m *LearningDatasetMutation) AddTrainCount(i int) {
+	if m.addtrain_count != nil {
+		*m.addtrain_count += i
+	} else {
+		m.addtrain_count = &i
+	}
+}
+
+// AddedTrainCount returns the value that was added to the "train_count" field in this mutation.
+func (m *LearningDatasetMutation) AddedTrainCount() (r int, exists bool) {
+	v := m.addtrain_count
+	if v == nil {
+		return
+	}
+	return *v, true
+}
+
+// ResetTrainCount resets all changes to the "train_count" field.
+func (m *LearningDatasetMutation) ResetTrainCount() {
+	m.train_count = nil
+	m.addtrain_count = nil
+}
+
+// SetValCount sets the "val_count" field.
+func (m *LearningDatasetMutation) SetValCount(i int) {
+	m.val_count = &i
+	m.addval_count = nil
+}
+
+// ValCount returns the value of the "val_count" field in the mutation.
+func (m *LearningDatasetMutation) ValCount() (r int, exists bool) {
+	v := m.val_count
+	if v == nil {
+		return
+	}
+	return *v, true
+}
+
+// OldValCount returns the old "val_count" field's value of the LearningDataset entity.
+// If the LearningDataset object wasn't provided to the builder, the object is fetched from the database.
+// An error is returned if the mutation operation is not UpdateOne, or the database query fails.
+func (m *LearningDatasetMutation) OldValCount(ctx context.Context) (v int, err error) {
+	if !m.op.Is(OpUpdateOne) {
+		return v, errors.New("OldValCount is only allowed on UpdateOne operations")
+	}
+	if m.id == nil || m.oldValue == nil {
+		return v, errors.New("OldValCount requires an ID field in the mutation")
+	}
+	oldValue, err := m.oldValue(ctx)
+	if err != nil {
+		return v, fmt.Errorf("querying old value for OldValCount: %w", err)
+	}
+	return oldValue.ValCount, nil
+}
+
+// AddValCount adds i to the "val_count" field.
+func (m *LearningDatasetMutation) AddValCount(i int) {
+	if m.addval_count != nil {
+		*m.addval_count += i
+	} else {
+		m.addval_count = &i
+	}
+}
+
+// AddedValCount returns the value that was added to the "val_count" field in this mutation.
+func (m *LearningDatasetMutation) AddedValCount() (r int, exists bool) {
+	v := m.addval_count
+	if v == nil {
+		return
+	}
+	return *v, true
+}
+
+// ResetValCount resets all changes to the "val_count" field.
+func (m *LearningDatasetMutation) ResetValCount() {
+	m.val_count = nil
+	m.addval_count = nil
+}
+
+// SetTestCount sets the "test_count" field.
+func (m *LearningDatasetMutation) SetTestCount(i int) {
+	m.test_count = &i
+	m.addtest_count = nil
+}
+
+// TestCount returns the value of the "test_count" field in the mutation.
+func (m *LearningDatasetMutation) TestCount() (r int, exists bool) {
+	v := m.test_count
+	if v == nil {
+		return
+	}
+	return *v, true
+}
+
+// OldTestCount returns the old "test_count" field's value of the LearningDataset entity.
+// If the LearningDataset object wasn't provided to the builder, the object is fetched from the database.
+// An error is returned if the mutation operation is not UpdateOne, or the database query fails.
+func (m *LearningDatasetMutation) OldTestCount(ctx context.Context) (v int, err error) {
+	if !m.op.Is(OpUpdateOne) {
+		return v, errors.New("OldTestCount is only allowed on UpdateOne operations")
+	}
+	if m.id == nil || m.oldValue == nil {
+		return v, errors.New("OldTestCount requires an ID field in the mutation")
+	}
+	oldValue, err := m.oldValue(ctx)
+	if err != nil {
+		return v, fmt.Errorf("querying old value for OldTestCount: %w", err)
+	}
+	return oldValue.TestCount, nil
+}
+
+// AddTestCount adds i to the "test_count" field.
+func (m *LearningDatasetMutation) AddTestCount(i int) {
+	if m.addtest_count != nil {
+		*m.addtest_count += i
+	} else {
+		m.addtest_count = &i
+	}
+}
+
+// AddedTestCount returns the value that was added to the "test_count" field in this mutation.
+func (m *LearningDatasetMutation) AddedTestCount() (r int, exists bool) {
+	v := m.addtest_count
+	if v == nil {
+		return
+	}
+	return *v, true
+}
+
+// ResetTestCount resets all changes to the "test_count" field.
+func (m *LearningDatasetMutation) ResetTestCount() {
+	m.test_count = nil
+	m.addtest_count = nil
+}
+
+// SetSplitManifest sets the "split_manifest" field.
+func (m *LearningDatasetMutation) SetSplitManifest(value map[string][]string) {
+	m.split_manifest = &value
+}
+
+// SplitManifest returns the value of the "split_manifest" field in the mutation.
+func (m *LearningDatasetMutation) SplitManifest() (r map[string][]string, exists bool) {
+	v := m.split_manifest
+	if v == nil {
+		return
+	}
+	return *v, true
+}
+
+// OldSplitManifest returns the old "split_manifest" field's value of the LearningDataset entity.
+// If the LearningDataset object wasn't provided to the builder, the object is fetched from the database.
+// An error is returned if the mutation operation is not UpdateOne, or the database query fails.
+func (m *LearningDatasetMutation) OldSplitManifest(ctx context.Context) (v map[string][]string, err error) {
+	if !m.op.Is(OpUpdateOne) {
+		return v, errors.New("OldSplitManifest is only allowed on UpdateOne operations")
+	}
+	if m.id == nil || m.oldValue == nil {
+		return v, errors.New("OldSplitManifest requires an ID field in the mutation")
+	}
+	oldValue, err := m.oldValue(ctx)
+	if err != nil {
+		return v, fmt.Errorf("querying old value for OldSplitManifest: %w", err)
+	}
+	return oldValue.SplitManifest, nil
+}
+
+// ResetSplitManifest resets all changes to the "split_manifest" field.
+func (m *LearningDatasetMutation) ResetSplitManifest() {
+	m.split_manifest = nil
+}
+
+// SetContentChecksum sets the "content_checksum" field.
+func (m *LearningDatasetMutation) SetContentChecksum(s string) {
+	m.content_checksum = &s
+}
+
+// ContentChecksum returns the value of the "content_checksum" field in the mutation.
+func (m *LearningDatasetMutation) ContentChecksum() (r string, exists bool) {
+	v := m.content_checksum
+	if v == nil {
+		return
+	}
+	return *v, true
+}
+
+// OldContentChecksum returns the old "content_checksum" field's value of the LearningDataset entity.
+// If the LearningDataset object wasn't provided to the builder, the object is fetched from the database.
+// An error is returned if the mutation operation is not UpdateOne, or the database query fails.
+func (m *LearningDatasetMutation) OldContentChecksum(ctx context.Context) (v string, err error) {
+	if !m.op.Is(OpUpdateOne) {
+		return v, errors.New("OldContentChecksum is only allowed on UpdateOne operations")
+	}
+	if m.id == nil || m.oldValue == nil {
+		return v, errors.New("OldContentChecksum requires an ID field in the mutation")
+	}
+	oldValue, err := m.oldValue(ctx)
+	if err != nil {
+		return v, fmt.Errorf("querying old value for OldContentChecksum: %w", err)
+	}
+	return oldValue.ContentChecksum, nil
+}
+
+// ResetContentChecksum resets all changes to the "content_checksum" field.
+func (m *LearningDatasetMutation) ResetContentChecksum() {
+	m.content_checksum = nil
+}
+
+// SetLeakageChecked sets the "leakage_checked" field.
+func (m *LearningDatasetMutation) SetLeakageChecked(b bool) {
+	m.leakage_checked = &b
+}
+
+// LeakageChecked returns the value of the "leakage_checked" field in the mutation.
+func (m *LearningDatasetMutation) LeakageChecked() (r bool, exists bool) {
+	v := m.leakage_checked
+	if v == nil {
+		return
+	}
+	return *v, true
+}
+
+// OldLeakageChecked returns the old "leakage_checked" field's value of the LearningDataset entity.
+// If the LearningDataset object wasn't provided to the builder, the object is fetched from the database.
+// An error is returned if the mutation operation is not UpdateOne, or the database query fails.
+func (m *LearningDatasetMutation) OldLeakageChecked(ctx context.Context) (v bool, err error) {
+	if !m.op.Is(OpUpdateOne) {
+		return v, errors.New("OldLeakageChecked is only allowed on UpdateOne operations")
+	}
+	if m.id == nil || m.oldValue == nil {
+		return v, errors.New("OldLeakageChecked requires an ID field in the mutation")
+	}
+	oldValue, err := m.oldValue(ctx)
+	if err != nil {
+		return v, fmt.Errorf("querying old value for OldLeakageChecked: %w", err)
+	}
+	return oldValue.LeakageChecked, nil
+}
+
+// ResetLeakageChecked resets all changes to the "leakage_checked" field.
+func (m *LearningDatasetMutation) ResetLeakageChecked() {
+	m.leakage_checked = nil
+}
+
+// SetLeakageReport sets the "leakage_report" field.
+func (m *LearningDatasetMutation) SetLeakageReport(s string) {
+	m.leakage_report = &s
+}
+
+// LeakageReport returns the value of the "leakage_report" field in the mutation.
+func (m *LearningDatasetMutation) LeakageReport() (r string, exists bool) {
+	v := m.leakage_report
+	if v == nil {
+		return
+	}
+	return *v, true
+}
+
+// OldLeakageReport returns the old "leakage_report" field's value of the LearningDataset entity.
+// If the LearningDataset object wasn't provided to the builder, the object is fetched from the database.
+// An error is returned if the mutation operation is not UpdateOne, or the database query fails.
+func (m *LearningDatasetMutation) OldLeakageReport(ctx context.Context) (v string, err error) {
+	if !m.op.Is(OpUpdateOne) {
+		return v, errors.New("OldLeakageReport is only allowed on UpdateOne operations")
+	}
+	if m.id == nil || m.oldValue == nil {
+		return v, errors.New("OldLeakageReport requires an ID field in the mutation")
+	}
+	oldValue, err := m.oldValue(ctx)
+	if err != nil {
+		return v, fmt.Errorf("querying old value for OldLeakageReport: %w", err)
+	}
+	return oldValue.LeakageReport, nil
+}
+
+// ResetLeakageReport resets all changes to the "leakage_report" field.
+func (m *LearningDatasetMutation) ResetLeakageReport() {
+	m.leakage_report = nil
+}
+
+// SetStatus sets the "status" field.
+func (m *LearningDatasetMutation) SetStatus(s string) {
+	m.status = &s
+}
+
+// Status returns the value of the "status" field in the mutation.
+func (m *LearningDatasetMutation) Status() (r string, exists bool) {
+	v := m.status
+	if v == nil {
+		return
+	}
+	return *v, true
+}
+
+// OldStatus returns the old "status" field's value of the LearningDataset entity.
+// If the LearningDataset object wasn't provided to the builder, the object is fetched from the database.
+// An error is returned if the mutation operation is not UpdateOne, or the database query fails.
+func (m *LearningDatasetMutation) OldStatus(ctx context.Context) (v string, err error) {
+	if !m.op.Is(OpUpdateOne) {
+		return v, errors.New("OldStatus is only allowed on UpdateOne operations")
+	}
+	if m.id == nil || m.oldValue == nil {
+		return v, errors.New("OldStatus requires an ID field in the mutation")
+	}
+	oldValue, err := m.oldValue(ctx)
+	if err != nil {
+		return v, fmt.Errorf("querying old value for OldStatus: %w", err)
+	}
+	return oldValue.Status, nil
+}
+
+// ResetStatus resets all changes to the "status" field.
+func (m *LearningDatasetMutation) ResetStatus() {
+	m.status = nil
+}
+
+// SetCreatedBy sets the "created_by" field.
+func (m *LearningDatasetMutation) SetCreatedBy(s string) {
+	m.created_by = &s
+}
+
+// CreatedBy returns the value of the "created_by" field in the mutation.
+func (m *LearningDatasetMutation) CreatedBy() (r string, exists bool) {
+	v := m.created_by
+	if v == nil {
+		return
+	}
+	return *v, true
+}
+
+// OldCreatedBy returns the old "created_by" field's value of the LearningDataset entity.
+// If the LearningDataset object wasn't provided to the builder, the object is fetched from the database.
+// An error is returned if the mutation operation is not UpdateOne, or the database query fails.
+func (m *LearningDatasetMutation) OldCreatedBy(ctx context.Context) (v string, err error) {
+	if !m.op.Is(OpUpdateOne) {
+		return v, errors.New("OldCreatedBy is only allowed on UpdateOne operations")
+	}
+	if m.id == nil || m.oldValue == nil {
+		return v, errors.New("OldCreatedBy requires an ID field in the mutation")
+	}
+	oldValue, err := m.oldValue(ctx)
+	if err != nil {
+		return v, fmt.Errorf("querying old value for OldCreatedBy: %w", err)
+	}
+	return oldValue.CreatedBy, nil
+}
+
+// ResetCreatedBy resets all changes to the "created_by" field.
+func (m *LearningDatasetMutation) ResetCreatedBy() {
+	m.created_by = nil
+}
+
+// SetCreatedAt sets the "created_at" field.
+func (m *LearningDatasetMutation) SetCreatedAt(t time.Time) {
+	m.created_at = &t
+}
+
+// CreatedAt returns the value of the "created_at" field in the mutation.
+func (m *LearningDatasetMutation) CreatedAt() (r time.Time, exists bool) {
+	v := m.created_at
+	if v == nil {
+		return
+	}
+	return *v, true
+}
+
+// OldCreatedAt returns the old "created_at" field's value of the LearningDataset entity.
+// If the LearningDataset object wasn't provided to the builder, the object is fetched from the database.
+// An error is returned if the mutation operation is not UpdateOne, or the database query fails.
+func (m *LearningDatasetMutation) OldCreatedAt(ctx context.Context) (v time.Time, err error) {
+	if !m.op.Is(OpUpdateOne) {
+		return v, errors.New("OldCreatedAt is only allowed on UpdateOne operations")
+	}
+	if m.id == nil || m.oldValue == nil {
+		return v, errors.New("OldCreatedAt requires an ID field in the mutation")
+	}
+	oldValue, err := m.oldValue(ctx)
+	if err != nil {
+		return v, fmt.Errorf("querying old value for OldCreatedAt: %w", err)
+	}
+	return oldValue.CreatedAt, nil
+}
+
+// ResetCreatedAt resets all changes to the "created_at" field.
+func (m *LearningDatasetMutation) ResetCreatedAt() {
+	m.created_at = nil
+}
+
+// SetUpdatedAt sets the "updated_at" field.
+func (m *LearningDatasetMutation) SetUpdatedAt(t time.Time) {
+	m.updated_at = &t
+}
+
+// UpdatedAt returns the value of the "updated_at" field in the mutation.
+func (m *LearningDatasetMutation) UpdatedAt() (r time.Time, exists bool) {
+	v := m.updated_at
+	if v == nil {
+		return
+	}
+	return *v, true
+}
+
+// OldUpdatedAt returns the old "updated_at" field's value of the LearningDataset entity.
+// If the LearningDataset object wasn't provided to the builder, the object is fetched from the database.
+// An error is returned if the mutation operation is not UpdateOne, or the database query fails.
+func (m *LearningDatasetMutation) OldUpdatedAt(ctx context.Context) (v time.Time, err error) {
+	if !m.op.Is(OpUpdateOne) {
+		return v, errors.New("OldUpdatedAt is only allowed on UpdateOne operations")
+	}
+	if m.id == nil || m.oldValue == nil {
+		return v, errors.New("OldUpdatedAt requires an ID field in the mutation")
+	}
+	oldValue, err := m.oldValue(ctx)
+	if err != nil {
+		return v, fmt.Errorf("querying old value for OldUpdatedAt: %w", err)
+	}
+	return oldValue.UpdatedAt, nil
+}
+
+// ResetUpdatedAt resets all changes to the "updated_at" field.
+func (m *LearningDatasetMutation) ResetUpdatedAt() {
+	m.updated_at = nil
+}
+
+// Where appends a list predicates to the LearningDatasetMutation builder.
+func (m *LearningDatasetMutation) Where(ps ...predicate.LearningDataset) {
+	m.predicates = append(m.predicates, ps...)
+}
+
+// WhereP appends storage-level predicates to the LearningDatasetMutation builder. Using this method,
+// users can use type-assertion to append predicates that do not depend on any generated package.
+func (m *LearningDatasetMutation) WhereP(ps ...func(*sql.Selector)) {
+	p := make([]predicate.LearningDataset, len(ps))
+	for i := range ps {
+		p[i] = ps[i]
+	}
+	m.Where(p...)
+}
+
+// Op returns the operation name.
+func (m *LearningDatasetMutation) Op() Op {
+	return m.op
+}
+
+// SetOp allows setting the mutation operation.
+func (m *LearningDatasetMutation) SetOp(op Op) {
+	m.op = op
+}
+
+// Type returns the node type of this mutation (LearningDataset).
+func (m *LearningDatasetMutation) Type() string {
+	return m.typ
+}
+
+// Fields returns all fields that were changed during this mutation. Note that in
+// order to get all numeric fields that were incremented/decremented, call
+// AddedFields().
+func (m *LearningDatasetMutation) Fields() []string {
+	fields := make([]string, 0, 16)
+	if m.tenant_id != nil {
+		fields = append(fields, learningdataset.FieldTenantID)
+	}
+	if m.name != nil {
+		fields = append(fields, learningdataset.FieldName)
+	}
+	if m.version != nil {
+		fields = append(fields, learningdataset.FieldVersion)
+	}
+	if m.task_type != nil {
+		fields = append(fields, learningdataset.FieldTaskType)
+	}
+	if m.source != nil {
+		fields = append(fields, learningdataset.FieldSource)
+	}
+	if m.train_count != nil {
+		fields = append(fields, learningdataset.FieldTrainCount)
+	}
+	if m.val_count != nil {
+		fields = append(fields, learningdataset.FieldValCount)
+	}
+	if m.test_count != nil {
+		fields = append(fields, learningdataset.FieldTestCount)
+	}
+	if m.split_manifest != nil {
+		fields = append(fields, learningdataset.FieldSplitManifest)
+	}
+	if m.content_checksum != nil {
+		fields = append(fields, learningdataset.FieldContentChecksum)
+	}
+	if m.leakage_checked != nil {
+		fields = append(fields, learningdataset.FieldLeakageChecked)
+	}
+	if m.leakage_report != nil {
+		fields = append(fields, learningdataset.FieldLeakageReport)
+	}
+	if m.status != nil {
+		fields = append(fields, learningdataset.FieldStatus)
+	}
+	if m.created_by != nil {
+		fields = append(fields, learningdataset.FieldCreatedBy)
+	}
+	if m.created_at != nil {
+		fields = append(fields, learningdataset.FieldCreatedAt)
+	}
+	if m.updated_at != nil {
+		fields = append(fields, learningdataset.FieldUpdatedAt)
+	}
+	return fields
+}
+
+// Field returns the value of a field with the given name. The second boolean
+// return value indicates that this field was not set, or was not defined in the
+// schema.
+func (m *LearningDatasetMutation) Field(name string) (ent.Value, bool) {
+	switch name {
+	case learningdataset.FieldTenantID:
+		return m.TenantID()
+	case learningdataset.FieldName:
+		return m.Name()
+	case learningdataset.FieldVersion:
+		return m.Version()
+	case learningdataset.FieldTaskType:
+		return m.TaskType()
+	case learningdataset.FieldSource:
+		return m.Source()
+	case learningdataset.FieldTrainCount:
+		return m.TrainCount()
+	case learningdataset.FieldValCount:
+		return m.ValCount()
+	case learningdataset.FieldTestCount:
+		return m.TestCount()
+	case learningdataset.FieldSplitManifest:
+		return m.SplitManifest()
+	case learningdataset.FieldContentChecksum:
+		return m.ContentChecksum()
+	case learningdataset.FieldLeakageChecked:
+		return m.LeakageChecked()
+	case learningdataset.FieldLeakageReport:
+		return m.LeakageReport()
+	case learningdataset.FieldStatus:
+		return m.Status()
+	case learningdataset.FieldCreatedBy:
+		return m.CreatedBy()
+	case learningdataset.FieldCreatedAt:
+		return m.CreatedAt()
+	case learningdataset.FieldUpdatedAt:
+		return m.UpdatedAt()
+	}
+	return nil, false
+}
+
+// OldField returns the old value of the field from the database. An error is
+// returned if the mutation operation is not UpdateOne, or the query to the
+// database failed.
+func (m *LearningDatasetMutation) OldField(ctx context.Context, name string) (ent.Value, error) {
+	switch name {
+	case learningdataset.FieldTenantID:
+		return m.OldTenantID(ctx)
+	case learningdataset.FieldName:
+		return m.OldName(ctx)
+	case learningdataset.FieldVersion:
+		return m.OldVersion(ctx)
+	case learningdataset.FieldTaskType:
+		return m.OldTaskType(ctx)
+	case learningdataset.FieldSource:
+		return m.OldSource(ctx)
+	case learningdataset.FieldTrainCount:
+		return m.OldTrainCount(ctx)
+	case learningdataset.FieldValCount:
+		return m.OldValCount(ctx)
+	case learningdataset.FieldTestCount:
+		return m.OldTestCount(ctx)
+	case learningdataset.FieldSplitManifest:
+		return m.OldSplitManifest(ctx)
+	case learningdataset.FieldContentChecksum:
+		return m.OldContentChecksum(ctx)
+	case learningdataset.FieldLeakageChecked:
+		return m.OldLeakageChecked(ctx)
+	case learningdataset.FieldLeakageReport:
+		return m.OldLeakageReport(ctx)
+	case learningdataset.FieldStatus:
+		return m.OldStatus(ctx)
+	case learningdataset.FieldCreatedBy:
+		return m.OldCreatedBy(ctx)
+	case learningdataset.FieldCreatedAt:
+		return m.OldCreatedAt(ctx)
+	case learningdataset.FieldUpdatedAt:
+		return m.OldUpdatedAt(ctx)
+	}
+	return nil, fmt.Errorf("unknown LearningDataset field %s", name)
+}
+
+// SetField sets the value of a field with the given name. It returns an error if
+// the field is not defined in the schema, or if the type mismatched the field
+// type.
+func (m *LearningDatasetMutation) SetField(name string, value ent.Value) error {
+	switch name {
+	case learningdataset.FieldTenantID:
+		v, ok := value.(int)
+		if !ok {
+			return fmt.Errorf("unexpected type %T for field %s", value, name)
+		}
+		m.SetTenantID(v)
+		return nil
+	case learningdataset.FieldName:
+		v, ok := value.(string)
+		if !ok {
+			return fmt.Errorf("unexpected type %T for field %s", value, name)
+		}
+		m.SetName(v)
+		return nil
+	case learningdataset.FieldVersion:
+		v, ok := value.(string)
+		if !ok {
+			return fmt.Errorf("unexpected type %T for field %s", value, name)
+		}
+		m.SetVersion(v)
+		return nil
+	case learningdataset.FieldTaskType:
+		v, ok := value.(string)
+		if !ok {
+			return fmt.Errorf("unexpected type %T for field %s", value, name)
+		}
+		m.SetTaskType(v)
+		return nil
+	case learningdataset.FieldSource:
+		v, ok := value.(string)
+		if !ok {
+			return fmt.Errorf("unexpected type %T for field %s", value, name)
+		}
+		m.SetSource(v)
+		return nil
+	case learningdataset.FieldTrainCount:
+		v, ok := value.(int)
+		if !ok {
+			return fmt.Errorf("unexpected type %T for field %s", value, name)
+		}
+		m.SetTrainCount(v)
+		return nil
+	case learningdataset.FieldValCount:
+		v, ok := value.(int)
+		if !ok {
+			return fmt.Errorf("unexpected type %T for field %s", value, name)
+		}
+		m.SetValCount(v)
+		return nil
+	case learningdataset.FieldTestCount:
+		v, ok := value.(int)
+		if !ok {
+			return fmt.Errorf("unexpected type %T for field %s", value, name)
+		}
+		m.SetTestCount(v)
+		return nil
+	case learningdataset.FieldSplitManifest:
+		v, ok := value.(map[string][]string)
+		if !ok {
+			return fmt.Errorf("unexpected type %T for field %s", value, name)
+		}
+		m.SetSplitManifest(v)
+		return nil
+	case learningdataset.FieldContentChecksum:
+		v, ok := value.(string)
+		if !ok {
+			return fmt.Errorf("unexpected type %T for field %s", value, name)
+		}
+		m.SetContentChecksum(v)
+		return nil
+	case learningdataset.FieldLeakageChecked:
+		v, ok := value.(bool)
+		if !ok {
+			return fmt.Errorf("unexpected type %T for field %s", value, name)
+		}
+		m.SetLeakageChecked(v)
+		return nil
+	case learningdataset.FieldLeakageReport:
+		v, ok := value.(string)
+		if !ok {
+			return fmt.Errorf("unexpected type %T for field %s", value, name)
+		}
+		m.SetLeakageReport(v)
+		return nil
+	case learningdataset.FieldStatus:
+		v, ok := value.(string)
+		if !ok {
+			return fmt.Errorf("unexpected type %T for field %s", value, name)
+		}
+		m.SetStatus(v)
+		return nil
+	case learningdataset.FieldCreatedBy:
+		v, ok := value.(string)
+		if !ok {
+			return fmt.Errorf("unexpected type %T for field %s", value, name)
+		}
+		m.SetCreatedBy(v)
+		return nil
+	case learningdataset.FieldCreatedAt:
+		v, ok := value.(time.Time)
+		if !ok {
+			return fmt.Errorf("unexpected type %T for field %s", value, name)
+		}
+		m.SetCreatedAt(v)
+		return nil
+	case learningdataset.FieldUpdatedAt:
+		v, ok := value.(time.Time)
+		if !ok {
+			return fmt.Errorf("unexpected type %T for field %s", value, name)
+		}
+		m.SetUpdatedAt(v)
+		return nil
+	}
+	return fmt.Errorf("unknown LearningDataset field %s", name)
+}
+
+// AddedFields returns all numeric fields that were incremented/decremented during
+// this mutation.
+func (m *LearningDatasetMutation) AddedFields() []string {
+	var fields []string
+	if m.addtenant_id != nil {
+		fields = append(fields, learningdataset.FieldTenantID)
+	}
+	if m.addtrain_count != nil {
+		fields = append(fields, learningdataset.FieldTrainCount)
+	}
+	if m.addval_count != nil {
+		fields = append(fields, learningdataset.FieldValCount)
+	}
+	if m.addtest_count != nil {
+		fields = append(fields, learningdataset.FieldTestCount)
+	}
+	return fields
+}
+
+// AddedField returns the numeric value that was incremented/decremented on a field
+// with the given name. The second boolean return value indicates that this field
+// was not set, or was not defined in the schema.
+func (m *LearningDatasetMutation) AddedField(name string) (ent.Value, bool) {
+	switch name {
+	case learningdataset.FieldTenantID:
+		return m.AddedTenantID()
+	case learningdataset.FieldTrainCount:
+		return m.AddedTrainCount()
+	case learningdataset.FieldValCount:
+		return m.AddedValCount()
+	case learningdataset.FieldTestCount:
+		return m.AddedTestCount()
+	}
+	return nil, false
+}
+
+// AddField adds the value to the field with the given name. It returns an error if
+// the field is not defined in the schema, or if the type mismatched the field
+// type.
+func (m *LearningDatasetMutation) AddField(name string, value ent.Value) error {
+	switch name {
+	case learningdataset.FieldTenantID:
+		v, ok := value.(int)
+		if !ok {
+			return fmt.Errorf("unexpected type %T for field %s", value, name)
+		}
+		m.AddTenantID(v)
+		return nil
+	case learningdataset.FieldTrainCount:
+		v, ok := value.(int)
+		if !ok {
+			return fmt.Errorf("unexpected type %T for field %s", value, name)
+		}
+		m.AddTrainCount(v)
+		return nil
+	case learningdataset.FieldValCount:
+		v, ok := value.(int)
+		if !ok {
+			return fmt.Errorf("unexpected type %T for field %s", value, name)
+		}
+		m.AddValCount(v)
+		return nil
+	case learningdataset.FieldTestCount:
+		v, ok := value.(int)
+		if !ok {
+			return fmt.Errorf("unexpected type %T for field %s", value, name)
+		}
+		m.AddTestCount(v)
+		return nil
+	}
+	return fmt.Errorf("unknown LearningDataset numeric field %s", name)
+}
+
+// ClearedFields returns all nullable fields that were cleared during this
+// mutation.
+func (m *LearningDatasetMutation) ClearedFields() []string {
+	return nil
+}
+
+// FieldCleared returns a boolean indicating if a field with the given name was
+// cleared in this mutation.
+func (m *LearningDatasetMutation) FieldCleared(name string) bool {
+	_, ok := m.clearedFields[name]
+	return ok
+}
+
+// ClearField clears the value of the field with the given name. It returns an
+// error if the field is not defined in the schema.
+func (m *LearningDatasetMutation) ClearField(name string) error {
+	return fmt.Errorf("unknown LearningDataset nullable field %s", name)
+}
+
+// ResetField resets all changes in the mutation for the field with the given name.
+// It returns an error if the field is not defined in the schema.
+func (m *LearningDatasetMutation) ResetField(name string) error {
+	switch name {
+	case learningdataset.FieldTenantID:
+		m.ResetTenantID()
+		return nil
+	case learningdataset.FieldName:
+		m.ResetName()
+		return nil
+	case learningdataset.FieldVersion:
+		m.ResetVersion()
+		return nil
+	case learningdataset.FieldTaskType:
+		m.ResetTaskType()
+		return nil
+	case learningdataset.FieldSource:
+		m.ResetSource()
+		return nil
+	case learningdataset.FieldTrainCount:
+		m.ResetTrainCount()
+		return nil
+	case learningdataset.FieldValCount:
+		m.ResetValCount()
+		return nil
+	case learningdataset.FieldTestCount:
+		m.ResetTestCount()
+		return nil
+	case learningdataset.FieldSplitManifest:
+		m.ResetSplitManifest()
+		return nil
+	case learningdataset.FieldContentChecksum:
+		m.ResetContentChecksum()
+		return nil
+	case learningdataset.FieldLeakageChecked:
+		m.ResetLeakageChecked()
+		return nil
+	case learningdataset.FieldLeakageReport:
+		m.ResetLeakageReport()
+		return nil
+	case learningdataset.FieldStatus:
+		m.ResetStatus()
+		return nil
+	case learningdataset.FieldCreatedBy:
+		m.ResetCreatedBy()
+		return nil
+	case learningdataset.FieldCreatedAt:
+		m.ResetCreatedAt()
+		return nil
+	case learningdataset.FieldUpdatedAt:
+		m.ResetUpdatedAt()
+		return nil
+	}
+	return fmt.Errorf("unknown LearningDataset field %s", name)
+}
+
+// AddedEdges returns all edge names that were set/added in this mutation.
+func (m *LearningDatasetMutation) AddedEdges() []string {
+	edges := make([]string, 0, 0)
+	return edges
+}
+
+// AddedIDs returns all IDs (to other nodes) that were added for the given edge
+// name in this mutation.
+func (m *LearningDatasetMutation) AddedIDs(name string) []ent.Value {
+	return nil
+}
+
+// RemovedEdges returns all edge names that were removed in this mutation.
+func (m *LearningDatasetMutation) RemovedEdges() []string {
+	edges := make([]string, 0, 0)
+	return edges
+}
+
+// RemovedIDs returns all IDs (to other nodes) that were removed for the edge with
+// the given name in this mutation.
+func (m *LearningDatasetMutation) RemovedIDs(name string) []ent.Value {
+	return nil
+}
+
+// ClearedEdges returns all edge names that were cleared in this mutation.
+func (m *LearningDatasetMutation) ClearedEdges() []string {
+	edges := make([]string, 0, 0)
+	return edges
+}
+
+// EdgeCleared returns a boolean which indicates if the edge with the given name
+// was cleared in this mutation.
+func (m *LearningDatasetMutation) EdgeCleared(name string) bool {
+	return false
+}
+
+// ClearEdge clears the value of the edge with the given name. It returns an error
+// if that edge is not defined in the schema.
+func (m *LearningDatasetMutation) ClearEdge(name string) error {
+	return fmt.Errorf("unknown LearningDataset unique edge %s", name)
+}
+
+// ResetEdge resets all changes to the edge with the given name in this mutation.
+// It returns an error if the edge is not defined in the schema.
+func (m *LearningDatasetMutation) ResetEdge(name string) error {
+	return fmt.Errorf("unknown LearningDataset edge %s", name)
+}
+
+// LearningJobMutation represents an operation that mutates the LearningJob nodes in the graph.
+type LearningJobMutation struct {
+	config
+	op                            Op
+	typ                           string
+	id                            *int
+	tenant_id                     *int
+	addtenant_id                  *int
+	dataset_id                    *int
+	adddataset_id                 *int
+	base_skill_version_id         *int
+	addbase_skill_version_id      *int
+	skill_code                    *string
+	status                        *string
+	idempotency_key               *string
+	budget_max_tokens             *int
+	addbudget_max_tokens          *int
+	budget_max_runtime_seconds    *int
+	addbudget_max_runtime_seconds *int
+	budget_max_cost_micros        *int
+	addbudget_max_cost_micros     *int
+	consumed_tokens               *int
+	addconsumed_tokens            *int
+	consumed_runtime_seconds      *int
+	addconsumed_runtime_seconds   *int
+	consumed_cost_micros          *int
+	addconsumed_cost_micros       *int
+	attempts                      *int
+	addattempts                   *int
+	max_attempts                  *int
+	addmax_attempts               *int
+	lease_owner                   *string
+	lease_expires_at              *time.Time
+	_config                       *map[string]interface{}
+	error_class                   *string
+	error_message                 *string
+	cancel_requested              *bool
+	started_at                    *time.Time
+	finished_at                   *time.Time
+	created_by                    *string
+	created_at                    *time.Time
+	updated_at                    *time.Time
+	clearedFields                 map[string]struct{}
+	done                          bool
+	oldValue                      func(context.Context) (*LearningJob, error)
+	predicates                    []predicate.LearningJob
+}
+
+var _ ent.Mutation = (*LearningJobMutation)(nil)
+
+// learningjobOption allows management of the mutation configuration using functional options.
+type learningjobOption func(*LearningJobMutation)
+
+// newLearningJobMutation creates new mutation for the LearningJob entity.
+func newLearningJobMutation(c config, op Op, opts ...learningjobOption) *LearningJobMutation {
+	m := &LearningJobMutation{
+		config:        c,
+		op:            op,
+		typ:           TypeLearningJob,
+		clearedFields: make(map[string]struct{}),
+	}
+	for _, opt := range opts {
+		opt(m)
+	}
+	return m
+}
+
+// withLearningJobID sets the ID field of the mutation.
+func withLearningJobID(id int) learningjobOption {
+	return func(m *LearningJobMutation) {
+		var (
+			err   error
+			once  sync.Once
+			value *LearningJob
+		)
+		m.oldValue = func(ctx context.Context) (*LearningJob, error) {
+			once.Do(func() {
+				if m.done {
+					err = errors.New("querying old values post mutation is not allowed")
+				} else {
+					value, err = m.Client().LearningJob.Get(ctx, id)
+				}
+			})
+			return value, err
+		}
+		m.id = &id
+	}
+}
+
+// withLearningJob sets the old LearningJob of the mutation.
+func withLearningJob(node *LearningJob) learningjobOption {
+	return func(m *LearningJobMutation) {
+		m.oldValue = func(context.Context) (*LearningJob, error) {
+			return node, nil
+		}
+		m.id = &node.ID
+	}
+}
+
+// Client returns a new `ent.Client` from the mutation. If the mutation was
+// executed in a transaction (ent.Tx), a transactional client is returned.
+func (m LearningJobMutation) Client() *Client {
+	client := &Client{config: m.config}
+	client.init()
+	return client
+}
+
+// Tx returns an `ent.Tx` for mutations that were executed in transactions;
+// it returns an error otherwise.
+func (m LearningJobMutation) Tx() (*Tx, error) {
+	if _, ok := m.driver.(*txDriver); !ok {
+		return nil, errors.New("ent: mutation is not running in a transaction")
+	}
+	tx := &Tx{config: m.config}
+	tx.init()
+	return tx, nil
+}
+
+// ID returns the ID value in the mutation. Note that the ID is only available
+// if it was provided to the builder or after it was returned from the database.
+func (m *LearningJobMutation) ID() (id int, exists bool) {
+	if m.id == nil {
+		return
+	}
+	return *m.id, true
+}
+
+// IDs queries the database and returns the entity ids that match the mutation's predicate.
+// That means, if the mutation is applied within a transaction with an isolation level such
+// as sql.LevelSerializable, the returned ids match the ids of the rows that will be updated
+// or updated by the mutation.
+func (m *LearningJobMutation) IDs(ctx context.Context) ([]int, error) {
+	switch {
+	case m.op.Is(OpUpdateOne | OpDeleteOne):
+		id, exists := m.ID()
+		if exists {
+			return []int{id}, nil
+		}
+		fallthrough
+	case m.op.Is(OpUpdate | OpDelete):
+		return m.Client().LearningJob.Query().Where(m.predicates...).IDs(ctx)
+	default:
+		return nil, fmt.Errorf("IDs is not allowed on %s operations", m.op)
+	}
+}
+
+// SetTenantID sets the "tenant_id" field.
+func (m *LearningJobMutation) SetTenantID(i int) {
+	m.tenant_id = &i
+	m.addtenant_id = nil
+}
+
+// TenantID returns the value of the "tenant_id" field in the mutation.
+func (m *LearningJobMutation) TenantID() (r int, exists bool) {
+	v := m.tenant_id
+	if v == nil {
+		return
+	}
+	return *v, true
+}
+
+// OldTenantID returns the old "tenant_id" field's value of the LearningJob entity.
+// If the LearningJob object wasn't provided to the builder, the object is fetched from the database.
+// An error is returned if the mutation operation is not UpdateOne, or the database query fails.
+func (m *LearningJobMutation) OldTenantID(ctx context.Context) (v int, err error) {
+	if !m.op.Is(OpUpdateOne) {
+		return v, errors.New("OldTenantID is only allowed on UpdateOne operations")
+	}
+	if m.id == nil || m.oldValue == nil {
+		return v, errors.New("OldTenantID requires an ID field in the mutation")
+	}
+	oldValue, err := m.oldValue(ctx)
+	if err != nil {
+		return v, fmt.Errorf("querying old value for OldTenantID: %w", err)
+	}
+	return oldValue.TenantID, nil
+}
+
+// AddTenantID adds i to the "tenant_id" field.
+func (m *LearningJobMutation) AddTenantID(i int) {
+	if m.addtenant_id != nil {
+		*m.addtenant_id += i
+	} else {
+		m.addtenant_id = &i
+	}
+}
+
+// AddedTenantID returns the value that was added to the "tenant_id" field in this mutation.
+func (m *LearningJobMutation) AddedTenantID() (r int, exists bool) {
+	v := m.addtenant_id
+	if v == nil {
+		return
+	}
+	return *v, true
+}
+
+// ResetTenantID resets all changes to the "tenant_id" field.
+func (m *LearningJobMutation) ResetTenantID() {
+	m.tenant_id = nil
+	m.addtenant_id = nil
+}
+
+// SetDatasetID sets the "dataset_id" field.
+func (m *LearningJobMutation) SetDatasetID(i int) {
+	m.dataset_id = &i
+	m.adddataset_id = nil
+}
+
+// DatasetID returns the value of the "dataset_id" field in the mutation.
+func (m *LearningJobMutation) DatasetID() (r int, exists bool) {
+	v := m.dataset_id
+	if v == nil {
+		return
+	}
+	return *v, true
+}
+
+// OldDatasetID returns the old "dataset_id" field's value of the LearningJob entity.
+// If the LearningJob object wasn't provided to the builder, the object is fetched from the database.
+// An error is returned if the mutation operation is not UpdateOne, or the database query fails.
+func (m *LearningJobMutation) OldDatasetID(ctx context.Context) (v int, err error) {
+	if !m.op.Is(OpUpdateOne) {
+		return v, errors.New("OldDatasetID is only allowed on UpdateOne operations")
+	}
+	if m.id == nil || m.oldValue == nil {
+		return v, errors.New("OldDatasetID requires an ID field in the mutation")
+	}
+	oldValue, err := m.oldValue(ctx)
+	if err != nil {
+		return v, fmt.Errorf("querying old value for OldDatasetID: %w", err)
+	}
+	return oldValue.DatasetID, nil
+}
+
+// AddDatasetID adds i to the "dataset_id" field.
+func (m *LearningJobMutation) AddDatasetID(i int) {
+	if m.adddataset_id != nil {
+		*m.adddataset_id += i
+	} else {
+		m.adddataset_id = &i
+	}
+}
+
+// AddedDatasetID returns the value that was added to the "dataset_id" field in this mutation.
+func (m *LearningJobMutation) AddedDatasetID() (r int, exists bool) {
+	v := m.adddataset_id
+	if v == nil {
+		return
+	}
+	return *v, true
+}
+
+// ResetDatasetID resets all changes to the "dataset_id" field.
+func (m *LearningJobMutation) ResetDatasetID() {
+	m.dataset_id = nil
+	m.adddataset_id = nil
+}
+
+// SetBaseSkillVersionID sets the "base_skill_version_id" field.
+func (m *LearningJobMutation) SetBaseSkillVersionID(i int) {
+	m.base_skill_version_id = &i
+	m.addbase_skill_version_id = nil
+}
+
+// BaseSkillVersionID returns the value of the "base_skill_version_id" field in the mutation.
+func (m *LearningJobMutation) BaseSkillVersionID() (r int, exists bool) {
+	v := m.base_skill_version_id
+	if v == nil {
+		return
+	}
+	return *v, true
+}
+
+// OldBaseSkillVersionID returns the old "base_skill_version_id" field's value of the LearningJob entity.
+// If the LearningJob object wasn't provided to the builder, the object is fetched from the database.
+// An error is returned if the mutation operation is not UpdateOne, or the database query fails.
+func (m *LearningJobMutation) OldBaseSkillVersionID(ctx context.Context) (v int, err error) {
+	if !m.op.Is(OpUpdateOne) {
+		return v, errors.New("OldBaseSkillVersionID is only allowed on UpdateOne operations")
+	}
+	if m.id == nil || m.oldValue == nil {
+		return v, errors.New("OldBaseSkillVersionID requires an ID field in the mutation")
+	}
+	oldValue, err := m.oldValue(ctx)
+	if err != nil {
+		return v, fmt.Errorf("querying old value for OldBaseSkillVersionID: %w", err)
+	}
+	return oldValue.BaseSkillVersionID, nil
+}
+
+// AddBaseSkillVersionID adds i to the "base_skill_version_id" field.
+func (m *LearningJobMutation) AddBaseSkillVersionID(i int) {
+	if m.addbase_skill_version_id != nil {
+		*m.addbase_skill_version_id += i
+	} else {
+		m.addbase_skill_version_id = &i
+	}
+}
+
+// AddedBaseSkillVersionID returns the value that was added to the "base_skill_version_id" field in this mutation.
+func (m *LearningJobMutation) AddedBaseSkillVersionID() (r int, exists bool) {
+	v := m.addbase_skill_version_id
+	if v == nil {
+		return
+	}
+	return *v, true
+}
+
+// ResetBaseSkillVersionID resets all changes to the "base_skill_version_id" field.
+func (m *LearningJobMutation) ResetBaseSkillVersionID() {
+	m.base_skill_version_id = nil
+	m.addbase_skill_version_id = nil
+}
+
+// SetSkillCode sets the "skill_code" field.
+func (m *LearningJobMutation) SetSkillCode(s string) {
+	m.skill_code = &s
+}
+
+// SkillCode returns the value of the "skill_code" field in the mutation.
+func (m *LearningJobMutation) SkillCode() (r string, exists bool) {
+	v := m.skill_code
+	if v == nil {
+		return
+	}
+	return *v, true
+}
+
+// OldSkillCode returns the old "skill_code" field's value of the LearningJob entity.
+// If the LearningJob object wasn't provided to the builder, the object is fetched from the database.
+// An error is returned if the mutation operation is not UpdateOne, or the database query fails.
+func (m *LearningJobMutation) OldSkillCode(ctx context.Context) (v string, err error) {
+	if !m.op.Is(OpUpdateOne) {
+		return v, errors.New("OldSkillCode is only allowed on UpdateOne operations")
+	}
+	if m.id == nil || m.oldValue == nil {
+		return v, errors.New("OldSkillCode requires an ID field in the mutation")
+	}
+	oldValue, err := m.oldValue(ctx)
+	if err != nil {
+		return v, fmt.Errorf("querying old value for OldSkillCode: %w", err)
+	}
+	return oldValue.SkillCode, nil
+}
+
+// ResetSkillCode resets all changes to the "skill_code" field.
+func (m *LearningJobMutation) ResetSkillCode() {
+	m.skill_code = nil
+}
+
+// SetStatus sets the "status" field.
+func (m *LearningJobMutation) SetStatus(s string) {
+	m.status = &s
+}
+
+// Status returns the value of the "status" field in the mutation.
+func (m *LearningJobMutation) Status() (r string, exists bool) {
+	v := m.status
+	if v == nil {
+		return
+	}
+	return *v, true
+}
+
+// OldStatus returns the old "status" field's value of the LearningJob entity.
+// If the LearningJob object wasn't provided to the builder, the object is fetched from the database.
+// An error is returned if the mutation operation is not UpdateOne, or the database query fails.
+func (m *LearningJobMutation) OldStatus(ctx context.Context) (v string, err error) {
+	if !m.op.Is(OpUpdateOne) {
+		return v, errors.New("OldStatus is only allowed on UpdateOne operations")
+	}
+	if m.id == nil || m.oldValue == nil {
+		return v, errors.New("OldStatus requires an ID field in the mutation")
+	}
+	oldValue, err := m.oldValue(ctx)
+	if err != nil {
+		return v, fmt.Errorf("querying old value for OldStatus: %w", err)
+	}
+	return oldValue.Status, nil
+}
+
+// ResetStatus resets all changes to the "status" field.
+func (m *LearningJobMutation) ResetStatus() {
+	m.status = nil
+}
+
+// SetIdempotencyKey sets the "idempotency_key" field.
+func (m *LearningJobMutation) SetIdempotencyKey(s string) {
+	m.idempotency_key = &s
+}
+
+// IdempotencyKey returns the value of the "idempotency_key" field in the mutation.
+func (m *LearningJobMutation) IdempotencyKey() (r string, exists bool) {
+	v := m.idempotency_key
+	if v == nil {
+		return
+	}
+	return *v, true
+}
+
+// OldIdempotencyKey returns the old "idempotency_key" field's value of the LearningJob entity.
+// If the LearningJob object wasn't provided to the builder, the object is fetched from the database.
+// An error is returned if the mutation operation is not UpdateOne, or the database query fails.
+func (m *LearningJobMutation) OldIdempotencyKey(ctx context.Context) (v string, err error) {
+	if !m.op.Is(OpUpdateOne) {
+		return v, errors.New("OldIdempotencyKey is only allowed on UpdateOne operations")
+	}
+	if m.id == nil || m.oldValue == nil {
+		return v, errors.New("OldIdempotencyKey requires an ID field in the mutation")
+	}
+	oldValue, err := m.oldValue(ctx)
+	if err != nil {
+		return v, fmt.Errorf("querying old value for OldIdempotencyKey: %w", err)
+	}
+	return oldValue.IdempotencyKey, nil
+}
+
+// ResetIdempotencyKey resets all changes to the "idempotency_key" field.
+func (m *LearningJobMutation) ResetIdempotencyKey() {
+	m.idempotency_key = nil
+}
+
+// SetBudgetMaxTokens sets the "budget_max_tokens" field.
+func (m *LearningJobMutation) SetBudgetMaxTokens(i int) {
+	m.budget_max_tokens = &i
+	m.addbudget_max_tokens = nil
+}
+
+// BudgetMaxTokens returns the value of the "budget_max_tokens" field in the mutation.
+func (m *LearningJobMutation) BudgetMaxTokens() (r int, exists bool) {
+	v := m.budget_max_tokens
+	if v == nil {
+		return
+	}
+	return *v, true
+}
+
+// OldBudgetMaxTokens returns the old "budget_max_tokens" field's value of the LearningJob entity.
+// If the LearningJob object wasn't provided to the builder, the object is fetched from the database.
+// An error is returned if the mutation operation is not UpdateOne, or the database query fails.
+func (m *LearningJobMutation) OldBudgetMaxTokens(ctx context.Context) (v int, err error) {
+	if !m.op.Is(OpUpdateOne) {
+		return v, errors.New("OldBudgetMaxTokens is only allowed on UpdateOne operations")
+	}
+	if m.id == nil || m.oldValue == nil {
+		return v, errors.New("OldBudgetMaxTokens requires an ID field in the mutation")
+	}
+	oldValue, err := m.oldValue(ctx)
+	if err != nil {
+		return v, fmt.Errorf("querying old value for OldBudgetMaxTokens: %w", err)
+	}
+	return oldValue.BudgetMaxTokens, nil
+}
+
+// AddBudgetMaxTokens adds i to the "budget_max_tokens" field.
+func (m *LearningJobMutation) AddBudgetMaxTokens(i int) {
+	if m.addbudget_max_tokens != nil {
+		*m.addbudget_max_tokens += i
+	} else {
+		m.addbudget_max_tokens = &i
+	}
+}
+
+// AddedBudgetMaxTokens returns the value that was added to the "budget_max_tokens" field in this mutation.
+func (m *LearningJobMutation) AddedBudgetMaxTokens() (r int, exists bool) {
+	v := m.addbudget_max_tokens
+	if v == nil {
+		return
+	}
+	return *v, true
+}
+
+// ResetBudgetMaxTokens resets all changes to the "budget_max_tokens" field.
+func (m *LearningJobMutation) ResetBudgetMaxTokens() {
+	m.budget_max_tokens = nil
+	m.addbudget_max_tokens = nil
+}
+
+// SetBudgetMaxRuntimeSeconds sets the "budget_max_runtime_seconds" field.
+func (m *LearningJobMutation) SetBudgetMaxRuntimeSeconds(i int) {
+	m.budget_max_runtime_seconds = &i
+	m.addbudget_max_runtime_seconds = nil
+}
+
+// BudgetMaxRuntimeSeconds returns the value of the "budget_max_runtime_seconds" field in the mutation.
+func (m *LearningJobMutation) BudgetMaxRuntimeSeconds() (r int, exists bool) {
+	v := m.budget_max_runtime_seconds
+	if v == nil {
+		return
+	}
+	return *v, true
+}
+
+// OldBudgetMaxRuntimeSeconds returns the old "budget_max_runtime_seconds" field's value of the LearningJob entity.
+// If the LearningJob object wasn't provided to the builder, the object is fetched from the database.
+// An error is returned if the mutation operation is not UpdateOne, or the database query fails.
+func (m *LearningJobMutation) OldBudgetMaxRuntimeSeconds(ctx context.Context) (v int, err error) {
+	if !m.op.Is(OpUpdateOne) {
+		return v, errors.New("OldBudgetMaxRuntimeSeconds is only allowed on UpdateOne operations")
+	}
+	if m.id == nil || m.oldValue == nil {
+		return v, errors.New("OldBudgetMaxRuntimeSeconds requires an ID field in the mutation")
+	}
+	oldValue, err := m.oldValue(ctx)
+	if err != nil {
+		return v, fmt.Errorf("querying old value for OldBudgetMaxRuntimeSeconds: %w", err)
+	}
+	return oldValue.BudgetMaxRuntimeSeconds, nil
+}
+
+// AddBudgetMaxRuntimeSeconds adds i to the "budget_max_runtime_seconds" field.
+func (m *LearningJobMutation) AddBudgetMaxRuntimeSeconds(i int) {
+	if m.addbudget_max_runtime_seconds != nil {
+		*m.addbudget_max_runtime_seconds += i
+	} else {
+		m.addbudget_max_runtime_seconds = &i
+	}
+}
+
+// AddedBudgetMaxRuntimeSeconds returns the value that was added to the "budget_max_runtime_seconds" field in this mutation.
+func (m *LearningJobMutation) AddedBudgetMaxRuntimeSeconds() (r int, exists bool) {
+	v := m.addbudget_max_runtime_seconds
+	if v == nil {
+		return
+	}
+	return *v, true
+}
+
+// ResetBudgetMaxRuntimeSeconds resets all changes to the "budget_max_runtime_seconds" field.
+func (m *LearningJobMutation) ResetBudgetMaxRuntimeSeconds() {
+	m.budget_max_runtime_seconds = nil
+	m.addbudget_max_runtime_seconds = nil
+}
+
+// SetBudgetMaxCostMicros sets the "budget_max_cost_micros" field.
+func (m *LearningJobMutation) SetBudgetMaxCostMicros(i int) {
+	m.budget_max_cost_micros = &i
+	m.addbudget_max_cost_micros = nil
+}
+
+// BudgetMaxCostMicros returns the value of the "budget_max_cost_micros" field in the mutation.
+func (m *LearningJobMutation) BudgetMaxCostMicros() (r int, exists bool) {
+	v := m.budget_max_cost_micros
+	if v == nil {
+		return
+	}
+	return *v, true
+}
+
+// OldBudgetMaxCostMicros returns the old "budget_max_cost_micros" field's value of the LearningJob entity.
+// If the LearningJob object wasn't provided to the builder, the object is fetched from the database.
+// An error is returned if the mutation operation is not UpdateOne, or the database query fails.
+func (m *LearningJobMutation) OldBudgetMaxCostMicros(ctx context.Context) (v int, err error) {
+	if !m.op.Is(OpUpdateOne) {
+		return v, errors.New("OldBudgetMaxCostMicros is only allowed on UpdateOne operations")
+	}
+	if m.id == nil || m.oldValue == nil {
+		return v, errors.New("OldBudgetMaxCostMicros requires an ID field in the mutation")
+	}
+	oldValue, err := m.oldValue(ctx)
+	if err != nil {
+		return v, fmt.Errorf("querying old value for OldBudgetMaxCostMicros: %w", err)
+	}
+	return oldValue.BudgetMaxCostMicros, nil
+}
+
+// AddBudgetMaxCostMicros adds i to the "budget_max_cost_micros" field.
+func (m *LearningJobMutation) AddBudgetMaxCostMicros(i int) {
+	if m.addbudget_max_cost_micros != nil {
+		*m.addbudget_max_cost_micros += i
+	} else {
+		m.addbudget_max_cost_micros = &i
+	}
+}
+
+// AddedBudgetMaxCostMicros returns the value that was added to the "budget_max_cost_micros" field in this mutation.
+func (m *LearningJobMutation) AddedBudgetMaxCostMicros() (r int, exists bool) {
+	v := m.addbudget_max_cost_micros
+	if v == nil {
+		return
+	}
+	return *v, true
+}
+
+// ResetBudgetMaxCostMicros resets all changes to the "budget_max_cost_micros" field.
+func (m *LearningJobMutation) ResetBudgetMaxCostMicros() {
+	m.budget_max_cost_micros = nil
+	m.addbudget_max_cost_micros = nil
+}
+
+// SetConsumedTokens sets the "consumed_tokens" field.
+func (m *LearningJobMutation) SetConsumedTokens(i int) {
+	m.consumed_tokens = &i
+	m.addconsumed_tokens = nil
+}
+
+// ConsumedTokens returns the value of the "consumed_tokens" field in the mutation.
+func (m *LearningJobMutation) ConsumedTokens() (r int, exists bool) {
+	v := m.consumed_tokens
+	if v == nil {
+		return
+	}
+	return *v, true
+}
+
+// OldConsumedTokens returns the old "consumed_tokens" field's value of the LearningJob entity.
+// If the LearningJob object wasn't provided to the builder, the object is fetched from the database.
+// An error is returned if the mutation operation is not UpdateOne, or the database query fails.
+func (m *LearningJobMutation) OldConsumedTokens(ctx context.Context) (v int, err error) {
+	if !m.op.Is(OpUpdateOne) {
+		return v, errors.New("OldConsumedTokens is only allowed on UpdateOne operations")
+	}
+	if m.id == nil || m.oldValue == nil {
+		return v, errors.New("OldConsumedTokens requires an ID field in the mutation")
+	}
+	oldValue, err := m.oldValue(ctx)
+	if err != nil {
+		return v, fmt.Errorf("querying old value for OldConsumedTokens: %w", err)
+	}
+	return oldValue.ConsumedTokens, nil
+}
+
+// AddConsumedTokens adds i to the "consumed_tokens" field.
+func (m *LearningJobMutation) AddConsumedTokens(i int) {
+	if m.addconsumed_tokens != nil {
+		*m.addconsumed_tokens += i
+	} else {
+		m.addconsumed_tokens = &i
+	}
+}
+
+// AddedConsumedTokens returns the value that was added to the "consumed_tokens" field in this mutation.
+func (m *LearningJobMutation) AddedConsumedTokens() (r int, exists bool) {
+	v := m.addconsumed_tokens
+	if v == nil {
+		return
+	}
+	return *v, true
+}
+
+// ResetConsumedTokens resets all changes to the "consumed_tokens" field.
+func (m *LearningJobMutation) ResetConsumedTokens() {
+	m.consumed_tokens = nil
+	m.addconsumed_tokens = nil
+}
+
+// SetConsumedRuntimeSeconds sets the "consumed_runtime_seconds" field.
+func (m *LearningJobMutation) SetConsumedRuntimeSeconds(i int) {
+	m.consumed_runtime_seconds = &i
+	m.addconsumed_runtime_seconds = nil
+}
+
+// ConsumedRuntimeSeconds returns the value of the "consumed_runtime_seconds" field in the mutation.
+func (m *LearningJobMutation) ConsumedRuntimeSeconds() (r int, exists bool) {
+	v := m.consumed_runtime_seconds
+	if v == nil {
+		return
+	}
+	return *v, true
+}
+
+// OldConsumedRuntimeSeconds returns the old "consumed_runtime_seconds" field's value of the LearningJob entity.
+// If the LearningJob object wasn't provided to the builder, the object is fetched from the database.
+// An error is returned if the mutation operation is not UpdateOne, or the database query fails.
+func (m *LearningJobMutation) OldConsumedRuntimeSeconds(ctx context.Context) (v int, err error) {
+	if !m.op.Is(OpUpdateOne) {
+		return v, errors.New("OldConsumedRuntimeSeconds is only allowed on UpdateOne operations")
+	}
+	if m.id == nil || m.oldValue == nil {
+		return v, errors.New("OldConsumedRuntimeSeconds requires an ID field in the mutation")
+	}
+	oldValue, err := m.oldValue(ctx)
+	if err != nil {
+		return v, fmt.Errorf("querying old value for OldConsumedRuntimeSeconds: %w", err)
+	}
+	return oldValue.ConsumedRuntimeSeconds, nil
+}
+
+// AddConsumedRuntimeSeconds adds i to the "consumed_runtime_seconds" field.
+func (m *LearningJobMutation) AddConsumedRuntimeSeconds(i int) {
+	if m.addconsumed_runtime_seconds != nil {
+		*m.addconsumed_runtime_seconds += i
+	} else {
+		m.addconsumed_runtime_seconds = &i
+	}
+}
+
+// AddedConsumedRuntimeSeconds returns the value that was added to the "consumed_runtime_seconds" field in this mutation.
+func (m *LearningJobMutation) AddedConsumedRuntimeSeconds() (r int, exists bool) {
+	v := m.addconsumed_runtime_seconds
+	if v == nil {
+		return
+	}
+	return *v, true
+}
+
+// ResetConsumedRuntimeSeconds resets all changes to the "consumed_runtime_seconds" field.
+func (m *LearningJobMutation) ResetConsumedRuntimeSeconds() {
+	m.consumed_runtime_seconds = nil
+	m.addconsumed_runtime_seconds = nil
+}
+
+// SetConsumedCostMicros sets the "consumed_cost_micros" field.
+func (m *LearningJobMutation) SetConsumedCostMicros(i int) {
+	m.consumed_cost_micros = &i
+	m.addconsumed_cost_micros = nil
+}
+
+// ConsumedCostMicros returns the value of the "consumed_cost_micros" field in the mutation.
+func (m *LearningJobMutation) ConsumedCostMicros() (r int, exists bool) {
+	v := m.consumed_cost_micros
+	if v == nil {
+		return
+	}
+	return *v, true
+}
+
+// OldConsumedCostMicros returns the old "consumed_cost_micros" field's value of the LearningJob entity.
+// If the LearningJob object wasn't provided to the builder, the object is fetched from the database.
+// An error is returned if the mutation operation is not UpdateOne, or the database query fails.
+func (m *LearningJobMutation) OldConsumedCostMicros(ctx context.Context) (v int, err error) {
+	if !m.op.Is(OpUpdateOne) {
+		return v, errors.New("OldConsumedCostMicros is only allowed on UpdateOne operations")
+	}
+	if m.id == nil || m.oldValue == nil {
+		return v, errors.New("OldConsumedCostMicros requires an ID field in the mutation")
+	}
+	oldValue, err := m.oldValue(ctx)
+	if err != nil {
+		return v, fmt.Errorf("querying old value for OldConsumedCostMicros: %w", err)
+	}
+	return oldValue.ConsumedCostMicros, nil
+}
+
+// AddConsumedCostMicros adds i to the "consumed_cost_micros" field.
+func (m *LearningJobMutation) AddConsumedCostMicros(i int) {
+	if m.addconsumed_cost_micros != nil {
+		*m.addconsumed_cost_micros += i
+	} else {
+		m.addconsumed_cost_micros = &i
+	}
+}
+
+// AddedConsumedCostMicros returns the value that was added to the "consumed_cost_micros" field in this mutation.
+func (m *LearningJobMutation) AddedConsumedCostMicros() (r int, exists bool) {
+	v := m.addconsumed_cost_micros
+	if v == nil {
+		return
+	}
+	return *v, true
+}
+
+// ResetConsumedCostMicros resets all changes to the "consumed_cost_micros" field.
+func (m *LearningJobMutation) ResetConsumedCostMicros() {
+	m.consumed_cost_micros = nil
+	m.addconsumed_cost_micros = nil
+}
+
+// SetAttempts sets the "attempts" field.
+func (m *LearningJobMutation) SetAttempts(i int) {
+	m.attempts = &i
+	m.addattempts = nil
+}
+
+// Attempts returns the value of the "attempts" field in the mutation.
+func (m *LearningJobMutation) Attempts() (r int, exists bool) {
+	v := m.attempts
+	if v == nil {
+		return
+	}
+	return *v, true
+}
+
+// OldAttempts returns the old "attempts" field's value of the LearningJob entity.
+// If the LearningJob object wasn't provided to the builder, the object is fetched from the database.
+// An error is returned if the mutation operation is not UpdateOne, or the database query fails.
+func (m *LearningJobMutation) OldAttempts(ctx context.Context) (v int, err error) {
+	if !m.op.Is(OpUpdateOne) {
+		return v, errors.New("OldAttempts is only allowed on UpdateOne operations")
+	}
+	if m.id == nil || m.oldValue == nil {
+		return v, errors.New("OldAttempts requires an ID field in the mutation")
+	}
+	oldValue, err := m.oldValue(ctx)
+	if err != nil {
+		return v, fmt.Errorf("querying old value for OldAttempts: %w", err)
+	}
+	return oldValue.Attempts, nil
+}
+
+// AddAttempts adds i to the "attempts" field.
+func (m *LearningJobMutation) AddAttempts(i int) {
+	if m.addattempts != nil {
+		*m.addattempts += i
+	} else {
+		m.addattempts = &i
+	}
+}
+
+// AddedAttempts returns the value that was added to the "attempts" field in this mutation.
+func (m *LearningJobMutation) AddedAttempts() (r int, exists bool) {
+	v := m.addattempts
+	if v == nil {
+		return
+	}
+	return *v, true
+}
+
+// ResetAttempts resets all changes to the "attempts" field.
+func (m *LearningJobMutation) ResetAttempts() {
+	m.attempts = nil
+	m.addattempts = nil
+}
+
+// SetMaxAttempts sets the "max_attempts" field.
+func (m *LearningJobMutation) SetMaxAttempts(i int) {
+	m.max_attempts = &i
+	m.addmax_attempts = nil
+}
+
+// MaxAttempts returns the value of the "max_attempts" field in the mutation.
+func (m *LearningJobMutation) MaxAttempts() (r int, exists bool) {
+	v := m.max_attempts
+	if v == nil {
+		return
+	}
+	return *v, true
+}
+
+// OldMaxAttempts returns the old "max_attempts" field's value of the LearningJob entity.
+// If the LearningJob object wasn't provided to the builder, the object is fetched from the database.
+// An error is returned if the mutation operation is not UpdateOne, or the database query fails.
+func (m *LearningJobMutation) OldMaxAttempts(ctx context.Context) (v int, err error) {
+	if !m.op.Is(OpUpdateOne) {
+		return v, errors.New("OldMaxAttempts is only allowed on UpdateOne operations")
+	}
+	if m.id == nil || m.oldValue == nil {
+		return v, errors.New("OldMaxAttempts requires an ID field in the mutation")
+	}
+	oldValue, err := m.oldValue(ctx)
+	if err != nil {
+		return v, fmt.Errorf("querying old value for OldMaxAttempts: %w", err)
+	}
+	return oldValue.MaxAttempts, nil
+}
+
+// AddMaxAttempts adds i to the "max_attempts" field.
+func (m *LearningJobMutation) AddMaxAttempts(i int) {
+	if m.addmax_attempts != nil {
+		*m.addmax_attempts += i
+	} else {
+		m.addmax_attempts = &i
+	}
+}
+
+// AddedMaxAttempts returns the value that was added to the "max_attempts" field in this mutation.
+func (m *LearningJobMutation) AddedMaxAttempts() (r int, exists bool) {
+	v := m.addmax_attempts
+	if v == nil {
+		return
+	}
+	return *v, true
+}
+
+// ResetMaxAttempts resets all changes to the "max_attempts" field.
+func (m *LearningJobMutation) ResetMaxAttempts() {
+	m.max_attempts = nil
+	m.addmax_attempts = nil
+}
+
+// SetLeaseOwner sets the "lease_owner" field.
+func (m *LearningJobMutation) SetLeaseOwner(s string) {
+	m.lease_owner = &s
+}
+
+// LeaseOwner returns the value of the "lease_owner" field in the mutation.
+func (m *LearningJobMutation) LeaseOwner() (r string, exists bool) {
+	v := m.lease_owner
+	if v == nil {
+		return
+	}
+	return *v, true
+}
+
+// OldLeaseOwner returns the old "lease_owner" field's value of the LearningJob entity.
+// If the LearningJob object wasn't provided to the builder, the object is fetched from the database.
+// An error is returned if the mutation operation is not UpdateOne, or the database query fails.
+func (m *LearningJobMutation) OldLeaseOwner(ctx context.Context) (v string, err error) {
+	if !m.op.Is(OpUpdateOne) {
+		return v, errors.New("OldLeaseOwner is only allowed on UpdateOne operations")
+	}
+	if m.id == nil || m.oldValue == nil {
+		return v, errors.New("OldLeaseOwner requires an ID field in the mutation")
+	}
+	oldValue, err := m.oldValue(ctx)
+	if err != nil {
+		return v, fmt.Errorf("querying old value for OldLeaseOwner: %w", err)
+	}
+	return oldValue.LeaseOwner, nil
+}
+
+// ResetLeaseOwner resets all changes to the "lease_owner" field.
+func (m *LearningJobMutation) ResetLeaseOwner() {
+	m.lease_owner = nil
+}
+
+// SetLeaseExpiresAt sets the "lease_expires_at" field.
+func (m *LearningJobMutation) SetLeaseExpiresAt(t time.Time) {
+	m.lease_expires_at = &t
+}
+
+// LeaseExpiresAt returns the value of the "lease_expires_at" field in the mutation.
+func (m *LearningJobMutation) LeaseExpiresAt() (r time.Time, exists bool) {
+	v := m.lease_expires_at
+	if v == nil {
+		return
+	}
+	return *v, true
+}
+
+// OldLeaseExpiresAt returns the old "lease_expires_at" field's value of the LearningJob entity.
+// If the LearningJob object wasn't provided to the builder, the object is fetched from the database.
+// An error is returned if the mutation operation is not UpdateOne, or the database query fails.
+func (m *LearningJobMutation) OldLeaseExpiresAt(ctx context.Context) (v *time.Time, err error) {
+	if !m.op.Is(OpUpdateOne) {
+		return v, errors.New("OldLeaseExpiresAt is only allowed on UpdateOne operations")
+	}
+	if m.id == nil || m.oldValue == nil {
+		return v, errors.New("OldLeaseExpiresAt requires an ID field in the mutation")
+	}
+	oldValue, err := m.oldValue(ctx)
+	if err != nil {
+		return v, fmt.Errorf("querying old value for OldLeaseExpiresAt: %w", err)
+	}
+	return oldValue.LeaseExpiresAt, nil
+}
+
+// ClearLeaseExpiresAt clears the value of the "lease_expires_at" field.
+func (m *LearningJobMutation) ClearLeaseExpiresAt() {
+	m.lease_expires_at = nil
+	m.clearedFields[learningjob.FieldLeaseExpiresAt] = struct{}{}
+}
+
+// LeaseExpiresAtCleared returns if the "lease_expires_at" field was cleared in this mutation.
+func (m *LearningJobMutation) LeaseExpiresAtCleared() bool {
+	_, ok := m.clearedFields[learningjob.FieldLeaseExpiresAt]
+	return ok
+}
+
+// ResetLeaseExpiresAt resets all changes to the "lease_expires_at" field.
+func (m *LearningJobMutation) ResetLeaseExpiresAt() {
+	m.lease_expires_at = nil
+	delete(m.clearedFields, learningjob.FieldLeaseExpiresAt)
+}
+
+// SetConfig sets the "config" field.
+func (m *LearningJobMutation) SetConfig(value map[string]interface{}) {
+	m._config = &value
+}
+
+// Config returns the value of the "config" field in the mutation.
+func (m *LearningJobMutation) Config() (r map[string]interface{}, exists bool) {
+	v := m._config
+	if v == nil {
+		return
+	}
+	return *v, true
+}
+
+// OldConfig returns the old "config" field's value of the LearningJob entity.
+// If the LearningJob object wasn't provided to the builder, the object is fetched from the database.
+// An error is returned if the mutation operation is not UpdateOne, or the database query fails.
+func (m *LearningJobMutation) OldConfig(ctx context.Context) (v map[string]interface{}, err error) {
+	if !m.op.Is(OpUpdateOne) {
+		return v, errors.New("OldConfig is only allowed on UpdateOne operations")
+	}
+	if m.id == nil || m.oldValue == nil {
+		return v, errors.New("OldConfig requires an ID field in the mutation")
+	}
+	oldValue, err := m.oldValue(ctx)
+	if err != nil {
+		return v, fmt.Errorf("querying old value for OldConfig: %w", err)
+	}
+	return oldValue.Config, nil
+}
+
+// ResetConfig resets all changes to the "config" field.
+func (m *LearningJobMutation) ResetConfig() {
+	m._config = nil
+}
+
+// SetErrorClass sets the "error_class" field.
+func (m *LearningJobMutation) SetErrorClass(s string) {
+	m.error_class = &s
+}
+
+// ErrorClass returns the value of the "error_class" field in the mutation.
+func (m *LearningJobMutation) ErrorClass() (r string, exists bool) {
+	v := m.error_class
+	if v == nil {
+		return
+	}
+	return *v, true
+}
+
+// OldErrorClass returns the old "error_class" field's value of the LearningJob entity.
+// If the LearningJob object wasn't provided to the builder, the object is fetched from the database.
+// An error is returned if the mutation operation is not UpdateOne, or the database query fails.
+func (m *LearningJobMutation) OldErrorClass(ctx context.Context) (v string, err error) {
+	if !m.op.Is(OpUpdateOne) {
+		return v, errors.New("OldErrorClass is only allowed on UpdateOne operations")
+	}
+	if m.id == nil || m.oldValue == nil {
+		return v, errors.New("OldErrorClass requires an ID field in the mutation")
+	}
+	oldValue, err := m.oldValue(ctx)
+	if err != nil {
+		return v, fmt.Errorf("querying old value for OldErrorClass: %w", err)
+	}
+	return oldValue.ErrorClass, nil
+}
+
+// ResetErrorClass resets all changes to the "error_class" field.
+func (m *LearningJobMutation) ResetErrorClass() {
+	m.error_class = nil
+}
+
+// SetErrorMessage sets the "error_message" field.
+func (m *LearningJobMutation) SetErrorMessage(s string) {
+	m.error_message = &s
+}
+
+// ErrorMessage returns the value of the "error_message" field in the mutation.
+func (m *LearningJobMutation) ErrorMessage() (r string, exists bool) {
+	v := m.error_message
+	if v == nil {
+		return
+	}
+	return *v, true
+}
+
+// OldErrorMessage returns the old "error_message" field's value of the LearningJob entity.
+// If the LearningJob object wasn't provided to the builder, the object is fetched from the database.
+// An error is returned if the mutation operation is not UpdateOne, or the database query fails.
+func (m *LearningJobMutation) OldErrorMessage(ctx context.Context) (v string, err error) {
+	if !m.op.Is(OpUpdateOne) {
+		return v, errors.New("OldErrorMessage is only allowed on UpdateOne operations")
+	}
+	if m.id == nil || m.oldValue == nil {
+		return v, errors.New("OldErrorMessage requires an ID field in the mutation")
+	}
+	oldValue, err := m.oldValue(ctx)
+	if err != nil {
+		return v, fmt.Errorf("querying old value for OldErrorMessage: %w", err)
+	}
+	return oldValue.ErrorMessage, nil
+}
+
+// ResetErrorMessage resets all changes to the "error_message" field.
+func (m *LearningJobMutation) ResetErrorMessage() {
+	m.error_message = nil
+}
+
+// SetCancelRequested sets the "cancel_requested" field.
+func (m *LearningJobMutation) SetCancelRequested(b bool) {
+	m.cancel_requested = &b
+}
+
+// CancelRequested returns the value of the "cancel_requested" field in the mutation.
+func (m *LearningJobMutation) CancelRequested() (r bool, exists bool) {
+	v := m.cancel_requested
+	if v == nil {
+		return
+	}
+	return *v, true
+}
+
+// OldCancelRequested returns the old "cancel_requested" field's value of the LearningJob entity.
+// If the LearningJob object wasn't provided to the builder, the object is fetched from the database.
+// An error is returned if the mutation operation is not UpdateOne, or the database query fails.
+func (m *LearningJobMutation) OldCancelRequested(ctx context.Context) (v bool, err error) {
+	if !m.op.Is(OpUpdateOne) {
+		return v, errors.New("OldCancelRequested is only allowed on UpdateOne operations")
+	}
+	if m.id == nil || m.oldValue == nil {
+		return v, errors.New("OldCancelRequested requires an ID field in the mutation")
+	}
+	oldValue, err := m.oldValue(ctx)
+	if err != nil {
+		return v, fmt.Errorf("querying old value for OldCancelRequested: %w", err)
+	}
+	return oldValue.CancelRequested, nil
+}
+
+// ResetCancelRequested resets all changes to the "cancel_requested" field.
+func (m *LearningJobMutation) ResetCancelRequested() {
+	m.cancel_requested = nil
+}
+
+// SetStartedAt sets the "started_at" field.
+func (m *LearningJobMutation) SetStartedAt(t time.Time) {
+	m.started_at = &t
+}
+
+// StartedAt returns the value of the "started_at" field in the mutation.
+func (m *LearningJobMutation) StartedAt() (r time.Time, exists bool) {
+	v := m.started_at
+	if v == nil {
+		return
+	}
+	return *v, true
+}
+
+// OldStartedAt returns the old "started_at" field's value of the LearningJob entity.
+// If the LearningJob object wasn't provided to the builder, the object is fetched from the database.
+// An error is returned if the mutation operation is not UpdateOne, or the database query fails.
+func (m *LearningJobMutation) OldStartedAt(ctx context.Context) (v *time.Time, err error) {
+	if !m.op.Is(OpUpdateOne) {
+		return v, errors.New("OldStartedAt is only allowed on UpdateOne operations")
+	}
+	if m.id == nil || m.oldValue == nil {
+		return v, errors.New("OldStartedAt requires an ID field in the mutation")
+	}
+	oldValue, err := m.oldValue(ctx)
+	if err != nil {
+		return v, fmt.Errorf("querying old value for OldStartedAt: %w", err)
+	}
+	return oldValue.StartedAt, nil
+}
+
+// ClearStartedAt clears the value of the "started_at" field.
+func (m *LearningJobMutation) ClearStartedAt() {
+	m.started_at = nil
+	m.clearedFields[learningjob.FieldStartedAt] = struct{}{}
+}
+
+// StartedAtCleared returns if the "started_at" field was cleared in this mutation.
+func (m *LearningJobMutation) StartedAtCleared() bool {
+	_, ok := m.clearedFields[learningjob.FieldStartedAt]
+	return ok
+}
+
+// ResetStartedAt resets all changes to the "started_at" field.
+func (m *LearningJobMutation) ResetStartedAt() {
+	m.started_at = nil
+	delete(m.clearedFields, learningjob.FieldStartedAt)
+}
+
+// SetFinishedAt sets the "finished_at" field.
+func (m *LearningJobMutation) SetFinishedAt(t time.Time) {
+	m.finished_at = &t
+}
+
+// FinishedAt returns the value of the "finished_at" field in the mutation.
+func (m *LearningJobMutation) FinishedAt() (r time.Time, exists bool) {
+	v := m.finished_at
+	if v == nil {
+		return
+	}
+	return *v, true
+}
+
+// OldFinishedAt returns the old "finished_at" field's value of the LearningJob entity.
+// If the LearningJob object wasn't provided to the builder, the object is fetched from the database.
+// An error is returned if the mutation operation is not UpdateOne, or the database query fails.
+func (m *LearningJobMutation) OldFinishedAt(ctx context.Context) (v *time.Time, err error) {
+	if !m.op.Is(OpUpdateOne) {
+		return v, errors.New("OldFinishedAt is only allowed on UpdateOne operations")
+	}
+	if m.id == nil || m.oldValue == nil {
+		return v, errors.New("OldFinishedAt requires an ID field in the mutation")
+	}
+	oldValue, err := m.oldValue(ctx)
+	if err != nil {
+		return v, fmt.Errorf("querying old value for OldFinishedAt: %w", err)
+	}
+	return oldValue.FinishedAt, nil
+}
+
+// ClearFinishedAt clears the value of the "finished_at" field.
+func (m *LearningJobMutation) ClearFinishedAt() {
+	m.finished_at = nil
+	m.clearedFields[learningjob.FieldFinishedAt] = struct{}{}
+}
+
+// FinishedAtCleared returns if the "finished_at" field was cleared in this mutation.
+func (m *LearningJobMutation) FinishedAtCleared() bool {
+	_, ok := m.clearedFields[learningjob.FieldFinishedAt]
+	return ok
+}
+
+// ResetFinishedAt resets all changes to the "finished_at" field.
+func (m *LearningJobMutation) ResetFinishedAt() {
+	m.finished_at = nil
+	delete(m.clearedFields, learningjob.FieldFinishedAt)
+}
+
+// SetCreatedBy sets the "created_by" field.
+func (m *LearningJobMutation) SetCreatedBy(s string) {
+	m.created_by = &s
+}
+
+// CreatedBy returns the value of the "created_by" field in the mutation.
+func (m *LearningJobMutation) CreatedBy() (r string, exists bool) {
+	v := m.created_by
+	if v == nil {
+		return
+	}
+	return *v, true
+}
+
+// OldCreatedBy returns the old "created_by" field's value of the LearningJob entity.
+// If the LearningJob object wasn't provided to the builder, the object is fetched from the database.
+// An error is returned if the mutation operation is not UpdateOne, or the database query fails.
+func (m *LearningJobMutation) OldCreatedBy(ctx context.Context) (v string, err error) {
+	if !m.op.Is(OpUpdateOne) {
+		return v, errors.New("OldCreatedBy is only allowed on UpdateOne operations")
+	}
+	if m.id == nil || m.oldValue == nil {
+		return v, errors.New("OldCreatedBy requires an ID field in the mutation")
+	}
+	oldValue, err := m.oldValue(ctx)
+	if err != nil {
+		return v, fmt.Errorf("querying old value for OldCreatedBy: %w", err)
+	}
+	return oldValue.CreatedBy, nil
+}
+
+// ResetCreatedBy resets all changes to the "created_by" field.
+func (m *LearningJobMutation) ResetCreatedBy() {
+	m.created_by = nil
+}
+
+// SetCreatedAt sets the "created_at" field.
+func (m *LearningJobMutation) SetCreatedAt(t time.Time) {
+	m.created_at = &t
+}
+
+// CreatedAt returns the value of the "created_at" field in the mutation.
+func (m *LearningJobMutation) CreatedAt() (r time.Time, exists bool) {
+	v := m.created_at
+	if v == nil {
+		return
+	}
+	return *v, true
+}
+
+// OldCreatedAt returns the old "created_at" field's value of the LearningJob entity.
+// If the LearningJob object wasn't provided to the builder, the object is fetched from the database.
+// An error is returned if the mutation operation is not UpdateOne, or the database query fails.
+func (m *LearningJobMutation) OldCreatedAt(ctx context.Context) (v time.Time, err error) {
+	if !m.op.Is(OpUpdateOne) {
+		return v, errors.New("OldCreatedAt is only allowed on UpdateOne operations")
+	}
+	if m.id == nil || m.oldValue == nil {
+		return v, errors.New("OldCreatedAt requires an ID field in the mutation")
+	}
+	oldValue, err := m.oldValue(ctx)
+	if err != nil {
+		return v, fmt.Errorf("querying old value for OldCreatedAt: %w", err)
+	}
+	return oldValue.CreatedAt, nil
+}
+
+// ResetCreatedAt resets all changes to the "created_at" field.
+func (m *LearningJobMutation) ResetCreatedAt() {
+	m.created_at = nil
+}
+
+// SetUpdatedAt sets the "updated_at" field.
+func (m *LearningJobMutation) SetUpdatedAt(t time.Time) {
+	m.updated_at = &t
+}
+
+// UpdatedAt returns the value of the "updated_at" field in the mutation.
+func (m *LearningJobMutation) UpdatedAt() (r time.Time, exists bool) {
+	v := m.updated_at
+	if v == nil {
+		return
+	}
+	return *v, true
+}
+
+// OldUpdatedAt returns the old "updated_at" field's value of the LearningJob entity.
+// If the LearningJob object wasn't provided to the builder, the object is fetched from the database.
+// An error is returned if the mutation operation is not UpdateOne, or the database query fails.
+func (m *LearningJobMutation) OldUpdatedAt(ctx context.Context) (v time.Time, err error) {
+	if !m.op.Is(OpUpdateOne) {
+		return v, errors.New("OldUpdatedAt is only allowed on UpdateOne operations")
+	}
+	if m.id == nil || m.oldValue == nil {
+		return v, errors.New("OldUpdatedAt requires an ID field in the mutation")
+	}
+	oldValue, err := m.oldValue(ctx)
+	if err != nil {
+		return v, fmt.Errorf("querying old value for OldUpdatedAt: %w", err)
+	}
+	return oldValue.UpdatedAt, nil
+}
+
+// ResetUpdatedAt resets all changes to the "updated_at" field.
+func (m *LearningJobMutation) ResetUpdatedAt() {
+	m.updated_at = nil
+}
+
+// Where appends a list predicates to the LearningJobMutation builder.
+func (m *LearningJobMutation) Where(ps ...predicate.LearningJob) {
+	m.predicates = append(m.predicates, ps...)
+}
+
+// WhereP appends storage-level predicates to the LearningJobMutation builder. Using this method,
+// users can use type-assertion to append predicates that do not depend on any generated package.
+func (m *LearningJobMutation) WhereP(ps ...func(*sql.Selector)) {
+	p := make([]predicate.LearningJob, len(ps))
+	for i := range ps {
+		p[i] = ps[i]
+	}
+	m.Where(p...)
+}
+
+// Op returns the operation name.
+func (m *LearningJobMutation) Op() Op {
+	return m.op
+}
+
+// SetOp allows setting the mutation operation.
+func (m *LearningJobMutation) SetOp(op Op) {
+	m.op = op
+}
+
+// Type returns the node type of this mutation (LearningJob).
+func (m *LearningJobMutation) Type() string {
+	return m.typ
+}
+
+// Fields returns all fields that were changed during this mutation. Note that in
+// order to get all numeric fields that were incremented/decremented, call
+// AddedFields().
+func (m *LearningJobMutation) Fields() []string {
+	fields := make([]string, 0, 25)
+	if m.tenant_id != nil {
+		fields = append(fields, learningjob.FieldTenantID)
+	}
+	if m.dataset_id != nil {
+		fields = append(fields, learningjob.FieldDatasetID)
+	}
+	if m.base_skill_version_id != nil {
+		fields = append(fields, learningjob.FieldBaseSkillVersionID)
+	}
+	if m.skill_code != nil {
+		fields = append(fields, learningjob.FieldSkillCode)
+	}
+	if m.status != nil {
+		fields = append(fields, learningjob.FieldStatus)
+	}
+	if m.idempotency_key != nil {
+		fields = append(fields, learningjob.FieldIdempotencyKey)
+	}
+	if m.budget_max_tokens != nil {
+		fields = append(fields, learningjob.FieldBudgetMaxTokens)
+	}
+	if m.budget_max_runtime_seconds != nil {
+		fields = append(fields, learningjob.FieldBudgetMaxRuntimeSeconds)
+	}
+	if m.budget_max_cost_micros != nil {
+		fields = append(fields, learningjob.FieldBudgetMaxCostMicros)
+	}
+	if m.consumed_tokens != nil {
+		fields = append(fields, learningjob.FieldConsumedTokens)
+	}
+	if m.consumed_runtime_seconds != nil {
+		fields = append(fields, learningjob.FieldConsumedRuntimeSeconds)
+	}
+	if m.consumed_cost_micros != nil {
+		fields = append(fields, learningjob.FieldConsumedCostMicros)
+	}
+	if m.attempts != nil {
+		fields = append(fields, learningjob.FieldAttempts)
+	}
+	if m.max_attempts != nil {
+		fields = append(fields, learningjob.FieldMaxAttempts)
+	}
+	if m.lease_owner != nil {
+		fields = append(fields, learningjob.FieldLeaseOwner)
+	}
+	if m.lease_expires_at != nil {
+		fields = append(fields, learningjob.FieldLeaseExpiresAt)
+	}
+	if m._config != nil {
+		fields = append(fields, learningjob.FieldConfig)
+	}
+	if m.error_class != nil {
+		fields = append(fields, learningjob.FieldErrorClass)
+	}
+	if m.error_message != nil {
+		fields = append(fields, learningjob.FieldErrorMessage)
+	}
+	if m.cancel_requested != nil {
+		fields = append(fields, learningjob.FieldCancelRequested)
+	}
+	if m.started_at != nil {
+		fields = append(fields, learningjob.FieldStartedAt)
+	}
+	if m.finished_at != nil {
+		fields = append(fields, learningjob.FieldFinishedAt)
+	}
+	if m.created_by != nil {
+		fields = append(fields, learningjob.FieldCreatedBy)
+	}
+	if m.created_at != nil {
+		fields = append(fields, learningjob.FieldCreatedAt)
+	}
+	if m.updated_at != nil {
+		fields = append(fields, learningjob.FieldUpdatedAt)
+	}
+	return fields
+}
+
+// Field returns the value of a field with the given name. The second boolean
+// return value indicates that this field was not set, or was not defined in the
+// schema.
+func (m *LearningJobMutation) Field(name string) (ent.Value, bool) {
+	switch name {
+	case learningjob.FieldTenantID:
+		return m.TenantID()
+	case learningjob.FieldDatasetID:
+		return m.DatasetID()
+	case learningjob.FieldBaseSkillVersionID:
+		return m.BaseSkillVersionID()
+	case learningjob.FieldSkillCode:
+		return m.SkillCode()
+	case learningjob.FieldStatus:
+		return m.Status()
+	case learningjob.FieldIdempotencyKey:
+		return m.IdempotencyKey()
+	case learningjob.FieldBudgetMaxTokens:
+		return m.BudgetMaxTokens()
+	case learningjob.FieldBudgetMaxRuntimeSeconds:
+		return m.BudgetMaxRuntimeSeconds()
+	case learningjob.FieldBudgetMaxCostMicros:
+		return m.BudgetMaxCostMicros()
+	case learningjob.FieldConsumedTokens:
+		return m.ConsumedTokens()
+	case learningjob.FieldConsumedRuntimeSeconds:
+		return m.ConsumedRuntimeSeconds()
+	case learningjob.FieldConsumedCostMicros:
+		return m.ConsumedCostMicros()
+	case learningjob.FieldAttempts:
+		return m.Attempts()
+	case learningjob.FieldMaxAttempts:
+		return m.MaxAttempts()
+	case learningjob.FieldLeaseOwner:
+		return m.LeaseOwner()
+	case learningjob.FieldLeaseExpiresAt:
+		return m.LeaseExpiresAt()
+	case learningjob.FieldConfig:
+		return m.Config()
+	case learningjob.FieldErrorClass:
+		return m.ErrorClass()
+	case learningjob.FieldErrorMessage:
+		return m.ErrorMessage()
+	case learningjob.FieldCancelRequested:
+		return m.CancelRequested()
+	case learningjob.FieldStartedAt:
+		return m.StartedAt()
+	case learningjob.FieldFinishedAt:
+		return m.FinishedAt()
+	case learningjob.FieldCreatedBy:
+		return m.CreatedBy()
+	case learningjob.FieldCreatedAt:
+		return m.CreatedAt()
+	case learningjob.FieldUpdatedAt:
+		return m.UpdatedAt()
+	}
+	return nil, false
+}
+
+// OldField returns the old value of the field from the database. An error is
+// returned if the mutation operation is not UpdateOne, or the query to the
+// database failed.
+func (m *LearningJobMutation) OldField(ctx context.Context, name string) (ent.Value, error) {
+	switch name {
+	case learningjob.FieldTenantID:
+		return m.OldTenantID(ctx)
+	case learningjob.FieldDatasetID:
+		return m.OldDatasetID(ctx)
+	case learningjob.FieldBaseSkillVersionID:
+		return m.OldBaseSkillVersionID(ctx)
+	case learningjob.FieldSkillCode:
+		return m.OldSkillCode(ctx)
+	case learningjob.FieldStatus:
+		return m.OldStatus(ctx)
+	case learningjob.FieldIdempotencyKey:
+		return m.OldIdempotencyKey(ctx)
+	case learningjob.FieldBudgetMaxTokens:
+		return m.OldBudgetMaxTokens(ctx)
+	case learningjob.FieldBudgetMaxRuntimeSeconds:
+		return m.OldBudgetMaxRuntimeSeconds(ctx)
+	case learningjob.FieldBudgetMaxCostMicros:
+		return m.OldBudgetMaxCostMicros(ctx)
+	case learningjob.FieldConsumedTokens:
+		return m.OldConsumedTokens(ctx)
+	case learningjob.FieldConsumedRuntimeSeconds:
+		return m.OldConsumedRuntimeSeconds(ctx)
+	case learningjob.FieldConsumedCostMicros:
+		return m.OldConsumedCostMicros(ctx)
+	case learningjob.FieldAttempts:
+		return m.OldAttempts(ctx)
+	case learningjob.FieldMaxAttempts:
+		return m.OldMaxAttempts(ctx)
+	case learningjob.FieldLeaseOwner:
+		return m.OldLeaseOwner(ctx)
+	case learningjob.FieldLeaseExpiresAt:
+		return m.OldLeaseExpiresAt(ctx)
+	case learningjob.FieldConfig:
+		return m.OldConfig(ctx)
+	case learningjob.FieldErrorClass:
+		return m.OldErrorClass(ctx)
+	case learningjob.FieldErrorMessage:
+		return m.OldErrorMessage(ctx)
+	case learningjob.FieldCancelRequested:
+		return m.OldCancelRequested(ctx)
+	case learningjob.FieldStartedAt:
+		return m.OldStartedAt(ctx)
+	case learningjob.FieldFinishedAt:
+		return m.OldFinishedAt(ctx)
+	case learningjob.FieldCreatedBy:
+		return m.OldCreatedBy(ctx)
+	case learningjob.FieldCreatedAt:
+		return m.OldCreatedAt(ctx)
+	case learningjob.FieldUpdatedAt:
+		return m.OldUpdatedAt(ctx)
+	}
+	return nil, fmt.Errorf("unknown LearningJob field %s", name)
+}
+
+// SetField sets the value of a field with the given name. It returns an error if
+// the field is not defined in the schema, or if the type mismatched the field
+// type.
+func (m *LearningJobMutation) SetField(name string, value ent.Value) error {
+	switch name {
+	case learningjob.FieldTenantID:
+		v, ok := value.(int)
+		if !ok {
+			return fmt.Errorf("unexpected type %T for field %s", value, name)
+		}
+		m.SetTenantID(v)
+		return nil
+	case learningjob.FieldDatasetID:
+		v, ok := value.(int)
+		if !ok {
+			return fmt.Errorf("unexpected type %T for field %s", value, name)
+		}
+		m.SetDatasetID(v)
+		return nil
+	case learningjob.FieldBaseSkillVersionID:
+		v, ok := value.(int)
+		if !ok {
+			return fmt.Errorf("unexpected type %T for field %s", value, name)
+		}
+		m.SetBaseSkillVersionID(v)
+		return nil
+	case learningjob.FieldSkillCode:
+		v, ok := value.(string)
+		if !ok {
+			return fmt.Errorf("unexpected type %T for field %s", value, name)
+		}
+		m.SetSkillCode(v)
+		return nil
+	case learningjob.FieldStatus:
+		v, ok := value.(string)
+		if !ok {
+			return fmt.Errorf("unexpected type %T for field %s", value, name)
+		}
+		m.SetStatus(v)
+		return nil
+	case learningjob.FieldIdempotencyKey:
+		v, ok := value.(string)
+		if !ok {
+			return fmt.Errorf("unexpected type %T for field %s", value, name)
+		}
+		m.SetIdempotencyKey(v)
+		return nil
+	case learningjob.FieldBudgetMaxTokens:
+		v, ok := value.(int)
+		if !ok {
+			return fmt.Errorf("unexpected type %T for field %s", value, name)
+		}
+		m.SetBudgetMaxTokens(v)
+		return nil
+	case learningjob.FieldBudgetMaxRuntimeSeconds:
+		v, ok := value.(int)
+		if !ok {
+			return fmt.Errorf("unexpected type %T for field %s", value, name)
+		}
+		m.SetBudgetMaxRuntimeSeconds(v)
+		return nil
+	case learningjob.FieldBudgetMaxCostMicros:
+		v, ok := value.(int)
+		if !ok {
+			return fmt.Errorf("unexpected type %T for field %s", value, name)
+		}
+		m.SetBudgetMaxCostMicros(v)
+		return nil
+	case learningjob.FieldConsumedTokens:
+		v, ok := value.(int)
+		if !ok {
+			return fmt.Errorf("unexpected type %T for field %s", value, name)
+		}
+		m.SetConsumedTokens(v)
+		return nil
+	case learningjob.FieldConsumedRuntimeSeconds:
+		v, ok := value.(int)
+		if !ok {
+			return fmt.Errorf("unexpected type %T for field %s", value, name)
+		}
+		m.SetConsumedRuntimeSeconds(v)
+		return nil
+	case learningjob.FieldConsumedCostMicros:
+		v, ok := value.(int)
+		if !ok {
+			return fmt.Errorf("unexpected type %T for field %s", value, name)
+		}
+		m.SetConsumedCostMicros(v)
+		return nil
+	case learningjob.FieldAttempts:
+		v, ok := value.(int)
+		if !ok {
+			return fmt.Errorf("unexpected type %T for field %s", value, name)
+		}
+		m.SetAttempts(v)
+		return nil
+	case learningjob.FieldMaxAttempts:
+		v, ok := value.(int)
+		if !ok {
+			return fmt.Errorf("unexpected type %T for field %s", value, name)
+		}
+		m.SetMaxAttempts(v)
+		return nil
+	case learningjob.FieldLeaseOwner:
+		v, ok := value.(string)
+		if !ok {
+			return fmt.Errorf("unexpected type %T for field %s", value, name)
+		}
+		m.SetLeaseOwner(v)
+		return nil
+	case learningjob.FieldLeaseExpiresAt:
+		v, ok := value.(time.Time)
+		if !ok {
+			return fmt.Errorf("unexpected type %T for field %s", value, name)
+		}
+		m.SetLeaseExpiresAt(v)
+		return nil
+	case learningjob.FieldConfig:
+		v, ok := value.(map[string]interface{})
+		if !ok {
+			return fmt.Errorf("unexpected type %T for field %s", value, name)
+		}
+		m.SetConfig(v)
+		return nil
+	case learningjob.FieldErrorClass:
+		v, ok := value.(string)
+		if !ok {
+			return fmt.Errorf("unexpected type %T for field %s", value, name)
+		}
+		m.SetErrorClass(v)
+		return nil
+	case learningjob.FieldErrorMessage:
+		v, ok := value.(string)
+		if !ok {
+			return fmt.Errorf("unexpected type %T for field %s", value, name)
+		}
+		m.SetErrorMessage(v)
+		return nil
+	case learningjob.FieldCancelRequested:
+		v, ok := value.(bool)
+		if !ok {
+			return fmt.Errorf("unexpected type %T for field %s", value, name)
+		}
+		m.SetCancelRequested(v)
+		return nil
+	case learningjob.FieldStartedAt:
+		v, ok := value.(time.Time)
+		if !ok {
+			return fmt.Errorf("unexpected type %T for field %s", value, name)
+		}
+		m.SetStartedAt(v)
+		return nil
+	case learningjob.FieldFinishedAt:
+		v, ok := value.(time.Time)
+		if !ok {
+			return fmt.Errorf("unexpected type %T for field %s", value, name)
+		}
+		m.SetFinishedAt(v)
+		return nil
+	case learningjob.FieldCreatedBy:
+		v, ok := value.(string)
+		if !ok {
+			return fmt.Errorf("unexpected type %T for field %s", value, name)
+		}
+		m.SetCreatedBy(v)
+		return nil
+	case learningjob.FieldCreatedAt:
+		v, ok := value.(time.Time)
+		if !ok {
+			return fmt.Errorf("unexpected type %T for field %s", value, name)
+		}
+		m.SetCreatedAt(v)
+		return nil
+	case learningjob.FieldUpdatedAt:
+		v, ok := value.(time.Time)
+		if !ok {
+			return fmt.Errorf("unexpected type %T for field %s", value, name)
+		}
+		m.SetUpdatedAt(v)
+		return nil
+	}
+	return fmt.Errorf("unknown LearningJob field %s", name)
+}
+
+// AddedFields returns all numeric fields that were incremented/decremented during
+// this mutation.
+func (m *LearningJobMutation) AddedFields() []string {
+	var fields []string
+	if m.addtenant_id != nil {
+		fields = append(fields, learningjob.FieldTenantID)
+	}
+	if m.adddataset_id != nil {
+		fields = append(fields, learningjob.FieldDatasetID)
+	}
+	if m.addbase_skill_version_id != nil {
+		fields = append(fields, learningjob.FieldBaseSkillVersionID)
+	}
+	if m.addbudget_max_tokens != nil {
+		fields = append(fields, learningjob.FieldBudgetMaxTokens)
+	}
+	if m.addbudget_max_runtime_seconds != nil {
+		fields = append(fields, learningjob.FieldBudgetMaxRuntimeSeconds)
+	}
+	if m.addbudget_max_cost_micros != nil {
+		fields = append(fields, learningjob.FieldBudgetMaxCostMicros)
+	}
+	if m.addconsumed_tokens != nil {
+		fields = append(fields, learningjob.FieldConsumedTokens)
+	}
+	if m.addconsumed_runtime_seconds != nil {
+		fields = append(fields, learningjob.FieldConsumedRuntimeSeconds)
+	}
+	if m.addconsumed_cost_micros != nil {
+		fields = append(fields, learningjob.FieldConsumedCostMicros)
+	}
+	if m.addattempts != nil {
+		fields = append(fields, learningjob.FieldAttempts)
+	}
+	if m.addmax_attempts != nil {
+		fields = append(fields, learningjob.FieldMaxAttempts)
+	}
+	return fields
+}
+
+// AddedField returns the numeric value that was incremented/decremented on a field
+// with the given name. The second boolean return value indicates that this field
+// was not set, or was not defined in the schema.
+func (m *LearningJobMutation) AddedField(name string) (ent.Value, bool) {
+	switch name {
+	case learningjob.FieldTenantID:
+		return m.AddedTenantID()
+	case learningjob.FieldDatasetID:
+		return m.AddedDatasetID()
+	case learningjob.FieldBaseSkillVersionID:
+		return m.AddedBaseSkillVersionID()
+	case learningjob.FieldBudgetMaxTokens:
+		return m.AddedBudgetMaxTokens()
+	case learningjob.FieldBudgetMaxRuntimeSeconds:
+		return m.AddedBudgetMaxRuntimeSeconds()
+	case learningjob.FieldBudgetMaxCostMicros:
+		return m.AddedBudgetMaxCostMicros()
+	case learningjob.FieldConsumedTokens:
+		return m.AddedConsumedTokens()
+	case learningjob.FieldConsumedRuntimeSeconds:
+		return m.AddedConsumedRuntimeSeconds()
+	case learningjob.FieldConsumedCostMicros:
+		return m.AddedConsumedCostMicros()
+	case learningjob.FieldAttempts:
+		return m.AddedAttempts()
+	case learningjob.FieldMaxAttempts:
+		return m.AddedMaxAttempts()
+	}
+	return nil, false
+}
+
+// AddField adds the value to the field with the given name. It returns an error if
+// the field is not defined in the schema, or if the type mismatched the field
+// type.
+func (m *LearningJobMutation) AddField(name string, value ent.Value) error {
+	switch name {
+	case learningjob.FieldTenantID:
+		v, ok := value.(int)
+		if !ok {
+			return fmt.Errorf("unexpected type %T for field %s", value, name)
+		}
+		m.AddTenantID(v)
+		return nil
+	case learningjob.FieldDatasetID:
+		v, ok := value.(int)
+		if !ok {
+			return fmt.Errorf("unexpected type %T for field %s", value, name)
+		}
+		m.AddDatasetID(v)
+		return nil
+	case learningjob.FieldBaseSkillVersionID:
+		v, ok := value.(int)
+		if !ok {
+			return fmt.Errorf("unexpected type %T for field %s", value, name)
+		}
+		m.AddBaseSkillVersionID(v)
+		return nil
+	case learningjob.FieldBudgetMaxTokens:
+		v, ok := value.(int)
+		if !ok {
+			return fmt.Errorf("unexpected type %T for field %s", value, name)
+		}
+		m.AddBudgetMaxTokens(v)
+		return nil
+	case learningjob.FieldBudgetMaxRuntimeSeconds:
+		v, ok := value.(int)
+		if !ok {
+			return fmt.Errorf("unexpected type %T for field %s", value, name)
+		}
+		m.AddBudgetMaxRuntimeSeconds(v)
+		return nil
+	case learningjob.FieldBudgetMaxCostMicros:
+		v, ok := value.(int)
+		if !ok {
+			return fmt.Errorf("unexpected type %T for field %s", value, name)
+		}
+		m.AddBudgetMaxCostMicros(v)
+		return nil
+	case learningjob.FieldConsumedTokens:
+		v, ok := value.(int)
+		if !ok {
+			return fmt.Errorf("unexpected type %T for field %s", value, name)
+		}
+		m.AddConsumedTokens(v)
+		return nil
+	case learningjob.FieldConsumedRuntimeSeconds:
+		v, ok := value.(int)
+		if !ok {
+			return fmt.Errorf("unexpected type %T for field %s", value, name)
+		}
+		m.AddConsumedRuntimeSeconds(v)
+		return nil
+	case learningjob.FieldConsumedCostMicros:
+		v, ok := value.(int)
+		if !ok {
+			return fmt.Errorf("unexpected type %T for field %s", value, name)
+		}
+		m.AddConsumedCostMicros(v)
+		return nil
+	case learningjob.FieldAttempts:
+		v, ok := value.(int)
+		if !ok {
+			return fmt.Errorf("unexpected type %T for field %s", value, name)
+		}
+		m.AddAttempts(v)
+		return nil
+	case learningjob.FieldMaxAttempts:
+		v, ok := value.(int)
+		if !ok {
+			return fmt.Errorf("unexpected type %T for field %s", value, name)
+		}
+		m.AddMaxAttempts(v)
+		return nil
+	}
+	return fmt.Errorf("unknown LearningJob numeric field %s", name)
+}
+
+// ClearedFields returns all nullable fields that were cleared during this
+// mutation.
+func (m *LearningJobMutation) ClearedFields() []string {
+	var fields []string
+	if m.FieldCleared(learningjob.FieldLeaseExpiresAt) {
+		fields = append(fields, learningjob.FieldLeaseExpiresAt)
+	}
+	if m.FieldCleared(learningjob.FieldStartedAt) {
+		fields = append(fields, learningjob.FieldStartedAt)
+	}
+	if m.FieldCleared(learningjob.FieldFinishedAt) {
+		fields = append(fields, learningjob.FieldFinishedAt)
+	}
+	return fields
+}
+
+// FieldCleared returns a boolean indicating if a field with the given name was
+// cleared in this mutation.
+func (m *LearningJobMutation) FieldCleared(name string) bool {
+	_, ok := m.clearedFields[name]
+	return ok
+}
+
+// ClearField clears the value of the field with the given name. It returns an
+// error if the field is not defined in the schema.
+func (m *LearningJobMutation) ClearField(name string) error {
+	switch name {
+	case learningjob.FieldLeaseExpiresAt:
+		m.ClearLeaseExpiresAt()
+		return nil
+	case learningjob.FieldStartedAt:
+		m.ClearStartedAt()
+		return nil
+	case learningjob.FieldFinishedAt:
+		m.ClearFinishedAt()
+		return nil
+	}
+	return fmt.Errorf("unknown LearningJob nullable field %s", name)
+}
+
+// ResetField resets all changes in the mutation for the field with the given name.
+// It returns an error if the field is not defined in the schema.
+func (m *LearningJobMutation) ResetField(name string) error {
+	switch name {
+	case learningjob.FieldTenantID:
+		m.ResetTenantID()
+		return nil
+	case learningjob.FieldDatasetID:
+		m.ResetDatasetID()
+		return nil
+	case learningjob.FieldBaseSkillVersionID:
+		m.ResetBaseSkillVersionID()
+		return nil
+	case learningjob.FieldSkillCode:
+		m.ResetSkillCode()
+		return nil
+	case learningjob.FieldStatus:
+		m.ResetStatus()
+		return nil
+	case learningjob.FieldIdempotencyKey:
+		m.ResetIdempotencyKey()
+		return nil
+	case learningjob.FieldBudgetMaxTokens:
+		m.ResetBudgetMaxTokens()
+		return nil
+	case learningjob.FieldBudgetMaxRuntimeSeconds:
+		m.ResetBudgetMaxRuntimeSeconds()
+		return nil
+	case learningjob.FieldBudgetMaxCostMicros:
+		m.ResetBudgetMaxCostMicros()
+		return nil
+	case learningjob.FieldConsumedTokens:
+		m.ResetConsumedTokens()
+		return nil
+	case learningjob.FieldConsumedRuntimeSeconds:
+		m.ResetConsumedRuntimeSeconds()
+		return nil
+	case learningjob.FieldConsumedCostMicros:
+		m.ResetConsumedCostMicros()
+		return nil
+	case learningjob.FieldAttempts:
+		m.ResetAttempts()
+		return nil
+	case learningjob.FieldMaxAttempts:
+		m.ResetMaxAttempts()
+		return nil
+	case learningjob.FieldLeaseOwner:
+		m.ResetLeaseOwner()
+		return nil
+	case learningjob.FieldLeaseExpiresAt:
+		m.ResetLeaseExpiresAt()
+		return nil
+	case learningjob.FieldConfig:
+		m.ResetConfig()
+		return nil
+	case learningjob.FieldErrorClass:
+		m.ResetErrorClass()
+		return nil
+	case learningjob.FieldErrorMessage:
+		m.ResetErrorMessage()
+		return nil
+	case learningjob.FieldCancelRequested:
+		m.ResetCancelRequested()
+		return nil
+	case learningjob.FieldStartedAt:
+		m.ResetStartedAt()
+		return nil
+	case learningjob.FieldFinishedAt:
+		m.ResetFinishedAt()
+		return nil
+	case learningjob.FieldCreatedBy:
+		m.ResetCreatedBy()
+		return nil
+	case learningjob.FieldCreatedAt:
+		m.ResetCreatedAt()
+		return nil
+	case learningjob.FieldUpdatedAt:
+		m.ResetUpdatedAt()
+		return nil
+	}
+	return fmt.Errorf("unknown LearningJob field %s", name)
+}
+
+// AddedEdges returns all edge names that were set/added in this mutation.
+func (m *LearningJobMutation) AddedEdges() []string {
+	edges := make([]string, 0, 0)
+	return edges
+}
+
+// AddedIDs returns all IDs (to other nodes) that were added for the given edge
+// name in this mutation.
+func (m *LearningJobMutation) AddedIDs(name string) []ent.Value {
+	return nil
+}
+
+// RemovedEdges returns all edge names that were removed in this mutation.
+func (m *LearningJobMutation) RemovedEdges() []string {
+	edges := make([]string, 0, 0)
+	return edges
+}
+
+// RemovedIDs returns all IDs (to other nodes) that were removed for the edge with
+// the given name in this mutation.
+func (m *LearningJobMutation) RemovedIDs(name string) []ent.Value {
+	return nil
+}
+
+// ClearedEdges returns all edge names that were cleared in this mutation.
+func (m *LearningJobMutation) ClearedEdges() []string {
+	edges := make([]string, 0, 0)
+	return edges
+}
+
+// EdgeCleared returns a boolean which indicates if the edge with the given name
+// was cleared in this mutation.
+func (m *LearningJobMutation) EdgeCleared(name string) bool {
+	return false
+}
+
+// ClearEdge clears the value of the edge with the given name. It returns an error
+// if that edge is not defined in the schema.
+func (m *LearningJobMutation) ClearEdge(name string) error {
+	return fmt.Errorf("unknown LearningJob unique edge %s", name)
+}
+
+// ResetEdge resets all changes to the edge with the given name in this mutation.
+// It returns an error if the edge is not defined in the schema.
+func (m *LearningJobMutation) ResetEdge(name string) error {
+	return fmt.Errorf("unknown LearningJob edge %s", name)
+}
+
 // MSPAllocationMutation represents an operation that mutates the MSPAllocation nodes in the graph.
 type MSPAllocationMutation struct {
 	config
@@ -151887,6 +155215,4037 @@ func (m *ServiceRequestApprovalMutation) ClearEdge(name string) error {
 // It returns an error if the edge is not defined in the schema.
 func (m *ServiceRequestApprovalMutation) ResetEdge(name string) error {
 	return fmt.Errorf("unknown ServiceRequestApproval edge %s", name)
+}
+
+// SkillCandidateMutation represents an operation that mutates the SkillCandidate nodes in the graph.
+type SkillCandidateMutation struct {
+	config
+	op                      Op
+	typ                     string
+	id                      *int
+	tenant_id               *int
+	addtenant_id            *int
+	job_id                  *int
+	addjob_id               *int
+	base_version_id         *int
+	addbase_version_id      *int
+	skill_code              *string
+	content                 *string
+	checksum                *string
+	diff                    *string
+	status                  *string
+	baseline_score          *float64
+	addbaseline_score       *float64
+	candidate_score         *float64
+	addcandidate_score      *float64
+	score_delta             *float64
+	addscore_delta          *float64
+	gate_passed             *bool
+	gate_reason             *string
+	rejection_reason        *string
+	approved_by             *string
+	approved_at             *time.Time
+	approval_note           *string
+	published_version_id    *int
+	addpublished_version_id *int
+	published_at            *time.Time
+	created_by              *string
+	created_at              *time.Time
+	updated_at              *time.Time
+	clearedFields           map[string]struct{}
+	done                    bool
+	oldValue                func(context.Context) (*SkillCandidate, error)
+	predicates              []predicate.SkillCandidate
+}
+
+var _ ent.Mutation = (*SkillCandidateMutation)(nil)
+
+// skillcandidateOption allows management of the mutation configuration using functional options.
+type skillcandidateOption func(*SkillCandidateMutation)
+
+// newSkillCandidateMutation creates new mutation for the SkillCandidate entity.
+func newSkillCandidateMutation(c config, op Op, opts ...skillcandidateOption) *SkillCandidateMutation {
+	m := &SkillCandidateMutation{
+		config:        c,
+		op:            op,
+		typ:           TypeSkillCandidate,
+		clearedFields: make(map[string]struct{}),
+	}
+	for _, opt := range opts {
+		opt(m)
+	}
+	return m
+}
+
+// withSkillCandidateID sets the ID field of the mutation.
+func withSkillCandidateID(id int) skillcandidateOption {
+	return func(m *SkillCandidateMutation) {
+		var (
+			err   error
+			once  sync.Once
+			value *SkillCandidate
+		)
+		m.oldValue = func(ctx context.Context) (*SkillCandidate, error) {
+			once.Do(func() {
+				if m.done {
+					err = errors.New("querying old values post mutation is not allowed")
+				} else {
+					value, err = m.Client().SkillCandidate.Get(ctx, id)
+				}
+			})
+			return value, err
+		}
+		m.id = &id
+	}
+}
+
+// withSkillCandidate sets the old SkillCandidate of the mutation.
+func withSkillCandidate(node *SkillCandidate) skillcandidateOption {
+	return func(m *SkillCandidateMutation) {
+		m.oldValue = func(context.Context) (*SkillCandidate, error) {
+			return node, nil
+		}
+		m.id = &node.ID
+	}
+}
+
+// Client returns a new `ent.Client` from the mutation. If the mutation was
+// executed in a transaction (ent.Tx), a transactional client is returned.
+func (m SkillCandidateMutation) Client() *Client {
+	client := &Client{config: m.config}
+	client.init()
+	return client
+}
+
+// Tx returns an `ent.Tx` for mutations that were executed in transactions;
+// it returns an error otherwise.
+func (m SkillCandidateMutation) Tx() (*Tx, error) {
+	if _, ok := m.driver.(*txDriver); !ok {
+		return nil, errors.New("ent: mutation is not running in a transaction")
+	}
+	tx := &Tx{config: m.config}
+	tx.init()
+	return tx, nil
+}
+
+// ID returns the ID value in the mutation. Note that the ID is only available
+// if it was provided to the builder or after it was returned from the database.
+func (m *SkillCandidateMutation) ID() (id int, exists bool) {
+	if m.id == nil {
+		return
+	}
+	return *m.id, true
+}
+
+// IDs queries the database and returns the entity ids that match the mutation's predicate.
+// That means, if the mutation is applied within a transaction with an isolation level such
+// as sql.LevelSerializable, the returned ids match the ids of the rows that will be updated
+// or updated by the mutation.
+func (m *SkillCandidateMutation) IDs(ctx context.Context) ([]int, error) {
+	switch {
+	case m.op.Is(OpUpdateOne | OpDeleteOne):
+		id, exists := m.ID()
+		if exists {
+			return []int{id}, nil
+		}
+		fallthrough
+	case m.op.Is(OpUpdate | OpDelete):
+		return m.Client().SkillCandidate.Query().Where(m.predicates...).IDs(ctx)
+	default:
+		return nil, fmt.Errorf("IDs is not allowed on %s operations", m.op)
+	}
+}
+
+// SetTenantID sets the "tenant_id" field.
+func (m *SkillCandidateMutation) SetTenantID(i int) {
+	m.tenant_id = &i
+	m.addtenant_id = nil
+}
+
+// TenantID returns the value of the "tenant_id" field in the mutation.
+func (m *SkillCandidateMutation) TenantID() (r int, exists bool) {
+	v := m.tenant_id
+	if v == nil {
+		return
+	}
+	return *v, true
+}
+
+// OldTenantID returns the old "tenant_id" field's value of the SkillCandidate entity.
+// If the SkillCandidate object wasn't provided to the builder, the object is fetched from the database.
+// An error is returned if the mutation operation is not UpdateOne, or the database query fails.
+func (m *SkillCandidateMutation) OldTenantID(ctx context.Context) (v int, err error) {
+	if !m.op.Is(OpUpdateOne) {
+		return v, errors.New("OldTenantID is only allowed on UpdateOne operations")
+	}
+	if m.id == nil || m.oldValue == nil {
+		return v, errors.New("OldTenantID requires an ID field in the mutation")
+	}
+	oldValue, err := m.oldValue(ctx)
+	if err != nil {
+		return v, fmt.Errorf("querying old value for OldTenantID: %w", err)
+	}
+	return oldValue.TenantID, nil
+}
+
+// AddTenantID adds i to the "tenant_id" field.
+func (m *SkillCandidateMutation) AddTenantID(i int) {
+	if m.addtenant_id != nil {
+		*m.addtenant_id += i
+	} else {
+		m.addtenant_id = &i
+	}
+}
+
+// AddedTenantID returns the value that was added to the "tenant_id" field in this mutation.
+func (m *SkillCandidateMutation) AddedTenantID() (r int, exists bool) {
+	v := m.addtenant_id
+	if v == nil {
+		return
+	}
+	return *v, true
+}
+
+// ResetTenantID resets all changes to the "tenant_id" field.
+func (m *SkillCandidateMutation) ResetTenantID() {
+	m.tenant_id = nil
+	m.addtenant_id = nil
+}
+
+// SetJobID sets the "job_id" field.
+func (m *SkillCandidateMutation) SetJobID(i int) {
+	m.job_id = &i
+	m.addjob_id = nil
+}
+
+// JobID returns the value of the "job_id" field in the mutation.
+func (m *SkillCandidateMutation) JobID() (r int, exists bool) {
+	v := m.job_id
+	if v == nil {
+		return
+	}
+	return *v, true
+}
+
+// OldJobID returns the old "job_id" field's value of the SkillCandidate entity.
+// If the SkillCandidate object wasn't provided to the builder, the object is fetched from the database.
+// An error is returned if the mutation operation is not UpdateOne, or the database query fails.
+func (m *SkillCandidateMutation) OldJobID(ctx context.Context) (v int, err error) {
+	if !m.op.Is(OpUpdateOne) {
+		return v, errors.New("OldJobID is only allowed on UpdateOne operations")
+	}
+	if m.id == nil || m.oldValue == nil {
+		return v, errors.New("OldJobID requires an ID field in the mutation")
+	}
+	oldValue, err := m.oldValue(ctx)
+	if err != nil {
+		return v, fmt.Errorf("querying old value for OldJobID: %w", err)
+	}
+	return oldValue.JobID, nil
+}
+
+// AddJobID adds i to the "job_id" field.
+func (m *SkillCandidateMutation) AddJobID(i int) {
+	if m.addjob_id != nil {
+		*m.addjob_id += i
+	} else {
+		m.addjob_id = &i
+	}
+}
+
+// AddedJobID returns the value that was added to the "job_id" field in this mutation.
+func (m *SkillCandidateMutation) AddedJobID() (r int, exists bool) {
+	v := m.addjob_id
+	if v == nil {
+		return
+	}
+	return *v, true
+}
+
+// ResetJobID resets all changes to the "job_id" field.
+func (m *SkillCandidateMutation) ResetJobID() {
+	m.job_id = nil
+	m.addjob_id = nil
+}
+
+// SetBaseVersionID sets the "base_version_id" field.
+func (m *SkillCandidateMutation) SetBaseVersionID(i int) {
+	m.base_version_id = &i
+	m.addbase_version_id = nil
+}
+
+// BaseVersionID returns the value of the "base_version_id" field in the mutation.
+func (m *SkillCandidateMutation) BaseVersionID() (r int, exists bool) {
+	v := m.base_version_id
+	if v == nil {
+		return
+	}
+	return *v, true
+}
+
+// OldBaseVersionID returns the old "base_version_id" field's value of the SkillCandidate entity.
+// If the SkillCandidate object wasn't provided to the builder, the object is fetched from the database.
+// An error is returned if the mutation operation is not UpdateOne, or the database query fails.
+func (m *SkillCandidateMutation) OldBaseVersionID(ctx context.Context) (v int, err error) {
+	if !m.op.Is(OpUpdateOne) {
+		return v, errors.New("OldBaseVersionID is only allowed on UpdateOne operations")
+	}
+	if m.id == nil || m.oldValue == nil {
+		return v, errors.New("OldBaseVersionID requires an ID field in the mutation")
+	}
+	oldValue, err := m.oldValue(ctx)
+	if err != nil {
+		return v, fmt.Errorf("querying old value for OldBaseVersionID: %w", err)
+	}
+	return oldValue.BaseVersionID, nil
+}
+
+// AddBaseVersionID adds i to the "base_version_id" field.
+func (m *SkillCandidateMutation) AddBaseVersionID(i int) {
+	if m.addbase_version_id != nil {
+		*m.addbase_version_id += i
+	} else {
+		m.addbase_version_id = &i
+	}
+}
+
+// AddedBaseVersionID returns the value that was added to the "base_version_id" field in this mutation.
+func (m *SkillCandidateMutation) AddedBaseVersionID() (r int, exists bool) {
+	v := m.addbase_version_id
+	if v == nil {
+		return
+	}
+	return *v, true
+}
+
+// ResetBaseVersionID resets all changes to the "base_version_id" field.
+func (m *SkillCandidateMutation) ResetBaseVersionID() {
+	m.base_version_id = nil
+	m.addbase_version_id = nil
+}
+
+// SetSkillCode sets the "skill_code" field.
+func (m *SkillCandidateMutation) SetSkillCode(s string) {
+	m.skill_code = &s
+}
+
+// SkillCode returns the value of the "skill_code" field in the mutation.
+func (m *SkillCandidateMutation) SkillCode() (r string, exists bool) {
+	v := m.skill_code
+	if v == nil {
+		return
+	}
+	return *v, true
+}
+
+// OldSkillCode returns the old "skill_code" field's value of the SkillCandidate entity.
+// If the SkillCandidate object wasn't provided to the builder, the object is fetched from the database.
+// An error is returned if the mutation operation is not UpdateOne, or the database query fails.
+func (m *SkillCandidateMutation) OldSkillCode(ctx context.Context) (v string, err error) {
+	if !m.op.Is(OpUpdateOne) {
+		return v, errors.New("OldSkillCode is only allowed on UpdateOne operations")
+	}
+	if m.id == nil || m.oldValue == nil {
+		return v, errors.New("OldSkillCode requires an ID field in the mutation")
+	}
+	oldValue, err := m.oldValue(ctx)
+	if err != nil {
+		return v, fmt.Errorf("querying old value for OldSkillCode: %w", err)
+	}
+	return oldValue.SkillCode, nil
+}
+
+// ResetSkillCode resets all changes to the "skill_code" field.
+func (m *SkillCandidateMutation) ResetSkillCode() {
+	m.skill_code = nil
+}
+
+// SetContent sets the "content" field.
+func (m *SkillCandidateMutation) SetContent(s string) {
+	m.content = &s
+}
+
+// Content returns the value of the "content" field in the mutation.
+func (m *SkillCandidateMutation) Content() (r string, exists bool) {
+	v := m.content
+	if v == nil {
+		return
+	}
+	return *v, true
+}
+
+// OldContent returns the old "content" field's value of the SkillCandidate entity.
+// If the SkillCandidate object wasn't provided to the builder, the object is fetched from the database.
+// An error is returned if the mutation operation is not UpdateOne, or the database query fails.
+func (m *SkillCandidateMutation) OldContent(ctx context.Context) (v string, err error) {
+	if !m.op.Is(OpUpdateOne) {
+		return v, errors.New("OldContent is only allowed on UpdateOne operations")
+	}
+	if m.id == nil || m.oldValue == nil {
+		return v, errors.New("OldContent requires an ID field in the mutation")
+	}
+	oldValue, err := m.oldValue(ctx)
+	if err != nil {
+		return v, fmt.Errorf("querying old value for OldContent: %w", err)
+	}
+	return oldValue.Content, nil
+}
+
+// ResetContent resets all changes to the "content" field.
+func (m *SkillCandidateMutation) ResetContent() {
+	m.content = nil
+}
+
+// SetChecksum sets the "checksum" field.
+func (m *SkillCandidateMutation) SetChecksum(s string) {
+	m.checksum = &s
+}
+
+// Checksum returns the value of the "checksum" field in the mutation.
+func (m *SkillCandidateMutation) Checksum() (r string, exists bool) {
+	v := m.checksum
+	if v == nil {
+		return
+	}
+	return *v, true
+}
+
+// OldChecksum returns the old "checksum" field's value of the SkillCandidate entity.
+// If the SkillCandidate object wasn't provided to the builder, the object is fetched from the database.
+// An error is returned if the mutation operation is not UpdateOne, or the database query fails.
+func (m *SkillCandidateMutation) OldChecksum(ctx context.Context) (v string, err error) {
+	if !m.op.Is(OpUpdateOne) {
+		return v, errors.New("OldChecksum is only allowed on UpdateOne operations")
+	}
+	if m.id == nil || m.oldValue == nil {
+		return v, errors.New("OldChecksum requires an ID field in the mutation")
+	}
+	oldValue, err := m.oldValue(ctx)
+	if err != nil {
+		return v, fmt.Errorf("querying old value for OldChecksum: %w", err)
+	}
+	return oldValue.Checksum, nil
+}
+
+// ResetChecksum resets all changes to the "checksum" field.
+func (m *SkillCandidateMutation) ResetChecksum() {
+	m.checksum = nil
+}
+
+// SetDiff sets the "diff" field.
+func (m *SkillCandidateMutation) SetDiff(s string) {
+	m.diff = &s
+}
+
+// Diff returns the value of the "diff" field in the mutation.
+func (m *SkillCandidateMutation) Diff() (r string, exists bool) {
+	v := m.diff
+	if v == nil {
+		return
+	}
+	return *v, true
+}
+
+// OldDiff returns the old "diff" field's value of the SkillCandidate entity.
+// If the SkillCandidate object wasn't provided to the builder, the object is fetched from the database.
+// An error is returned if the mutation operation is not UpdateOne, or the database query fails.
+func (m *SkillCandidateMutation) OldDiff(ctx context.Context) (v string, err error) {
+	if !m.op.Is(OpUpdateOne) {
+		return v, errors.New("OldDiff is only allowed on UpdateOne operations")
+	}
+	if m.id == nil || m.oldValue == nil {
+		return v, errors.New("OldDiff requires an ID field in the mutation")
+	}
+	oldValue, err := m.oldValue(ctx)
+	if err != nil {
+		return v, fmt.Errorf("querying old value for OldDiff: %w", err)
+	}
+	return oldValue.Diff, nil
+}
+
+// ResetDiff resets all changes to the "diff" field.
+func (m *SkillCandidateMutation) ResetDiff() {
+	m.diff = nil
+}
+
+// SetStatus sets the "status" field.
+func (m *SkillCandidateMutation) SetStatus(s string) {
+	m.status = &s
+}
+
+// Status returns the value of the "status" field in the mutation.
+func (m *SkillCandidateMutation) Status() (r string, exists bool) {
+	v := m.status
+	if v == nil {
+		return
+	}
+	return *v, true
+}
+
+// OldStatus returns the old "status" field's value of the SkillCandidate entity.
+// If the SkillCandidate object wasn't provided to the builder, the object is fetched from the database.
+// An error is returned if the mutation operation is not UpdateOne, or the database query fails.
+func (m *SkillCandidateMutation) OldStatus(ctx context.Context) (v string, err error) {
+	if !m.op.Is(OpUpdateOne) {
+		return v, errors.New("OldStatus is only allowed on UpdateOne operations")
+	}
+	if m.id == nil || m.oldValue == nil {
+		return v, errors.New("OldStatus requires an ID field in the mutation")
+	}
+	oldValue, err := m.oldValue(ctx)
+	if err != nil {
+		return v, fmt.Errorf("querying old value for OldStatus: %w", err)
+	}
+	return oldValue.Status, nil
+}
+
+// ResetStatus resets all changes to the "status" field.
+func (m *SkillCandidateMutation) ResetStatus() {
+	m.status = nil
+}
+
+// SetBaselineScore sets the "baseline_score" field.
+func (m *SkillCandidateMutation) SetBaselineScore(f float64) {
+	m.baseline_score = &f
+	m.addbaseline_score = nil
+}
+
+// BaselineScore returns the value of the "baseline_score" field in the mutation.
+func (m *SkillCandidateMutation) BaselineScore() (r float64, exists bool) {
+	v := m.baseline_score
+	if v == nil {
+		return
+	}
+	return *v, true
+}
+
+// OldBaselineScore returns the old "baseline_score" field's value of the SkillCandidate entity.
+// If the SkillCandidate object wasn't provided to the builder, the object is fetched from the database.
+// An error is returned if the mutation operation is not UpdateOne, or the database query fails.
+func (m *SkillCandidateMutation) OldBaselineScore(ctx context.Context) (v float64, err error) {
+	if !m.op.Is(OpUpdateOne) {
+		return v, errors.New("OldBaselineScore is only allowed on UpdateOne operations")
+	}
+	if m.id == nil || m.oldValue == nil {
+		return v, errors.New("OldBaselineScore requires an ID field in the mutation")
+	}
+	oldValue, err := m.oldValue(ctx)
+	if err != nil {
+		return v, fmt.Errorf("querying old value for OldBaselineScore: %w", err)
+	}
+	return oldValue.BaselineScore, nil
+}
+
+// AddBaselineScore adds f to the "baseline_score" field.
+func (m *SkillCandidateMutation) AddBaselineScore(f float64) {
+	if m.addbaseline_score != nil {
+		*m.addbaseline_score += f
+	} else {
+		m.addbaseline_score = &f
+	}
+}
+
+// AddedBaselineScore returns the value that was added to the "baseline_score" field in this mutation.
+func (m *SkillCandidateMutation) AddedBaselineScore() (r float64, exists bool) {
+	v := m.addbaseline_score
+	if v == nil {
+		return
+	}
+	return *v, true
+}
+
+// ResetBaselineScore resets all changes to the "baseline_score" field.
+func (m *SkillCandidateMutation) ResetBaselineScore() {
+	m.baseline_score = nil
+	m.addbaseline_score = nil
+}
+
+// SetCandidateScore sets the "candidate_score" field.
+func (m *SkillCandidateMutation) SetCandidateScore(f float64) {
+	m.candidate_score = &f
+	m.addcandidate_score = nil
+}
+
+// CandidateScore returns the value of the "candidate_score" field in the mutation.
+func (m *SkillCandidateMutation) CandidateScore() (r float64, exists bool) {
+	v := m.candidate_score
+	if v == nil {
+		return
+	}
+	return *v, true
+}
+
+// OldCandidateScore returns the old "candidate_score" field's value of the SkillCandidate entity.
+// If the SkillCandidate object wasn't provided to the builder, the object is fetched from the database.
+// An error is returned if the mutation operation is not UpdateOne, or the database query fails.
+func (m *SkillCandidateMutation) OldCandidateScore(ctx context.Context) (v float64, err error) {
+	if !m.op.Is(OpUpdateOne) {
+		return v, errors.New("OldCandidateScore is only allowed on UpdateOne operations")
+	}
+	if m.id == nil || m.oldValue == nil {
+		return v, errors.New("OldCandidateScore requires an ID field in the mutation")
+	}
+	oldValue, err := m.oldValue(ctx)
+	if err != nil {
+		return v, fmt.Errorf("querying old value for OldCandidateScore: %w", err)
+	}
+	return oldValue.CandidateScore, nil
+}
+
+// AddCandidateScore adds f to the "candidate_score" field.
+func (m *SkillCandidateMutation) AddCandidateScore(f float64) {
+	if m.addcandidate_score != nil {
+		*m.addcandidate_score += f
+	} else {
+		m.addcandidate_score = &f
+	}
+}
+
+// AddedCandidateScore returns the value that was added to the "candidate_score" field in this mutation.
+func (m *SkillCandidateMutation) AddedCandidateScore() (r float64, exists bool) {
+	v := m.addcandidate_score
+	if v == nil {
+		return
+	}
+	return *v, true
+}
+
+// ResetCandidateScore resets all changes to the "candidate_score" field.
+func (m *SkillCandidateMutation) ResetCandidateScore() {
+	m.candidate_score = nil
+	m.addcandidate_score = nil
+}
+
+// SetScoreDelta sets the "score_delta" field.
+func (m *SkillCandidateMutation) SetScoreDelta(f float64) {
+	m.score_delta = &f
+	m.addscore_delta = nil
+}
+
+// ScoreDelta returns the value of the "score_delta" field in the mutation.
+func (m *SkillCandidateMutation) ScoreDelta() (r float64, exists bool) {
+	v := m.score_delta
+	if v == nil {
+		return
+	}
+	return *v, true
+}
+
+// OldScoreDelta returns the old "score_delta" field's value of the SkillCandidate entity.
+// If the SkillCandidate object wasn't provided to the builder, the object is fetched from the database.
+// An error is returned if the mutation operation is not UpdateOne, or the database query fails.
+func (m *SkillCandidateMutation) OldScoreDelta(ctx context.Context) (v float64, err error) {
+	if !m.op.Is(OpUpdateOne) {
+		return v, errors.New("OldScoreDelta is only allowed on UpdateOne operations")
+	}
+	if m.id == nil || m.oldValue == nil {
+		return v, errors.New("OldScoreDelta requires an ID field in the mutation")
+	}
+	oldValue, err := m.oldValue(ctx)
+	if err != nil {
+		return v, fmt.Errorf("querying old value for OldScoreDelta: %w", err)
+	}
+	return oldValue.ScoreDelta, nil
+}
+
+// AddScoreDelta adds f to the "score_delta" field.
+func (m *SkillCandidateMutation) AddScoreDelta(f float64) {
+	if m.addscore_delta != nil {
+		*m.addscore_delta += f
+	} else {
+		m.addscore_delta = &f
+	}
+}
+
+// AddedScoreDelta returns the value that was added to the "score_delta" field in this mutation.
+func (m *SkillCandidateMutation) AddedScoreDelta() (r float64, exists bool) {
+	v := m.addscore_delta
+	if v == nil {
+		return
+	}
+	return *v, true
+}
+
+// ResetScoreDelta resets all changes to the "score_delta" field.
+func (m *SkillCandidateMutation) ResetScoreDelta() {
+	m.score_delta = nil
+	m.addscore_delta = nil
+}
+
+// SetGatePassed sets the "gate_passed" field.
+func (m *SkillCandidateMutation) SetGatePassed(b bool) {
+	m.gate_passed = &b
+}
+
+// GatePassed returns the value of the "gate_passed" field in the mutation.
+func (m *SkillCandidateMutation) GatePassed() (r bool, exists bool) {
+	v := m.gate_passed
+	if v == nil {
+		return
+	}
+	return *v, true
+}
+
+// OldGatePassed returns the old "gate_passed" field's value of the SkillCandidate entity.
+// If the SkillCandidate object wasn't provided to the builder, the object is fetched from the database.
+// An error is returned if the mutation operation is not UpdateOne, or the database query fails.
+func (m *SkillCandidateMutation) OldGatePassed(ctx context.Context) (v bool, err error) {
+	if !m.op.Is(OpUpdateOne) {
+		return v, errors.New("OldGatePassed is only allowed on UpdateOne operations")
+	}
+	if m.id == nil || m.oldValue == nil {
+		return v, errors.New("OldGatePassed requires an ID field in the mutation")
+	}
+	oldValue, err := m.oldValue(ctx)
+	if err != nil {
+		return v, fmt.Errorf("querying old value for OldGatePassed: %w", err)
+	}
+	return oldValue.GatePassed, nil
+}
+
+// ResetGatePassed resets all changes to the "gate_passed" field.
+func (m *SkillCandidateMutation) ResetGatePassed() {
+	m.gate_passed = nil
+}
+
+// SetGateReason sets the "gate_reason" field.
+func (m *SkillCandidateMutation) SetGateReason(s string) {
+	m.gate_reason = &s
+}
+
+// GateReason returns the value of the "gate_reason" field in the mutation.
+func (m *SkillCandidateMutation) GateReason() (r string, exists bool) {
+	v := m.gate_reason
+	if v == nil {
+		return
+	}
+	return *v, true
+}
+
+// OldGateReason returns the old "gate_reason" field's value of the SkillCandidate entity.
+// If the SkillCandidate object wasn't provided to the builder, the object is fetched from the database.
+// An error is returned if the mutation operation is not UpdateOne, or the database query fails.
+func (m *SkillCandidateMutation) OldGateReason(ctx context.Context) (v string, err error) {
+	if !m.op.Is(OpUpdateOne) {
+		return v, errors.New("OldGateReason is only allowed on UpdateOne operations")
+	}
+	if m.id == nil || m.oldValue == nil {
+		return v, errors.New("OldGateReason requires an ID field in the mutation")
+	}
+	oldValue, err := m.oldValue(ctx)
+	if err != nil {
+		return v, fmt.Errorf("querying old value for OldGateReason: %w", err)
+	}
+	return oldValue.GateReason, nil
+}
+
+// ResetGateReason resets all changes to the "gate_reason" field.
+func (m *SkillCandidateMutation) ResetGateReason() {
+	m.gate_reason = nil
+}
+
+// SetRejectionReason sets the "rejection_reason" field.
+func (m *SkillCandidateMutation) SetRejectionReason(s string) {
+	m.rejection_reason = &s
+}
+
+// RejectionReason returns the value of the "rejection_reason" field in the mutation.
+func (m *SkillCandidateMutation) RejectionReason() (r string, exists bool) {
+	v := m.rejection_reason
+	if v == nil {
+		return
+	}
+	return *v, true
+}
+
+// OldRejectionReason returns the old "rejection_reason" field's value of the SkillCandidate entity.
+// If the SkillCandidate object wasn't provided to the builder, the object is fetched from the database.
+// An error is returned if the mutation operation is not UpdateOne, or the database query fails.
+func (m *SkillCandidateMutation) OldRejectionReason(ctx context.Context) (v string, err error) {
+	if !m.op.Is(OpUpdateOne) {
+		return v, errors.New("OldRejectionReason is only allowed on UpdateOne operations")
+	}
+	if m.id == nil || m.oldValue == nil {
+		return v, errors.New("OldRejectionReason requires an ID field in the mutation")
+	}
+	oldValue, err := m.oldValue(ctx)
+	if err != nil {
+		return v, fmt.Errorf("querying old value for OldRejectionReason: %w", err)
+	}
+	return oldValue.RejectionReason, nil
+}
+
+// ResetRejectionReason resets all changes to the "rejection_reason" field.
+func (m *SkillCandidateMutation) ResetRejectionReason() {
+	m.rejection_reason = nil
+}
+
+// SetApprovedBy sets the "approved_by" field.
+func (m *SkillCandidateMutation) SetApprovedBy(s string) {
+	m.approved_by = &s
+}
+
+// ApprovedBy returns the value of the "approved_by" field in the mutation.
+func (m *SkillCandidateMutation) ApprovedBy() (r string, exists bool) {
+	v := m.approved_by
+	if v == nil {
+		return
+	}
+	return *v, true
+}
+
+// OldApprovedBy returns the old "approved_by" field's value of the SkillCandidate entity.
+// If the SkillCandidate object wasn't provided to the builder, the object is fetched from the database.
+// An error is returned if the mutation operation is not UpdateOne, or the database query fails.
+func (m *SkillCandidateMutation) OldApprovedBy(ctx context.Context) (v string, err error) {
+	if !m.op.Is(OpUpdateOne) {
+		return v, errors.New("OldApprovedBy is only allowed on UpdateOne operations")
+	}
+	if m.id == nil || m.oldValue == nil {
+		return v, errors.New("OldApprovedBy requires an ID field in the mutation")
+	}
+	oldValue, err := m.oldValue(ctx)
+	if err != nil {
+		return v, fmt.Errorf("querying old value for OldApprovedBy: %w", err)
+	}
+	return oldValue.ApprovedBy, nil
+}
+
+// ResetApprovedBy resets all changes to the "approved_by" field.
+func (m *SkillCandidateMutation) ResetApprovedBy() {
+	m.approved_by = nil
+}
+
+// SetApprovedAt sets the "approved_at" field.
+func (m *SkillCandidateMutation) SetApprovedAt(t time.Time) {
+	m.approved_at = &t
+}
+
+// ApprovedAt returns the value of the "approved_at" field in the mutation.
+func (m *SkillCandidateMutation) ApprovedAt() (r time.Time, exists bool) {
+	v := m.approved_at
+	if v == nil {
+		return
+	}
+	return *v, true
+}
+
+// OldApprovedAt returns the old "approved_at" field's value of the SkillCandidate entity.
+// If the SkillCandidate object wasn't provided to the builder, the object is fetched from the database.
+// An error is returned if the mutation operation is not UpdateOne, or the database query fails.
+func (m *SkillCandidateMutation) OldApprovedAt(ctx context.Context) (v *time.Time, err error) {
+	if !m.op.Is(OpUpdateOne) {
+		return v, errors.New("OldApprovedAt is only allowed on UpdateOne operations")
+	}
+	if m.id == nil || m.oldValue == nil {
+		return v, errors.New("OldApprovedAt requires an ID field in the mutation")
+	}
+	oldValue, err := m.oldValue(ctx)
+	if err != nil {
+		return v, fmt.Errorf("querying old value for OldApprovedAt: %w", err)
+	}
+	return oldValue.ApprovedAt, nil
+}
+
+// ClearApprovedAt clears the value of the "approved_at" field.
+func (m *SkillCandidateMutation) ClearApprovedAt() {
+	m.approved_at = nil
+	m.clearedFields[skillcandidate.FieldApprovedAt] = struct{}{}
+}
+
+// ApprovedAtCleared returns if the "approved_at" field was cleared in this mutation.
+func (m *SkillCandidateMutation) ApprovedAtCleared() bool {
+	_, ok := m.clearedFields[skillcandidate.FieldApprovedAt]
+	return ok
+}
+
+// ResetApprovedAt resets all changes to the "approved_at" field.
+func (m *SkillCandidateMutation) ResetApprovedAt() {
+	m.approved_at = nil
+	delete(m.clearedFields, skillcandidate.FieldApprovedAt)
+}
+
+// SetApprovalNote sets the "approval_note" field.
+func (m *SkillCandidateMutation) SetApprovalNote(s string) {
+	m.approval_note = &s
+}
+
+// ApprovalNote returns the value of the "approval_note" field in the mutation.
+func (m *SkillCandidateMutation) ApprovalNote() (r string, exists bool) {
+	v := m.approval_note
+	if v == nil {
+		return
+	}
+	return *v, true
+}
+
+// OldApprovalNote returns the old "approval_note" field's value of the SkillCandidate entity.
+// If the SkillCandidate object wasn't provided to the builder, the object is fetched from the database.
+// An error is returned if the mutation operation is not UpdateOne, or the database query fails.
+func (m *SkillCandidateMutation) OldApprovalNote(ctx context.Context) (v string, err error) {
+	if !m.op.Is(OpUpdateOne) {
+		return v, errors.New("OldApprovalNote is only allowed on UpdateOne operations")
+	}
+	if m.id == nil || m.oldValue == nil {
+		return v, errors.New("OldApprovalNote requires an ID field in the mutation")
+	}
+	oldValue, err := m.oldValue(ctx)
+	if err != nil {
+		return v, fmt.Errorf("querying old value for OldApprovalNote: %w", err)
+	}
+	return oldValue.ApprovalNote, nil
+}
+
+// ResetApprovalNote resets all changes to the "approval_note" field.
+func (m *SkillCandidateMutation) ResetApprovalNote() {
+	m.approval_note = nil
+}
+
+// SetPublishedVersionID sets the "published_version_id" field.
+func (m *SkillCandidateMutation) SetPublishedVersionID(i int) {
+	m.published_version_id = &i
+	m.addpublished_version_id = nil
+}
+
+// PublishedVersionID returns the value of the "published_version_id" field in the mutation.
+func (m *SkillCandidateMutation) PublishedVersionID() (r int, exists bool) {
+	v := m.published_version_id
+	if v == nil {
+		return
+	}
+	return *v, true
+}
+
+// OldPublishedVersionID returns the old "published_version_id" field's value of the SkillCandidate entity.
+// If the SkillCandidate object wasn't provided to the builder, the object is fetched from the database.
+// An error is returned if the mutation operation is not UpdateOne, or the database query fails.
+func (m *SkillCandidateMutation) OldPublishedVersionID(ctx context.Context) (v int, err error) {
+	if !m.op.Is(OpUpdateOne) {
+		return v, errors.New("OldPublishedVersionID is only allowed on UpdateOne operations")
+	}
+	if m.id == nil || m.oldValue == nil {
+		return v, errors.New("OldPublishedVersionID requires an ID field in the mutation")
+	}
+	oldValue, err := m.oldValue(ctx)
+	if err != nil {
+		return v, fmt.Errorf("querying old value for OldPublishedVersionID: %w", err)
+	}
+	return oldValue.PublishedVersionID, nil
+}
+
+// AddPublishedVersionID adds i to the "published_version_id" field.
+func (m *SkillCandidateMutation) AddPublishedVersionID(i int) {
+	if m.addpublished_version_id != nil {
+		*m.addpublished_version_id += i
+	} else {
+		m.addpublished_version_id = &i
+	}
+}
+
+// AddedPublishedVersionID returns the value that was added to the "published_version_id" field in this mutation.
+func (m *SkillCandidateMutation) AddedPublishedVersionID() (r int, exists bool) {
+	v := m.addpublished_version_id
+	if v == nil {
+		return
+	}
+	return *v, true
+}
+
+// ResetPublishedVersionID resets all changes to the "published_version_id" field.
+func (m *SkillCandidateMutation) ResetPublishedVersionID() {
+	m.published_version_id = nil
+	m.addpublished_version_id = nil
+}
+
+// SetPublishedAt sets the "published_at" field.
+func (m *SkillCandidateMutation) SetPublishedAt(t time.Time) {
+	m.published_at = &t
+}
+
+// PublishedAt returns the value of the "published_at" field in the mutation.
+func (m *SkillCandidateMutation) PublishedAt() (r time.Time, exists bool) {
+	v := m.published_at
+	if v == nil {
+		return
+	}
+	return *v, true
+}
+
+// OldPublishedAt returns the old "published_at" field's value of the SkillCandidate entity.
+// If the SkillCandidate object wasn't provided to the builder, the object is fetched from the database.
+// An error is returned if the mutation operation is not UpdateOne, or the database query fails.
+func (m *SkillCandidateMutation) OldPublishedAt(ctx context.Context) (v *time.Time, err error) {
+	if !m.op.Is(OpUpdateOne) {
+		return v, errors.New("OldPublishedAt is only allowed on UpdateOne operations")
+	}
+	if m.id == nil || m.oldValue == nil {
+		return v, errors.New("OldPublishedAt requires an ID field in the mutation")
+	}
+	oldValue, err := m.oldValue(ctx)
+	if err != nil {
+		return v, fmt.Errorf("querying old value for OldPublishedAt: %w", err)
+	}
+	return oldValue.PublishedAt, nil
+}
+
+// ClearPublishedAt clears the value of the "published_at" field.
+func (m *SkillCandidateMutation) ClearPublishedAt() {
+	m.published_at = nil
+	m.clearedFields[skillcandidate.FieldPublishedAt] = struct{}{}
+}
+
+// PublishedAtCleared returns if the "published_at" field was cleared in this mutation.
+func (m *SkillCandidateMutation) PublishedAtCleared() bool {
+	_, ok := m.clearedFields[skillcandidate.FieldPublishedAt]
+	return ok
+}
+
+// ResetPublishedAt resets all changes to the "published_at" field.
+func (m *SkillCandidateMutation) ResetPublishedAt() {
+	m.published_at = nil
+	delete(m.clearedFields, skillcandidate.FieldPublishedAt)
+}
+
+// SetCreatedBy sets the "created_by" field.
+func (m *SkillCandidateMutation) SetCreatedBy(s string) {
+	m.created_by = &s
+}
+
+// CreatedBy returns the value of the "created_by" field in the mutation.
+func (m *SkillCandidateMutation) CreatedBy() (r string, exists bool) {
+	v := m.created_by
+	if v == nil {
+		return
+	}
+	return *v, true
+}
+
+// OldCreatedBy returns the old "created_by" field's value of the SkillCandidate entity.
+// If the SkillCandidate object wasn't provided to the builder, the object is fetched from the database.
+// An error is returned if the mutation operation is not UpdateOne, or the database query fails.
+func (m *SkillCandidateMutation) OldCreatedBy(ctx context.Context) (v string, err error) {
+	if !m.op.Is(OpUpdateOne) {
+		return v, errors.New("OldCreatedBy is only allowed on UpdateOne operations")
+	}
+	if m.id == nil || m.oldValue == nil {
+		return v, errors.New("OldCreatedBy requires an ID field in the mutation")
+	}
+	oldValue, err := m.oldValue(ctx)
+	if err != nil {
+		return v, fmt.Errorf("querying old value for OldCreatedBy: %w", err)
+	}
+	return oldValue.CreatedBy, nil
+}
+
+// ResetCreatedBy resets all changes to the "created_by" field.
+func (m *SkillCandidateMutation) ResetCreatedBy() {
+	m.created_by = nil
+}
+
+// SetCreatedAt sets the "created_at" field.
+func (m *SkillCandidateMutation) SetCreatedAt(t time.Time) {
+	m.created_at = &t
+}
+
+// CreatedAt returns the value of the "created_at" field in the mutation.
+func (m *SkillCandidateMutation) CreatedAt() (r time.Time, exists bool) {
+	v := m.created_at
+	if v == nil {
+		return
+	}
+	return *v, true
+}
+
+// OldCreatedAt returns the old "created_at" field's value of the SkillCandidate entity.
+// If the SkillCandidate object wasn't provided to the builder, the object is fetched from the database.
+// An error is returned if the mutation operation is not UpdateOne, or the database query fails.
+func (m *SkillCandidateMutation) OldCreatedAt(ctx context.Context) (v time.Time, err error) {
+	if !m.op.Is(OpUpdateOne) {
+		return v, errors.New("OldCreatedAt is only allowed on UpdateOne operations")
+	}
+	if m.id == nil || m.oldValue == nil {
+		return v, errors.New("OldCreatedAt requires an ID field in the mutation")
+	}
+	oldValue, err := m.oldValue(ctx)
+	if err != nil {
+		return v, fmt.Errorf("querying old value for OldCreatedAt: %w", err)
+	}
+	return oldValue.CreatedAt, nil
+}
+
+// ResetCreatedAt resets all changes to the "created_at" field.
+func (m *SkillCandidateMutation) ResetCreatedAt() {
+	m.created_at = nil
+}
+
+// SetUpdatedAt sets the "updated_at" field.
+func (m *SkillCandidateMutation) SetUpdatedAt(t time.Time) {
+	m.updated_at = &t
+}
+
+// UpdatedAt returns the value of the "updated_at" field in the mutation.
+func (m *SkillCandidateMutation) UpdatedAt() (r time.Time, exists bool) {
+	v := m.updated_at
+	if v == nil {
+		return
+	}
+	return *v, true
+}
+
+// OldUpdatedAt returns the old "updated_at" field's value of the SkillCandidate entity.
+// If the SkillCandidate object wasn't provided to the builder, the object is fetched from the database.
+// An error is returned if the mutation operation is not UpdateOne, or the database query fails.
+func (m *SkillCandidateMutation) OldUpdatedAt(ctx context.Context) (v time.Time, err error) {
+	if !m.op.Is(OpUpdateOne) {
+		return v, errors.New("OldUpdatedAt is only allowed on UpdateOne operations")
+	}
+	if m.id == nil || m.oldValue == nil {
+		return v, errors.New("OldUpdatedAt requires an ID field in the mutation")
+	}
+	oldValue, err := m.oldValue(ctx)
+	if err != nil {
+		return v, fmt.Errorf("querying old value for OldUpdatedAt: %w", err)
+	}
+	return oldValue.UpdatedAt, nil
+}
+
+// ResetUpdatedAt resets all changes to the "updated_at" field.
+func (m *SkillCandidateMutation) ResetUpdatedAt() {
+	m.updated_at = nil
+}
+
+// Where appends a list predicates to the SkillCandidateMutation builder.
+func (m *SkillCandidateMutation) Where(ps ...predicate.SkillCandidate) {
+	m.predicates = append(m.predicates, ps...)
+}
+
+// WhereP appends storage-level predicates to the SkillCandidateMutation builder. Using this method,
+// users can use type-assertion to append predicates that do not depend on any generated package.
+func (m *SkillCandidateMutation) WhereP(ps ...func(*sql.Selector)) {
+	p := make([]predicate.SkillCandidate, len(ps))
+	for i := range ps {
+		p[i] = ps[i]
+	}
+	m.Where(p...)
+}
+
+// Op returns the operation name.
+func (m *SkillCandidateMutation) Op() Op {
+	return m.op
+}
+
+// SetOp allows setting the mutation operation.
+func (m *SkillCandidateMutation) SetOp(op Op) {
+	m.op = op
+}
+
+// Type returns the node type of this mutation (SkillCandidate).
+func (m *SkillCandidateMutation) Type() string {
+	return m.typ
+}
+
+// Fields returns all fields that were changed during this mutation. Note that in
+// order to get all numeric fields that were incremented/decremented, call
+// AddedFields().
+func (m *SkillCandidateMutation) Fields() []string {
+	fields := make([]string, 0, 22)
+	if m.tenant_id != nil {
+		fields = append(fields, skillcandidate.FieldTenantID)
+	}
+	if m.job_id != nil {
+		fields = append(fields, skillcandidate.FieldJobID)
+	}
+	if m.base_version_id != nil {
+		fields = append(fields, skillcandidate.FieldBaseVersionID)
+	}
+	if m.skill_code != nil {
+		fields = append(fields, skillcandidate.FieldSkillCode)
+	}
+	if m.content != nil {
+		fields = append(fields, skillcandidate.FieldContent)
+	}
+	if m.checksum != nil {
+		fields = append(fields, skillcandidate.FieldChecksum)
+	}
+	if m.diff != nil {
+		fields = append(fields, skillcandidate.FieldDiff)
+	}
+	if m.status != nil {
+		fields = append(fields, skillcandidate.FieldStatus)
+	}
+	if m.baseline_score != nil {
+		fields = append(fields, skillcandidate.FieldBaselineScore)
+	}
+	if m.candidate_score != nil {
+		fields = append(fields, skillcandidate.FieldCandidateScore)
+	}
+	if m.score_delta != nil {
+		fields = append(fields, skillcandidate.FieldScoreDelta)
+	}
+	if m.gate_passed != nil {
+		fields = append(fields, skillcandidate.FieldGatePassed)
+	}
+	if m.gate_reason != nil {
+		fields = append(fields, skillcandidate.FieldGateReason)
+	}
+	if m.rejection_reason != nil {
+		fields = append(fields, skillcandidate.FieldRejectionReason)
+	}
+	if m.approved_by != nil {
+		fields = append(fields, skillcandidate.FieldApprovedBy)
+	}
+	if m.approved_at != nil {
+		fields = append(fields, skillcandidate.FieldApprovedAt)
+	}
+	if m.approval_note != nil {
+		fields = append(fields, skillcandidate.FieldApprovalNote)
+	}
+	if m.published_version_id != nil {
+		fields = append(fields, skillcandidate.FieldPublishedVersionID)
+	}
+	if m.published_at != nil {
+		fields = append(fields, skillcandidate.FieldPublishedAt)
+	}
+	if m.created_by != nil {
+		fields = append(fields, skillcandidate.FieldCreatedBy)
+	}
+	if m.created_at != nil {
+		fields = append(fields, skillcandidate.FieldCreatedAt)
+	}
+	if m.updated_at != nil {
+		fields = append(fields, skillcandidate.FieldUpdatedAt)
+	}
+	return fields
+}
+
+// Field returns the value of a field with the given name. The second boolean
+// return value indicates that this field was not set, or was not defined in the
+// schema.
+func (m *SkillCandidateMutation) Field(name string) (ent.Value, bool) {
+	switch name {
+	case skillcandidate.FieldTenantID:
+		return m.TenantID()
+	case skillcandidate.FieldJobID:
+		return m.JobID()
+	case skillcandidate.FieldBaseVersionID:
+		return m.BaseVersionID()
+	case skillcandidate.FieldSkillCode:
+		return m.SkillCode()
+	case skillcandidate.FieldContent:
+		return m.Content()
+	case skillcandidate.FieldChecksum:
+		return m.Checksum()
+	case skillcandidate.FieldDiff:
+		return m.Diff()
+	case skillcandidate.FieldStatus:
+		return m.Status()
+	case skillcandidate.FieldBaselineScore:
+		return m.BaselineScore()
+	case skillcandidate.FieldCandidateScore:
+		return m.CandidateScore()
+	case skillcandidate.FieldScoreDelta:
+		return m.ScoreDelta()
+	case skillcandidate.FieldGatePassed:
+		return m.GatePassed()
+	case skillcandidate.FieldGateReason:
+		return m.GateReason()
+	case skillcandidate.FieldRejectionReason:
+		return m.RejectionReason()
+	case skillcandidate.FieldApprovedBy:
+		return m.ApprovedBy()
+	case skillcandidate.FieldApprovedAt:
+		return m.ApprovedAt()
+	case skillcandidate.FieldApprovalNote:
+		return m.ApprovalNote()
+	case skillcandidate.FieldPublishedVersionID:
+		return m.PublishedVersionID()
+	case skillcandidate.FieldPublishedAt:
+		return m.PublishedAt()
+	case skillcandidate.FieldCreatedBy:
+		return m.CreatedBy()
+	case skillcandidate.FieldCreatedAt:
+		return m.CreatedAt()
+	case skillcandidate.FieldUpdatedAt:
+		return m.UpdatedAt()
+	}
+	return nil, false
+}
+
+// OldField returns the old value of the field from the database. An error is
+// returned if the mutation operation is not UpdateOne, or the query to the
+// database failed.
+func (m *SkillCandidateMutation) OldField(ctx context.Context, name string) (ent.Value, error) {
+	switch name {
+	case skillcandidate.FieldTenantID:
+		return m.OldTenantID(ctx)
+	case skillcandidate.FieldJobID:
+		return m.OldJobID(ctx)
+	case skillcandidate.FieldBaseVersionID:
+		return m.OldBaseVersionID(ctx)
+	case skillcandidate.FieldSkillCode:
+		return m.OldSkillCode(ctx)
+	case skillcandidate.FieldContent:
+		return m.OldContent(ctx)
+	case skillcandidate.FieldChecksum:
+		return m.OldChecksum(ctx)
+	case skillcandidate.FieldDiff:
+		return m.OldDiff(ctx)
+	case skillcandidate.FieldStatus:
+		return m.OldStatus(ctx)
+	case skillcandidate.FieldBaselineScore:
+		return m.OldBaselineScore(ctx)
+	case skillcandidate.FieldCandidateScore:
+		return m.OldCandidateScore(ctx)
+	case skillcandidate.FieldScoreDelta:
+		return m.OldScoreDelta(ctx)
+	case skillcandidate.FieldGatePassed:
+		return m.OldGatePassed(ctx)
+	case skillcandidate.FieldGateReason:
+		return m.OldGateReason(ctx)
+	case skillcandidate.FieldRejectionReason:
+		return m.OldRejectionReason(ctx)
+	case skillcandidate.FieldApprovedBy:
+		return m.OldApprovedBy(ctx)
+	case skillcandidate.FieldApprovedAt:
+		return m.OldApprovedAt(ctx)
+	case skillcandidate.FieldApprovalNote:
+		return m.OldApprovalNote(ctx)
+	case skillcandidate.FieldPublishedVersionID:
+		return m.OldPublishedVersionID(ctx)
+	case skillcandidate.FieldPublishedAt:
+		return m.OldPublishedAt(ctx)
+	case skillcandidate.FieldCreatedBy:
+		return m.OldCreatedBy(ctx)
+	case skillcandidate.FieldCreatedAt:
+		return m.OldCreatedAt(ctx)
+	case skillcandidate.FieldUpdatedAt:
+		return m.OldUpdatedAt(ctx)
+	}
+	return nil, fmt.Errorf("unknown SkillCandidate field %s", name)
+}
+
+// SetField sets the value of a field with the given name. It returns an error if
+// the field is not defined in the schema, or if the type mismatched the field
+// type.
+func (m *SkillCandidateMutation) SetField(name string, value ent.Value) error {
+	switch name {
+	case skillcandidate.FieldTenantID:
+		v, ok := value.(int)
+		if !ok {
+			return fmt.Errorf("unexpected type %T for field %s", value, name)
+		}
+		m.SetTenantID(v)
+		return nil
+	case skillcandidate.FieldJobID:
+		v, ok := value.(int)
+		if !ok {
+			return fmt.Errorf("unexpected type %T for field %s", value, name)
+		}
+		m.SetJobID(v)
+		return nil
+	case skillcandidate.FieldBaseVersionID:
+		v, ok := value.(int)
+		if !ok {
+			return fmt.Errorf("unexpected type %T for field %s", value, name)
+		}
+		m.SetBaseVersionID(v)
+		return nil
+	case skillcandidate.FieldSkillCode:
+		v, ok := value.(string)
+		if !ok {
+			return fmt.Errorf("unexpected type %T for field %s", value, name)
+		}
+		m.SetSkillCode(v)
+		return nil
+	case skillcandidate.FieldContent:
+		v, ok := value.(string)
+		if !ok {
+			return fmt.Errorf("unexpected type %T for field %s", value, name)
+		}
+		m.SetContent(v)
+		return nil
+	case skillcandidate.FieldChecksum:
+		v, ok := value.(string)
+		if !ok {
+			return fmt.Errorf("unexpected type %T for field %s", value, name)
+		}
+		m.SetChecksum(v)
+		return nil
+	case skillcandidate.FieldDiff:
+		v, ok := value.(string)
+		if !ok {
+			return fmt.Errorf("unexpected type %T for field %s", value, name)
+		}
+		m.SetDiff(v)
+		return nil
+	case skillcandidate.FieldStatus:
+		v, ok := value.(string)
+		if !ok {
+			return fmt.Errorf("unexpected type %T for field %s", value, name)
+		}
+		m.SetStatus(v)
+		return nil
+	case skillcandidate.FieldBaselineScore:
+		v, ok := value.(float64)
+		if !ok {
+			return fmt.Errorf("unexpected type %T for field %s", value, name)
+		}
+		m.SetBaselineScore(v)
+		return nil
+	case skillcandidate.FieldCandidateScore:
+		v, ok := value.(float64)
+		if !ok {
+			return fmt.Errorf("unexpected type %T for field %s", value, name)
+		}
+		m.SetCandidateScore(v)
+		return nil
+	case skillcandidate.FieldScoreDelta:
+		v, ok := value.(float64)
+		if !ok {
+			return fmt.Errorf("unexpected type %T for field %s", value, name)
+		}
+		m.SetScoreDelta(v)
+		return nil
+	case skillcandidate.FieldGatePassed:
+		v, ok := value.(bool)
+		if !ok {
+			return fmt.Errorf("unexpected type %T for field %s", value, name)
+		}
+		m.SetGatePassed(v)
+		return nil
+	case skillcandidate.FieldGateReason:
+		v, ok := value.(string)
+		if !ok {
+			return fmt.Errorf("unexpected type %T for field %s", value, name)
+		}
+		m.SetGateReason(v)
+		return nil
+	case skillcandidate.FieldRejectionReason:
+		v, ok := value.(string)
+		if !ok {
+			return fmt.Errorf("unexpected type %T for field %s", value, name)
+		}
+		m.SetRejectionReason(v)
+		return nil
+	case skillcandidate.FieldApprovedBy:
+		v, ok := value.(string)
+		if !ok {
+			return fmt.Errorf("unexpected type %T for field %s", value, name)
+		}
+		m.SetApprovedBy(v)
+		return nil
+	case skillcandidate.FieldApprovedAt:
+		v, ok := value.(time.Time)
+		if !ok {
+			return fmt.Errorf("unexpected type %T for field %s", value, name)
+		}
+		m.SetApprovedAt(v)
+		return nil
+	case skillcandidate.FieldApprovalNote:
+		v, ok := value.(string)
+		if !ok {
+			return fmt.Errorf("unexpected type %T for field %s", value, name)
+		}
+		m.SetApprovalNote(v)
+		return nil
+	case skillcandidate.FieldPublishedVersionID:
+		v, ok := value.(int)
+		if !ok {
+			return fmt.Errorf("unexpected type %T for field %s", value, name)
+		}
+		m.SetPublishedVersionID(v)
+		return nil
+	case skillcandidate.FieldPublishedAt:
+		v, ok := value.(time.Time)
+		if !ok {
+			return fmt.Errorf("unexpected type %T for field %s", value, name)
+		}
+		m.SetPublishedAt(v)
+		return nil
+	case skillcandidate.FieldCreatedBy:
+		v, ok := value.(string)
+		if !ok {
+			return fmt.Errorf("unexpected type %T for field %s", value, name)
+		}
+		m.SetCreatedBy(v)
+		return nil
+	case skillcandidate.FieldCreatedAt:
+		v, ok := value.(time.Time)
+		if !ok {
+			return fmt.Errorf("unexpected type %T for field %s", value, name)
+		}
+		m.SetCreatedAt(v)
+		return nil
+	case skillcandidate.FieldUpdatedAt:
+		v, ok := value.(time.Time)
+		if !ok {
+			return fmt.Errorf("unexpected type %T for field %s", value, name)
+		}
+		m.SetUpdatedAt(v)
+		return nil
+	}
+	return fmt.Errorf("unknown SkillCandidate field %s", name)
+}
+
+// AddedFields returns all numeric fields that were incremented/decremented during
+// this mutation.
+func (m *SkillCandidateMutation) AddedFields() []string {
+	var fields []string
+	if m.addtenant_id != nil {
+		fields = append(fields, skillcandidate.FieldTenantID)
+	}
+	if m.addjob_id != nil {
+		fields = append(fields, skillcandidate.FieldJobID)
+	}
+	if m.addbase_version_id != nil {
+		fields = append(fields, skillcandidate.FieldBaseVersionID)
+	}
+	if m.addbaseline_score != nil {
+		fields = append(fields, skillcandidate.FieldBaselineScore)
+	}
+	if m.addcandidate_score != nil {
+		fields = append(fields, skillcandidate.FieldCandidateScore)
+	}
+	if m.addscore_delta != nil {
+		fields = append(fields, skillcandidate.FieldScoreDelta)
+	}
+	if m.addpublished_version_id != nil {
+		fields = append(fields, skillcandidate.FieldPublishedVersionID)
+	}
+	return fields
+}
+
+// AddedField returns the numeric value that was incremented/decremented on a field
+// with the given name. The second boolean return value indicates that this field
+// was not set, or was not defined in the schema.
+func (m *SkillCandidateMutation) AddedField(name string) (ent.Value, bool) {
+	switch name {
+	case skillcandidate.FieldTenantID:
+		return m.AddedTenantID()
+	case skillcandidate.FieldJobID:
+		return m.AddedJobID()
+	case skillcandidate.FieldBaseVersionID:
+		return m.AddedBaseVersionID()
+	case skillcandidate.FieldBaselineScore:
+		return m.AddedBaselineScore()
+	case skillcandidate.FieldCandidateScore:
+		return m.AddedCandidateScore()
+	case skillcandidate.FieldScoreDelta:
+		return m.AddedScoreDelta()
+	case skillcandidate.FieldPublishedVersionID:
+		return m.AddedPublishedVersionID()
+	}
+	return nil, false
+}
+
+// AddField adds the value to the field with the given name. It returns an error if
+// the field is not defined in the schema, or if the type mismatched the field
+// type.
+func (m *SkillCandidateMutation) AddField(name string, value ent.Value) error {
+	switch name {
+	case skillcandidate.FieldTenantID:
+		v, ok := value.(int)
+		if !ok {
+			return fmt.Errorf("unexpected type %T for field %s", value, name)
+		}
+		m.AddTenantID(v)
+		return nil
+	case skillcandidate.FieldJobID:
+		v, ok := value.(int)
+		if !ok {
+			return fmt.Errorf("unexpected type %T for field %s", value, name)
+		}
+		m.AddJobID(v)
+		return nil
+	case skillcandidate.FieldBaseVersionID:
+		v, ok := value.(int)
+		if !ok {
+			return fmt.Errorf("unexpected type %T for field %s", value, name)
+		}
+		m.AddBaseVersionID(v)
+		return nil
+	case skillcandidate.FieldBaselineScore:
+		v, ok := value.(float64)
+		if !ok {
+			return fmt.Errorf("unexpected type %T for field %s", value, name)
+		}
+		m.AddBaselineScore(v)
+		return nil
+	case skillcandidate.FieldCandidateScore:
+		v, ok := value.(float64)
+		if !ok {
+			return fmt.Errorf("unexpected type %T for field %s", value, name)
+		}
+		m.AddCandidateScore(v)
+		return nil
+	case skillcandidate.FieldScoreDelta:
+		v, ok := value.(float64)
+		if !ok {
+			return fmt.Errorf("unexpected type %T for field %s", value, name)
+		}
+		m.AddScoreDelta(v)
+		return nil
+	case skillcandidate.FieldPublishedVersionID:
+		v, ok := value.(int)
+		if !ok {
+			return fmt.Errorf("unexpected type %T for field %s", value, name)
+		}
+		m.AddPublishedVersionID(v)
+		return nil
+	}
+	return fmt.Errorf("unknown SkillCandidate numeric field %s", name)
+}
+
+// ClearedFields returns all nullable fields that were cleared during this
+// mutation.
+func (m *SkillCandidateMutation) ClearedFields() []string {
+	var fields []string
+	if m.FieldCleared(skillcandidate.FieldApprovedAt) {
+		fields = append(fields, skillcandidate.FieldApprovedAt)
+	}
+	if m.FieldCleared(skillcandidate.FieldPublishedAt) {
+		fields = append(fields, skillcandidate.FieldPublishedAt)
+	}
+	return fields
+}
+
+// FieldCleared returns a boolean indicating if a field with the given name was
+// cleared in this mutation.
+func (m *SkillCandidateMutation) FieldCleared(name string) bool {
+	_, ok := m.clearedFields[name]
+	return ok
+}
+
+// ClearField clears the value of the field with the given name. It returns an
+// error if the field is not defined in the schema.
+func (m *SkillCandidateMutation) ClearField(name string) error {
+	switch name {
+	case skillcandidate.FieldApprovedAt:
+		m.ClearApprovedAt()
+		return nil
+	case skillcandidate.FieldPublishedAt:
+		m.ClearPublishedAt()
+		return nil
+	}
+	return fmt.Errorf("unknown SkillCandidate nullable field %s", name)
+}
+
+// ResetField resets all changes in the mutation for the field with the given name.
+// It returns an error if the field is not defined in the schema.
+func (m *SkillCandidateMutation) ResetField(name string) error {
+	switch name {
+	case skillcandidate.FieldTenantID:
+		m.ResetTenantID()
+		return nil
+	case skillcandidate.FieldJobID:
+		m.ResetJobID()
+		return nil
+	case skillcandidate.FieldBaseVersionID:
+		m.ResetBaseVersionID()
+		return nil
+	case skillcandidate.FieldSkillCode:
+		m.ResetSkillCode()
+		return nil
+	case skillcandidate.FieldContent:
+		m.ResetContent()
+		return nil
+	case skillcandidate.FieldChecksum:
+		m.ResetChecksum()
+		return nil
+	case skillcandidate.FieldDiff:
+		m.ResetDiff()
+		return nil
+	case skillcandidate.FieldStatus:
+		m.ResetStatus()
+		return nil
+	case skillcandidate.FieldBaselineScore:
+		m.ResetBaselineScore()
+		return nil
+	case skillcandidate.FieldCandidateScore:
+		m.ResetCandidateScore()
+		return nil
+	case skillcandidate.FieldScoreDelta:
+		m.ResetScoreDelta()
+		return nil
+	case skillcandidate.FieldGatePassed:
+		m.ResetGatePassed()
+		return nil
+	case skillcandidate.FieldGateReason:
+		m.ResetGateReason()
+		return nil
+	case skillcandidate.FieldRejectionReason:
+		m.ResetRejectionReason()
+		return nil
+	case skillcandidate.FieldApprovedBy:
+		m.ResetApprovedBy()
+		return nil
+	case skillcandidate.FieldApprovedAt:
+		m.ResetApprovedAt()
+		return nil
+	case skillcandidate.FieldApprovalNote:
+		m.ResetApprovalNote()
+		return nil
+	case skillcandidate.FieldPublishedVersionID:
+		m.ResetPublishedVersionID()
+		return nil
+	case skillcandidate.FieldPublishedAt:
+		m.ResetPublishedAt()
+		return nil
+	case skillcandidate.FieldCreatedBy:
+		m.ResetCreatedBy()
+		return nil
+	case skillcandidate.FieldCreatedAt:
+		m.ResetCreatedAt()
+		return nil
+	case skillcandidate.FieldUpdatedAt:
+		m.ResetUpdatedAt()
+		return nil
+	}
+	return fmt.Errorf("unknown SkillCandidate field %s", name)
+}
+
+// AddedEdges returns all edge names that were set/added in this mutation.
+func (m *SkillCandidateMutation) AddedEdges() []string {
+	edges := make([]string, 0, 0)
+	return edges
+}
+
+// AddedIDs returns all IDs (to other nodes) that were added for the given edge
+// name in this mutation.
+func (m *SkillCandidateMutation) AddedIDs(name string) []ent.Value {
+	return nil
+}
+
+// RemovedEdges returns all edge names that were removed in this mutation.
+func (m *SkillCandidateMutation) RemovedEdges() []string {
+	edges := make([]string, 0, 0)
+	return edges
+}
+
+// RemovedIDs returns all IDs (to other nodes) that were removed for the edge with
+// the given name in this mutation.
+func (m *SkillCandidateMutation) RemovedIDs(name string) []ent.Value {
+	return nil
+}
+
+// ClearedEdges returns all edge names that were cleared in this mutation.
+func (m *SkillCandidateMutation) ClearedEdges() []string {
+	edges := make([]string, 0, 0)
+	return edges
+}
+
+// EdgeCleared returns a boolean which indicates if the edge with the given name
+// was cleared in this mutation.
+func (m *SkillCandidateMutation) EdgeCleared(name string) bool {
+	return false
+}
+
+// ClearEdge clears the value of the edge with the given name. It returns an error
+// if that edge is not defined in the schema.
+func (m *SkillCandidateMutation) ClearEdge(name string) error {
+	return fmt.Errorf("unknown SkillCandidate unique edge %s", name)
+}
+
+// ResetEdge resets all changes to the edge with the given name in this mutation.
+// It returns an error if the edge is not defined in the schema.
+func (m *SkillCandidateMutation) ResetEdge(name string) error {
+	return fmt.Errorf("unknown SkillCandidate edge %s", name)
+}
+
+// SkillEvaluationMutation represents an operation that mutates the SkillEvaluation nodes in the graph.
+type SkillEvaluationMutation struct {
+	config
+	op                 Op
+	typ                string
+	id                 *int
+	tenant_id          *int
+	addtenant_id       *int
+	candidate_id       *int
+	addcandidate_id    *int
+	job_id             *int
+	addjob_id          *int
+	split              *string
+	sample_count       *int
+	addsample_count    *int
+	baseline_score     *float64
+	addbaseline_score  *float64
+	candidate_score    *float64
+	addcandidate_score *float64
+	score_delta        *float64
+	addscore_delta     *float64
+	metrics            *map[string]float64
+	passed             *bool
+	token_cost         *int
+	addtoken_cost      *int
+	runtime_ms         *int
+	addruntime_ms      *int
+	evaluator_version  *string
+	detail             *string
+	created_at         *time.Time
+	clearedFields      map[string]struct{}
+	done               bool
+	oldValue           func(context.Context) (*SkillEvaluation, error)
+	predicates         []predicate.SkillEvaluation
+}
+
+var _ ent.Mutation = (*SkillEvaluationMutation)(nil)
+
+// skillevaluationOption allows management of the mutation configuration using functional options.
+type skillevaluationOption func(*SkillEvaluationMutation)
+
+// newSkillEvaluationMutation creates new mutation for the SkillEvaluation entity.
+func newSkillEvaluationMutation(c config, op Op, opts ...skillevaluationOption) *SkillEvaluationMutation {
+	m := &SkillEvaluationMutation{
+		config:        c,
+		op:            op,
+		typ:           TypeSkillEvaluation,
+		clearedFields: make(map[string]struct{}),
+	}
+	for _, opt := range opts {
+		opt(m)
+	}
+	return m
+}
+
+// withSkillEvaluationID sets the ID field of the mutation.
+func withSkillEvaluationID(id int) skillevaluationOption {
+	return func(m *SkillEvaluationMutation) {
+		var (
+			err   error
+			once  sync.Once
+			value *SkillEvaluation
+		)
+		m.oldValue = func(ctx context.Context) (*SkillEvaluation, error) {
+			once.Do(func() {
+				if m.done {
+					err = errors.New("querying old values post mutation is not allowed")
+				} else {
+					value, err = m.Client().SkillEvaluation.Get(ctx, id)
+				}
+			})
+			return value, err
+		}
+		m.id = &id
+	}
+}
+
+// withSkillEvaluation sets the old SkillEvaluation of the mutation.
+func withSkillEvaluation(node *SkillEvaluation) skillevaluationOption {
+	return func(m *SkillEvaluationMutation) {
+		m.oldValue = func(context.Context) (*SkillEvaluation, error) {
+			return node, nil
+		}
+		m.id = &node.ID
+	}
+}
+
+// Client returns a new `ent.Client` from the mutation. If the mutation was
+// executed in a transaction (ent.Tx), a transactional client is returned.
+func (m SkillEvaluationMutation) Client() *Client {
+	client := &Client{config: m.config}
+	client.init()
+	return client
+}
+
+// Tx returns an `ent.Tx` for mutations that were executed in transactions;
+// it returns an error otherwise.
+func (m SkillEvaluationMutation) Tx() (*Tx, error) {
+	if _, ok := m.driver.(*txDriver); !ok {
+		return nil, errors.New("ent: mutation is not running in a transaction")
+	}
+	tx := &Tx{config: m.config}
+	tx.init()
+	return tx, nil
+}
+
+// ID returns the ID value in the mutation. Note that the ID is only available
+// if it was provided to the builder or after it was returned from the database.
+func (m *SkillEvaluationMutation) ID() (id int, exists bool) {
+	if m.id == nil {
+		return
+	}
+	return *m.id, true
+}
+
+// IDs queries the database and returns the entity ids that match the mutation's predicate.
+// That means, if the mutation is applied within a transaction with an isolation level such
+// as sql.LevelSerializable, the returned ids match the ids of the rows that will be updated
+// or updated by the mutation.
+func (m *SkillEvaluationMutation) IDs(ctx context.Context) ([]int, error) {
+	switch {
+	case m.op.Is(OpUpdateOne | OpDeleteOne):
+		id, exists := m.ID()
+		if exists {
+			return []int{id}, nil
+		}
+		fallthrough
+	case m.op.Is(OpUpdate | OpDelete):
+		return m.Client().SkillEvaluation.Query().Where(m.predicates...).IDs(ctx)
+	default:
+		return nil, fmt.Errorf("IDs is not allowed on %s operations", m.op)
+	}
+}
+
+// SetTenantID sets the "tenant_id" field.
+func (m *SkillEvaluationMutation) SetTenantID(i int) {
+	m.tenant_id = &i
+	m.addtenant_id = nil
+}
+
+// TenantID returns the value of the "tenant_id" field in the mutation.
+func (m *SkillEvaluationMutation) TenantID() (r int, exists bool) {
+	v := m.tenant_id
+	if v == nil {
+		return
+	}
+	return *v, true
+}
+
+// OldTenantID returns the old "tenant_id" field's value of the SkillEvaluation entity.
+// If the SkillEvaluation object wasn't provided to the builder, the object is fetched from the database.
+// An error is returned if the mutation operation is not UpdateOne, or the database query fails.
+func (m *SkillEvaluationMutation) OldTenantID(ctx context.Context) (v int, err error) {
+	if !m.op.Is(OpUpdateOne) {
+		return v, errors.New("OldTenantID is only allowed on UpdateOne operations")
+	}
+	if m.id == nil || m.oldValue == nil {
+		return v, errors.New("OldTenantID requires an ID field in the mutation")
+	}
+	oldValue, err := m.oldValue(ctx)
+	if err != nil {
+		return v, fmt.Errorf("querying old value for OldTenantID: %w", err)
+	}
+	return oldValue.TenantID, nil
+}
+
+// AddTenantID adds i to the "tenant_id" field.
+func (m *SkillEvaluationMutation) AddTenantID(i int) {
+	if m.addtenant_id != nil {
+		*m.addtenant_id += i
+	} else {
+		m.addtenant_id = &i
+	}
+}
+
+// AddedTenantID returns the value that was added to the "tenant_id" field in this mutation.
+func (m *SkillEvaluationMutation) AddedTenantID() (r int, exists bool) {
+	v := m.addtenant_id
+	if v == nil {
+		return
+	}
+	return *v, true
+}
+
+// ResetTenantID resets all changes to the "tenant_id" field.
+func (m *SkillEvaluationMutation) ResetTenantID() {
+	m.tenant_id = nil
+	m.addtenant_id = nil
+}
+
+// SetCandidateID sets the "candidate_id" field.
+func (m *SkillEvaluationMutation) SetCandidateID(i int) {
+	m.candidate_id = &i
+	m.addcandidate_id = nil
+}
+
+// CandidateID returns the value of the "candidate_id" field in the mutation.
+func (m *SkillEvaluationMutation) CandidateID() (r int, exists bool) {
+	v := m.candidate_id
+	if v == nil {
+		return
+	}
+	return *v, true
+}
+
+// OldCandidateID returns the old "candidate_id" field's value of the SkillEvaluation entity.
+// If the SkillEvaluation object wasn't provided to the builder, the object is fetched from the database.
+// An error is returned if the mutation operation is not UpdateOne, or the database query fails.
+func (m *SkillEvaluationMutation) OldCandidateID(ctx context.Context) (v int, err error) {
+	if !m.op.Is(OpUpdateOne) {
+		return v, errors.New("OldCandidateID is only allowed on UpdateOne operations")
+	}
+	if m.id == nil || m.oldValue == nil {
+		return v, errors.New("OldCandidateID requires an ID field in the mutation")
+	}
+	oldValue, err := m.oldValue(ctx)
+	if err != nil {
+		return v, fmt.Errorf("querying old value for OldCandidateID: %w", err)
+	}
+	return oldValue.CandidateID, nil
+}
+
+// AddCandidateID adds i to the "candidate_id" field.
+func (m *SkillEvaluationMutation) AddCandidateID(i int) {
+	if m.addcandidate_id != nil {
+		*m.addcandidate_id += i
+	} else {
+		m.addcandidate_id = &i
+	}
+}
+
+// AddedCandidateID returns the value that was added to the "candidate_id" field in this mutation.
+func (m *SkillEvaluationMutation) AddedCandidateID() (r int, exists bool) {
+	v := m.addcandidate_id
+	if v == nil {
+		return
+	}
+	return *v, true
+}
+
+// ResetCandidateID resets all changes to the "candidate_id" field.
+func (m *SkillEvaluationMutation) ResetCandidateID() {
+	m.candidate_id = nil
+	m.addcandidate_id = nil
+}
+
+// SetJobID sets the "job_id" field.
+func (m *SkillEvaluationMutation) SetJobID(i int) {
+	m.job_id = &i
+	m.addjob_id = nil
+}
+
+// JobID returns the value of the "job_id" field in the mutation.
+func (m *SkillEvaluationMutation) JobID() (r int, exists bool) {
+	v := m.job_id
+	if v == nil {
+		return
+	}
+	return *v, true
+}
+
+// OldJobID returns the old "job_id" field's value of the SkillEvaluation entity.
+// If the SkillEvaluation object wasn't provided to the builder, the object is fetched from the database.
+// An error is returned if the mutation operation is not UpdateOne, or the database query fails.
+func (m *SkillEvaluationMutation) OldJobID(ctx context.Context) (v int, err error) {
+	if !m.op.Is(OpUpdateOne) {
+		return v, errors.New("OldJobID is only allowed on UpdateOne operations")
+	}
+	if m.id == nil || m.oldValue == nil {
+		return v, errors.New("OldJobID requires an ID field in the mutation")
+	}
+	oldValue, err := m.oldValue(ctx)
+	if err != nil {
+		return v, fmt.Errorf("querying old value for OldJobID: %w", err)
+	}
+	return oldValue.JobID, nil
+}
+
+// AddJobID adds i to the "job_id" field.
+func (m *SkillEvaluationMutation) AddJobID(i int) {
+	if m.addjob_id != nil {
+		*m.addjob_id += i
+	} else {
+		m.addjob_id = &i
+	}
+}
+
+// AddedJobID returns the value that was added to the "job_id" field in this mutation.
+func (m *SkillEvaluationMutation) AddedJobID() (r int, exists bool) {
+	v := m.addjob_id
+	if v == nil {
+		return
+	}
+	return *v, true
+}
+
+// ResetJobID resets all changes to the "job_id" field.
+func (m *SkillEvaluationMutation) ResetJobID() {
+	m.job_id = nil
+	m.addjob_id = nil
+}
+
+// SetSplit sets the "split" field.
+func (m *SkillEvaluationMutation) SetSplit(s string) {
+	m.split = &s
+}
+
+// Split returns the value of the "split" field in the mutation.
+func (m *SkillEvaluationMutation) Split() (r string, exists bool) {
+	v := m.split
+	if v == nil {
+		return
+	}
+	return *v, true
+}
+
+// OldSplit returns the old "split" field's value of the SkillEvaluation entity.
+// If the SkillEvaluation object wasn't provided to the builder, the object is fetched from the database.
+// An error is returned if the mutation operation is not UpdateOne, or the database query fails.
+func (m *SkillEvaluationMutation) OldSplit(ctx context.Context) (v string, err error) {
+	if !m.op.Is(OpUpdateOne) {
+		return v, errors.New("OldSplit is only allowed on UpdateOne operations")
+	}
+	if m.id == nil || m.oldValue == nil {
+		return v, errors.New("OldSplit requires an ID field in the mutation")
+	}
+	oldValue, err := m.oldValue(ctx)
+	if err != nil {
+		return v, fmt.Errorf("querying old value for OldSplit: %w", err)
+	}
+	return oldValue.Split, nil
+}
+
+// ResetSplit resets all changes to the "split" field.
+func (m *SkillEvaluationMutation) ResetSplit() {
+	m.split = nil
+}
+
+// SetSampleCount sets the "sample_count" field.
+func (m *SkillEvaluationMutation) SetSampleCount(i int) {
+	m.sample_count = &i
+	m.addsample_count = nil
+}
+
+// SampleCount returns the value of the "sample_count" field in the mutation.
+func (m *SkillEvaluationMutation) SampleCount() (r int, exists bool) {
+	v := m.sample_count
+	if v == nil {
+		return
+	}
+	return *v, true
+}
+
+// OldSampleCount returns the old "sample_count" field's value of the SkillEvaluation entity.
+// If the SkillEvaluation object wasn't provided to the builder, the object is fetched from the database.
+// An error is returned if the mutation operation is not UpdateOne, or the database query fails.
+func (m *SkillEvaluationMutation) OldSampleCount(ctx context.Context) (v int, err error) {
+	if !m.op.Is(OpUpdateOne) {
+		return v, errors.New("OldSampleCount is only allowed on UpdateOne operations")
+	}
+	if m.id == nil || m.oldValue == nil {
+		return v, errors.New("OldSampleCount requires an ID field in the mutation")
+	}
+	oldValue, err := m.oldValue(ctx)
+	if err != nil {
+		return v, fmt.Errorf("querying old value for OldSampleCount: %w", err)
+	}
+	return oldValue.SampleCount, nil
+}
+
+// AddSampleCount adds i to the "sample_count" field.
+func (m *SkillEvaluationMutation) AddSampleCount(i int) {
+	if m.addsample_count != nil {
+		*m.addsample_count += i
+	} else {
+		m.addsample_count = &i
+	}
+}
+
+// AddedSampleCount returns the value that was added to the "sample_count" field in this mutation.
+func (m *SkillEvaluationMutation) AddedSampleCount() (r int, exists bool) {
+	v := m.addsample_count
+	if v == nil {
+		return
+	}
+	return *v, true
+}
+
+// ResetSampleCount resets all changes to the "sample_count" field.
+func (m *SkillEvaluationMutation) ResetSampleCount() {
+	m.sample_count = nil
+	m.addsample_count = nil
+}
+
+// SetBaselineScore sets the "baseline_score" field.
+func (m *SkillEvaluationMutation) SetBaselineScore(f float64) {
+	m.baseline_score = &f
+	m.addbaseline_score = nil
+}
+
+// BaselineScore returns the value of the "baseline_score" field in the mutation.
+func (m *SkillEvaluationMutation) BaselineScore() (r float64, exists bool) {
+	v := m.baseline_score
+	if v == nil {
+		return
+	}
+	return *v, true
+}
+
+// OldBaselineScore returns the old "baseline_score" field's value of the SkillEvaluation entity.
+// If the SkillEvaluation object wasn't provided to the builder, the object is fetched from the database.
+// An error is returned if the mutation operation is not UpdateOne, or the database query fails.
+func (m *SkillEvaluationMutation) OldBaselineScore(ctx context.Context) (v float64, err error) {
+	if !m.op.Is(OpUpdateOne) {
+		return v, errors.New("OldBaselineScore is only allowed on UpdateOne operations")
+	}
+	if m.id == nil || m.oldValue == nil {
+		return v, errors.New("OldBaselineScore requires an ID field in the mutation")
+	}
+	oldValue, err := m.oldValue(ctx)
+	if err != nil {
+		return v, fmt.Errorf("querying old value for OldBaselineScore: %w", err)
+	}
+	return oldValue.BaselineScore, nil
+}
+
+// AddBaselineScore adds f to the "baseline_score" field.
+func (m *SkillEvaluationMutation) AddBaselineScore(f float64) {
+	if m.addbaseline_score != nil {
+		*m.addbaseline_score += f
+	} else {
+		m.addbaseline_score = &f
+	}
+}
+
+// AddedBaselineScore returns the value that was added to the "baseline_score" field in this mutation.
+func (m *SkillEvaluationMutation) AddedBaselineScore() (r float64, exists bool) {
+	v := m.addbaseline_score
+	if v == nil {
+		return
+	}
+	return *v, true
+}
+
+// ResetBaselineScore resets all changes to the "baseline_score" field.
+func (m *SkillEvaluationMutation) ResetBaselineScore() {
+	m.baseline_score = nil
+	m.addbaseline_score = nil
+}
+
+// SetCandidateScore sets the "candidate_score" field.
+func (m *SkillEvaluationMutation) SetCandidateScore(f float64) {
+	m.candidate_score = &f
+	m.addcandidate_score = nil
+}
+
+// CandidateScore returns the value of the "candidate_score" field in the mutation.
+func (m *SkillEvaluationMutation) CandidateScore() (r float64, exists bool) {
+	v := m.candidate_score
+	if v == nil {
+		return
+	}
+	return *v, true
+}
+
+// OldCandidateScore returns the old "candidate_score" field's value of the SkillEvaluation entity.
+// If the SkillEvaluation object wasn't provided to the builder, the object is fetched from the database.
+// An error is returned if the mutation operation is not UpdateOne, or the database query fails.
+func (m *SkillEvaluationMutation) OldCandidateScore(ctx context.Context) (v float64, err error) {
+	if !m.op.Is(OpUpdateOne) {
+		return v, errors.New("OldCandidateScore is only allowed on UpdateOne operations")
+	}
+	if m.id == nil || m.oldValue == nil {
+		return v, errors.New("OldCandidateScore requires an ID field in the mutation")
+	}
+	oldValue, err := m.oldValue(ctx)
+	if err != nil {
+		return v, fmt.Errorf("querying old value for OldCandidateScore: %w", err)
+	}
+	return oldValue.CandidateScore, nil
+}
+
+// AddCandidateScore adds f to the "candidate_score" field.
+func (m *SkillEvaluationMutation) AddCandidateScore(f float64) {
+	if m.addcandidate_score != nil {
+		*m.addcandidate_score += f
+	} else {
+		m.addcandidate_score = &f
+	}
+}
+
+// AddedCandidateScore returns the value that was added to the "candidate_score" field in this mutation.
+func (m *SkillEvaluationMutation) AddedCandidateScore() (r float64, exists bool) {
+	v := m.addcandidate_score
+	if v == nil {
+		return
+	}
+	return *v, true
+}
+
+// ResetCandidateScore resets all changes to the "candidate_score" field.
+func (m *SkillEvaluationMutation) ResetCandidateScore() {
+	m.candidate_score = nil
+	m.addcandidate_score = nil
+}
+
+// SetScoreDelta sets the "score_delta" field.
+func (m *SkillEvaluationMutation) SetScoreDelta(f float64) {
+	m.score_delta = &f
+	m.addscore_delta = nil
+}
+
+// ScoreDelta returns the value of the "score_delta" field in the mutation.
+func (m *SkillEvaluationMutation) ScoreDelta() (r float64, exists bool) {
+	v := m.score_delta
+	if v == nil {
+		return
+	}
+	return *v, true
+}
+
+// OldScoreDelta returns the old "score_delta" field's value of the SkillEvaluation entity.
+// If the SkillEvaluation object wasn't provided to the builder, the object is fetched from the database.
+// An error is returned if the mutation operation is not UpdateOne, or the database query fails.
+func (m *SkillEvaluationMutation) OldScoreDelta(ctx context.Context) (v float64, err error) {
+	if !m.op.Is(OpUpdateOne) {
+		return v, errors.New("OldScoreDelta is only allowed on UpdateOne operations")
+	}
+	if m.id == nil || m.oldValue == nil {
+		return v, errors.New("OldScoreDelta requires an ID field in the mutation")
+	}
+	oldValue, err := m.oldValue(ctx)
+	if err != nil {
+		return v, fmt.Errorf("querying old value for OldScoreDelta: %w", err)
+	}
+	return oldValue.ScoreDelta, nil
+}
+
+// AddScoreDelta adds f to the "score_delta" field.
+func (m *SkillEvaluationMutation) AddScoreDelta(f float64) {
+	if m.addscore_delta != nil {
+		*m.addscore_delta += f
+	} else {
+		m.addscore_delta = &f
+	}
+}
+
+// AddedScoreDelta returns the value that was added to the "score_delta" field in this mutation.
+func (m *SkillEvaluationMutation) AddedScoreDelta() (r float64, exists bool) {
+	v := m.addscore_delta
+	if v == nil {
+		return
+	}
+	return *v, true
+}
+
+// ResetScoreDelta resets all changes to the "score_delta" field.
+func (m *SkillEvaluationMutation) ResetScoreDelta() {
+	m.score_delta = nil
+	m.addscore_delta = nil
+}
+
+// SetMetrics sets the "metrics" field.
+func (m *SkillEvaluationMutation) SetMetrics(value map[string]float64) {
+	m.metrics = &value
+}
+
+// Metrics returns the value of the "metrics" field in the mutation.
+func (m *SkillEvaluationMutation) Metrics() (r map[string]float64, exists bool) {
+	v := m.metrics
+	if v == nil {
+		return
+	}
+	return *v, true
+}
+
+// OldMetrics returns the old "metrics" field's value of the SkillEvaluation entity.
+// If the SkillEvaluation object wasn't provided to the builder, the object is fetched from the database.
+// An error is returned if the mutation operation is not UpdateOne, or the database query fails.
+func (m *SkillEvaluationMutation) OldMetrics(ctx context.Context) (v map[string]float64, err error) {
+	if !m.op.Is(OpUpdateOne) {
+		return v, errors.New("OldMetrics is only allowed on UpdateOne operations")
+	}
+	if m.id == nil || m.oldValue == nil {
+		return v, errors.New("OldMetrics requires an ID field in the mutation")
+	}
+	oldValue, err := m.oldValue(ctx)
+	if err != nil {
+		return v, fmt.Errorf("querying old value for OldMetrics: %w", err)
+	}
+	return oldValue.Metrics, nil
+}
+
+// ResetMetrics resets all changes to the "metrics" field.
+func (m *SkillEvaluationMutation) ResetMetrics() {
+	m.metrics = nil
+}
+
+// SetPassed sets the "passed" field.
+func (m *SkillEvaluationMutation) SetPassed(b bool) {
+	m.passed = &b
+}
+
+// Passed returns the value of the "passed" field in the mutation.
+func (m *SkillEvaluationMutation) Passed() (r bool, exists bool) {
+	v := m.passed
+	if v == nil {
+		return
+	}
+	return *v, true
+}
+
+// OldPassed returns the old "passed" field's value of the SkillEvaluation entity.
+// If the SkillEvaluation object wasn't provided to the builder, the object is fetched from the database.
+// An error is returned if the mutation operation is not UpdateOne, or the database query fails.
+func (m *SkillEvaluationMutation) OldPassed(ctx context.Context) (v bool, err error) {
+	if !m.op.Is(OpUpdateOne) {
+		return v, errors.New("OldPassed is only allowed on UpdateOne operations")
+	}
+	if m.id == nil || m.oldValue == nil {
+		return v, errors.New("OldPassed requires an ID field in the mutation")
+	}
+	oldValue, err := m.oldValue(ctx)
+	if err != nil {
+		return v, fmt.Errorf("querying old value for OldPassed: %w", err)
+	}
+	return oldValue.Passed, nil
+}
+
+// ResetPassed resets all changes to the "passed" field.
+func (m *SkillEvaluationMutation) ResetPassed() {
+	m.passed = nil
+}
+
+// SetTokenCost sets the "token_cost" field.
+func (m *SkillEvaluationMutation) SetTokenCost(i int) {
+	m.token_cost = &i
+	m.addtoken_cost = nil
+}
+
+// TokenCost returns the value of the "token_cost" field in the mutation.
+func (m *SkillEvaluationMutation) TokenCost() (r int, exists bool) {
+	v := m.token_cost
+	if v == nil {
+		return
+	}
+	return *v, true
+}
+
+// OldTokenCost returns the old "token_cost" field's value of the SkillEvaluation entity.
+// If the SkillEvaluation object wasn't provided to the builder, the object is fetched from the database.
+// An error is returned if the mutation operation is not UpdateOne, or the database query fails.
+func (m *SkillEvaluationMutation) OldTokenCost(ctx context.Context) (v int, err error) {
+	if !m.op.Is(OpUpdateOne) {
+		return v, errors.New("OldTokenCost is only allowed on UpdateOne operations")
+	}
+	if m.id == nil || m.oldValue == nil {
+		return v, errors.New("OldTokenCost requires an ID field in the mutation")
+	}
+	oldValue, err := m.oldValue(ctx)
+	if err != nil {
+		return v, fmt.Errorf("querying old value for OldTokenCost: %w", err)
+	}
+	return oldValue.TokenCost, nil
+}
+
+// AddTokenCost adds i to the "token_cost" field.
+func (m *SkillEvaluationMutation) AddTokenCost(i int) {
+	if m.addtoken_cost != nil {
+		*m.addtoken_cost += i
+	} else {
+		m.addtoken_cost = &i
+	}
+}
+
+// AddedTokenCost returns the value that was added to the "token_cost" field in this mutation.
+func (m *SkillEvaluationMutation) AddedTokenCost() (r int, exists bool) {
+	v := m.addtoken_cost
+	if v == nil {
+		return
+	}
+	return *v, true
+}
+
+// ResetTokenCost resets all changes to the "token_cost" field.
+func (m *SkillEvaluationMutation) ResetTokenCost() {
+	m.token_cost = nil
+	m.addtoken_cost = nil
+}
+
+// SetRuntimeMs sets the "runtime_ms" field.
+func (m *SkillEvaluationMutation) SetRuntimeMs(i int) {
+	m.runtime_ms = &i
+	m.addruntime_ms = nil
+}
+
+// RuntimeMs returns the value of the "runtime_ms" field in the mutation.
+func (m *SkillEvaluationMutation) RuntimeMs() (r int, exists bool) {
+	v := m.runtime_ms
+	if v == nil {
+		return
+	}
+	return *v, true
+}
+
+// OldRuntimeMs returns the old "runtime_ms" field's value of the SkillEvaluation entity.
+// If the SkillEvaluation object wasn't provided to the builder, the object is fetched from the database.
+// An error is returned if the mutation operation is not UpdateOne, or the database query fails.
+func (m *SkillEvaluationMutation) OldRuntimeMs(ctx context.Context) (v int, err error) {
+	if !m.op.Is(OpUpdateOne) {
+		return v, errors.New("OldRuntimeMs is only allowed on UpdateOne operations")
+	}
+	if m.id == nil || m.oldValue == nil {
+		return v, errors.New("OldRuntimeMs requires an ID field in the mutation")
+	}
+	oldValue, err := m.oldValue(ctx)
+	if err != nil {
+		return v, fmt.Errorf("querying old value for OldRuntimeMs: %w", err)
+	}
+	return oldValue.RuntimeMs, nil
+}
+
+// AddRuntimeMs adds i to the "runtime_ms" field.
+func (m *SkillEvaluationMutation) AddRuntimeMs(i int) {
+	if m.addruntime_ms != nil {
+		*m.addruntime_ms += i
+	} else {
+		m.addruntime_ms = &i
+	}
+}
+
+// AddedRuntimeMs returns the value that was added to the "runtime_ms" field in this mutation.
+func (m *SkillEvaluationMutation) AddedRuntimeMs() (r int, exists bool) {
+	v := m.addruntime_ms
+	if v == nil {
+		return
+	}
+	return *v, true
+}
+
+// ResetRuntimeMs resets all changes to the "runtime_ms" field.
+func (m *SkillEvaluationMutation) ResetRuntimeMs() {
+	m.runtime_ms = nil
+	m.addruntime_ms = nil
+}
+
+// SetEvaluatorVersion sets the "evaluator_version" field.
+func (m *SkillEvaluationMutation) SetEvaluatorVersion(s string) {
+	m.evaluator_version = &s
+}
+
+// EvaluatorVersion returns the value of the "evaluator_version" field in the mutation.
+func (m *SkillEvaluationMutation) EvaluatorVersion() (r string, exists bool) {
+	v := m.evaluator_version
+	if v == nil {
+		return
+	}
+	return *v, true
+}
+
+// OldEvaluatorVersion returns the old "evaluator_version" field's value of the SkillEvaluation entity.
+// If the SkillEvaluation object wasn't provided to the builder, the object is fetched from the database.
+// An error is returned if the mutation operation is not UpdateOne, or the database query fails.
+func (m *SkillEvaluationMutation) OldEvaluatorVersion(ctx context.Context) (v string, err error) {
+	if !m.op.Is(OpUpdateOne) {
+		return v, errors.New("OldEvaluatorVersion is only allowed on UpdateOne operations")
+	}
+	if m.id == nil || m.oldValue == nil {
+		return v, errors.New("OldEvaluatorVersion requires an ID field in the mutation")
+	}
+	oldValue, err := m.oldValue(ctx)
+	if err != nil {
+		return v, fmt.Errorf("querying old value for OldEvaluatorVersion: %w", err)
+	}
+	return oldValue.EvaluatorVersion, nil
+}
+
+// ResetEvaluatorVersion resets all changes to the "evaluator_version" field.
+func (m *SkillEvaluationMutation) ResetEvaluatorVersion() {
+	m.evaluator_version = nil
+}
+
+// SetDetail sets the "detail" field.
+func (m *SkillEvaluationMutation) SetDetail(s string) {
+	m.detail = &s
+}
+
+// Detail returns the value of the "detail" field in the mutation.
+func (m *SkillEvaluationMutation) Detail() (r string, exists bool) {
+	v := m.detail
+	if v == nil {
+		return
+	}
+	return *v, true
+}
+
+// OldDetail returns the old "detail" field's value of the SkillEvaluation entity.
+// If the SkillEvaluation object wasn't provided to the builder, the object is fetched from the database.
+// An error is returned if the mutation operation is not UpdateOne, or the database query fails.
+func (m *SkillEvaluationMutation) OldDetail(ctx context.Context) (v string, err error) {
+	if !m.op.Is(OpUpdateOne) {
+		return v, errors.New("OldDetail is only allowed on UpdateOne operations")
+	}
+	if m.id == nil || m.oldValue == nil {
+		return v, errors.New("OldDetail requires an ID field in the mutation")
+	}
+	oldValue, err := m.oldValue(ctx)
+	if err != nil {
+		return v, fmt.Errorf("querying old value for OldDetail: %w", err)
+	}
+	return oldValue.Detail, nil
+}
+
+// ResetDetail resets all changes to the "detail" field.
+func (m *SkillEvaluationMutation) ResetDetail() {
+	m.detail = nil
+}
+
+// SetCreatedAt sets the "created_at" field.
+func (m *SkillEvaluationMutation) SetCreatedAt(t time.Time) {
+	m.created_at = &t
+}
+
+// CreatedAt returns the value of the "created_at" field in the mutation.
+func (m *SkillEvaluationMutation) CreatedAt() (r time.Time, exists bool) {
+	v := m.created_at
+	if v == nil {
+		return
+	}
+	return *v, true
+}
+
+// OldCreatedAt returns the old "created_at" field's value of the SkillEvaluation entity.
+// If the SkillEvaluation object wasn't provided to the builder, the object is fetched from the database.
+// An error is returned if the mutation operation is not UpdateOne, or the database query fails.
+func (m *SkillEvaluationMutation) OldCreatedAt(ctx context.Context) (v time.Time, err error) {
+	if !m.op.Is(OpUpdateOne) {
+		return v, errors.New("OldCreatedAt is only allowed on UpdateOne operations")
+	}
+	if m.id == nil || m.oldValue == nil {
+		return v, errors.New("OldCreatedAt requires an ID field in the mutation")
+	}
+	oldValue, err := m.oldValue(ctx)
+	if err != nil {
+		return v, fmt.Errorf("querying old value for OldCreatedAt: %w", err)
+	}
+	return oldValue.CreatedAt, nil
+}
+
+// ResetCreatedAt resets all changes to the "created_at" field.
+func (m *SkillEvaluationMutation) ResetCreatedAt() {
+	m.created_at = nil
+}
+
+// Where appends a list predicates to the SkillEvaluationMutation builder.
+func (m *SkillEvaluationMutation) Where(ps ...predicate.SkillEvaluation) {
+	m.predicates = append(m.predicates, ps...)
+}
+
+// WhereP appends storage-level predicates to the SkillEvaluationMutation builder. Using this method,
+// users can use type-assertion to append predicates that do not depend on any generated package.
+func (m *SkillEvaluationMutation) WhereP(ps ...func(*sql.Selector)) {
+	p := make([]predicate.SkillEvaluation, len(ps))
+	for i := range ps {
+		p[i] = ps[i]
+	}
+	m.Where(p...)
+}
+
+// Op returns the operation name.
+func (m *SkillEvaluationMutation) Op() Op {
+	return m.op
+}
+
+// SetOp allows setting the mutation operation.
+func (m *SkillEvaluationMutation) SetOp(op Op) {
+	m.op = op
+}
+
+// Type returns the node type of this mutation (SkillEvaluation).
+func (m *SkillEvaluationMutation) Type() string {
+	return m.typ
+}
+
+// Fields returns all fields that were changed during this mutation. Note that in
+// order to get all numeric fields that were incremented/decremented, call
+// AddedFields().
+func (m *SkillEvaluationMutation) Fields() []string {
+	fields := make([]string, 0, 15)
+	if m.tenant_id != nil {
+		fields = append(fields, skillevaluation.FieldTenantID)
+	}
+	if m.candidate_id != nil {
+		fields = append(fields, skillevaluation.FieldCandidateID)
+	}
+	if m.job_id != nil {
+		fields = append(fields, skillevaluation.FieldJobID)
+	}
+	if m.split != nil {
+		fields = append(fields, skillevaluation.FieldSplit)
+	}
+	if m.sample_count != nil {
+		fields = append(fields, skillevaluation.FieldSampleCount)
+	}
+	if m.baseline_score != nil {
+		fields = append(fields, skillevaluation.FieldBaselineScore)
+	}
+	if m.candidate_score != nil {
+		fields = append(fields, skillevaluation.FieldCandidateScore)
+	}
+	if m.score_delta != nil {
+		fields = append(fields, skillevaluation.FieldScoreDelta)
+	}
+	if m.metrics != nil {
+		fields = append(fields, skillevaluation.FieldMetrics)
+	}
+	if m.passed != nil {
+		fields = append(fields, skillevaluation.FieldPassed)
+	}
+	if m.token_cost != nil {
+		fields = append(fields, skillevaluation.FieldTokenCost)
+	}
+	if m.runtime_ms != nil {
+		fields = append(fields, skillevaluation.FieldRuntimeMs)
+	}
+	if m.evaluator_version != nil {
+		fields = append(fields, skillevaluation.FieldEvaluatorVersion)
+	}
+	if m.detail != nil {
+		fields = append(fields, skillevaluation.FieldDetail)
+	}
+	if m.created_at != nil {
+		fields = append(fields, skillevaluation.FieldCreatedAt)
+	}
+	return fields
+}
+
+// Field returns the value of a field with the given name. The second boolean
+// return value indicates that this field was not set, or was not defined in the
+// schema.
+func (m *SkillEvaluationMutation) Field(name string) (ent.Value, bool) {
+	switch name {
+	case skillevaluation.FieldTenantID:
+		return m.TenantID()
+	case skillevaluation.FieldCandidateID:
+		return m.CandidateID()
+	case skillevaluation.FieldJobID:
+		return m.JobID()
+	case skillevaluation.FieldSplit:
+		return m.Split()
+	case skillevaluation.FieldSampleCount:
+		return m.SampleCount()
+	case skillevaluation.FieldBaselineScore:
+		return m.BaselineScore()
+	case skillevaluation.FieldCandidateScore:
+		return m.CandidateScore()
+	case skillevaluation.FieldScoreDelta:
+		return m.ScoreDelta()
+	case skillevaluation.FieldMetrics:
+		return m.Metrics()
+	case skillevaluation.FieldPassed:
+		return m.Passed()
+	case skillevaluation.FieldTokenCost:
+		return m.TokenCost()
+	case skillevaluation.FieldRuntimeMs:
+		return m.RuntimeMs()
+	case skillevaluation.FieldEvaluatorVersion:
+		return m.EvaluatorVersion()
+	case skillevaluation.FieldDetail:
+		return m.Detail()
+	case skillevaluation.FieldCreatedAt:
+		return m.CreatedAt()
+	}
+	return nil, false
+}
+
+// OldField returns the old value of the field from the database. An error is
+// returned if the mutation operation is not UpdateOne, or the query to the
+// database failed.
+func (m *SkillEvaluationMutation) OldField(ctx context.Context, name string) (ent.Value, error) {
+	switch name {
+	case skillevaluation.FieldTenantID:
+		return m.OldTenantID(ctx)
+	case skillevaluation.FieldCandidateID:
+		return m.OldCandidateID(ctx)
+	case skillevaluation.FieldJobID:
+		return m.OldJobID(ctx)
+	case skillevaluation.FieldSplit:
+		return m.OldSplit(ctx)
+	case skillevaluation.FieldSampleCount:
+		return m.OldSampleCount(ctx)
+	case skillevaluation.FieldBaselineScore:
+		return m.OldBaselineScore(ctx)
+	case skillevaluation.FieldCandidateScore:
+		return m.OldCandidateScore(ctx)
+	case skillevaluation.FieldScoreDelta:
+		return m.OldScoreDelta(ctx)
+	case skillevaluation.FieldMetrics:
+		return m.OldMetrics(ctx)
+	case skillevaluation.FieldPassed:
+		return m.OldPassed(ctx)
+	case skillevaluation.FieldTokenCost:
+		return m.OldTokenCost(ctx)
+	case skillevaluation.FieldRuntimeMs:
+		return m.OldRuntimeMs(ctx)
+	case skillevaluation.FieldEvaluatorVersion:
+		return m.OldEvaluatorVersion(ctx)
+	case skillevaluation.FieldDetail:
+		return m.OldDetail(ctx)
+	case skillevaluation.FieldCreatedAt:
+		return m.OldCreatedAt(ctx)
+	}
+	return nil, fmt.Errorf("unknown SkillEvaluation field %s", name)
+}
+
+// SetField sets the value of a field with the given name. It returns an error if
+// the field is not defined in the schema, or if the type mismatched the field
+// type.
+func (m *SkillEvaluationMutation) SetField(name string, value ent.Value) error {
+	switch name {
+	case skillevaluation.FieldTenantID:
+		v, ok := value.(int)
+		if !ok {
+			return fmt.Errorf("unexpected type %T for field %s", value, name)
+		}
+		m.SetTenantID(v)
+		return nil
+	case skillevaluation.FieldCandidateID:
+		v, ok := value.(int)
+		if !ok {
+			return fmt.Errorf("unexpected type %T for field %s", value, name)
+		}
+		m.SetCandidateID(v)
+		return nil
+	case skillevaluation.FieldJobID:
+		v, ok := value.(int)
+		if !ok {
+			return fmt.Errorf("unexpected type %T for field %s", value, name)
+		}
+		m.SetJobID(v)
+		return nil
+	case skillevaluation.FieldSplit:
+		v, ok := value.(string)
+		if !ok {
+			return fmt.Errorf("unexpected type %T for field %s", value, name)
+		}
+		m.SetSplit(v)
+		return nil
+	case skillevaluation.FieldSampleCount:
+		v, ok := value.(int)
+		if !ok {
+			return fmt.Errorf("unexpected type %T for field %s", value, name)
+		}
+		m.SetSampleCount(v)
+		return nil
+	case skillevaluation.FieldBaselineScore:
+		v, ok := value.(float64)
+		if !ok {
+			return fmt.Errorf("unexpected type %T for field %s", value, name)
+		}
+		m.SetBaselineScore(v)
+		return nil
+	case skillevaluation.FieldCandidateScore:
+		v, ok := value.(float64)
+		if !ok {
+			return fmt.Errorf("unexpected type %T for field %s", value, name)
+		}
+		m.SetCandidateScore(v)
+		return nil
+	case skillevaluation.FieldScoreDelta:
+		v, ok := value.(float64)
+		if !ok {
+			return fmt.Errorf("unexpected type %T for field %s", value, name)
+		}
+		m.SetScoreDelta(v)
+		return nil
+	case skillevaluation.FieldMetrics:
+		v, ok := value.(map[string]float64)
+		if !ok {
+			return fmt.Errorf("unexpected type %T for field %s", value, name)
+		}
+		m.SetMetrics(v)
+		return nil
+	case skillevaluation.FieldPassed:
+		v, ok := value.(bool)
+		if !ok {
+			return fmt.Errorf("unexpected type %T for field %s", value, name)
+		}
+		m.SetPassed(v)
+		return nil
+	case skillevaluation.FieldTokenCost:
+		v, ok := value.(int)
+		if !ok {
+			return fmt.Errorf("unexpected type %T for field %s", value, name)
+		}
+		m.SetTokenCost(v)
+		return nil
+	case skillevaluation.FieldRuntimeMs:
+		v, ok := value.(int)
+		if !ok {
+			return fmt.Errorf("unexpected type %T for field %s", value, name)
+		}
+		m.SetRuntimeMs(v)
+		return nil
+	case skillevaluation.FieldEvaluatorVersion:
+		v, ok := value.(string)
+		if !ok {
+			return fmt.Errorf("unexpected type %T for field %s", value, name)
+		}
+		m.SetEvaluatorVersion(v)
+		return nil
+	case skillevaluation.FieldDetail:
+		v, ok := value.(string)
+		if !ok {
+			return fmt.Errorf("unexpected type %T for field %s", value, name)
+		}
+		m.SetDetail(v)
+		return nil
+	case skillevaluation.FieldCreatedAt:
+		v, ok := value.(time.Time)
+		if !ok {
+			return fmt.Errorf("unexpected type %T for field %s", value, name)
+		}
+		m.SetCreatedAt(v)
+		return nil
+	}
+	return fmt.Errorf("unknown SkillEvaluation field %s", name)
+}
+
+// AddedFields returns all numeric fields that were incremented/decremented during
+// this mutation.
+func (m *SkillEvaluationMutation) AddedFields() []string {
+	var fields []string
+	if m.addtenant_id != nil {
+		fields = append(fields, skillevaluation.FieldTenantID)
+	}
+	if m.addcandidate_id != nil {
+		fields = append(fields, skillevaluation.FieldCandidateID)
+	}
+	if m.addjob_id != nil {
+		fields = append(fields, skillevaluation.FieldJobID)
+	}
+	if m.addsample_count != nil {
+		fields = append(fields, skillevaluation.FieldSampleCount)
+	}
+	if m.addbaseline_score != nil {
+		fields = append(fields, skillevaluation.FieldBaselineScore)
+	}
+	if m.addcandidate_score != nil {
+		fields = append(fields, skillevaluation.FieldCandidateScore)
+	}
+	if m.addscore_delta != nil {
+		fields = append(fields, skillevaluation.FieldScoreDelta)
+	}
+	if m.addtoken_cost != nil {
+		fields = append(fields, skillevaluation.FieldTokenCost)
+	}
+	if m.addruntime_ms != nil {
+		fields = append(fields, skillevaluation.FieldRuntimeMs)
+	}
+	return fields
+}
+
+// AddedField returns the numeric value that was incremented/decremented on a field
+// with the given name. The second boolean return value indicates that this field
+// was not set, or was not defined in the schema.
+func (m *SkillEvaluationMutation) AddedField(name string) (ent.Value, bool) {
+	switch name {
+	case skillevaluation.FieldTenantID:
+		return m.AddedTenantID()
+	case skillevaluation.FieldCandidateID:
+		return m.AddedCandidateID()
+	case skillevaluation.FieldJobID:
+		return m.AddedJobID()
+	case skillevaluation.FieldSampleCount:
+		return m.AddedSampleCount()
+	case skillevaluation.FieldBaselineScore:
+		return m.AddedBaselineScore()
+	case skillevaluation.FieldCandidateScore:
+		return m.AddedCandidateScore()
+	case skillevaluation.FieldScoreDelta:
+		return m.AddedScoreDelta()
+	case skillevaluation.FieldTokenCost:
+		return m.AddedTokenCost()
+	case skillevaluation.FieldRuntimeMs:
+		return m.AddedRuntimeMs()
+	}
+	return nil, false
+}
+
+// AddField adds the value to the field with the given name. It returns an error if
+// the field is not defined in the schema, or if the type mismatched the field
+// type.
+func (m *SkillEvaluationMutation) AddField(name string, value ent.Value) error {
+	switch name {
+	case skillevaluation.FieldTenantID:
+		v, ok := value.(int)
+		if !ok {
+			return fmt.Errorf("unexpected type %T for field %s", value, name)
+		}
+		m.AddTenantID(v)
+		return nil
+	case skillevaluation.FieldCandidateID:
+		v, ok := value.(int)
+		if !ok {
+			return fmt.Errorf("unexpected type %T for field %s", value, name)
+		}
+		m.AddCandidateID(v)
+		return nil
+	case skillevaluation.FieldJobID:
+		v, ok := value.(int)
+		if !ok {
+			return fmt.Errorf("unexpected type %T for field %s", value, name)
+		}
+		m.AddJobID(v)
+		return nil
+	case skillevaluation.FieldSampleCount:
+		v, ok := value.(int)
+		if !ok {
+			return fmt.Errorf("unexpected type %T for field %s", value, name)
+		}
+		m.AddSampleCount(v)
+		return nil
+	case skillevaluation.FieldBaselineScore:
+		v, ok := value.(float64)
+		if !ok {
+			return fmt.Errorf("unexpected type %T for field %s", value, name)
+		}
+		m.AddBaselineScore(v)
+		return nil
+	case skillevaluation.FieldCandidateScore:
+		v, ok := value.(float64)
+		if !ok {
+			return fmt.Errorf("unexpected type %T for field %s", value, name)
+		}
+		m.AddCandidateScore(v)
+		return nil
+	case skillevaluation.FieldScoreDelta:
+		v, ok := value.(float64)
+		if !ok {
+			return fmt.Errorf("unexpected type %T for field %s", value, name)
+		}
+		m.AddScoreDelta(v)
+		return nil
+	case skillevaluation.FieldTokenCost:
+		v, ok := value.(int)
+		if !ok {
+			return fmt.Errorf("unexpected type %T for field %s", value, name)
+		}
+		m.AddTokenCost(v)
+		return nil
+	case skillevaluation.FieldRuntimeMs:
+		v, ok := value.(int)
+		if !ok {
+			return fmt.Errorf("unexpected type %T for field %s", value, name)
+		}
+		m.AddRuntimeMs(v)
+		return nil
+	}
+	return fmt.Errorf("unknown SkillEvaluation numeric field %s", name)
+}
+
+// ClearedFields returns all nullable fields that were cleared during this
+// mutation.
+func (m *SkillEvaluationMutation) ClearedFields() []string {
+	return nil
+}
+
+// FieldCleared returns a boolean indicating if a field with the given name was
+// cleared in this mutation.
+func (m *SkillEvaluationMutation) FieldCleared(name string) bool {
+	_, ok := m.clearedFields[name]
+	return ok
+}
+
+// ClearField clears the value of the field with the given name. It returns an
+// error if the field is not defined in the schema.
+func (m *SkillEvaluationMutation) ClearField(name string) error {
+	return fmt.Errorf("unknown SkillEvaluation nullable field %s", name)
+}
+
+// ResetField resets all changes in the mutation for the field with the given name.
+// It returns an error if the field is not defined in the schema.
+func (m *SkillEvaluationMutation) ResetField(name string) error {
+	switch name {
+	case skillevaluation.FieldTenantID:
+		m.ResetTenantID()
+		return nil
+	case skillevaluation.FieldCandidateID:
+		m.ResetCandidateID()
+		return nil
+	case skillevaluation.FieldJobID:
+		m.ResetJobID()
+		return nil
+	case skillevaluation.FieldSplit:
+		m.ResetSplit()
+		return nil
+	case skillevaluation.FieldSampleCount:
+		m.ResetSampleCount()
+		return nil
+	case skillevaluation.FieldBaselineScore:
+		m.ResetBaselineScore()
+		return nil
+	case skillevaluation.FieldCandidateScore:
+		m.ResetCandidateScore()
+		return nil
+	case skillevaluation.FieldScoreDelta:
+		m.ResetScoreDelta()
+		return nil
+	case skillevaluation.FieldMetrics:
+		m.ResetMetrics()
+		return nil
+	case skillevaluation.FieldPassed:
+		m.ResetPassed()
+		return nil
+	case skillevaluation.FieldTokenCost:
+		m.ResetTokenCost()
+		return nil
+	case skillevaluation.FieldRuntimeMs:
+		m.ResetRuntimeMs()
+		return nil
+	case skillevaluation.FieldEvaluatorVersion:
+		m.ResetEvaluatorVersion()
+		return nil
+	case skillevaluation.FieldDetail:
+		m.ResetDetail()
+		return nil
+	case skillevaluation.FieldCreatedAt:
+		m.ResetCreatedAt()
+		return nil
+	}
+	return fmt.Errorf("unknown SkillEvaluation field %s", name)
+}
+
+// AddedEdges returns all edge names that were set/added in this mutation.
+func (m *SkillEvaluationMutation) AddedEdges() []string {
+	edges := make([]string, 0, 0)
+	return edges
+}
+
+// AddedIDs returns all IDs (to other nodes) that were added for the given edge
+// name in this mutation.
+func (m *SkillEvaluationMutation) AddedIDs(name string) []ent.Value {
+	return nil
+}
+
+// RemovedEdges returns all edge names that were removed in this mutation.
+func (m *SkillEvaluationMutation) RemovedEdges() []string {
+	edges := make([]string, 0, 0)
+	return edges
+}
+
+// RemovedIDs returns all IDs (to other nodes) that were removed for the edge with
+// the given name in this mutation.
+func (m *SkillEvaluationMutation) RemovedIDs(name string) []ent.Value {
+	return nil
+}
+
+// ClearedEdges returns all edge names that were cleared in this mutation.
+func (m *SkillEvaluationMutation) ClearedEdges() []string {
+	edges := make([]string, 0, 0)
+	return edges
+}
+
+// EdgeCleared returns a boolean which indicates if the edge with the given name
+// was cleared in this mutation.
+func (m *SkillEvaluationMutation) EdgeCleared(name string) bool {
+	return false
+}
+
+// ClearEdge clears the value of the edge with the given name. It returns an error
+// if that edge is not defined in the schema.
+func (m *SkillEvaluationMutation) ClearEdge(name string) error {
+	return fmt.Errorf("unknown SkillEvaluation unique edge %s", name)
+}
+
+// ResetEdge resets all changes to the edge with the given name in this mutation.
+// It returns an error if the edge is not defined in the schema.
+func (m *SkillEvaluationMutation) ResetEdge(name string) error {
+	return fmt.Errorf("unknown SkillEvaluation edge %s", name)
+}
+
+// SkillVersionMutation represents an operation that mutates the SkillVersion nodes in the graph.
+type SkillVersionMutation struct {
+	config
+	op                   Op
+	typ                  string
+	id                   *int
+	tenant_id            *int
+	addtenant_id         *int
+	skill_code           *string
+	version              *string
+	content              *string
+	checksum             *string
+	status               *string
+	parent_version_id    *int
+	addparent_version_id *int
+	source_job_id        *int
+	addsource_job_id     *int
+	created_by           *string
+	created_at           *time.Time
+	clearedFields        map[string]struct{}
+	done                 bool
+	oldValue             func(context.Context) (*SkillVersion, error)
+	predicates           []predicate.SkillVersion
+}
+
+var _ ent.Mutation = (*SkillVersionMutation)(nil)
+
+// skillversionOption allows management of the mutation configuration using functional options.
+type skillversionOption func(*SkillVersionMutation)
+
+// newSkillVersionMutation creates new mutation for the SkillVersion entity.
+func newSkillVersionMutation(c config, op Op, opts ...skillversionOption) *SkillVersionMutation {
+	m := &SkillVersionMutation{
+		config:        c,
+		op:            op,
+		typ:           TypeSkillVersion,
+		clearedFields: make(map[string]struct{}),
+	}
+	for _, opt := range opts {
+		opt(m)
+	}
+	return m
+}
+
+// withSkillVersionID sets the ID field of the mutation.
+func withSkillVersionID(id int) skillversionOption {
+	return func(m *SkillVersionMutation) {
+		var (
+			err   error
+			once  sync.Once
+			value *SkillVersion
+		)
+		m.oldValue = func(ctx context.Context) (*SkillVersion, error) {
+			once.Do(func() {
+				if m.done {
+					err = errors.New("querying old values post mutation is not allowed")
+				} else {
+					value, err = m.Client().SkillVersion.Get(ctx, id)
+				}
+			})
+			return value, err
+		}
+		m.id = &id
+	}
+}
+
+// withSkillVersion sets the old SkillVersion of the mutation.
+func withSkillVersion(node *SkillVersion) skillversionOption {
+	return func(m *SkillVersionMutation) {
+		m.oldValue = func(context.Context) (*SkillVersion, error) {
+			return node, nil
+		}
+		m.id = &node.ID
+	}
+}
+
+// Client returns a new `ent.Client` from the mutation. If the mutation was
+// executed in a transaction (ent.Tx), a transactional client is returned.
+func (m SkillVersionMutation) Client() *Client {
+	client := &Client{config: m.config}
+	client.init()
+	return client
+}
+
+// Tx returns an `ent.Tx` for mutations that were executed in transactions;
+// it returns an error otherwise.
+func (m SkillVersionMutation) Tx() (*Tx, error) {
+	if _, ok := m.driver.(*txDriver); !ok {
+		return nil, errors.New("ent: mutation is not running in a transaction")
+	}
+	tx := &Tx{config: m.config}
+	tx.init()
+	return tx, nil
+}
+
+// ID returns the ID value in the mutation. Note that the ID is only available
+// if it was provided to the builder or after it was returned from the database.
+func (m *SkillVersionMutation) ID() (id int, exists bool) {
+	if m.id == nil {
+		return
+	}
+	return *m.id, true
+}
+
+// IDs queries the database and returns the entity ids that match the mutation's predicate.
+// That means, if the mutation is applied within a transaction with an isolation level such
+// as sql.LevelSerializable, the returned ids match the ids of the rows that will be updated
+// or updated by the mutation.
+func (m *SkillVersionMutation) IDs(ctx context.Context) ([]int, error) {
+	switch {
+	case m.op.Is(OpUpdateOne | OpDeleteOne):
+		id, exists := m.ID()
+		if exists {
+			return []int{id}, nil
+		}
+		fallthrough
+	case m.op.Is(OpUpdate | OpDelete):
+		return m.Client().SkillVersion.Query().Where(m.predicates...).IDs(ctx)
+	default:
+		return nil, fmt.Errorf("IDs is not allowed on %s operations", m.op)
+	}
+}
+
+// SetTenantID sets the "tenant_id" field.
+func (m *SkillVersionMutation) SetTenantID(i int) {
+	m.tenant_id = &i
+	m.addtenant_id = nil
+}
+
+// TenantID returns the value of the "tenant_id" field in the mutation.
+func (m *SkillVersionMutation) TenantID() (r int, exists bool) {
+	v := m.tenant_id
+	if v == nil {
+		return
+	}
+	return *v, true
+}
+
+// OldTenantID returns the old "tenant_id" field's value of the SkillVersion entity.
+// If the SkillVersion object wasn't provided to the builder, the object is fetched from the database.
+// An error is returned if the mutation operation is not UpdateOne, or the database query fails.
+func (m *SkillVersionMutation) OldTenantID(ctx context.Context) (v int, err error) {
+	if !m.op.Is(OpUpdateOne) {
+		return v, errors.New("OldTenantID is only allowed on UpdateOne operations")
+	}
+	if m.id == nil || m.oldValue == nil {
+		return v, errors.New("OldTenantID requires an ID field in the mutation")
+	}
+	oldValue, err := m.oldValue(ctx)
+	if err != nil {
+		return v, fmt.Errorf("querying old value for OldTenantID: %w", err)
+	}
+	return oldValue.TenantID, nil
+}
+
+// AddTenantID adds i to the "tenant_id" field.
+func (m *SkillVersionMutation) AddTenantID(i int) {
+	if m.addtenant_id != nil {
+		*m.addtenant_id += i
+	} else {
+		m.addtenant_id = &i
+	}
+}
+
+// AddedTenantID returns the value that was added to the "tenant_id" field in this mutation.
+func (m *SkillVersionMutation) AddedTenantID() (r int, exists bool) {
+	v := m.addtenant_id
+	if v == nil {
+		return
+	}
+	return *v, true
+}
+
+// ResetTenantID resets all changes to the "tenant_id" field.
+func (m *SkillVersionMutation) ResetTenantID() {
+	m.tenant_id = nil
+	m.addtenant_id = nil
+}
+
+// SetSkillCode sets the "skill_code" field.
+func (m *SkillVersionMutation) SetSkillCode(s string) {
+	m.skill_code = &s
+}
+
+// SkillCode returns the value of the "skill_code" field in the mutation.
+func (m *SkillVersionMutation) SkillCode() (r string, exists bool) {
+	v := m.skill_code
+	if v == nil {
+		return
+	}
+	return *v, true
+}
+
+// OldSkillCode returns the old "skill_code" field's value of the SkillVersion entity.
+// If the SkillVersion object wasn't provided to the builder, the object is fetched from the database.
+// An error is returned if the mutation operation is not UpdateOne, or the database query fails.
+func (m *SkillVersionMutation) OldSkillCode(ctx context.Context) (v string, err error) {
+	if !m.op.Is(OpUpdateOne) {
+		return v, errors.New("OldSkillCode is only allowed on UpdateOne operations")
+	}
+	if m.id == nil || m.oldValue == nil {
+		return v, errors.New("OldSkillCode requires an ID field in the mutation")
+	}
+	oldValue, err := m.oldValue(ctx)
+	if err != nil {
+		return v, fmt.Errorf("querying old value for OldSkillCode: %w", err)
+	}
+	return oldValue.SkillCode, nil
+}
+
+// ResetSkillCode resets all changes to the "skill_code" field.
+func (m *SkillVersionMutation) ResetSkillCode() {
+	m.skill_code = nil
+}
+
+// SetVersion sets the "version" field.
+func (m *SkillVersionMutation) SetVersion(s string) {
+	m.version = &s
+}
+
+// Version returns the value of the "version" field in the mutation.
+func (m *SkillVersionMutation) Version() (r string, exists bool) {
+	v := m.version
+	if v == nil {
+		return
+	}
+	return *v, true
+}
+
+// OldVersion returns the old "version" field's value of the SkillVersion entity.
+// If the SkillVersion object wasn't provided to the builder, the object is fetched from the database.
+// An error is returned if the mutation operation is not UpdateOne, or the database query fails.
+func (m *SkillVersionMutation) OldVersion(ctx context.Context) (v string, err error) {
+	if !m.op.Is(OpUpdateOne) {
+		return v, errors.New("OldVersion is only allowed on UpdateOne operations")
+	}
+	if m.id == nil || m.oldValue == nil {
+		return v, errors.New("OldVersion requires an ID field in the mutation")
+	}
+	oldValue, err := m.oldValue(ctx)
+	if err != nil {
+		return v, fmt.Errorf("querying old value for OldVersion: %w", err)
+	}
+	return oldValue.Version, nil
+}
+
+// ResetVersion resets all changes to the "version" field.
+func (m *SkillVersionMutation) ResetVersion() {
+	m.version = nil
+}
+
+// SetContent sets the "content" field.
+func (m *SkillVersionMutation) SetContent(s string) {
+	m.content = &s
+}
+
+// Content returns the value of the "content" field in the mutation.
+func (m *SkillVersionMutation) Content() (r string, exists bool) {
+	v := m.content
+	if v == nil {
+		return
+	}
+	return *v, true
+}
+
+// OldContent returns the old "content" field's value of the SkillVersion entity.
+// If the SkillVersion object wasn't provided to the builder, the object is fetched from the database.
+// An error is returned if the mutation operation is not UpdateOne, or the database query fails.
+func (m *SkillVersionMutation) OldContent(ctx context.Context) (v string, err error) {
+	if !m.op.Is(OpUpdateOne) {
+		return v, errors.New("OldContent is only allowed on UpdateOne operations")
+	}
+	if m.id == nil || m.oldValue == nil {
+		return v, errors.New("OldContent requires an ID field in the mutation")
+	}
+	oldValue, err := m.oldValue(ctx)
+	if err != nil {
+		return v, fmt.Errorf("querying old value for OldContent: %w", err)
+	}
+	return oldValue.Content, nil
+}
+
+// ResetContent resets all changes to the "content" field.
+func (m *SkillVersionMutation) ResetContent() {
+	m.content = nil
+}
+
+// SetChecksum sets the "checksum" field.
+func (m *SkillVersionMutation) SetChecksum(s string) {
+	m.checksum = &s
+}
+
+// Checksum returns the value of the "checksum" field in the mutation.
+func (m *SkillVersionMutation) Checksum() (r string, exists bool) {
+	v := m.checksum
+	if v == nil {
+		return
+	}
+	return *v, true
+}
+
+// OldChecksum returns the old "checksum" field's value of the SkillVersion entity.
+// If the SkillVersion object wasn't provided to the builder, the object is fetched from the database.
+// An error is returned if the mutation operation is not UpdateOne, or the database query fails.
+func (m *SkillVersionMutation) OldChecksum(ctx context.Context) (v string, err error) {
+	if !m.op.Is(OpUpdateOne) {
+		return v, errors.New("OldChecksum is only allowed on UpdateOne operations")
+	}
+	if m.id == nil || m.oldValue == nil {
+		return v, errors.New("OldChecksum requires an ID field in the mutation")
+	}
+	oldValue, err := m.oldValue(ctx)
+	if err != nil {
+		return v, fmt.Errorf("querying old value for OldChecksum: %w", err)
+	}
+	return oldValue.Checksum, nil
+}
+
+// ResetChecksum resets all changes to the "checksum" field.
+func (m *SkillVersionMutation) ResetChecksum() {
+	m.checksum = nil
+}
+
+// SetStatus sets the "status" field.
+func (m *SkillVersionMutation) SetStatus(s string) {
+	m.status = &s
+}
+
+// Status returns the value of the "status" field in the mutation.
+func (m *SkillVersionMutation) Status() (r string, exists bool) {
+	v := m.status
+	if v == nil {
+		return
+	}
+	return *v, true
+}
+
+// OldStatus returns the old "status" field's value of the SkillVersion entity.
+// If the SkillVersion object wasn't provided to the builder, the object is fetched from the database.
+// An error is returned if the mutation operation is not UpdateOne, or the database query fails.
+func (m *SkillVersionMutation) OldStatus(ctx context.Context) (v string, err error) {
+	if !m.op.Is(OpUpdateOne) {
+		return v, errors.New("OldStatus is only allowed on UpdateOne operations")
+	}
+	if m.id == nil || m.oldValue == nil {
+		return v, errors.New("OldStatus requires an ID field in the mutation")
+	}
+	oldValue, err := m.oldValue(ctx)
+	if err != nil {
+		return v, fmt.Errorf("querying old value for OldStatus: %w", err)
+	}
+	return oldValue.Status, nil
+}
+
+// ResetStatus resets all changes to the "status" field.
+func (m *SkillVersionMutation) ResetStatus() {
+	m.status = nil
+}
+
+// SetParentVersionID sets the "parent_version_id" field.
+func (m *SkillVersionMutation) SetParentVersionID(i int) {
+	m.parent_version_id = &i
+	m.addparent_version_id = nil
+}
+
+// ParentVersionID returns the value of the "parent_version_id" field in the mutation.
+func (m *SkillVersionMutation) ParentVersionID() (r int, exists bool) {
+	v := m.parent_version_id
+	if v == nil {
+		return
+	}
+	return *v, true
+}
+
+// OldParentVersionID returns the old "parent_version_id" field's value of the SkillVersion entity.
+// If the SkillVersion object wasn't provided to the builder, the object is fetched from the database.
+// An error is returned if the mutation operation is not UpdateOne, or the database query fails.
+func (m *SkillVersionMutation) OldParentVersionID(ctx context.Context) (v int, err error) {
+	if !m.op.Is(OpUpdateOne) {
+		return v, errors.New("OldParentVersionID is only allowed on UpdateOne operations")
+	}
+	if m.id == nil || m.oldValue == nil {
+		return v, errors.New("OldParentVersionID requires an ID field in the mutation")
+	}
+	oldValue, err := m.oldValue(ctx)
+	if err != nil {
+		return v, fmt.Errorf("querying old value for OldParentVersionID: %w", err)
+	}
+	return oldValue.ParentVersionID, nil
+}
+
+// AddParentVersionID adds i to the "parent_version_id" field.
+func (m *SkillVersionMutation) AddParentVersionID(i int) {
+	if m.addparent_version_id != nil {
+		*m.addparent_version_id += i
+	} else {
+		m.addparent_version_id = &i
+	}
+}
+
+// AddedParentVersionID returns the value that was added to the "parent_version_id" field in this mutation.
+func (m *SkillVersionMutation) AddedParentVersionID() (r int, exists bool) {
+	v := m.addparent_version_id
+	if v == nil {
+		return
+	}
+	return *v, true
+}
+
+// ResetParentVersionID resets all changes to the "parent_version_id" field.
+func (m *SkillVersionMutation) ResetParentVersionID() {
+	m.parent_version_id = nil
+	m.addparent_version_id = nil
+}
+
+// SetSourceJobID sets the "source_job_id" field.
+func (m *SkillVersionMutation) SetSourceJobID(i int) {
+	m.source_job_id = &i
+	m.addsource_job_id = nil
+}
+
+// SourceJobID returns the value of the "source_job_id" field in the mutation.
+func (m *SkillVersionMutation) SourceJobID() (r int, exists bool) {
+	v := m.source_job_id
+	if v == nil {
+		return
+	}
+	return *v, true
+}
+
+// OldSourceJobID returns the old "source_job_id" field's value of the SkillVersion entity.
+// If the SkillVersion object wasn't provided to the builder, the object is fetched from the database.
+// An error is returned if the mutation operation is not UpdateOne, or the database query fails.
+func (m *SkillVersionMutation) OldSourceJobID(ctx context.Context) (v int, err error) {
+	if !m.op.Is(OpUpdateOne) {
+		return v, errors.New("OldSourceJobID is only allowed on UpdateOne operations")
+	}
+	if m.id == nil || m.oldValue == nil {
+		return v, errors.New("OldSourceJobID requires an ID field in the mutation")
+	}
+	oldValue, err := m.oldValue(ctx)
+	if err != nil {
+		return v, fmt.Errorf("querying old value for OldSourceJobID: %w", err)
+	}
+	return oldValue.SourceJobID, nil
+}
+
+// AddSourceJobID adds i to the "source_job_id" field.
+func (m *SkillVersionMutation) AddSourceJobID(i int) {
+	if m.addsource_job_id != nil {
+		*m.addsource_job_id += i
+	} else {
+		m.addsource_job_id = &i
+	}
+}
+
+// AddedSourceJobID returns the value that was added to the "source_job_id" field in this mutation.
+func (m *SkillVersionMutation) AddedSourceJobID() (r int, exists bool) {
+	v := m.addsource_job_id
+	if v == nil {
+		return
+	}
+	return *v, true
+}
+
+// ResetSourceJobID resets all changes to the "source_job_id" field.
+func (m *SkillVersionMutation) ResetSourceJobID() {
+	m.source_job_id = nil
+	m.addsource_job_id = nil
+}
+
+// SetCreatedBy sets the "created_by" field.
+func (m *SkillVersionMutation) SetCreatedBy(s string) {
+	m.created_by = &s
+}
+
+// CreatedBy returns the value of the "created_by" field in the mutation.
+func (m *SkillVersionMutation) CreatedBy() (r string, exists bool) {
+	v := m.created_by
+	if v == nil {
+		return
+	}
+	return *v, true
+}
+
+// OldCreatedBy returns the old "created_by" field's value of the SkillVersion entity.
+// If the SkillVersion object wasn't provided to the builder, the object is fetched from the database.
+// An error is returned if the mutation operation is not UpdateOne, or the database query fails.
+func (m *SkillVersionMutation) OldCreatedBy(ctx context.Context) (v string, err error) {
+	if !m.op.Is(OpUpdateOne) {
+		return v, errors.New("OldCreatedBy is only allowed on UpdateOne operations")
+	}
+	if m.id == nil || m.oldValue == nil {
+		return v, errors.New("OldCreatedBy requires an ID field in the mutation")
+	}
+	oldValue, err := m.oldValue(ctx)
+	if err != nil {
+		return v, fmt.Errorf("querying old value for OldCreatedBy: %w", err)
+	}
+	return oldValue.CreatedBy, nil
+}
+
+// ResetCreatedBy resets all changes to the "created_by" field.
+func (m *SkillVersionMutation) ResetCreatedBy() {
+	m.created_by = nil
+}
+
+// SetCreatedAt sets the "created_at" field.
+func (m *SkillVersionMutation) SetCreatedAt(t time.Time) {
+	m.created_at = &t
+}
+
+// CreatedAt returns the value of the "created_at" field in the mutation.
+func (m *SkillVersionMutation) CreatedAt() (r time.Time, exists bool) {
+	v := m.created_at
+	if v == nil {
+		return
+	}
+	return *v, true
+}
+
+// OldCreatedAt returns the old "created_at" field's value of the SkillVersion entity.
+// If the SkillVersion object wasn't provided to the builder, the object is fetched from the database.
+// An error is returned if the mutation operation is not UpdateOne, or the database query fails.
+func (m *SkillVersionMutation) OldCreatedAt(ctx context.Context) (v time.Time, err error) {
+	if !m.op.Is(OpUpdateOne) {
+		return v, errors.New("OldCreatedAt is only allowed on UpdateOne operations")
+	}
+	if m.id == nil || m.oldValue == nil {
+		return v, errors.New("OldCreatedAt requires an ID field in the mutation")
+	}
+	oldValue, err := m.oldValue(ctx)
+	if err != nil {
+		return v, fmt.Errorf("querying old value for OldCreatedAt: %w", err)
+	}
+	return oldValue.CreatedAt, nil
+}
+
+// ResetCreatedAt resets all changes to the "created_at" field.
+func (m *SkillVersionMutation) ResetCreatedAt() {
+	m.created_at = nil
+}
+
+// Where appends a list predicates to the SkillVersionMutation builder.
+func (m *SkillVersionMutation) Where(ps ...predicate.SkillVersion) {
+	m.predicates = append(m.predicates, ps...)
+}
+
+// WhereP appends storage-level predicates to the SkillVersionMutation builder. Using this method,
+// users can use type-assertion to append predicates that do not depend on any generated package.
+func (m *SkillVersionMutation) WhereP(ps ...func(*sql.Selector)) {
+	p := make([]predicate.SkillVersion, len(ps))
+	for i := range ps {
+		p[i] = ps[i]
+	}
+	m.Where(p...)
+}
+
+// Op returns the operation name.
+func (m *SkillVersionMutation) Op() Op {
+	return m.op
+}
+
+// SetOp allows setting the mutation operation.
+func (m *SkillVersionMutation) SetOp(op Op) {
+	m.op = op
+}
+
+// Type returns the node type of this mutation (SkillVersion).
+func (m *SkillVersionMutation) Type() string {
+	return m.typ
+}
+
+// Fields returns all fields that were changed during this mutation. Note that in
+// order to get all numeric fields that were incremented/decremented, call
+// AddedFields().
+func (m *SkillVersionMutation) Fields() []string {
+	fields := make([]string, 0, 10)
+	if m.tenant_id != nil {
+		fields = append(fields, skillversion.FieldTenantID)
+	}
+	if m.skill_code != nil {
+		fields = append(fields, skillversion.FieldSkillCode)
+	}
+	if m.version != nil {
+		fields = append(fields, skillversion.FieldVersion)
+	}
+	if m.content != nil {
+		fields = append(fields, skillversion.FieldContent)
+	}
+	if m.checksum != nil {
+		fields = append(fields, skillversion.FieldChecksum)
+	}
+	if m.status != nil {
+		fields = append(fields, skillversion.FieldStatus)
+	}
+	if m.parent_version_id != nil {
+		fields = append(fields, skillversion.FieldParentVersionID)
+	}
+	if m.source_job_id != nil {
+		fields = append(fields, skillversion.FieldSourceJobID)
+	}
+	if m.created_by != nil {
+		fields = append(fields, skillversion.FieldCreatedBy)
+	}
+	if m.created_at != nil {
+		fields = append(fields, skillversion.FieldCreatedAt)
+	}
+	return fields
+}
+
+// Field returns the value of a field with the given name. The second boolean
+// return value indicates that this field was not set, or was not defined in the
+// schema.
+func (m *SkillVersionMutation) Field(name string) (ent.Value, bool) {
+	switch name {
+	case skillversion.FieldTenantID:
+		return m.TenantID()
+	case skillversion.FieldSkillCode:
+		return m.SkillCode()
+	case skillversion.FieldVersion:
+		return m.Version()
+	case skillversion.FieldContent:
+		return m.Content()
+	case skillversion.FieldChecksum:
+		return m.Checksum()
+	case skillversion.FieldStatus:
+		return m.Status()
+	case skillversion.FieldParentVersionID:
+		return m.ParentVersionID()
+	case skillversion.FieldSourceJobID:
+		return m.SourceJobID()
+	case skillversion.FieldCreatedBy:
+		return m.CreatedBy()
+	case skillversion.FieldCreatedAt:
+		return m.CreatedAt()
+	}
+	return nil, false
+}
+
+// OldField returns the old value of the field from the database. An error is
+// returned if the mutation operation is not UpdateOne, or the query to the
+// database failed.
+func (m *SkillVersionMutation) OldField(ctx context.Context, name string) (ent.Value, error) {
+	switch name {
+	case skillversion.FieldTenantID:
+		return m.OldTenantID(ctx)
+	case skillversion.FieldSkillCode:
+		return m.OldSkillCode(ctx)
+	case skillversion.FieldVersion:
+		return m.OldVersion(ctx)
+	case skillversion.FieldContent:
+		return m.OldContent(ctx)
+	case skillversion.FieldChecksum:
+		return m.OldChecksum(ctx)
+	case skillversion.FieldStatus:
+		return m.OldStatus(ctx)
+	case skillversion.FieldParentVersionID:
+		return m.OldParentVersionID(ctx)
+	case skillversion.FieldSourceJobID:
+		return m.OldSourceJobID(ctx)
+	case skillversion.FieldCreatedBy:
+		return m.OldCreatedBy(ctx)
+	case skillversion.FieldCreatedAt:
+		return m.OldCreatedAt(ctx)
+	}
+	return nil, fmt.Errorf("unknown SkillVersion field %s", name)
+}
+
+// SetField sets the value of a field with the given name. It returns an error if
+// the field is not defined in the schema, or if the type mismatched the field
+// type.
+func (m *SkillVersionMutation) SetField(name string, value ent.Value) error {
+	switch name {
+	case skillversion.FieldTenantID:
+		v, ok := value.(int)
+		if !ok {
+			return fmt.Errorf("unexpected type %T for field %s", value, name)
+		}
+		m.SetTenantID(v)
+		return nil
+	case skillversion.FieldSkillCode:
+		v, ok := value.(string)
+		if !ok {
+			return fmt.Errorf("unexpected type %T for field %s", value, name)
+		}
+		m.SetSkillCode(v)
+		return nil
+	case skillversion.FieldVersion:
+		v, ok := value.(string)
+		if !ok {
+			return fmt.Errorf("unexpected type %T for field %s", value, name)
+		}
+		m.SetVersion(v)
+		return nil
+	case skillversion.FieldContent:
+		v, ok := value.(string)
+		if !ok {
+			return fmt.Errorf("unexpected type %T for field %s", value, name)
+		}
+		m.SetContent(v)
+		return nil
+	case skillversion.FieldChecksum:
+		v, ok := value.(string)
+		if !ok {
+			return fmt.Errorf("unexpected type %T for field %s", value, name)
+		}
+		m.SetChecksum(v)
+		return nil
+	case skillversion.FieldStatus:
+		v, ok := value.(string)
+		if !ok {
+			return fmt.Errorf("unexpected type %T for field %s", value, name)
+		}
+		m.SetStatus(v)
+		return nil
+	case skillversion.FieldParentVersionID:
+		v, ok := value.(int)
+		if !ok {
+			return fmt.Errorf("unexpected type %T for field %s", value, name)
+		}
+		m.SetParentVersionID(v)
+		return nil
+	case skillversion.FieldSourceJobID:
+		v, ok := value.(int)
+		if !ok {
+			return fmt.Errorf("unexpected type %T for field %s", value, name)
+		}
+		m.SetSourceJobID(v)
+		return nil
+	case skillversion.FieldCreatedBy:
+		v, ok := value.(string)
+		if !ok {
+			return fmt.Errorf("unexpected type %T for field %s", value, name)
+		}
+		m.SetCreatedBy(v)
+		return nil
+	case skillversion.FieldCreatedAt:
+		v, ok := value.(time.Time)
+		if !ok {
+			return fmt.Errorf("unexpected type %T for field %s", value, name)
+		}
+		m.SetCreatedAt(v)
+		return nil
+	}
+	return fmt.Errorf("unknown SkillVersion field %s", name)
+}
+
+// AddedFields returns all numeric fields that were incremented/decremented during
+// this mutation.
+func (m *SkillVersionMutation) AddedFields() []string {
+	var fields []string
+	if m.addtenant_id != nil {
+		fields = append(fields, skillversion.FieldTenantID)
+	}
+	if m.addparent_version_id != nil {
+		fields = append(fields, skillversion.FieldParentVersionID)
+	}
+	if m.addsource_job_id != nil {
+		fields = append(fields, skillversion.FieldSourceJobID)
+	}
+	return fields
+}
+
+// AddedField returns the numeric value that was incremented/decremented on a field
+// with the given name. The second boolean return value indicates that this field
+// was not set, or was not defined in the schema.
+func (m *SkillVersionMutation) AddedField(name string) (ent.Value, bool) {
+	switch name {
+	case skillversion.FieldTenantID:
+		return m.AddedTenantID()
+	case skillversion.FieldParentVersionID:
+		return m.AddedParentVersionID()
+	case skillversion.FieldSourceJobID:
+		return m.AddedSourceJobID()
+	}
+	return nil, false
+}
+
+// AddField adds the value to the field with the given name. It returns an error if
+// the field is not defined in the schema, or if the type mismatched the field
+// type.
+func (m *SkillVersionMutation) AddField(name string, value ent.Value) error {
+	switch name {
+	case skillversion.FieldTenantID:
+		v, ok := value.(int)
+		if !ok {
+			return fmt.Errorf("unexpected type %T for field %s", value, name)
+		}
+		m.AddTenantID(v)
+		return nil
+	case skillversion.FieldParentVersionID:
+		v, ok := value.(int)
+		if !ok {
+			return fmt.Errorf("unexpected type %T for field %s", value, name)
+		}
+		m.AddParentVersionID(v)
+		return nil
+	case skillversion.FieldSourceJobID:
+		v, ok := value.(int)
+		if !ok {
+			return fmt.Errorf("unexpected type %T for field %s", value, name)
+		}
+		m.AddSourceJobID(v)
+		return nil
+	}
+	return fmt.Errorf("unknown SkillVersion numeric field %s", name)
+}
+
+// ClearedFields returns all nullable fields that were cleared during this
+// mutation.
+func (m *SkillVersionMutation) ClearedFields() []string {
+	return nil
+}
+
+// FieldCleared returns a boolean indicating if a field with the given name was
+// cleared in this mutation.
+func (m *SkillVersionMutation) FieldCleared(name string) bool {
+	_, ok := m.clearedFields[name]
+	return ok
+}
+
+// ClearField clears the value of the field with the given name. It returns an
+// error if the field is not defined in the schema.
+func (m *SkillVersionMutation) ClearField(name string) error {
+	return fmt.Errorf("unknown SkillVersion nullable field %s", name)
+}
+
+// ResetField resets all changes in the mutation for the field with the given name.
+// It returns an error if the field is not defined in the schema.
+func (m *SkillVersionMutation) ResetField(name string) error {
+	switch name {
+	case skillversion.FieldTenantID:
+		m.ResetTenantID()
+		return nil
+	case skillversion.FieldSkillCode:
+		m.ResetSkillCode()
+		return nil
+	case skillversion.FieldVersion:
+		m.ResetVersion()
+		return nil
+	case skillversion.FieldContent:
+		m.ResetContent()
+		return nil
+	case skillversion.FieldChecksum:
+		m.ResetChecksum()
+		return nil
+	case skillversion.FieldStatus:
+		m.ResetStatus()
+		return nil
+	case skillversion.FieldParentVersionID:
+		m.ResetParentVersionID()
+		return nil
+	case skillversion.FieldSourceJobID:
+		m.ResetSourceJobID()
+		return nil
+	case skillversion.FieldCreatedBy:
+		m.ResetCreatedBy()
+		return nil
+	case skillversion.FieldCreatedAt:
+		m.ResetCreatedAt()
+		return nil
+	}
+	return fmt.Errorf("unknown SkillVersion field %s", name)
+}
+
+// AddedEdges returns all edge names that were set/added in this mutation.
+func (m *SkillVersionMutation) AddedEdges() []string {
+	edges := make([]string, 0, 0)
+	return edges
+}
+
+// AddedIDs returns all IDs (to other nodes) that were added for the given edge
+// name in this mutation.
+func (m *SkillVersionMutation) AddedIDs(name string) []ent.Value {
+	return nil
+}
+
+// RemovedEdges returns all edge names that were removed in this mutation.
+func (m *SkillVersionMutation) RemovedEdges() []string {
+	edges := make([]string, 0, 0)
+	return edges
+}
+
+// RemovedIDs returns all IDs (to other nodes) that were removed for the edge with
+// the given name in this mutation.
+func (m *SkillVersionMutation) RemovedIDs(name string) []ent.Value {
+	return nil
+}
+
+// ClearedEdges returns all edge names that were cleared in this mutation.
+func (m *SkillVersionMutation) ClearedEdges() []string {
+	edges := make([]string, 0, 0)
+	return edges
+}
+
+// EdgeCleared returns a boolean which indicates if the edge with the given name
+// was cleared in this mutation.
+func (m *SkillVersionMutation) EdgeCleared(name string) bool {
+	return false
+}
+
+// ClearEdge clears the value of the edge with the given name. It returns an error
+// if that edge is not defined in the schema.
+func (m *SkillVersionMutation) ClearEdge(name string) error {
+	return fmt.Errorf("unknown SkillVersion unique edge %s", name)
+}
+
+// ResetEdge resets all changes to the edge with the given name in this mutation.
+// It returns an error if the edge is not defined in the schema.
+func (m *SkillVersionMutation) ResetEdge(name string) error {
+	return fmt.Errorf("unknown SkillVersion edge %s", name)
 }
 
 // SourceOrganizationMutation represents an operation that mutates the SourceOrganization nodes in the graph.

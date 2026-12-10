@@ -1,0 +1,338 @@
+[
+ {
+  "id": "tkt-0144",
+  "title": "unauthorized access attempt on erp",
+  "body": "User reports issue with erp. Category hint unknown. ref#144.",
+  "gold_category": "security",
+  "split": "test"
+ },
+ {
+  "id": "tkt-0079",
+  "title": "change payroll firewall rule",
+  "body": "User reports issue with payroll. Category hint unknown. ref#79.",
+  "gold_category": "change",
+  "split": "test"
+ },
+ {
+  "id": "tkt-0147",
+  "title": "unauthorized access attempt on chat",
+  "body": "User reports issue with chat. Category hint unknown. ref#147.",
+  "gold_category": "security",
+  "split": "test"
+ },
+ {
+  "id": "tkt-0031",
+  "title": "please grant me access to email",
+  "body": "User reports issue with email. Category hint unknown. ref#31.",
+  "gold_category": "service_request",
+  "split": "test"
+ },
+ {
+  "id": "tkt-0139",
+  "title": "phishing email referencing payroll",
+  "body": "User reports issue with payroll. Category hint unknown. ref#139.",
+  "gold_category": "security",
+  "split": "test"
+ },
+ {
+  "id": "tkt-0037",
+  "title": "please grant me access to chat",
+  "body": "User reports issue with chat. Category hint unknown. ref#37.",
+  "gold_category": "service_request",
+  "split": "test"
+ },
+ {
+  "id": "tkt-0223",
+  "title": "documentation request for crm",
+  "body": "User reports issue with crm. Category hint unknown. ref#223.",
+  "gold_category": "other",
+  "split": "test"
+ },
+ {
+  "id": "tkt-0075",
+  "title": "change wiki firewall rule",
+  "body": "User reports issue with wiki. Category hint unknown. ref#75.",
+  "gold_category": "change",
+  "split": "test"
+ },
+ {
+  "id": "tkt-0035",
+  "title": "please grant me access to wiki",
+  "body": "User reports issue with wiki. Category hint unknown. ref#35.",
+  "gold_category": "service_request",
+  "split": "test"
+ },
+ {
+  "id": "tkt-0143",
+  "title": "unauthorized access attempt on crm",
+  "body": "User reports issue with crm. Category hint unknown. ref#143.",
+  "gold_category": "security",
+  "split": "test"
+ },
+ {
+  "id": "tkt-0012",
+  "title": "vpn crashed, paging on-call",
+  "body": "User reports issue with vpn. Category hint unknown. ref#12.",
+  "gold_category": "incident",
+  "split": "test"
+ },
+ {
+  "id": "tkt-0057",
+  "title": "install chat on my laptop",
+  "body": "User reports issue with chat. Category hint unknown. ref#57.",
+  "gold_category": "service_request",
+  "split": "test"
+ },
+ {
+  "id": "tkt-0236",
+  "title": "general inquiry regarding git",
+  "body": "User reports issue with git. Category hint unknown. ref#236.",
+  "gold_category": "other",
+  "split": "test"
+ },
+ {
+  "id": "tkt-0238",
+  "title": "general inquiry regarding hr",
+  "body": "User reports issue with hr. Category hint unknown. ref#238.",
+  "gold_category": "other",
+  "split": "test"
+ },
+ {
+  "id": "tkt-0210",
+  "title": "intermittent packet loss on sharepoint link",
+  "body": "User reports issue with sharepoint. Category hint unknown. ref#210.",
+  "gold_category": "network",
+  "split": "test"
+ },
+ {
+  "id": "tkt-0148",
+  "title": "unauthorized access attempt on hr",
+  "body": "User reports issue with hr. Category hint unknown. ref#148.",
+  "gold_category": "security",
+  "split": "test"
+ },
+ {
+  "id": "tkt-0217",
+  "title": "question about chat business hours",
+  "body": "User reports issue with chat. Category hint unknown. ref#217.",
+  "gold_category": "other",
+  "split": "test"
+ },
+ {
+  "id": "tkt-0230",
+  "title": "documentation request for sharepoint",
+  "body": "User reports issue with sharepoint. Category hint unknown. ref#230.",
+  "gold_category": "other",
+  "split": "test"
+ },
+ {
+  "id": "tkt-0161",
+  "title": "replace keyboard for workstation email",
+  "body": "User reports issue with email. Category hint unknown. ref#161.",
+  "gold_category": "hardware",
+  "split": "test"
+ },
+ {
+  "id": "tkt-0162",
+  "title": "replace keyboard for workstation vpn",
+  "body": "User reports issue with vpn. Category hint unknown. ref#162.",
+  "gold_category": "hardware",
+  "split": "test"
+ },
+ {
+  "id": "tkt-0058",
+  "title": "install hr on my laptop",
+  "body": "User reports issue with hr. Category hint unknown. ref#58.",
+  "gold_category": "service_request",
+  "split": "test"
+ },
+ {
+  "id": "tkt-0032",
+  "title": "please grant me access to vpn",
+  "body": "User reports issue with vpn. Category hint unknown. ref#32.",
+  "gold_category": "service_request",
+  "split": "test"
+ },
+ {
+  "id": "tkt-0145",
+  "title": "unauthorized access attempt on wiki",
+  "body": "User reports issue with wiki. Category hint unknown. ref#145.",
+  "gold_category": "security",
+  "split": "test"
+ },
+ {
+  "id": "tkt-0212",
+  "title": "question about vpn business hours",
+  "body": "User reports issue with vpn. Category hint unknown. ref#212.",
+  "gold_category": "other",
+  "split": "test"
+ },
+ {
+  "id": "tkt-0016",
+  "title": "git crashed, paging on-call",
+  "body": "User reports issue with git. Category hint unknown. ref#16.",
+  "gold_category": "incident",
+  "split": "test"
+ },
+ {
+  "id": "tkt-0109",
+  "title": "known error investigation on payroll",
+  "body": "User reports issue with payroll. Category hint unknown. ref#109.",
+  "gold_category": "problem",
+  "split": "test"
+ },
+ {
+  "id": "tkt-0142",
+  "title": "unauthorized access attempt on vpn",
+  "body": "User reports issue with vpn. Category hint unknown. ref#142.",
+  "gold_category": "security",
+  "split": "test"
+ },
+ {
+  "id": "tkt-0024",
+  "title": "outage: cannot reach erp",
+  "body": "User reports issue with erp. Category hint unknown. ref#24.",
+  "gold_category": "incident",
+  "split": "test"
+ },
+ {
+  "id": "tkt-0062",
+  "title": "deploy vpn version 2.3 to prod",
+  "body": "User reports issue with vpn. Category hint unknown. ref#62.",
+  "gold_category": "change",
+  "split": "test"
+ },
+ {
+  "id": "tkt-0018",
+  "title": "hr crashed, paging on-call",
+  "body": "User reports issue with hr. Category hint unknown. ref#18.",
+  "gold_category": "incident",
+  "split": "test"
+ },
+ {
+  "id": "tkt-0108",
+  "title": "known error investigation on hr",
+  "body": "User reports issue with hr. Category hint unknown. ref#108.",
+  "gold_category": "problem",
+  "split": "test"
+ },
+ {
+  "id": "tkt-0112",
+  "title": "why does vpn keep flapping",
+  "body": "User reports issue with vpn. Category hint unknown. ref#112.",
+  "gold_category": "problem",
+  "split": "test"
+ },
+ {
+  "id": "tkt-0023",
+  "title": "outage: cannot reach crm",
+  "body": "User reports issue with crm. Category hint unknown. ref#23.",
+  "gold_category": "incident",
+  "split": "test"
+ },
+ {
+  "id": "tkt-0010",
+  "title": "production sharepoint is down, users see 500 errors",
+  "body": "User reports issue with sharepoint. Category hint unknown. ref#10.",
+  "gold_category": "incident",
+  "split": "test"
+ },
+ {
+  "id": "tkt-0055",
+  "title": "install wiki on my laptop",
+  "body": "User reports issue with wiki. Category hint unknown. ref#55.",
+  "gold_category": "service_request",
+  "split": "test"
+ },
+ {
+  "id": "tkt-0130",
+  "title": "suspected data breach on sharepoint",
+  "body": "User reports issue with sharepoint. Category hint unknown. ref#130.",
+  "gold_category": "security",
+  "split": "test"
+ },
+ {
+  "id": "tkt-0015",
+  "title": "wiki crashed, paging on-call",
+  "body": "User reports issue with wiki. Category hint unknown. ref#15.",
+  "gold_category": "incident",
+  "split": "test"
+ },
+ {
+  "id": "tkt-0150",
+  "title": "unauthorized access attempt on sharepoint",
+  "body": "User reports issue with sharepoint. Category hint unknown. ref#150.",
+  "gold_category": "security",
+  "split": "test"
+ },
+ {
+  "id": "tkt-0094",
+  "title": "root cause analysis for recurring erp failures",
+  "body": "User reports issue with erp. Category hint unknown. ref#94.",
+  "gold_category": "problem",
+  "split": "test"
+ },
+ {
+  "id": "tkt-0025",
+  "title": "outage: cannot reach wiki",
+  "body": "User reports issue with wiki. Category hint unknown. ref#25.",
+  "gold_category": "incident",
+  "split": "test"
+ },
+ {
+  "id": "tkt-0138",
+  "title": "phishing email referencing hr",
+  "body": "User reports issue with hr. Category hint unknown. ref#138.",
+  "gold_category": "security",
+  "split": "test"
+ },
+ {
+  "id": "tkt-0211",
+  "title": "question about email business hours",
+  "body": "User reports issue with email. Category hint unknown. ref#211.",
+  "gold_category": "other",
+  "split": "test"
+ },
+ {
+  "id": "tkt-0019",
+  "title": "payroll crashed, paging on-call",
+  "body": "User reports issue with payroll. Category hint unknown. ref#19.",
+  "gold_category": "incident",
+  "split": "test"
+ },
+ {
+  "id": "tkt-0013",
+  "title": "crm crashed, paging on-call",
+  "body": "User reports issue with crm. Category hint unknown. ref#13.",
+  "gold_category": "incident",
+  "split": "test"
+ },
+ {
+  "id": "tkt-0167",
+  "title": "replace keyboard for workstation chat",
+  "body": "User reports issue with chat. Category hint unknown. ref#167.",
+  "gold_category": "hardware",
+  "split": "test"
+ },
+ {
+  "id": "tkt-0102",
+  "title": "known error investigation on vpn",
+  "body": "User reports issue with vpn. Category hint unknown. ref#102.",
+  "gold_category": "problem",
+  "split": "test"
+ },
+ {
+  "id": "tkt-0039",
+  "title": "please grant me access to payroll",
+  "body": "User reports issue with payroll. Category hint unknown. ref#39.",
+  "gold_category": "service_request",
+  "split": "test"
+ },
+ {
+  "id": "tkt-0083",
+  "title": "schedule maintenance window for crm",
+  "body": "User reports issue with crm. Category hint unknown. ref#83.",
+  "gold_category": "change",
+  "split": "test"
+ }
+]

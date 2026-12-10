@@ -72,6 +72,8 @@ import (
 	"itsm-backend/ent/knowledgearticlesession"
 	"itsm-backend/ent/knowledgearticleversion"
 	"itsm-backend/ent/knownerror"
+	"itsm-backend/ent/learningdataset"
+	"itsm-backend/ent/learningjob"
 	"itsm-backend/ent/marketplaceitem"
 	"itsm-backend/ent/menu"
 	"itsm-backend/ent/message"
@@ -112,6 +114,9 @@ import (
 	"itsm-backend/ent/servicecustomer"
 	"itsm-backend/ent/servicerequest"
 	"itsm-backend/ent/servicerequestapproval"
+	"itsm-backend/ent/skillcandidate"
+	"itsm-backend/ent/skillevaluation"
+	"itsm-backend/ent/skillversion"
 	"itsm-backend/ent/slaalerthistory"
 	"itsm-backend/ent/slaalertrule"
 	"itsm-backend/ent/sladefinition"
@@ -283,6 +288,10 @@ type Client struct {
 	KnowledgeArticleVersion *KnowledgeArticleVersionClient
 	// KnownError is the client for interacting with the KnownError builders.
 	KnownError *KnownErrorClient
+	// LearningDataset is the client for interacting with the LearningDataset builders.
+	LearningDataset *LearningDatasetClient
+	// LearningJob is the client for interacting with the LearningJob builders.
+	LearningJob *LearningJobClient
 	// MSPAllocation is the client for interacting with the MSPAllocation builders.
 	MSPAllocation *MSPAllocationClient
 	// MarketplaceItem is the client for interacting with the MarketplaceItem builders.
@@ -381,6 +390,12 @@ type Client struct {
 	ServiceRequest *ServiceRequestClient
 	// ServiceRequestApproval is the client for interacting with the ServiceRequestApproval builders.
 	ServiceRequestApproval *ServiceRequestApprovalClient
+	// SkillCandidate is the client for interacting with the SkillCandidate builders.
+	SkillCandidate *SkillCandidateClient
+	// SkillEvaluation is the client for interacting with the SkillEvaluation builders.
+	SkillEvaluation *SkillEvaluationClient
+	// SkillVersion is the client for interacting with the SkillVersion builders.
+	SkillVersion *SkillVersionClient
 	// SourceOrganization is the client for interacting with the SourceOrganization builders.
 	SourceOrganization *SourceOrganizationClient
 	// StandardChange is the client for interacting with the StandardChange builders.
@@ -509,6 +524,8 @@ func (c *Client) init() {
 	c.KnowledgeArticleSession = NewKnowledgeArticleSessionClient(c.config)
 	c.KnowledgeArticleVersion = NewKnowledgeArticleVersionClient(c.config)
 	c.KnownError = NewKnownErrorClient(c.config)
+	c.LearningDataset = NewLearningDatasetClient(c.config)
+	c.LearningJob = NewLearningJobClient(c.config)
 	c.MSPAllocation = NewMSPAllocationClient(c.config)
 	c.MarketplaceItem = NewMarketplaceItemClient(c.config)
 	c.Menu = NewMenuClient(c.config)
@@ -558,6 +575,9 @@ func (c *Client) init() {
 	c.ServiceCustomer = NewServiceCustomerClient(c.config)
 	c.ServiceRequest = NewServiceRequestClient(c.config)
 	c.ServiceRequestApproval = NewServiceRequestApprovalClient(c.config)
+	c.SkillCandidate = NewSkillCandidateClient(c.config)
+	c.SkillEvaluation = NewSkillEvaluationClient(c.config)
+	c.SkillVersion = NewSkillVersionClient(c.config)
 	c.SourceOrganization = NewSourceOrganizationClient(c.config)
 	c.StandardChange = NewStandardChangeClient(c.config)
 	c.SupportContract = NewSupportContractClient(c.config)
@@ -739,6 +759,8 @@ func (c *Client) Tx(ctx context.Context) (*Tx, error) {
 		KnowledgeArticleSession:     NewKnowledgeArticleSessionClient(cfg),
 		KnowledgeArticleVersion:     NewKnowledgeArticleVersionClient(cfg),
 		KnownError:                  NewKnownErrorClient(cfg),
+		LearningDataset:             NewLearningDatasetClient(cfg),
+		LearningJob:                 NewLearningJobClient(cfg),
 		MSPAllocation:               NewMSPAllocationClient(cfg),
 		MarketplaceItem:             NewMarketplaceItemClient(cfg),
 		Menu:                        NewMenuClient(cfg),
@@ -788,6 +810,9 @@ func (c *Client) Tx(ctx context.Context) (*Tx, error) {
 		ServiceCustomer:             NewServiceCustomerClient(cfg),
 		ServiceRequest:              NewServiceRequestClient(cfg),
 		ServiceRequestApproval:      NewServiceRequestApprovalClient(cfg),
+		SkillCandidate:              NewSkillCandidateClient(cfg),
+		SkillEvaluation:             NewSkillEvaluationClient(cfg),
+		SkillVersion:                NewSkillVersionClient(cfg),
 		SourceOrganization:          NewSourceOrganizationClient(cfg),
 		StandardChange:              NewStandardChangeClient(cfg),
 		SupportContract:             NewSupportContractClient(cfg),
@@ -896,6 +921,8 @@ func (c *Client) BeginTx(ctx context.Context, opts *sql.TxOptions) (*Tx, error) 
 		KnowledgeArticleSession:     NewKnowledgeArticleSessionClient(cfg),
 		KnowledgeArticleVersion:     NewKnowledgeArticleVersionClient(cfg),
 		KnownError:                  NewKnownErrorClient(cfg),
+		LearningDataset:             NewLearningDatasetClient(cfg),
+		LearningJob:                 NewLearningJobClient(cfg),
 		MSPAllocation:               NewMSPAllocationClient(cfg),
 		MarketplaceItem:             NewMarketplaceItemClient(cfg),
 		Menu:                        NewMenuClient(cfg),
@@ -945,6 +972,9 @@ func (c *Client) BeginTx(ctx context.Context, opts *sql.TxOptions) (*Tx, error) 
 		ServiceCustomer:             NewServiceCustomerClient(cfg),
 		ServiceRequest:              NewServiceRequestClient(cfg),
 		ServiceRequestApproval:      NewServiceRequestApprovalClient(cfg),
+		SkillCandidate:              NewSkillCandidateClient(cfg),
+		SkillEvaluation:             NewSkillEvaluationClient(cfg),
+		SkillVersion:                NewSkillVersionClient(cfg),
 		SourceOrganization:          NewSourceOrganizationClient(cfg),
 		StandardChange:              NewStandardChangeClient(cfg),
 		SupportContract:             NewSupportContractClient(cfg),
@@ -1018,19 +1048,20 @@ func (c *Client) Use(hooks ...Hook) {
 		c.ItemVersion, c.KnowledgeArticle, c.KnowledgeArticleLike,
 		c.KnowledgeArticleParticipant, c.KnowledgeArticleReview,
 		c.KnowledgeArticleSession, c.KnowledgeArticleVersion, c.KnownError,
-		c.MSPAllocation, c.MarketplaceItem, c.Menu, c.Message, c.Microservice,
-		c.Notification, c.NotificationDelivery, c.NotificationPreference,
-		c.OnCallSchedule, c.OnCallShift, c.OperationalCommand, c.PasswordResetToken,
-		c.Permission, c.PermissionDefinition, c.Problem, c.ProblemComment,
-		c.ProcessApprovalDecision, c.ProcessAuditLog, c.ProcessBinding,
-		c.ProcessDefinition, c.ProcessDeployment, c.ProcessExecutionHistory,
-		c.ProcessInstance, c.ProcessTask, c.ProcessTimer, c.ProcessVariable,
-		c.ProcessVersionChangelog, c.Project, c.PromptTemplate, c.ProvisioningTask,
-		c.RelationshipType, c.Release, c.Role, c.RolePermission, c.RootCauseAnalysis,
-		c.SLAAlertHistory, c.SLAAlertRule, c.SLADefinition, c.SLAMetric, c.SLAPolicy,
-		c.SLAState, c.SLAViolation, c.SSOIdentity, c.SSOProvider, c.ServiceCatalog,
-		c.ServiceCatalogItem, c.ServiceCustomer, c.ServiceRequest,
-		c.ServiceRequestApproval, c.SourceOrganization, c.StandardChange,
+		c.LearningDataset, c.LearningJob, c.MSPAllocation, c.MarketplaceItem, c.Menu,
+		c.Message, c.Microservice, c.Notification, c.NotificationDelivery,
+		c.NotificationPreference, c.OnCallSchedule, c.OnCallShift,
+		c.OperationalCommand, c.PasswordResetToken, c.Permission,
+		c.PermissionDefinition, c.Problem, c.ProblemComment, c.ProcessApprovalDecision,
+		c.ProcessAuditLog, c.ProcessBinding, c.ProcessDefinition, c.ProcessDeployment,
+		c.ProcessExecutionHistory, c.ProcessInstance, c.ProcessTask, c.ProcessTimer,
+		c.ProcessVariable, c.ProcessVersionChangelog, c.Project, c.PromptTemplate,
+		c.ProvisioningTask, c.RelationshipType, c.Release, c.Role, c.RolePermission,
+		c.RootCauseAnalysis, c.SLAAlertHistory, c.SLAAlertRule, c.SLADefinition,
+		c.SLAMetric, c.SLAPolicy, c.SLAState, c.SLAViolation, c.SSOIdentity,
+		c.SSOProvider, c.ServiceCatalog, c.ServiceCatalogItem, c.ServiceCustomer,
+		c.ServiceRequest, c.ServiceRequestApproval, c.SkillCandidate,
+		c.SkillEvaluation, c.SkillVersion, c.SourceOrganization, c.StandardChange,
 		c.SupportContract, c.Survey, c.SurveyResponse, c.SystemConfig, c.Tag, c.Team,
 		c.Tenant, c.TenantInstallation, c.Ticket, c.TicketApproval,
 		c.TicketAssignmentRule, c.TicketAttachment, c.TicketAutomationRule, c.TicketCC,
@@ -1062,19 +1093,20 @@ func (c *Client) Intercept(interceptors ...Interceptor) {
 		c.ItemVersion, c.KnowledgeArticle, c.KnowledgeArticleLike,
 		c.KnowledgeArticleParticipant, c.KnowledgeArticleReview,
 		c.KnowledgeArticleSession, c.KnowledgeArticleVersion, c.KnownError,
-		c.MSPAllocation, c.MarketplaceItem, c.Menu, c.Message, c.Microservice,
-		c.Notification, c.NotificationDelivery, c.NotificationPreference,
-		c.OnCallSchedule, c.OnCallShift, c.OperationalCommand, c.PasswordResetToken,
-		c.Permission, c.PermissionDefinition, c.Problem, c.ProblemComment,
-		c.ProcessApprovalDecision, c.ProcessAuditLog, c.ProcessBinding,
-		c.ProcessDefinition, c.ProcessDeployment, c.ProcessExecutionHistory,
-		c.ProcessInstance, c.ProcessTask, c.ProcessTimer, c.ProcessVariable,
-		c.ProcessVersionChangelog, c.Project, c.PromptTemplate, c.ProvisioningTask,
-		c.RelationshipType, c.Release, c.Role, c.RolePermission, c.RootCauseAnalysis,
-		c.SLAAlertHistory, c.SLAAlertRule, c.SLADefinition, c.SLAMetric, c.SLAPolicy,
-		c.SLAState, c.SLAViolation, c.SSOIdentity, c.SSOProvider, c.ServiceCatalog,
-		c.ServiceCatalogItem, c.ServiceCustomer, c.ServiceRequest,
-		c.ServiceRequestApproval, c.SourceOrganization, c.StandardChange,
+		c.LearningDataset, c.LearningJob, c.MSPAllocation, c.MarketplaceItem, c.Menu,
+		c.Message, c.Microservice, c.Notification, c.NotificationDelivery,
+		c.NotificationPreference, c.OnCallSchedule, c.OnCallShift,
+		c.OperationalCommand, c.PasswordResetToken, c.Permission,
+		c.PermissionDefinition, c.Problem, c.ProblemComment, c.ProcessApprovalDecision,
+		c.ProcessAuditLog, c.ProcessBinding, c.ProcessDefinition, c.ProcessDeployment,
+		c.ProcessExecutionHistory, c.ProcessInstance, c.ProcessTask, c.ProcessTimer,
+		c.ProcessVariable, c.ProcessVersionChangelog, c.Project, c.PromptTemplate,
+		c.ProvisioningTask, c.RelationshipType, c.Release, c.Role, c.RolePermission,
+		c.RootCauseAnalysis, c.SLAAlertHistory, c.SLAAlertRule, c.SLADefinition,
+		c.SLAMetric, c.SLAPolicy, c.SLAState, c.SLAViolation, c.SSOIdentity,
+		c.SSOProvider, c.ServiceCatalog, c.ServiceCatalogItem, c.ServiceCustomer,
+		c.ServiceRequest, c.ServiceRequestApproval, c.SkillCandidate,
+		c.SkillEvaluation, c.SkillVersion, c.SourceOrganization, c.StandardChange,
 		c.SupportContract, c.Survey, c.SurveyResponse, c.SystemConfig, c.Tag, c.Team,
 		c.Tenant, c.TenantInstallation, c.Ticket, c.TicketApproval,
 		c.TicketAssignmentRule, c.TicketAttachment, c.TicketAutomationRule, c.TicketCC,
@@ -1211,6 +1243,10 @@ func (c *Client) Mutate(ctx context.Context, m Mutation) (Value, error) {
 		return c.KnowledgeArticleVersion.mutate(ctx, m)
 	case *KnownErrorMutation:
 		return c.KnownError.mutate(ctx, m)
+	case *LearningDatasetMutation:
+		return c.LearningDataset.mutate(ctx, m)
+	case *LearningJobMutation:
+		return c.LearningJob.mutate(ctx, m)
 	case *MSPAllocationMutation:
 		return c.MSPAllocation.mutate(ctx, m)
 	case *MarketplaceItemMutation:
@@ -1309,6 +1345,12 @@ func (c *Client) Mutate(ctx context.Context, m Mutation) (Value, error) {
 		return c.ServiceRequest.mutate(ctx, m)
 	case *ServiceRequestApprovalMutation:
 		return c.ServiceRequestApproval.mutate(ctx, m)
+	case *SkillCandidateMutation:
+		return c.SkillCandidate.mutate(ctx, m)
+	case *SkillEvaluationMutation:
+		return c.SkillEvaluation.mutate(ctx, m)
+	case *SkillVersionMutation:
+		return c.SkillVersion.mutate(ctx, m)
 	case *SourceOrganizationMutation:
 		return c.SourceOrganization.mutate(ctx, m)
 	case *StandardChangeMutation:
@@ -11179,6 +11221,272 @@ func (c *KnownErrorClient) mutate(ctx context.Context, m *KnownErrorMutation) (V
 	}
 }
 
+// LearningDatasetClient is a client for the LearningDataset schema.
+type LearningDatasetClient struct {
+	config
+}
+
+// NewLearningDatasetClient returns a client for the LearningDataset from the given config.
+func NewLearningDatasetClient(c config) *LearningDatasetClient {
+	return &LearningDatasetClient{config: c}
+}
+
+// Use adds a list of mutation hooks to the hooks stack.
+// A call to `Use(f, g, h)` equals to `learningdataset.Hooks(f(g(h())))`.
+func (c *LearningDatasetClient) Use(hooks ...Hook) {
+	c.hooks.LearningDataset = append(c.hooks.LearningDataset, hooks...)
+}
+
+// Intercept adds a list of query interceptors to the interceptors stack.
+// A call to `Intercept(f, g, h)` equals to `learningdataset.Intercept(f(g(h())))`.
+func (c *LearningDatasetClient) Intercept(interceptors ...Interceptor) {
+	c.inters.LearningDataset = append(c.inters.LearningDataset, interceptors...)
+}
+
+// Create returns a builder for creating a LearningDataset entity.
+func (c *LearningDatasetClient) Create() *LearningDatasetCreate {
+	mutation := newLearningDatasetMutation(c.config, OpCreate)
+	return &LearningDatasetCreate{config: c.config, hooks: c.Hooks(), mutation: mutation}
+}
+
+// CreateBulk returns a builder for creating a bulk of LearningDataset entities.
+func (c *LearningDatasetClient) CreateBulk(builders ...*LearningDatasetCreate) *LearningDatasetCreateBulk {
+	return &LearningDatasetCreateBulk{config: c.config, builders: builders}
+}
+
+// MapCreateBulk creates a bulk creation builder from the given slice. For each item in the slice, the function creates
+// a builder and applies setFunc on it.
+func (c *LearningDatasetClient) MapCreateBulk(slice any, setFunc func(*LearningDatasetCreate, int)) *LearningDatasetCreateBulk {
+	rv := reflect.ValueOf(slice)
+	if rv.Kind() != reflect.Slice {
+		return &LearningDatasetCreateBulk{err: fmt.Errorf("calling to LearningDatasetClient.MapCreateBulk with wrong type %T, need slice", slice)}
+	}
+	builders := make([]*LearningDatasetCreate, rv.Len())
+	for i := 0; i < rv.Len(); i++ {
+		builders[i] = c.Create()
+		setFunc(builders[i], i)
+	}
+	return &LearningDatasetCreateBulk{config: c.config, builders: builders}
+}
+
+// Update returns an update builder for LearningDataset.
+func (c *LearningDatasetClient) Update() *LearningDatasetUpdate {
+	mutation := newLearningDatasetMutation(c.config, OpUpdate)
+	return &LearningDatasetUpdate{config: c.config, hooks: c.Hooks(), mutation: mutation}
+}
+
+// UpdateOne returns an update builder for the given entity.
+func (c *LearningDatasetClient) UpdateOne(_m *LearningDataset) *LearningDatasetUpdateOne {
+	mutation := newLearningDatasetMutation(c.config, OpUpdateOne, withLearningDataset(_m))
+	return &LearningDatasetUpdateOne{config: c.config, hooks: c.Hooks(), mutation: mutation}
+}
+
+// UpdateOneID returns an update builder for the given id.
+func (c *LearningDatasetClient) UpdateOneID(id int) *LearningDatasetUpdateOne {
+	mutation := newLearningDatasetMutation(c.config, OpUpdateOne, withLearningDatasetID(id))
+	return &LearningDatasetUpdateOne{config: c.config, hooks: c.Hooks(), mutation: mutation}
+}
+
+// Delete returns a delete builder for LearningDataset.
+func (c *LearningDatasetClient) Delete() *LearningDatasetDelete {
+	mutation := newLearningDatasetMutation(c.config, OpDelete)
+	return &LearningDatasetDelete{config: c.config, hooks: c.Hooks(), mutation: mutation}
+}
+
+// DeleteOne returns a builder for deleting the given entity.
+func (c *LearningDatasetClient) DeleteOne(_m *LearningDataset) *LearningDatasetDeleteOne {
+	return c.DeleteOneID(_m.ID)
+}
+
+// DeleteOneID returns a builder for deleting the given entity by its id.
+func (c *LearningDatasetClient) DeleteOneID(id int) *LearningDatasetDeleteOne {
+	builder := c.Delete().Where(learningdataset.ID(id))
+	builder.mutation.id = &id
+	builder.mutation.op = OpDeleteOne
+	return &LearningDatasetDeleteOne{builder}
+}
+
+// Query returns a query builder for LearningDataset.
+func (c *LearningDatasetClient) Query() *LearningDatasetQuery {
+	return &LearningDatasetQuery{
+		config: c.config,
+		ctx:    &QueryContext{Type: TypeLearningDataset},
+		inters: c.Interceptors(),
+	}
+}
+
+// Get returns a LearningDataset entity by its id.
+func (c *LearningDatasetClient) Get(ctx context.Context, id int) (*LearningDataset, error) {
+	return c.Query().Where(learningdataset.ID(id)).Only(ctx)
+}
+
+// GetX is like Get, but panics if an error occurs.
+func (c *LearningDatasetClient) GetX(ctx context.Context, id int) *LearningDataset {
+	obj, err := c.Get(ctx, id)
+	if err != nil {
+		panic(err)
+	}
+	return obj
+}
+
+// Hooks returns the client hooks.
+func (c *LearningDatasetClient) Hooks() []Hook {
+	return c.hooks.LearningDataset
+}
+
+// Interceptors returns the client interceptors.
+func (c *LearningDatasetClient) Interceptors() []Interceptor {
+	return c.inters.LearningDataset
+}
+
+func (c *LearningDatasetClient) mutate(ctx context.Context, m *LearningDatasetMutation) (Value, error) {
+	switch m.Op() {
+	case OpCreate:
+		return (&LearningDatasetCreate{config: c.config, hooks: c.Hooks(), mutation: m}).Save(ctx)
+	case OpUpdate:
+		return (&LearningDatasetUpdate{config: c.config, hooks: c.Hooks(), mutation: m}).Save(ctx)
+	case OpUpdateOne:
+		return (&LearningDatasetUpdateOne{config: c.config, hooks: c.Hooks(), mutation: m}).Save(ctx)
+	case OpDelete, OpDeleteOne:
+		return (&LearningDatasetDelete{config: c.config, hooks: c.Hooks(), mutation: m}).Exec(ctx)
+	default:
+		return nil, fmt.Errorf("ent: unknown LearningDataset mutation op: %q", m.Op())
+	}
+}
+
+// LearningJobClient is a client for the LearningJob schema.
+type LearningJobClient struct {
+	config
+}
+
+// NewLearningJobClient returns a client for the LearningJob from the given config.
+func NewLearningJobClient(c config) *LearningJobClient {
+	return &LearningJobClient{config: c}
+}
+
+// Use adds a list of mutation hooks to the hooks stack.
+// A call to `Use(f, g, h)` equals to `learningjob.Hooks(f(g(h())))`.
+func (c *LearningJobClient) Use(hooks ...Hook) {
+	c.hooks.LearningJob = append(c.hooks.LearningJob, hooks...)
+}
+
+// Intercept adds a list of query interceptors to the interceptors stack.
+// A call to `Intercept(f, g, h)` equals to `learningjob.Intercept(f(g(h())))`.
+func (c *LearningJobClient) Intercept(interceptors ...Interceptor) {
+	c.inters.LearningJob = append(c.inters.LearningJob, interceptors...)
+}
+
+// Create returns a builder for creating a LearningJob entity.
+func (c *LearningJobClient) Create() *LearningJobCreate {
+	mutation := newLearningJobMutation(c.config, OpCreate)
+	return &LearningJobCreate{config: c.config, hooks: c.Hooks(), mutation: mutation}
+}
+
+// CreateBulk returns a builder for creating a bulk of LearningJob entities.
+func (c *LearningJobClient) CreateBulk(builders ...*LearningJobCreate) *LearningJobCreateBulk {
+	return &LearningJobCreateBulk{config: c.config, builders: builders}
+}
+
+// MapCreateBulk creates a bulk creation builder from the given slice. For each item in the slice, the function creates
+// a builder and applies setFunc on it.
+func (c *LearningJobClient) MapCreateBulk(slice any, setFunc func(*LearningJobCreate, int)) *LearningJobCreateBulk {
+	rv := reflect.ValueOf(slice)
+	if rv.Kind() != reflect.Slice {
+		return &LearningJobCreateBulk{err: fmt.Errorf("calling to LearningJobClient.MapCreateBulk with wrong type %T, need slice", slice)}
+	}
+	builders := make([]*LearningJobCreate, rv.Len())
+	for i := 0; i < rv.Len(); i++ {
+		builders[i] = c.Create()
+		setFunc(builders[i], i)
+	}
+	return &LearningJobCreateBulk{config: c.config, builders: builders}
+}
+
+// Update returns an update builder for LearningJob.
+func (c *LearningJobClient) Update() *LearningJobUpdate {
+	mutation := newLearningJobMutation(c.config, OpUpdate)
+	return &LearningJobUpdate{config: c.config, hooks: c.Hooks(), mutation: mutation}
+}
+
+// UpdateOne returns an update builder for the given entity.
+func (c *LearningJobClient) UpdateOne(_m *LearningJob) *LearningJobUpdateOne {
+	mutation := newLearningJobMutation(c.config, OpUpdateOne, withLearningJob(_m))
+	return &LearningJobUpdateOne{config: c.config, hooks: c.Hooks(), mutation: mutation}
+}
+
+// UpdateOneID returns an update builder for the given id.
+func (c *LearningJobClient) UpdateOneID(id int) *LearningJobUpdateOne {
+	mutation := newLearningJobMutation(c.config, OpUpdateOne, withLearningJobID(id))
+	return &LearningJobUpdateOne{config: c.config, hooks: c.Hooks(), mutation: mutation}
+}
+
+// Delete returns a delete builder for LearningJob.
+func (c *LearningJobClient) Delete() *LearningJobDelete {
+	mutation := newLearningJobMutation(c.config, OpDelete)
+	return &LearningJobDelete{config: c.config, hooks: c.Hooks(), mutation: mutation}
+}
+
+// DeleteOne returns a builder for deleting the given entity.
+func (c *LearningJobClient) DeleteOne(_m *LearningJob) *LearningJobDeleteOne {
+	return c.DeleteOneID(_m.ID)
+}
+
+// DeleteOneID returns a builder for deleting the given entity by its id.
+func (c *LearningJobClient) DeleteOneID(id int) *LearningJobDeleteOne {
+	builder := c.Delete().Where(learningjob.ID(id))
+	builder.mutation.id = &id
+	builder.mutation.op = OpDeleteOne
+	return &LearningJobDeleteOne{builder}
+}
+
+// Query returns a query builder for LearningJob.
+func (c *LearningJobClient) Query() *LearningJobQuery {
+	return &LearningJobQuery{
+		config: c.config,
+		ctx:    &QueryContext{Type: TypeLearningJob},
+		inters: c.Interceptors(),
+	}
+}
+
+// Get returns a LearningJob entity by its id.
+func (c *LearningJobClient) Get(ctx context.Context, id int) (*LearningJob, error) {
+	return c.Query().Where(learningjob.ID(id)).Only(ctx)
+}
+
+// GetX is like Get, but panics if an error occurs.
+func (c *LearningJobClient) GetX(ctx context.Context, id int) *LearningJob {
+	obj, err := c.Get(ctx, id)
+	if err != nil {
+		panic(err)
+	}
+	return obj
+}
+
+// Hooks returns the client hooks.
+func (c *LearningJobClient) Hooks() []Hook {
+	return c.hooks.LearningJob
+}
+
+// Interceptors returns the client interceptors.
+func (c *LearningJobClient) Interceptors() []Interceptor {
+	return c.inters.LearningJob
+}
+
+func (c *LearningJobClient) mutate(ctx context.Context, m *LearningJobMutation) (Value, error) {
+	switch m.Op() {
+	case OpCreate:
+		return (&LearningJobCreate{config: c.config, hooks: c.Hooks(), mutation: m}).Save(ctx)
+	case OpUpdate:
+		return (&LearningJobUpdate{config: c.config, hooks: c.Hooks(), mutation: m}).Save(ctx)
+	case OpUpdateOne:
+		return (&LearningJobUpdateOne{config: c.config, hooks: c.Hooks(), mutation: m}).Save(ctx)
+	case OpDelete, OpDeleteOne:
+		return (&LearningJobDelete{config: c.config, hooks: c.Hooks(), mutation: m}).Exec(ctx)
+	default:
+		return nil, fmt.Errorf("ent: unknown LearningJob mutation op: %q", m.Op())
+	}
+}
+
 // MSPAllocationClient is a client for the MSPAllocation schema.
 type MSPAllocationClient struct {
 	config
@@ -18752,6 +19060,405 @@ func (c *ServiceRequestApprovalClient) mutate(ctx context.Context, m *ServiceReq
 	}
 }
 
+// SkillCandidateClient is a client for the SkillCandidate schema.
+type SkillCandidateClient struct {
+	config
+}
+
+// NewSkillCandidateClient returns a client for the SkillCandidate from the given config.
+func NewSkillCandidateClient(c config) *SkillCandidateClient {
+	return &SkillCandidateClient{config: c}
+}
+
+// Use adds a list of mutation hooks to the hooks stack.
+// A call to `Use(f, g, h)` equals to `skillcandidate.Hooks(f(g(h())))`.
+func (c *SkillCandidateClient) Use(hooks ...Hook) {
+	c.hooks.SkillCandidate = append(c.hooks.SkillCandidate, hooks...)
+}
+
+// Intercept adds a list of query interceptors to the interceptors stack.
+// A call to `Intercept(f, g, h)` equals to `skillcandidate.Intercept(f(g(h())))`.
+func (c *SkillCandidateClient) Intercept(interceptors ...Interceptor) {
+	c.inters.SkillCandidate = append(c.inters.SkillCandidate, interceptors...)
+}
+
+// Create returns a builder for creating a SkillCandidate entity.
+func (c *SkillCandidateClient) Create() *SkillCandidateCreate {
+	mutation := newSkillCandidateMutation(c.config, OpCreate)
+	return &SkillCandidateCreate{config: c.config, hooks: c.Hooks(), mutation: mutation}
+}
+
+// CreateBulk returns a builder for creating a bulk of SkillCandidate entities.
+func (c *SkillCandidateClient) CreateBulk(builders ...*SkillCandidateCreate) *SkillCandidateCreateBulk {
+	return &SkillCandidateCreateBulk{config: c.config, builders: builders}
+}
+
+// MapCreateBulk creates a bulk creation builder from the given slice. For each item in the slice, the function creates
+// a builder and applies setFunc on it.
+func (c *SkillCandidateClient) MapCreateBulk(slice any, setFunc func(*SkillCandidateCreate, int)) *SkillCandidateCreateBulk {
+	rv := reflect.ValueOf(slice)
+	if rv.Kind() != reflect.Slice {
+		return &SkillCandidateCreateBulk{err: fmt.Errorf("calling to SkillCandidateClient.MapCreateBulk with wrong type %T, need slice", slice)}
+	}
+	builders := make([]*SkillCandidateCreate, rv.Len())
+	for i := 0; i < rv.Len(); i++ {
+		builders[i] = c.Create()
+		setFunc(builders[i], i)
+	}
+	return &SkillCandidateCreateBulk{config: c.config, builders: builders}
+}
+
+// Update returns an update builder for SkillCandidate.
+func (c *SkillCandidateClient) Update() *SkillCandidateUpdate {
+	mutation := newSkillCandidateMutation(c.config, OpUpdate)
+	return &SkillCandidateUpdate{config: c.config, hooks: c.Hooks(), mutation: mutation}
+}
+
+// UpdateOne returns an update builder for the given entity.
+func (c *SkillCandidateClient) UpdateOne(_m *SkillCandidate) *SkillCandidateUpdateOne {
+	mutation := newSkillCandidateMutation(c.config, OpUpdateOne, withSkillCandidate(_m))
+	return &SkillCandidateUpdateOne{config: c.config, hooks: c.Hooks(), mutation: mutation}
+}
+
+// UpdateOneID returns an update builder for the given id.
+func (c *SkillCandidateClient) UpdateOneID(id int) *SkillCandidateUpdateOne {
+	mutation := newSkillCandidateMutation(c.config, OpUpdateOne, withSkillCandidateID(id))
+	return &SkillCandidateUpdateOne{config: c.config, hooks: c.Hooks(), mutation: mutation}
+}
+
+// Delete returns a delete builder for SkillCandidate.
+func (c *SkillCandidateClient) Delete() *SkillCandidateDelete {
+	mutation := newSkillCandidateMutation(c.config, OpDelete)
+	return &SkillCandidateDelete{config: c.config, hooks: c.Hooks(), mutation: mutation}
+}
+
+// DeleteOne returns a builder for deleting the given entity.
+func (c *SkillCandidateClient) DeleteOne(_m *SkillCandidate) *SkillCandidateDeleteOne {
+	return c.DeleteOneID(_m.ID)
+}
+
+// DeleteOneID returns a builder for deleting the given entity by its id.
+func (c *SkillCandidateClient) DeleteOneID(id int) *SkillCandidateDeleteOne {
+	builder := c.Delete().Where(skillcandidate.ID(id))
+	builder.mutation.id = &id
+	builder.mutation.op = OpDeleteOne
+	return &SkillCandidateDeleteOne{builder}
+}
+
+// Query returns a query builder for SkillCandidate.
+func (c *SkillCandidateClient) Query() *SkillCandidateQuery {
+	return &SkillCandidateQuery{
+		config: c.config,
+		ctx:    &QueryContext{Type: TypeSkillCandidate},
+		inters: c.Interceptors(),
+	}
+}
+
+// Get returns a SkillCandidate entity by its id.
+func (c *SkillCandidateClient) Get(ctx context.Context, id int) (*SkillCandidate, error) {
+	return c.Query().Where(skillcandidate.ID(id)).Only(ctx)
+}
+
+// GetX is like Get, but panics if an error occurs.
+func (c *SkillCandidateClient) GetX(ctx context.Context, id int) *SkillCandidate {
+	obj, err := c.Get(ctx, id)
+	if err != nil {
+		panic(err)
+	}
+	return obj
+}
+
+// Hooks returns the client hooks.
+func (c *SkillCandidateClient) Hooks() []Hook {
+	return c.hooks.SkillCandidate
+}
+
+// Interceptors returns the client interceptors.
+func (c *SkillCandidateClient) Interceptors() []Interceptor {
+	return c.inters.SkillCandidate
+}
+
+func (c *SkillCandidateClient) mutate(ctx context.Context, m *SkillCandidateMutation) (Value, error) {
+	switch m.Op() {
+	case OpCreate:
+		return (&SkillCandidateCreate{config: c.config, hooks: c.Hooks(), mutation: m}).Save(ctx)
+	case OpUpdate:
+		return (&SkillCandidateUpdate{config: c.config, hooks: c.Hooks(), mutation: m}).Save(ctx)
+	case OpUpdateOne:
+		return (&SkillCandidateUpdateOne{config: c.config, hooks: c.Hooks(), mutation: m}).Save(ctx)
+	case OpDelete, OpDeleteOne:
+		return (&SkillCandidateDelete{config: c.config, hooks: c.Hooks(), mutation: m}).Exec(ctx)
+	default:
+		return nil, fmt.Errorf("ent: unknown SkillCandidate mutation op: %q", m.Op())
+	}
+}
+
+// SkillEvaluationClient is a client for the SkillEvaluation schema.
+type SkillEvaluationClient struct {
+	config
+}
+
+// NewSkillEvaluationClient returns a client for the SkillEvaluation from the given config.
+func NewSkillEvaluationClient(c config) *SkillEvaluationClient {
+	return &SkillEvaluationClient{config: c}
+}
+
+// Use adds a list of mutation hooks to the hooks stack.
+// A call to `Use(f, g, h)` equals to `skillevaluation.Hooks(f(g(h())))`.
+func (c *SkillEvaluationClient) Use(hooks ...Hook) {
+	c.hooks.SkillEvaluation = append(c.hooks.SkillEvaluation, hooks...)
+}
+
+// Intercept adds a list of query interceptors to the interceptors stack.
+// A call to `Intercept(f, g, h)` equals to `skillevaluation.Intercept(f(g(h())))`.
+func (c *SkillEvaluationClient) Intercept(interceptors ...Interceptor) {
+	c.inters.SkillEvaluation = append(c.inters.SkillEvaluation, interceptors...)
+}
+
+// Create returns a builder for creating a SkillEvaluation entity.
+func (c *SkillEvaluationClient) Create() *SkillEvaluationCreate {
+	mutation := newSkillEvaluationMutation(c.config, OpCreate)
+	return &SkillEvaluationCreate{config: c.config, hooks: c.Hooks(), mutation: mutation}
+}
+
+// CreateBulk returns a builder for creating a bulk of SkillEvaluation entities.
+func (c *SkillEvaluationClient) CreateBulk(builders ...*SkillEvaluationCreate) *SkillEvaluationCreateBulk {
+	return &SkillEvaluationCreateBulk{config: c.config, builders: builders}
+}
+
+// MapCreateBulk creates a bulk creation builder from the given slice. For each item in the slice, the function creates
+// a builder and applies setFunc on it.
+func (c *SkillEvaluationClient) MapCreateBulk(slice any, setFunc func(*SkillEvaluationCreate, int)) *SkillEvaluationCreateBulk {
+	rv := reflect.ValueOf(slice)
+	if rv.Kind() != reflect.Slice {
+		return &SkillEvaluationCreateBulk{err: fmt.Errorf("calling to SkillEvaluationClient.MapCreateBulk with wrong type %T, need slice", slice)}
+	}
+	builders := make([]*SkillEvaluationCreate, rv.Len())
+	for i := 0; i < rv.Len(); i++ {
+		builders[i] = c.Create()
+		setFunc(builders[i], i)
+	}
+	return &SkillEvaluationCreateBulk{config: c.config, builders: builders}
+}
+
+// Update returns an update builder for SkillEvaluation.
+func (c *SkillEvaluationClient) Update() *SkillEvaluationUpdate {
+	mutation := newSkillEvaluationMutation(c.config, OpUpdate)
+	return &SkillEvaluationUpdate{config: c.config, hooks: c.Hooks(), mutation: mutation}
+}
+
+// UpdateOne returns an update builder for the given entity.
+func (c *SkillEvaluationClient) UpdateOne(_m *SkillEvaluation) *SkillEvaluationUpdateOne {
+	mutation := newSkillEvaluationMutation(c.config, OpUpdateOne, withSkillEvaluation(_m))
+	return &SkillEvaluationUpdateOne{config: c.config, hooks: c.Hooks(), mutation: mutation}
+}
+
+// UpdateOneID returns an update builder for the given id.
+func (c *SkillEvaluationClient) UpdateOneID(id int) *SkillEvaluationUpdateOne {
+	mutation := newSkillEvaluationMutation(c.config, OpUpdateOne, withSkillEvaluationID(id))
+	return &SkillEvaluationUpdateOne{config: c.config, hooks: c.Hooks(), mutation: mutation}
+}
+
+// Delete returns a delete builder for SkillEvaluation.
+func (c *SkillEvaluationClient) Delete() *SkillEvaluationDelete {
+	mutation := newSkillEvaluationMutation(c.config, OpDelete)
+	return &SkillEvaluationDelete{config: c.config, hooks: c.Hooks(), mutation: mutation}
+}
+
+// DeleteOne returns a builder for deleting the given entity.
+func (c *SkillEvaluationClient) DeleteOne(_m *SkillEvaluation) *SkillEvaluationDeleteOne {
+	return c.DeleteOneID(_m.ID)
+}
+
+// DeleteOneID returns a builder for deleting the given entity by its id.
+func (c *SkillEvaluationClient) DeleteOneID(id int) *SkillEvaluationDeleteOne {
+	builder := c.Delete().Where(skillevaluation.ID(id))
+	builder.mutation.id = &id
+	builder.mutation.op = OpDeleteOne
+	return &SkillEvaluationDeleteOne{builder}
+}
+
+// Query returns a query builder for SkillEvaluation.
+func (c *SkillEvaluationClient) Query() *SkillEvaluationQuery {
+	return &SkillEvaluationQuery{
+		config: c.config,
+		ctx:    &QueryContext{Type: TypeSkillEvaluation},
+		inters: c.Interceptors(),
+	}
+}
+
+// Get returns a SkillEvaluation entity by its id.
+func (c *SkillEvaluationClient) Get(ctx context.Context, id int) (*SkillEvaluation, error) {
+	return c.Query().Where(skillevaluation.ID(id)).Only(ctx)
+}
+
+// GetX is like Get, but panics if an error occurs.
+func (c *SkillEvaluationClient) GetX(ctx context.Context, id int) *SkillEvaluation {
+	obj, err := c.Get(ctx, id)
+	if err != nil {
+		panic(err)
+	}
+	return obj
+}
+
+// Hooks returns the client hooks.
+func (c *SkillEvaluationClient) Hooks() []Hook {
+	return c.hooks.SkillEvaluation
+}
+
+// Interceptors returns the client interceptors.
+func (c *SkillEvaluationClient) Interceptors() []Interceptor {
+	return c.inters.SkillEvaluation
+}
+
+func (c *SkillEvaluationClient) mutate(ctx context.Context, m *SkillEvaluationMutation) (Value, error) {
+	switch m.Op() {
+	case OpCreate:
+		return (&SkillEvaluationCreate{config: c.config, hooks: c.Hooks(), mutation: m}).Save(ctx)
+	case OpUpdate:
+		return (&SkillEvaluationUpdate{config: c.config, hooks: c.Hooks(), mutation: m}).Save(ctx)
+	case OpUpdateOne:
+		return (&SkillEvaluationUpdateOne{config: c.config, hooks: c.Hooks(), mutation: m}).Save(ctx)
+	case OpDelete, OpDeleteOne:
+		return (&SkillEvaluationDelete{config: c.config, hooks: c.Hooks(), mutation: m}).Exec(ctx)
+	default:
+		return nil, fmt.Errorf("ent: unknown SkillEvaluation mutation op: %q", m.Op())
+	}
+}
+
+// SkillVersionClient is a client for the SkillVersion schema.
+type SkillVersionClient struct {
+	config
+}
+
+// NewSkillVersionClient returns a client for the SkillVersion from the given config.
+func NewSkillVersionClient(c config) *SkillVersionClient {
+	return &SkillVersionClient{config: c}
+}
+
+// Use adds a list of mutation hooks to the hooks stack.
+// A call to `Use(f, g, h)` equals to `skillversion.Hooks(f(g(h())))`.
+func (c *SkillVersionClient) Use(hooks ...Hook) {
+	c.hooks.SkillVersion = append(c.hooks.SkillVersion, hooks...)
+}
+
+// Intercept adds a list of query interceptors to the interceptors stack.
+// A call to `Intercept(f, g, h)` equals to `skillversion.Intercept(f(g(h())))`.
+func (c *SkillVersionClient) Intercept(interceptors ...Interceptor) {
+	c.inters.SkillVersion = append(c.inters.SkillVersion, interceptors...)
+}
+
+// Create returns a builder for creating a SkillVersion entity.
+func (c *SkillVersionClient) Create() *SkillVersionCreate {
+	mutation := newSkillVersionMutation(c.config, OpCreate)
+	return &SkillVersionCreate{config: c.config, hooks: c.Hooks(), mutation: mutation}
+}
+
+// CreateBulk returns a builder for creating a bulk of SkillVersion entities.
+func (c *SkillVersionClient) CreateBulk(builders ...*SkillVersionCreate) *SkillVersionCreateBulk {
+	return &SkillVersionCreateBulk{config: c.config, builders: builders}
+}
+
+// MapCreateBulk creates a bulk creation builder from the given slice. For each item in the slice, the function creates
+// a builder and applies setFunc on it.
+func (c *SkillVersionClient) MapCreateBulk(slice any, setFunc func(*SkillVersionCreate, int)) *SkillVersionCreateBulk {
+	rv := reflect.ValueOf(slice)
+	if rv.Kind() != reflect.Slice {
+		return &SkillVersionCreateBulk{err: fmt.Errorf("calling to SkillVersionClient.MapCreateBulk with wrong type %T, need slice", slice)}
+	}
+	builders := make([]*SkillVersionCreate, rv.Len())
+	for i := 0; i < rv.Len(); i++ {
+		builders[i] = c.Create()
+		setFunc(builders[i], i)
+	}
+	return &SkillVersionCreateBulk{config: c.config, builders: builders}
+}
+
+// Update returns an update builder for SkillVersion.
+func (c *SkillVersionClient) Update() *SkillVersionUpdate {
+	mutation := newSkillVersionMutation(c.config, OpUpdate)
+	return &SkillVersionUpdate{config: c.config, hooks: c.Hooks(), mutation: mutation}
+}
+
+// UpdateOne returns an update builder for the given entity.
+func (c *SkillVersionClient) UpdateOne(_m *SkillVersion) *SkillVersionUpdateOne {
+	mutation := newSkillVersionMutation(c.config, OpUpdateOne, withSkillVersion(_m))
+	return &SkillVersionUpdateOne{config: c.config, hooks: c.Hooks(), mutation: mutation}
+}
+
+// UpdateOneID returns an update builder for the given id.
+func (c *SkillVersionClient) UpdateOneID(id int) *SkillVersionUpdateOne {
+	mutation := newSkillVersionMutation(c.config, OpUpdateOne, withSkillVersionID(id))
+	return &SkillVersionUpdateOne{config: c.config, hooks: c.Hooks(), mutation: mutation}
+}
+
+// Delete returns a delete builder for SkillVersion.
+func (c *SkillVersionClient) Delete() *SkillVersionDelete {
+	mutation := newSkillVersionMutation(c.config, OpDelete)
+	return &SkillVersionDelete{config: c.config, hooks: c.Hooks(), mutation: mutation}
+}
+
+// DeleteOne returns a builder for deleting the given entity.
+func (c *SkillVersionClient) DeleteOne(_m *SkillVersion) *SkillVersionDeleteOne {
+	return c.DeleteOneID(_m.ID)
+}
+
+// DeleteOneID returns a builder for deleting the given entity by its id.
+func (c *SkillVersionClient) DeleteOneID(id int) *SkillVersionDeleteOne {
+	builder := c.Delete().Where(skillversion.ID(id))
+	builder.mutation.id = &id
+	builder.mutation.op = OpDeleteOne
+	return &SkillVersionDeleteOne{builder}
+}
+
+// Query returns a query builder for SkillVersion.
+func (c *SkillVersionClient) Query() *SkillVersionQuery {
+	return &SkillVersionQuery{
+		config: c.config,
+		ctx:    &QueryContext{Type: TypeSkillVersion},
+		inters: c.Interceptors(),
+	}
+}
+
+// Get returns a SkillVersion entity by its id.
+func (c *SkillVersionClient) Get(ctx context.Context, id int) (*SkillVersion, error) {
+	return c.Query().Where(skillversion.ID(id)).Only(ctx)
+}
+
+// GetX is like Get, but panics if an error occurs.
+func (c *SkillVersionClient) GetX(ctx context.Context, id int) *SkillVersion {
+	obj, err := c.Get(ctx, id)
+	if err != nil {
+		panic(err)
+	}
+	return obj
+}
+
+// Hooks returns the client hooks.
+func (c *SkillVersionClient) Hooks() []Hook {
+	return c.hooks.SkillVersion
+}
+
+// Interceptors returns the client interceptors.
+func (c *SkillVersionClient) Interceptors() []Interceptor {
+	return c.inters.SkillVersion
+}
+
+func (c *SkillVersionClient) mutate(ctx context.Context, m *SkillVersionMutation) (Value, error) {
+	switch m.Op() {
+	case OpCreate:
+		return (&SkillVersionCreate{config: c.config, hooks: c.Hooks(), mutation: m}).Save(ctx)
+	case OpUpdate:
+		return (&SkillVersionUpdate{config: c.config, hooks: c.Hooks(), mutation: m}).Save(ctx)
+	case OpUpdateOne:
+		return (&SkillVersionUpdateOne{config: c.config, hooks: c.Hooks(), mutation: m}).Save(ctx)
+	case OpDelete, OpDeleteOne:
+		return (&SkillVersionDelete{config: c.config, hooks: c.Hooks(), mutation: m}).Exec(ctx)
+	default:
+		return nil, fmt.Errorf("ent: unknown SkillVersion mutation op: %q", m.Op())
+	}
+}
+
 // SourceOrganizationClient is a client for the SourceOrganization schema.
 type SourceOrganizationClient struct {
 	config
@@ -23725,18 +24432,19 @@ type (
 		IncidentEvent, IncidentMetric, IncidentRule, IncidentRuleExecution,
 		ItemVersion, KnowledgeArticle, KnowledgeArticleLike,
 		KnowledgeArticleParticipant, KnowledgeArticleReview, KnowledgeArticleSession,
-		KnowledgeArticleVersion, KnownError, MSPAllocation, MarketplaceItem, Menu,
-		Message, Microservice, Notification, NotificationDelivery,
-		NotificationPreference, OnCallSchedule, OnCallShift, OperationalCommand,
-		PasswordResetToken, Permission, PermissionDefinition, Problem, ProblemComment,
-		ProcessApprovalDecision, ProcessAuditLog, ProcessBinding, ProcessDefinition,
-		ProcessDeployment, ProcessExecutionHistory, ProcessInstance, ProcessTask,
-		ProcessTimer, ProcessVariable, ProcessVersionChangelog, Project,
-		PromptTemplate, ProvisioningTask, RelationshipType, Release, Role,
-		RolePermission, RootCauseAnalysis, SLAAlertHistory, SLAAlertRule,
-		SLADefinition, SLAMetric, SLAPolicy, SLAState, SLAViolation, SSOIdentity,
-		SSOProvider, ServiceCatalog, ServiceCatalogItem, ServiceCustomer,
-		ServiceRequest, ServiceRequestApproval, SourceOrganization, StandardChange,
+		KnowledgeArticleVersion, KnownError, LearningDataset, LearningJob,
+		MSPAllocation, MarketplaceItem, Menu, Message, Microservice, Notification,
+		NotificationDelivery, NotificationPreference, OnCallSchedule, OnCallShift,
+		OperationalCommand, PasswordResetToken, Permission, PermissionDefinition,
+		Problem, ProblemComment, ProcessApprovalDecision, ProcessAuditLog,
+		ProcessBinding, ProcessDefinition, ProcessDeployment, ProcessExecutionHistory,
+		ProcessInstance, ProcessTask, ProcessTimer, ProcessVariable,
+		ProcessVersionChangelog, Project, PromptTemplate, ProvisioningTask,
+		RelationshipType, Release, Role, RolePermission, RootCauseAnalysis,
+		SLAAlertHistory, SLAAlertRule, SLADefinition, SLAMetric, SLAPolicy, SLAState,
+		SLAViolation, SSOIdentity, SSOProvider, ServiceCatalog, ServiceCatalogItem,
+		ServiceCustomer, ServiceRequest, ServiceRequestApproval, SkillCandidate,
+		SkillEvaluation, SkillVersion, SourceOrganization, StandardChange,
 		SupportContract, Survey, SurveyResponse, SystemConfig, Tag, Team, Tenant,
 		TenantInstallation, Ticket, TicketApproval, TicketAssignmentRule,
 		TicketAttachment, TicketAutomationRule, TicketCC, TicketCategory,
@@ -23759,18 +24467,19 @@ type (
 		IncidentEvent, IncidentMetric, IncidentRule, IncidentRuleExecution,
 		ItemVersion, KnowledgeArticle, KnowledgeArticleLike,
 		KnowledgeArticleParticipant, KnowledgeArticleReview, KnowledgeArticleSession,
-		KnowledgeArticleVersion, KnownError, MSPAllocation, MarketplaceItem, Menu,
-		Message, Microservice, Notification, NotificationDelivery,
-		NotificationPreference, OnCallSchedule, OnCallShift, OperationalCommand,
-		PasswordResetToken, Permission, PermissionDefinition, Problem, ProblemComment,
-		ProcessApprovalDecision, ProcessAuditLog, ProcessBinding, ProcessDefinition,
-		ProcessDeployment, ProcessExecutionHistory, ProcessInstance, ProcessTask,
-		ProcessTimer, ProcessVariable, ProcessVersionChangelog, Project,
-		PromptTemplate, ProvisioningTask, RelationshipType, Release, Role,
-		RolePermission, RootCauseAnalysis, SLAAlertHistory, SLAAlertRule,
-		SLADefinition, SLAMetric, SLAPolicy, SLAState, SLAViolation, SSOIdentity,
-		SSOProvider, ServiceCatalog, ServiceCatalogItem, ServiceCustomer,
-		ServiceRequest, ServiceRequestApproval, SourceOrganization, StandardChange,
+		KnowledgeArticleVersion, KnownError, LearningDataset, LearningJob,
+		MSPAllocation, MarketplaceItem, Menu, Message, Microservice, Notification,
+		NotificationDelivery, NotificationPreference, OnCallSchedule, OnCallShift,
+		OperationalCommand, PasswordResetToken, Permission, PermissionDefinition,
+		Problem, ProblemComment, ProcessApprovalDecision, ProcessAuditLog,
+		ProcessBinding, ProcessDefinition, ProcessDeployment, ProcessExecutionHistory,
+		ProcessInstance, ProcessTask, ProcessTimer, ProcessVariable,
+		ProcessVersionChangelog, Project, PromptTemplate, ProvisioningTask,
+		RelationshipType, Release, Role, RolePermission, RootCauseAnalysis,
+		SLAAlertHistory, SLAAlertRule, SLADefinition, SLAMetric, SLAPolicy, SLAState,
+		SLAViolation, SSOIdentity, SSOProvider, ServiceCatalog, ServiceCatalogItem,
+		ServiceCustomer, ServiceRequest, ServiceRequestApproval, SkillCandidate,
+		SkillEvaluation, SkillVersion, SourceOrganization, StandardChange,
 		SupportContract, Survey, SurveyResponse, SystemConfig, Tag, Team, Tenant,
 		TenantInstallation, Ticket, TicketApproval, TicketAssignmentRule,
 		TicketAttachment, TicketAutomationRule, TicketCC, TicketCategory,

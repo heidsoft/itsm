@@ -1,0 +1,338 @@
+[
+ {
+  "id": "tkt-0020",
+  "title": "sharepoint crashed, paging on-call",
+  "body": "User reports issue with sharepoint. Category hint unknown. ref#20.",
+  "gold_category": "incident",
+  "split": "val"
+ },
+ {
+  "id": "tkt-0011",
+  "title": "email crashed, paging on-call",
+  "body": "User reports issue with email. Category hint unknown. ref#11.",
+  "gold_category": "incident",
+  "split": "val"
+ },
+ {
+  "id": "tkt-0152",
+  "title": "vpn server has a dead disk",
+  "body": "User reports issue with vpn. Category hint unknown. ref#152.",
+  "gold_category": "hardware",
+  "split": "val"
+ },
+ {
+  "id": "tkt-0126",
+  "title": "suspected data breach on git",
+  "body": "User reports issue with git. Category hint unknown. ref#126.",
+  "gold_category": "security",
+  "split": "val"
+ },
+ {
+  "id": "tkt-0239",
+  "title": "general inquiry regarding payroll",
+  "body": "User reports issue with payroll. Category hint unknown. ref#239.",
+  "gold_category": "other",
+  "split": "val"
+ },
+ {
+  "id": "tkt-0179",
+  "title": "payroll machine won't power on",
+  "body": "User reports issue with payroll. Category hint unknown. ref#179.",
+  "gold_category": "hardware",
+  "split": "val"
+ },
+ {
+  "id": "tkt-0043",
+  "title": "set up a new account for crm",
+  "body": "User reports issue with crm. Category hint unknown. ref#43.",
+  "gold_category": "service_request",
+  "split": "val"
+ },
+ {
+  "id": "tkt-0199",
+  "title": "DNS resolution failing for payroll",
+  "body": "User reports issue with payroll. Category hint unknown. ref#199.",
+  "gold_category": "network",
+  "split": "val"
+ },
+ {
+  "id": "tkt-0132",
+  "title": "phishing email referencing vpn",
+  "body": "User reports issue with vpn. Category hint unknown. ref#132.",
+  "gold_category": "security",
+  "split": "val"
+ },
+ {
+  "id": "tkt-0196",
+  "title": "DNS resolution failing for git",
+  "body": "User reports issue with git. Category hint unknown. ref#196.",
+  "gold_category": "network",
+  "split": "val"
+ },
+ {
+  "id": "tkt-0235",
+  "title": "general inquiry regarding wiki",
+  "body": "User reports issue with wiki. Category hint unknown. ref#235.",
+  "gold_category": "other",
+  "split": "val"
+ },
+ {
+  "id": "tkt-0156",
+  "title": "git server has a dead disk",
+  "body": "User reports issue with git. Category hint unknown. ref#156.",
+  "gold_category": "hardware",
+  "split": "val"
+ },
+ {
+  "id": "tkt-0074",
+  "title": "change erp firewall rule",
+  "body": "User reports issue with erp. Category hint unknown. ref#74.",
+  "gold_category": "change",
+  "split": "val"
+ },
+ {
+  "id": "tkt-0115",
+  "title": "why does wiki keep flapping",
+  "body": "User reports issue with wiki. Category hint unknown. ref#115.",
+  "gold_category": "problem",
+  "split": "val"
+ },
+ {
+  "id": "tkt-0088",
+  "title": "schedule maintenance window for hr",
+  "body": "User reports issue with hr. Category hint unknown. ref#88.",
+  "gold_category": "change",
+  "split": "val"
+ },
+ {
+  "id": "tkt-0127",
+  "title": "suspected data breach on chat",
+  "body": "User reports issue with chat. Category hint unknown. ref#127.",
+  "gold_category": "security",
+  "split": "val"
+ },
+ {
+  "id": "tkt-0135",
+  "title": "phishing email referencing wiki",
+  "body": "User reports issue with wiki. Category hint unknown. ref#135.",
+  "gold_category": "security",
+  "split": "val"
+ },
+ {
+  "id": "tkt-0168",
+  "title": "replace keyboard for workstation hr",
+  "body": "User reports issue with hr. Category hint unknown. ref#168.",
+  "gold_category": "hardware",
+  "split": "val"
+ },
+ {
+  "id": "tkt-0208",
+  "title": "intermittent packet loss on hr link",
+  "body": "User reports issue with hr. Category hint unknown. ref#208.",
+  "gold_category": "network",
+  "split": "val"
+ },
+ {
+  "id": "tkt-0021",
+  "title": "outage: cannot reach email",
+  "body": "User reports issue with email. Category hint unknown. ref#21.",
+  "gold_category": "incident",
+  "split": "val"
+ },
+ {
+  "id": "tkt-0063",
+  "title": "deploy crm version 2.3 to prod",
+  "body": "User reports issue with crm. Category hint unknown. ref#63.",
+  "gold_category": "change",
+  "split": "val"
+ },
+ {
+  "id": "tkt-0191",
+  "title": "DNS resolution failing for email",
+  "body": "User reports issue with email. Category hint unknown. ref#191.",
+  "gold_category": "network",
+  "split": "val"
+ },
+ {
+  "id": "tkt-0064",
+  "title": "deploy erp version 2.3 to prod",
+  "body": "User reports issue with erp. Category hint unknown. ref#64.",
+  "gold_category": "change",
+  "split": "val"
+ },
+ {
+  "id": "tkt-0077",
+  "title": "change chat firewall rule",
+  "body": "User reports issue with chat. Category hint unknown. ref#77.",
+  "gold_category": "change",
+  "split": "val"
+ },
+ {
+  "id": "tkt-0093",
+  "title": "root cause analysis for recurring crm failures",
+  "body": "User reports issue with crm. Category hint unknown. ref#93.",
+  "gold_category": "problem",
+  "split": "val"
+ },
+ {
+  "id": "tkt-0117",
+  "title": "why does chat keep flapping",
+  "body": "User reports issue with chat. Category hint unknown. ref#117.",
+  "gold_category": "problem",
+  "split": "val"
+ },
+ {
+  "id": "tkt-0207",
+  "title": "intermittent packet loss on chat link",
+  "body": "User reports issue with chat. Category hint unknown. ref#207.",
+  "gold_category": "network",
+  "split": "val"
+ },
+ {
+  "id": "tkt-0120",
+  "title": "why does sharepoint keep flapping",
+  "body": "User reports issue with sharepoint. Category hint unknown. ref#120.",
+  "gold_category": "problem",
+  "split": "val"
+ },
+ {
+  "id": "tkt-0081",
+  "title": "schedule maintenance window for email",
+  "body": "User reports issue with email. Category hint unknown. ref#81.",
+  "gold_category": "change",
+  "split": "val"
+ },
+ {
+  "id": "tkt-0110",
+  "title": "known error investigation on sharepoint",
+  "body": "User reports issue with sharepoint. Category hint unknown. ref#110.",
+  "gold_category": "problem",
+  "split": "val"
+ },
+ {
+  "id": "tkt-0137",
+  "title": "phishing email referencing chat",
+  "body": "User reports issue with chat. Category hint unknown. ref#137.",
+  "gold_category": "security",
+  "split": "val"
+ },
+ {
+  "id": "tkt-0192",
+  "title": "DNS resolution failing for vpn",
+  "body": "User reports issue with vpn. Category hint unknown. ref#192.",
+  "gold_category": "network",
+  "split": "val"
+ },
+ {
+  "id": "tkt-0128",
+  "title": "suspected data breach on hr",
+  "body": "User reports issue with hr. Category hint unknown. ref#128.",
+  "gold_category": "security",
+  "split": "val"
+ },
+ {
+  "id": "tkt-0053",
+  "title": "install crm on my laptop",
+  "body": "User reports issue with crm. Category hint unknown. ref#53.",
+  "gold_category": "service_request",
+  "split": "val"
+ },
+ {
+  "id": "tkt-0159",
+  "title": "payroll server has a dead disk",
+  "body": "User reports issue with payroll. Category hint unknown. ref#159.",
+  "gold_category": "hardware",
+  "split": "val"
+ },
+ {
+  "id": "tkt-0209",
+  "title": "intermittent packet loss on payroll link",
+  "body": "User reports issue with payroll. Category hint unknown. ref#209.",
+  "gold_category": "network",
+  "split": "val"
+ },
+ {
+  "id": "tkt-0215",
+  "title": "question about wiki business hours",
+  "body": "User reports issue with wiki. Category hint unknown. ref#215.",
+  "gold_category": "other",
+  "split": "val"
+ },
+ {
+  "id": "tkt-0017",
+  "title": "chat crashed, paging on-call",
+  "body": "User reports issue with chat. Category hint unknown. ref#17.",
+  "gold_category": "incident",
+  "split": "val"
+ },
+ {
+  "id": "tkt-0141",
+  "title": "unauthorized access attempt on email",
+  "body": "User reports issue with email. Category hint unknown. ref#141.",
+  "gold_category": "security",
+  "split": "val"
+ },
+ {
+  "id": "tkt-0232",
+  "title": "general inquiry regarding vpn",
+  "body": "User reports issue with vpn. Category hint unknown. ref#232.",
+  "gold_category": "other",
+  "split": "val"
+ },
+ {
+  "id": "tkt-0096",
+  "title": "root cause analysis for recurring git failures",
+  "body": "User reports issue with git. Category hint unknown. ref#96.",
+  "gold_category": "problem",
+  "split": "val"
+ },
+ {
+  "id": "tkt-0049",
+  "title": "set up a new account for payroll",
+  "body": "User reports issue with payroll. Category hint unknown. ref#49.",
+  "gold_category": "service_request",
+  "split": "val"
+ },
+ {
+  "id": "tkt-0164",
+  "title": "replace keyboard for workstation erp",
+  "body": "User reports issue with erp. Category hint unknown. ref#164.",
+  "gold_category": "hardware",
+  "split": "val"
+ },
+ {
+  "id": "tkt-0195",
+  "title": "DNS resolution failing for wiki",
+  "body": "User reports issue with wiki. Category hint unknown. ref#195.",
+  "gold_category": "network",
+  "split": "val"
+ },
+ {
+  "id": "tkt-0149",
+  "title": "unauthorized access attempt on payroll",
+  "body": "User reports issue with payroll. Category hint unknown. ref#149.",
+  "gold_category": "security",
+  "split": "val"
+ },
+ {
+  "id": "tkt-0027",
+  "title": "outage: cannot reach chat",
+  "body": "User reports issue with chat. Category hint unknown. ref#27.",
+  "gold_category": "incident",
+  "split": "val"
+ },
+ {
+  "id": "tkt-0047",
+  "title": "set up a new account for chat",
+  "body": "User reports issue with chat. Category hint unknown. ref#47.",
+  "gold_category": "service_request",
+  "split": "val"
+ },
+ {
+  "id": "tkt-0175",
+  "title": "wiki machine won't power on",
+  "body": "User reports issue with wiki. Category hint unknown. ref#175.",
+  "gold_category": "hardware",
+  "split": "val"
+ }
+]

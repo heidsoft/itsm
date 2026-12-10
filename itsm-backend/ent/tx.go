@@ -134,6 +134,10 @@ type Tx struct {
 	KnowledgeArticleVersion *KnowledgeArticleVersionClient
 	// KnownError is the client for interacting with the KnownError builders.
 	KnownError *KnownErrorClient
+	// LearningDataset is the client for interacting with the LearningDataset builders.
+	LearningDataset *LearningDatasetClient
+	// LearningJob is the client for interacting with the LearningJob builders.
+	LearningJob *LearningJobClient
 	// MSPAllocation is the client for interacting with the MSPAllocation builders.
 	MSPAllocation *MSPAllocationClient
 	// MarketplaceItem is the client for interacting with the MarketplaceItem builders.
@@ -232,6 +236,12 @@ type Tx struct {
 	ServiceRequest *ServiceRequestClient
 	// ServiceRequestApproval is the client for interacting with the ServiceRequestApproval builders.
 	ServiceRequestApproval *ServiceRequestApprovalClient
+	// SkillCandidate is the client for interacting with the SkillCandidate builders.
+	SkillCandidate *SkillCandidateClient
+	// SkillEvaluation is the client for interacting with the SkillEvaluation builders.
+	SkillEvaluation *SkillEvaluationClient
+	// SkillVersion is the client for interacting with the SkillVersion builders.
+	SkillVersion *SkillVersionClient
 	// SourceOrganization is the client for interacting with the SourceOrganization builders.
 	SourceOrganization *SourceOrganizationClient
 	// StandardChange is the client for interacting with the StandardChange builders.
@@ -480,6 +490,8 @@ func (tx *Tx) init() {
 	tx.KnowledgeArticleSession = NewKnowledgeArticleSessionClient(tx.config)
 	tx.KnowledgeArticleVersion = NewKnowledgeArticleVersionClient(tx.config)
 	tx.KnownError = NewKnownErrorClient(tx.config)
+	tx.LearningDataset = NewLearningDatasetClient(tx.config)
+	tx.LearningJob = NewLearningJobClient(tx.config)
 	tx.MSPAllocation = NewMSPAllocationClient(tx.config)
 	tx.MarketplaceItem = NewMarketplaceItemClient(tx.config)
 	tx.Menu = NewMenuClient(tx.config)
@@ -529,6 +541,9 @@ func (tx *Tx) init() {
 	tx.ServiceCustomer = NewServiceCustomerClient(tx.config)
 	tx.ServiceRequest = NewServiceRequestClient(tx.config)
 	tx.ServiceRequestApproval = NewServiceRequestApprovalClient(tx.config)
+	tx.SkillCandidate = NewSkillCandidateClient(tx.config)
+	tx.SkillEvaluation = NewSkillEvaluationClient(tx.config)
+	tx.SkillVersion = NewSkillVersionClient(tx.config)
 	tx.SourceOrganization = NewSourceOrganizationClient(tx.config)
 	tx.StandardChange = NewStandardChangeClient(tx.config)
 	tx.SupportContract = NewSupportContractClient(tx.config)

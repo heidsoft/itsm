@@ -2615,6 +2615,101 @@ var (
 		Columns:    KnownErrorsColumns,
 		PrimaryKey: []*schema.Column{KnownErrorsColumns[0]},
 	}
+	// LearningDatasetsColumns holds the columns for the "learning_datasets" table.
+	LearningDatasetsColumns = []*schema.Column{
+		{Name: "id", Type: field.TypeInt, Increment: true},
+		{Name: "tenant_id", Type: field.TypeInt},
+		{Name: "name", Type: field.TypeString, Size: 200},
+		{Name: "version", Type: field.TypeString, Size: 64},
+		{Name: "task_type", Type: field.TypeString, Size: 64, Default: "ticket_classification"},
+		{Name: "source", Type: field.TypeString, Size: 64, Default: "cloudmesh_ticket"},
+		{Name: "train_count", Type: field.TypeInt, Default: 0},
+		{Name: "val_count", Type: field.TypeInt, Default: 0},
+		{Name: "test_count", Type: field.TypeInt, Default: 0},
+		{Name: "split_manifest", Type: field.TypeJSON},
+		{Name: "content_checksum", Type: field.TypeString, Size: 64},
+		{Name: "leakage_checked", Type: field.TypeBool, Default: false},
+		{Name: "leakage_report", Type: field.TypeString, Size: 1000, Default: ""},
+		{Name: "status", Type: field.TypeString, Size: 20, Default: "draft"},
+		{Name: "created_by", Type: field.TypeString, Size: 100, Default: ""},
+		{Name: "created_at", Type: field.TypeTime},
+		{Name: "updated_at", Type: field.TypeTime},
+	}
+	// LearningDatasetsTable holds the schema information for the "learning_datasets" table.
+	LearningDatasetsTable = &schema.Table{
+		Name:       "learning_datasets",
+		Columns:    LearningDatasetsColumns,
+		PrimaryKey: []*schema.Column{LearningDatasetsColumns[0]},
+		Indexes: []*schema.Index{
+			{
+				Name:    "learningdataset_tenant_id_name_version",
+				Unique:  true,
+				Columns: []*schema.Column{LearningDatasetsColumns[1], LearningDatasetsColumns[2], LearningDatasetsColumns[3]},
+			},
+			{
+				Name:    "learningdataset_tenant_id_status",
+				Unique:  false,
+				Columns: []*schema.Column{LearningDatasetsColumns[1], LearningDatasetsColumns[13]},
+			},
+		},
+	}
+	// LearningJobsColumns holds the columns for the "learning_jobs" table.
+	LearningJobsColumns = []*schema.Column{
+		{Name: "id", Type: field.TypeInt, Increment: true},
+		{Name: "tenant_id", Type: field.TypeInt},
+		{Name: "dataset_id", Type: field.TypeInt},
+		{Name: "base_skill_version_id", Type: field.TypeInt},
+		{Name: "skill_code", Type: field.TypeString, Size: 100},
+		{Name: "status", Type: field.TypeString, Size: 20, Default: "pending"},
+		{Name: "idempotency_key", Type: field.TypeString, Size: 128},
+		{Name: "budget_max_tokens", Type: field.TypeInt, Default: 0},
+		{Name: "budget_max_runtime_seconds", Type: field.TypeInt, Default: 0},
+		{Name: "budget_max_cost_micros", Type: field.TypeInt, Default: 0},
+		{Name: "consumed_tokens", Type: field.TypeInt, Default: 0},
+		{Name: "consumed_runtime_seconds", Type: field.TypeInt, Default: 0},
+		{Name: "consumed_cost_micros", Type: field.TypeInt, Default: 0},
+		{Name: "attempts", Type: field.TypeInt, Default: 0},
+		{Name: "max_attempts", Type: field.TypeInt, Default: 3},
+		{Name: "lease_owner", Type: field.TypeString, Size: 200, Default: ""},
+		{Name: "lease_expires_at", Type: field.TypeTime, Nullable: true},
+		{Name: "config", Type: field.TypeJSON},
+		{Name: "error_class", Type: field.TypeString, Size: 64, Default: ""},
+		{Name: "error_message", Type: field.TypeString, Size: 1000, Default: ""},
+		{Name: "cancel_requested", Type: field.TypeBool, Default: false},
+		{Name: "started_at", Type: field.TypeTime, Nullable: true},
+		{Name: "finished_at", Type: field.TypeTime, Nullable: true},
+		{Name: "created_by", Type: field.TypeString, Size: 100, Default: ""},
+		{Name: "created_at", Type: field.TypeTime},
+		{Name: "updated_at", Type: field.TypeTime},
+	}
+	// LearningJobsTable holds the schema information for the "learning_jobs" table.
+	LearningJobsTable = &schema.Table{
+		Name:       "learning_jobs",
+		Columns:    LearningJobsColumns,
+		PrimaryKey: []*schema.Column{LearningJobsColumns[0]},
+		Indexes: []*schema.Index{
+			{
+				Name:    "learningjob_tenant_id_idempotency_key",
+				Unique:  true,
+				Columns: []*schema.Column{LearningJobsColumns[1], LearningJobsColumns[6]},
+			},
+			{
+				Name:    "learningjob_tenant_id_status",
+				Unique:  false,
+				Columns: []*schema.Column{LearningJobsColumns[1], LearningJobsColumns[5]},
+			},
+			{
+				Name:    "learningjob_tenant_id_skill_code",
+				Unique:  false,
+				Columns: []*schema.Column{LearningJobsColumns[1], LearningJobsColumns[4]},
+			},
+			{
+				Name:    "learningjob_status_lease_expires_at",
+				Unique:  false,
+				Columns: []*schema.Column{LearningJobsColumns[5], LearningJobsColumns[16]},
+			},
+		},
+	}
 	// MspAllocationsColumns holds the columns for the "msp_allocations" table.
 	MspAllocationsColumns = []*schema.Column{
 		{Name: "id", Type: field.TypeInt, Increment: true},
@@ -4768,6 +4863,129 @@ var (
 			},
 		},
 	}
+	// SkillCandidatesColumns holds the columns for the "skill_candidates" table.
+	SkillCandidatesColumns = []*schema.Column{
+		{Name: "id", Type: field.TypeInt, Increment: true},
+		{Name: "tenant_id", Type: field.TypeInt},
+		{Name: "job_id", Type: field.TypeInt},
+		{Name: "base_version_id", Type: field.TypeInt},
+		{Name: "skill_code", Type: field.TypeString, Size: 100},
+		{Name: "content", Type: field.TypeString, Size: 2147483647},
+		{Name: "checksum", Type: field.TypeString, Size: 64},
+		{Name: "diff", Type: field.TypeString, Size: 2147483647, Default: ""},
+		{Name: "status", Type: field.TypeString, Size: 20, Default: "proposed"},
+		{Name: "baseline_score", Type: field.TypeFloat64, Default: 0},
+		{Name: "candidate_score", Type: field.TypeFloat64, Default: 0},
+		{Name: "score_delta", Type: field.TypeFloat64, Default: 0},
+		{Name: "gate_passed", Type: field.TypeBool, Default: false},
+		{Name: "gate_reason", Type: field.TypeString, Size: 1000, Default: ""},
+		{Name: "rejection_reason", Type: field.TypeString, Size: 1000, Default: ""},
+		{Name: "approved_by", Type: field.TypeString, Size: 100, Default: ""},
+		{Name: "approved_at", Type: field.TypeTime, Nullable: true},
+		{Name: "approval_note", Type: field.TypeString, Size: 1000, Default: ""},
+		{Name: "published_version_id", Type: field.TypeInt, Default: 0},
+		{Name: "published_at", Type: field.TypeTime, Nullable: true},
+		{Name: "created_by", Type: field.TypeString, Size: 100, Default: ""},
+		{Name: "created_at", Type: field.TypeTime},
+		{Name: "updated_at", Type: field.TypeTime},
+	}
+	// SkillCandidatesTable holds the schema information for the "skill_candidates" table.
+	SkillCandidatesTable = &schema.Table{
+		Name:       "skill_candidates",
+		Columns:    SkillCandidatesColumns,
+		PrimaryKey: []*schema.Column{SkillCandidatesColumns[0]},
+		Indexes: []*schema.Index{
+			{
+				Name:    "skillcandidate_tenant_id_job_id_base_version_id",
+				Unique:  true,
+				Columns: []*schema.Column{SkillCandidatesColumns[1], SkillCandidatesColumns[2], SkillCandidatesColumns[3]},
+			},
+			{
+				Name:    "skillcandidate_tenant_id_skill_code_status",
+				Unique:  false,
+				Columns: []*schema.Column{SkillCandidatesColumns[1], SkillCandidatesColumns[4], SkillCandidatesColumns[8]},
+			},
+			{
+				Name:    "skillcandidate_tenant_id_checksum",
+				Unique:  false,
+				Columns: []*schema.Column{SkillCandidatesColumns[1], SkillCandidatesColumns[6]},
+			},
+		},
+	}
+	// SkillEvaluationsColumns holds the columns for the "skill_evaluations" table.
+	SkillEvaluationsColumns = []*schema.Column{
+		{Name: "id", Type: field.TypeInt, Increment: true},
+		{Name: "tenant_id", Type: field.TypeInt},
+		{Name: "candidate_id", Type: field.TypeInt},
+		{Name: "job_id", Type: field.TypeInt},
+		{Name: "split", Type: field.TypeString, Size: 16},
+		{Name: "sample_count", Type: field.TypeInt, Default: 0},
+		{Name: "baseline_score", Type: field.TypeFloat64, Default: 0},
+		{Name: "candidate_score", Type: field.TypeFloat64, Default: 0},
+		{Name: "score_delta", Type: field.TypeFloat64, Default: 0},
+		{Name: "metrics", Type: field.TypeJSON},
+		{Name: "passed", Type: field.TypeBool},
+		{Name: "token_cost", Type: field.TypeInt},
+		{Name: "runtime_ms", Type: field.TypeInt},
+		{Name: "evaluator_version", Type: field.TypeString, Size: 64, Default: "ticket-evaluator-v1"},
+		{Name: "detail", Type: field.TypeString, Size: 2000, Default: ""},
+		{Name: "created_at", Type: field.TypeTime},
+	}
+	// SkillEvaluationsTable holds the schema information for the "skill_evaluations" table.
+	SkillEvaluationsTable = &schema.Table{
+		Name:       "skill_evaluations",
+		Columns:    SkillEvaluationsColumns,
+		PrimaryKey: []*schema.Column{SkillEvaluationsColumns[0]},
+		Indexes: []*schema.Index{
+			{
+				Name:    "skillevaluation_tenant_id_candidate_id_split",
+				Unique:  true,
+				Columns: []*schema.Column{SkillEvaluationsColumns[1], SkillEvaluationsColumns[2], SkillEvaluationsColumns[4]},
+			},
+			{
+				Name:    "skillevaluation_tenant_id_job_id",
+				Unique:  false,
+				Columns: []*schema.Column{SkillEvaluationsColumns[1], SkillEvaluationsColumns[3]},
+			},
+		},
+	}
+	// SkillVersionsColumns holds the columns for the "skill_versions" table.
+	SkillVersionsColumns = []*schema.Column{
+		{Name: "id", Type: field.TypeInt, Increment: true},
+		{Name: "tenant_id", Type: field.TypeInt},
+		{Name: "skill_code", Type: field.TypeString, Size: 100},
+		{Name: "version", Type: field.TypeString, Size: 64},
+		{Name: "content", Type: field.TypeString, Size: 2147483647},
+		{Name: "checksum", Type: field.TypeString, Size: 64},
+		{Name: "status", Type: field.TypeString, Size: 20, Default: "draft"},
+		{Name: "parent_version_id", Type: field.TypeInt, Default: 0},
+		{Name: "source_job_id", Type: field.TypeInt, Default: 0},
+		{Name: "created_by", Type: field.TypeString, Size: 100, Default: ""},
+		{Name: "created_at", Type: field.TypeTime},
+	}
+	// SkillVersionsTable holds the schema information for the "skill_versions" table.
+	SkillVersionsTable = &schema.Table{
+		Name:       "skill_versions",
+		Columns:    SkillVersionsColumns,
+		PrimaryKey: []*schema.Column{SkillVersionsColumns[0]},
+		Indexes: []*schema.Index{
+			{
+				Name:    "skillversion_tenant_id_skill_code_version",
+				Unique:  true,
+				Columns: []*schema.Column{SkillVersionsColumns[1], SkillVersionsColumns[2], SkillVersionsColumns[3]},
+			},
+			{
+				Name:    "skillversion_tenant_id_skill_code",
+				Unique:  false,
+				Columns: []*schema.Column{SkillVersionsColumns[1], SkillVersionsColumns[2]},
+			},
+			{
+				Name:    "skillversion_checksum",
+				Unique:  false,
+				Columns: []*schema.Column{SkillVersionsColumns[5]},
+			},
+		},
+	}
 	// SourceOrganizationsColumns holds the columns for the "source_organizations" table.
 	SourceOrganizationsColumns = []*schema.Column{
 		{Name: "id", Type: field.TypeInt, Increment: true},
@@ -6387,6 +6605,8 @@ var (
 		KnowledgeArticleSessionsTable,
 		KnowledgeArticleVersionsTable,
 		KnownErrorsTable,
+		LearningDatasetsTable,
+		LearningJobsTable,
 		MspAllocationsTable,
 		MarketplaceItemsTable,
 		MenusTable,
@@ -6436,6 +6656,9 @@ var (
 		ServiceCustomersTable,
 		ServiceRequestsTable,
 		ServiceRequestApprovalsTable,
+		SkillCandidatesTable,
+		SkillEvaluationsTable,
+		SkillVersionsTable,
 		SourceOrganizationsTable,
 		StandardChangesTable,
 		SupportContractsTable,
