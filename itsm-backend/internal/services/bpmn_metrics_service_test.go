@@ -242,3 +242,61 @@ func TestBPMNMetricsService_TaskDistributionRounded(t *testing.T) {
 		}
 	}
 }
+
+// TestBPMNMetricsService_ProcessMetricsExposesSLASamples 单定义指标必须带出合规样本量。
+//
+// 为什么这条比「少两个字段」严重：GetProcessMetrics 在零样本时如实返回
+// SLAComplianceRate=0，但调用方只看得到一个 0——它与「真实 0% 合规」在报表上
+// 完全一样，而两者的管理动作方向相反（前者该去配 SLA / 等流程跑完，后者该去
+// 查超时）。DashboardMetrics 早已带出 slaCompliantSamples/slaTotalSamples，
+// 单定义这条路径此前把它丢掉了（`slaRate, _, _, err :=`），于是 /workflow/sla
+// 只能把零样本画成红色 0%。
+func TestBPMNMetricsService_ProcessMetricsExposesSLASamples(t *testing.T) {
+	client := enttest.Open(t, "sqlite3", testDSN())
+	defer client.Close()
+
+	ctx := context.Background()
+	svc := NewBPMNMetricsService(client, zaptest.NewLogger(t).Sugar())
+
+	tenant, deployment := metricsTenant(t, client)
+	def := metricsDef(t, client, tenant, deployment, "proc_sla_samples", 60, 45)
+	start := time.Now().AddDate(0, 0, -7)
+	end := time.Now()
+
+	t.Run("零样本时样本量为0且合规率为0", func(t *testing.T) {
+		metrics, err := svc.GetProcessMetrics(ctx, def.Key, tenant.ID, start, end)
+		require.NoError(t, err)
+		assert.Equal(t, 0.0, metrics.SLAComplianceRate)
+		assert.Equal(t, 0, metrics.SLATotalSamples, "无已完成实例时样本量必须为 0，供调用方识别暂无数据")
+		assert.Equal(t, 0, metrics.SLACompliantSamples)
+	})
+
+	t.Run("有样本时样本量与合规率同源", func(t *testing.T) {
+		// 已完成但严重超时（deadline=60min，30 小时前启动）=> breached，不计入达标。
+		_, err := client.ProcessInstance.Create().
+			SetProcessInstanceID("PI-PROC-SLA-001").
+			SetBusinessKey("proc-sla-1").
+			SetProcessDefinitionKey(def.Key).
+			SetProcessDefinitionID(def.ID).
+			SetStatus("completed").
+			SetTenantID(tenant.ID).
+			SetStartTime(time.Now().Add(-30 * time.Hour)).
+			SetEndTime(time.Now().Add(-30 * time.Hour)).
+			Save(ctx)
+		require.NoError(t, err)
+
+		metrics, err := svc.GetProcessMetrics(ctx, def.Key, tenant.ID, start, end)
+		require.NoError(t, err)
+		// 真实 0% 合规：与零样本的 rate 相同，样本量是唯一可区分信号。
+		assert.Equal(t, 0.0, metrics.SLAComplianceRate)
+		assert.Equal(t, 1, metrics.SLATotalSamples, "有已完成实例时样本量必须非 0")
+		assert.Equal(t, 0, metrics.SLACompliantSamples)
+
+		// 与底层 SLA 服务同源，防止指标层自行编造样本量。
+		rate, compliant, total, err := svc.slaService.GetSLAComplianceRate(ctx, def.Key, start, end, tenant.ID)
+		require.NoError(t, err)
+		assert.Equal(t, rate, metrics.SLAComplianceRate)
+		assert.Equal(t, compliant, metrics.SLACompliantSamples)
+		assert.Equal(t, total, metrics.SLATotalSamples)
+	})
+}

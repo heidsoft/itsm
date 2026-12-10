@@ -58,6 +58,10 @@ export interface ProcessMetrics {
   terminatedInstances: number;
   completionRate: number;
   slaComplianceRate: number;
+  /** 合规样本数（后端只统计已完成/已终止实例），用于区分“暂无样本”与真实 0% */
+  slaCompliantSamples: number;
+  /** 参与 SLA 合规统计的已完成实例总数，0 表示暂无数据 */
+  slaTotalSamples: number;
   avgCompletionTimeMinutes: number;
 }
 
