@@ -28,7 +28,7 @@
 | 判据 | 本轮状态 |
 |:---|:---|
 | P0-01 员工工单闭环（建单→受理→分派→处理→确认→关闭） | 未通过端到端验证 |
-| P0-02 空数据库首装 | 门禁存在（`scripts/fresh-install-gate.sh`），本轮未执行 |
+| P0-02 空数据库首装 | **PASS（r31）**：空卷真实容器首装 EXIT=0，迁移/流程/身份/RBAC/服务目录基线全断言通过 |
 | P0-03 菜单/权限一致 | 存量契约测试；未做权限变化后 UI 复验 |
 | P0-04 两租户 IDOR 隔离 | 部分静态/单测证据；完整负向矩阵未执行 |
 | 场景 A–G | 未执行 |
@@ -46,8 +46,8 @@
 
 | 判据 | 入口 | 本轮状态 |
 |:---|:---|:---|
-| 全新环境安装 | `scripts/fresh-install-gate.sh` | 未执行（Docker 可用但未跑） |
-| 升级预检 | `scripts/preflight.sh`（r28 已接入发布流程，PR #227 OPEN） | 未执行 |
+| 全新环境安装 | `scripts/fresh-install-gate.sh` | **PASS（r31）**，三轮空卷执行；含 r31 新增身份/RBAC/服务目录基线断言 |
+| 升级预检 | `scripts/preflight.sh`（r28 已接入发布流程，PR #227 已合并 `7f7de01da`） | 未执行 |
 | 备份恢复 | `scripts/prod-backup.sh` / `prod-restore-drill.sh` | 未执行 |
 | 迁移幂等 | 101 个迁移 + 版本化迁移测试 | 静态证据；本轮未跑 PG |
 

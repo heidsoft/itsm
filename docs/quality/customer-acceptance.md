@@ -7,8 +7,8 @@
 
 | 判据 | 状态 | 需要的证据 |
 |:---|:---:|:---|
-| 空库安装成功 | 未执行 | `fresh-install-gate.sh` 输出 + `schema_migrations` 入账/校验和 |
-| 管理员初始化成功 | 未执行 | 首装日志 + 默认账号登录后立即改密 |
+| 空库安装成功 | 通过（r31） | `reports/fresh-install-gate/2026-12-09-run-r31fresh1/itsm-init.log`；迁移 98 条、空 checksum 0、流程模板 21、绑定 10、悬空 0、索引/序列 4/4、重复索引 0；完整命令见 `test-coverage-matrix.md` §3b |
+| 管理员初始化成功 | 部分 | 首装库实证：admin 存在、active=true、role=`super_admin`、super_admin 角色存在，且新增门禁断言守护；**默认账号登录后立即改密的浏览器级验证尚未执行** |
 | 租户隔离验证通过 | 部分 | 两租户 IDOR 负向矩阵 + 列表/搜索/导出/批量/异步/Agent 工具 |
 | 员工工单闭环通过 | 未执行 | 真实浏览器操作录像/截图 + 工单状态序列 + 审计记录 |
 | 服务台分派与工作流权限一致 | 未执行 | 待办归属、API 鉴权、工单责任人三者对照 |
@@ -17,7 +17,7 @@
 | SLA 与审计记录正确 | 部分 | r18 未绑定口径；端到端 SLA 时间线未跑 |
 | 无阻断性 P0/P1 | 未满足 | QA-0303/QA-0304/QA-0305 未关闭 |
 | 关键操作有可重复自动化测试 | 部分 | 1008 backend / 338 frontend / 74 E2E spec，但本场景未串联 |
-| 部署/升级/备份恢复已验证 | 未执行 | fresh-install / preflight / restore drill 输出 |
+| 部署/升级/备份恢复已验证 | 部分（仅首装） | fresh-install 已通过（r31）；preflight / restore drill 未执行 |
 | 客户验收材料完整 | 否 | 本文件刚建立 |
 
 ## 2. 场景 A–G 证据位（待逐轮填充）

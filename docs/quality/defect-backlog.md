@@ -19,6 +19,16 @@
 - **验收证据**：11 夹具 + 全仓扫描 PASS；反向注入精确命中 `database/zzz_guard_probe_tmp.go:10`
   并 EXIT=1，删除后复绿。命令与结果见 `test-coverage-matrix.md`，PR body 记录注入过程。
 
+## QA-0306 — 空卷首装门禁不校验身份/RBAC/服务目录基线（P1，门禁漏检，r31 已修复）
+
+- **影响范围**：Gate 3 / Gate 5；P0-02「系统管理员、租户、组织、角色、权限、菜单、服务目录」初始化链在门禁视角不可见。
+- **复现步骤**：在 r31 之前的 `scripts/fresh-install-gate.sh` 上，门禁只断言迁移入账/checksum、BPMN 模板、流程绑定、运营索引；把 seeder 的 `identity-rbac` 组件整体跳过（或削弱其内部 verify）后，`itsm-init` 仍可能退出 0，门禁照样 PASS。这不是假设：组件 apply/verify 是否在 CI 中被触发，门禁没有任何 SQL 级反证。
+- **根因**：门禁断言集与初始化验收清单不对齐；把「seeder 自报成功」当成「基线真的落库」。
+- **涉及代码**：`scripts/fresh-install-gate.sh`（唯一改动）；seeder 侧 `itsm-backend/pkg/seeder/initialization_adapter.go:87-115` 提供组件 apply/verify，未改动。
+- **修复**：新增平台租户 `code=default`、启用且 `role=super_admin` 的 admin、`super_admin` 角色三处精确断言；并对 roles/permissions/menus/role_permissions/departments/teams/service_catalogs/service_catalog_items 加保守下限（来自空卷实测 20/173/101/745/14/10/22/16，阈值约取 7 成）。下限而非等值，避免客户自定义配置使升级场景误报。
+- **回归**：`GATE_RUN_ID=r31verify1` 与 `r31final` 两次空卷门禁 PASS；`bash -n` 通过；docs-gate 8/8。
+- **验收证据**：判别性探针在一次性门禁库把 admin 置为非启用、删光基线 menus，同 SQL 返回 `admin=0` / `menus=0`（两条新断言均会 FAIL）；探针库随即销毁。完整命令见 `test-coverage-matrix.md` §3b；首装日志 `reports/fresh-install-gate/2026-12-09-run-r31fresh1/itsm-init.log`。
+
 ## QA-0302 — 潜伏的 22 处池读未纳入事务感知（P2，潜伏）
 
 - **影响范围**：`internal/services/dashboard_repository.go`（3 处）、
