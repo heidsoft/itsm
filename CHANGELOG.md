@@ -139,6 +139,8 @@
 
 - **Fix（工单号迁移回归漏算列级 UNIQUE 约束索引，V4.0 r38）**：`TestTicketNumberUniqueMigration_ReplacesGlobalKeyWithTenantScope` 断言 legacy 形态下只有 1 个唯一索引（`ticket_ticket_number`），实际有 2 个——**PostgreSQL 为列级 `UNIQUE` 约束建约束时会同时建一个同名唯一索引，且该索引在 `pg_indexes` 里可见**。legacy 夹具用的正是 `ticket_number text NOT NULL UNIQUE`，所以漏算了约束自带的那个索引。断言改为期望 2 个并加注释说明这个 PG 行为（迁移后约束被 DROP，才只剩租户维度的 1 个）。零生产代码变更。
 
+- **Fix（迁移事务控制回归从未真正执行，V4.0 r38）**：`TestApplyMigration_EmbeddedTxControl` 硬编码连接串 `host=127.0.0.1 port=5432 user=itsm dbname=itsm`，因此在**任何**环境（包括 PG 已就绪的 CI）都连不上——Ping 失败即 `t.Skip`。它保护的是真实生产故障：迁移脚本内含 `BEGIN;/COMMIT;` 时托管事务必须原子执行、账本 checksum 必须与原始 SQL 一致（内层 `COMMIT` 会提前结束托管事务，把账本 INSERT 落进 autocommit，之后在 idle 连接上报 `pq: unexpected transaction status idle` 并中止全部 pending 迁移）。现在改走 `ITSM_INITIALIZATION_TEST_DSN` 并校验库名以 `itsm_init_test_` 开头（fail-closed，误连生产库即拒绝执行而非跳过），已随 `pg-integration-guard.yml` 在 CI 上真实执行。零生产代码变更。
+
 ## [1.6.73] - 2026-12-08
 
 ### 发布说明
