@@ -1,6 +1,6 @@
 # CloudMesh ITSM 商业化成熟度基线
 
-> 证据截止：2026-12-11 · 基线：`origin/main@7bdcd16aa`（r57 隔离树；r31 已并入 main，r32/r34/r44/r45/r46/r48/r51/r54/r55 仍在各自未合并 PR 中）
+> 证据截止：2026-12-12 · 基线：`origin/main@1dd23e7f1a`（r58 隔离树，由 `7bdcd16aa` 开发后 rebase；r31/r51/r52/r53 已并入 main，r32/r34/r44/r45/r46/r48/r54/r55/r57 仍在各自未合并 PR 中）
 
 ### 4.5 r57（重开再接单保留首次响应时间）
 
@@ -12,7 +12,7 @@
 
 ### 4.6 r58（邮件报修人工修正原子性）
 
-- 本轮分支：`fix/v4-r58-email-correction-atomicity`（隔离 worktree，基于 `origin/main@7bdcd16aa`，未合并/未部署）。
+- 本轮分支：`fix/v4-r58-email-correction-atomicity`（隔离 worktree，基于 `origin/main@7bdcd16aa` 开发，rebase 到 `1dd23e7f1a` 后未合并/未部署）。
 - 修复 QA-0318（P1）：人工修正的会话更新、字段来源与 AI 分析修订原为三次独立写入，后两次失败会留下「版本已推进、分析仍 pending」的半提交状态，操作员用原版本重试永久冲突。现三处写入同一事务，失败整笔回滚。
 - 验证：保留用例修复前精确红、两路反向注入再次精确红、`cmp` 逐字恢复后两例全绿；`handlers/email_intake` 整包与全 handler 包、build/vet/pinned gofumpt 全绿；严格文档门禁在复审 `documentation-governance.md` 后恢复。
 - **本轮未执行**：场景 A–G、Playwright E2E、真实 PG 并发、空卷首装复跑、升级预检、备份恢复、两租户 IDOR 矩阵；Gate 3/4/5/6 状态不变。

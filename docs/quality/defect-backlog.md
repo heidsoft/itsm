@@ -45,7 +45,7 @@
   `SetStatus("active")` → active 断言精确红；`cp`+`cmp` 逐字恢复后复绿（四文件字节一致）。
   `go build ./...`、`go vet`、pinned gofumpt v0.7.0 全绿；其余门禁结果见 `test-coverage-matrix.md` §7。
 
-> r57 更新：本轮基于 `origin/main@7bdcd16aa`（CI 绿），新增 QA-0317（重开再接单重置首次响应时间）。
+> r58 更新：本轮基于 `origin/main@1dd23e7f1a`（由 `7bdcd16aa` rebase），新增 QA-0318（邮件报修人工修正半提交）。
 
 ## QA-0317 — 重开后再次接单重置首次响应时间（P1，SLA 报表失真）
 
@@ -56,8 +56,6 @@
 - **修复**：仅在 `tk.FirstResponseAt.IsZero()` 时写入 `SetFirstResponseAt(now)`；首次接单照常落戳，重开后再接单保留原值。零 schema / 迁移 / 路由 / 权限码 / API 契约变更。
 - **回归用例**：并入 `internal/services/ticket_workflow_accept_owner_test.go`——`TestAcceptTicketPreservesFirstResponseAtOnReopen`（重开保留原值）、`TestAcceptTicketSetsFirstResponseAtOnFirstAccept`（首次仍落戳，防「只保留不写」假修复）。
 - **验收证据**：修复前保留用例精确红（期望 2026-12-01T09:30:00Z，实际 2026-12-11 接单时间），对照用例绿；反向注入无条件覆盖（`MATCH_COUNT=1`，仍可编译）再次精确红；`cp`+`cmp` 逐字恢复后两例全绿；`internal/services` 全包 95.54s、`handlers/ticket` 包、vet、pinned gofumpt v0.7.0 全绿。详见 `test-coverage-matrix.md` §7、`release-gates.md` r57 增补。
-> r58 更新：本轮基于 `origin/main@7bdcd16aa`，新增 QA-0318（邮件报修人工修正半提交）。
-
 ## QA-0318 — 人工修正半提交，失败后不可重试（P1，审计状态分叉）
 
 - **影响范围**：`POST /api/v1/email-intake/conversations/:id/corrections`（邮件报修人工复核）。会话主记录的「规范化字段 + 状态 + 版本」先落库，`field_sources` 与 `EmailIntakeAnalysis` 的 `corrected` 修订随后各自写入。第二次或第三次写入失败时，页面报失败，但会话已推进版本；操作员按原版本重试只会得到「已被他人修改」，AI 分析记录永远停在 `pending`，审计无法回答这次修正谁确认了哪些字段。

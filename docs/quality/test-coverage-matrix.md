@@ -58,7 +58,7 @@ AI 准确率/命中率/Token 成本度量。
 **关键数据库验证**：修复前重开再接单后 `ticket.first_response_at` 被改为当前时间；修复后保留 `2026-12-01T09:30:00Z` 原值，而 `sla_states.first_response_at` 从未被本路径触碰——两处一致性不再被覆盖破坏。
 ## 8. r58 执行记录（邮件报修人工修正半提交 QA-0318）
 
-> 隔离 worktree `fix/v4-r58-email-correction-atomicity`，基线 `origin/main@7bdcd16aa`（未合并、未部署）。
+> 隔离 worktree `fix/v4-r58-email-correction-atomicity`，由 `origin/main@7bdcd16aa` 开发、rebase 到 `1dd23e7f1a`（未合并、未部署）。
 > 只跑 Go 层与文档门禁；场景 A–G / Playwright E2E / 空卷首装复跑 / 升级预检 / 备份恢复**本轮未执行**，Gate 3/4/5/6 状态不变。
 
 | 命令 / 注入 | 环境 | 结果 | 备注 |

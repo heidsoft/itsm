@@ -106,6 +106,8 @@
 本轮只改 `internal/services` 接单路径与其已有测试文件；**不**把「相关用例全绿」写成「商业可交付」。
 ## V4.0 r58 增补（QA-0318，隔离树 `fix/v4-r58-email-correction-atomicity`）
 
+> 由 `origin/main@7bdcd16aa` 开发，最终 rebase 到 `1dd23e7f1a`；rebase 只并入他人的告警去重与定时器确定性修复，本轮代码未变。
+
 | 门禁 | 本轮增量 | 状态 |
 |:---|:---|:---|
 | Gate 1 代码质量 | `go vet ./handlers/email_intake`、`go build -p 1 -ldflags='-s -w' ./...`、pinned gofumpt v0.7.0（两文件）、`docs-gate/run-all.sh --strict` | **PASS**：EXIT=0 / 零输出；文档复审标记更新后 8/8（复审前 C.5 日期阈值 FAIL） |
