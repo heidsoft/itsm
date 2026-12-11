@@ -1,5 +1,14 @@
 # CloudMesh ITSM 商业化成熟度基线
 
+> 证据截止：2026-12-11 · 基线：`origin/main@7bdcd16aa`（r58 隔离树；r31 已并入 main，r32/r34/r44/r45/r46/r48/r51/r54/r55/r57 仍在各自未合并 PR 中）
+
+### 4.6 r58（事件重开回写 SLA 权威状态）
+
+- 本轮分支：`fix/v4-r58-incident-reopen-sla`（隔离 worktree，基于 `origin/main@7bdcd16aa`，未合并/未部署）。
+- 修复 QA-0318（P1）：`ReopenIncident` 只清事件行时间戳、不回写 `sla_states`，已超期的重开事件永久退出逾期扫描/看板分母，且下次解决被幂等早退吞掉。修复在同事务内调 `sla.Store.ReopenInTx`（清 `resolved_at` + 回 `active`，截止时间不变），与工单域 r45 对齐。
+- 验证：三断言修复前精确红、反向注入再次精确红、`cmp` 逐字恢复后两例全绿；`internal/services` 141.90s、`handlers/incident`、`service/sla` 三包全绿；vet、pinned gofumpt v0.7.0、docs-gate --strict 8/8 全绿。
+- **本轮未执行**：场景 A–G、Playwright E2E、真实 PG 并发、空卷首装、升级预检、备份恢复、两租户 IDOR 矩阵；Gate 3/4/5/6 状态不变。
+
 > 证据截止：2026-12-11 · 基线：`origin/main@9195502ec`（r47 隔离树；r31 已并入 main，r32/r34/r44/r45/r46 仍在未合并 PR 中）
 
 > 证据截止：2026-12-11 · 基线：`origin/main@3d07db231`（r48 复核已合并 #248；r31 已并入 main，

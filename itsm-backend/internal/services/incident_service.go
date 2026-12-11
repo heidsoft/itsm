@@ -1799,6 +1799,16 @@ func (s *IncidentService) ReopenIncident(ctx context.Context, id, userID, tenant
 		}
 		return err
 	}
+	// SLA 权威状态与事件重开同事务恢复：解决时 RecordResolutionInTx 已把
+	// sla_states 置为 met/breached 并写 resolved_at，而 FindOverdueAggregateIDs
+	// 只扫描 status=active。重开只清事件行时间戳、不回写权威表，会让已超期的
+	// 重开事件永久退出逾期扫描/看板分母，且下次解决被 ResolvedAt 早退吞掉。
+	// 未绑定 SLA（无行）按幂等跳过，与工单重开（r45）同一语义。
+	if s.slaSvc != nil && s.slaSvc.SLAStore() != nil {
+		if err := s.slaSvc.SLAStore().ReopenInTx(ctx, tx, tenantID, "incident", id); err != nil {
+			return fmt.Errorf("reopen incident SLA state: %w", err)
+		}
+	}
 	if err := createIncidentEventTx(ctx, tx, &dto.CreateIncidentEventRequest{
 		IncidentID: id, EventType: "reopen", EventName: "事件重新打开",
 		Description: fmt.Sprintf("事件由用户 %d 重新打开", userID), Status: "active", Severity: "info",

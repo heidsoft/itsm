@@ -58,6 +58,16 @@
 | 完整证据包（Scenario→Case→API→DB→UI→Audit） | **不完整**；见 `customer-acceptance.md` |
 | 人工签字支持材料 | 未生成 |
 
+## V4.0 r58 增补（QA-0318，隔离树 `fix/v4-r58-incident-reopen-sla`）
+
+| 门禁 | 本轮增量 | 状态 |
+|:---|:---|:---|
+| Gate 1 代码质量 | `go vet ./internal/services/ ./handlers/incident/`、pinned gofumpt v0.7.0（两文件）、`go test ./internal/services/ ./handlers/incident/ ./service/sla/` | **PASS**：VET_EXIT=0 / GOFUMPT 零输出 / 三包 EXIT=0（141.90s / 5.65s / 1.78s） |
+| Gate 2 领域逻辑 | 事件重开三断言 + 无绑定降级用例；修复前精确红、反向注入精确红、`cmp` 逐字恢复后两例全绿 | **PASS** |
+| Gate 3/4/5/6 | 场景 A–G、Playwright E2E、真实 PG 并发、空卷首装、升级预检、备份恢复、两租户 IDOR 矩阵 | **本轮未执行**，不因上述 PASS 转绿 |
+
+本轮只改 `internal/services` 事件重开路径与其已有测试文件；**不**把「相关用例全绿」写成「商业可交付」。
+
 ## V4.0 r44 增补（QA-0310，隔离树 `fix/v4-r44-ticket-reopen-state`）
 
 | 门禁 | 本轮增量 | 状态 |

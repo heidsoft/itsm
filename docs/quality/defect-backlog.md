@@ -15,6 +15,18 @@
 - **回归**：`promoter_test.go` 新增 `TestPromoteMarkProcessedFailureKeepsDedup`（记账失败后 `forgotten==0` 且事件/工单 ID 仍回传）；`dedup_integration_test.go` 新增 `TestPromoteWithRealDedupMarkFailureKeepsDedupOnRedelivery`（真实去重器 + `MarkProcessed` 一次性失败，重投判 `Duplicate` 且事件/工单各只建 1）。
 - **验收证据**：两例修复前精确红（实际重投建了 2 事件 + 2 工单、`forgotten==1`）；两路反向注入（把标志赋值改 false、把标志置位挪到 `MarkProcessed` 之后）各精确红且可编译；`cp`+`cmp` 逐字恢复后 9/9 绿。详见 `test-coverage-matrix.md` §7。
 
+> r58 更新：本轮基于 `origin/main@7bdcd16aa`（CI 绿），新增 QA-0318（事件重开不回写 SLA 权威状态）。
+
+## QA-0318 — 事件重开后 SLA 权威状态不回写（P1，逾期扫描漏事件）
+
+- **影响范围**：4.3 SLA + 事件闭环；`POST /api/v1/incidents/:id/reopen`。事件解决时 `ResolveIncident` 在事务内调 `RecordResolutionInTx`，把 `sla_states.status` 置为 `met`/`breached` 并写 `resolved_at`；而 `FindOverdueAggregateIDs` 只扫描 `status=active`。重开只清 `incident.resolved_at`/`closed_at`、把状态改 `in_progress`，却不回写 `sla_states`——已超期的重开事件永久退出逾期扫描/看板分母；下次 `ResolveIncident` 又被 `RecordResolutionInTx` 的 `ResolvedAt` 早退吞掉，第二次解决的 SLA 合规永不重算。
+- **复现步骤**：① 造一条 `status=resolved` 且 `resolved_at` 非空的事件，配一条 `sla_states.status=met`、`resolved_at` 非空、`resolution_deadline` 已过的事件 SLA 行；② 调 `ReopenIncident` 成功；③ 读回：事件 `in_progress`、`resolved_at` 已清，但 `sla_states` 仍 `met` + `resolved_at` 非空；④ `FindOverdueAggregateIDs` 返回空——该事件不在逾期列表。
+- **根因**：`ReopenIncident` 与 `TicketWorkflowService.ReopenTicket`（r45/QA-0311）语义不对称。r45 已把「重开同事务调 `sla.Store.ReopenInTx`（清 `resolved_at` + 回 `active`，截止时间不变）」补进工单域，但事件域遗漏——`ReopenInTx` 早已存在且专为此设计，事件域从未调用。
+- **涉及代码**：`itsm-backend/internal/services/incident_service.go`（`ReopenIncident`）。
+- **修复**：在同一事务内、事件 CAS 更新之后、提交之前调 `s.slaSvc.SLAStore().ReopenInTx(ctx, tx, tenantID, "incident", id)`；未绑定 SLA（无行）幂等跳过，未注入 `slaSvc` 时降级不阻断（与 `ResolveIncident` 的 `s.slaSvc != nil && SLAStore() != nil` 守卫一致）。零 schema / 迁移 / 路由 / 权限码 / API 契约变更。
+- **回归用例**：并入 `internal/services/incident_service_test.go`——`TestReopenIncident_ReactivatesSLAState`（`sla_states` 回 `active`、`resolved_at` 清空、重开后重新进入 `FindOverdueAggregateIDs`）、`TestReopenIncident_WithoutSLABinding`（无绑定重开不失败）。
+- **验收证据**：修复前精确红三项（`status met≠active`、`resolved_at` 未清、逾期扫描 `[]int{}` 不含 ID），对照用例绿；反向注入移除 `ReopenInTx` 调用（可编译）再次精确红；`cp`+`cmp` 逐字恢复后两例全绿；`internal/services` 141.90s、`handlers/incident`、`service/sla` 三包全绿；vet、pinned gofumpt v0.7.0、docs-gate --strict 8/8 全绿。详见 `test-coverage-matrix.md` §8、`release-gates.md` r58 增补。
+
 ## QA-0312 — 技能发布可覆盖并发拒绝结果（P1，审批门禁被绕过）
 
 - **影响范围**：`POST /api/v1/learning/candidates/:id/publish`。审批人 A 在详情页看到候选 `accepted` 后、点击发布前后，审批人 B 通过 `/reject` 把候选置 `rejected`；A 的发布仍返回成功，候选被改回 `published`，并凭空生成一条 `skill_versions` 已发布版本，`published_version_id` 指向该版本。双人审批与时间顺序失效——「接口 200 但数据库状态被污染」，是 Phase 6 HITL 治理门禁的可绕过缺陷。

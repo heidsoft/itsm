@@ -270,3 +270,25 @@ fix(incident): keep business recovery confirmation retryable)
 **新增用例**：
 - `promoter_test.go::TestPromoteMarkProcessedFailureKeepsDedup`：记账失败如实上抛，但去重登记不释放（`forgotten==0`），事件/工单 ID 仍回传排障。
 - `dedup_integration_test.go::TestPromoteWithRealDedupMarkFailureKeepsDedupOnRedelivery`：真实 `connector.InboundDedup` + `MarkProcessed` 一次性失败，第二次原样重投判 `Duplicate`，事件/工单各只建 1。
+
+## 8. r58 执行记录（事件重开回写 SLA 权威状态 QA-0318）
+
+> 隔离 worktree `fix/v4-r58-incident-reopen-sla`，基线 `origin/main@7bdcd16aa`（未合并、未部署）。
+> 只跑 Go 层；场景 A–G / Playwright E2E / 空卷首装 / 升级预检 / 备份恢复**本轮未执行**，Gate 3/4/5/6 状态不变。
+
+| 命令 / 注入 | 环境 | 结果 | 备注 |
+|:---|:---|:---|:---|
+| `go test ./internal/services/ -run '^TestReopenIncident_(ReactivatesSLAState\|WithoutSLABinding)$' -count=1 -v`（修复前） | 修复前隔离树 | **FAIL / EXIT=1** | 精确红三项：`sla_states.status` `met≠active`、`resolved_at` 未清、`FindOverdueAggregateIDs` 返回 `[]int{}` 不含 ID；无绑定对照用例绿 |
+| 反向注入：移除 `ReopenInTx` 调用（保留 `slaSvc` 读取，可编译） | 修复后代码 | **FAIL / EXIT=1** | 同三项精确红，证 `ReopenInTx` 是判别点 |
+| `cp` + `cmp` 逐字恢复 | 单文件 | **CMP=byte-identical** | 无残留注入 |
+| `go test ./internal/services/ -run '^TestReopenIncident_(ReactivatesSLAState\|WithoutSLABinding)$'`（恢复后） | 修复后 | **PASS / EXIT=0** | 两例全绿 |
+| `go test ./internal/services/ ./handlers/incident/ ./service/sla/ -count=1` | 修复后 | **PASS / EXIT=0** | 141.901s / 5.651s / 1.783s 三包 ok |
+| `go vet ./internal/services/ ./handlers/incident/`、pinned `gofumpt v0.7.0 -l`（两文件） | 修复后 | **PASS**：VET_EXIT=0 / 零输出 | 静态检查干净 |
+
+**新增用例**（并入 `itsm-backend/internal/services/incident_service_test.go`，不新建 `.go` 避免 C.6.4 产物面棘轮）：
+- `TestReopenIncident_ReactivatesSLAState`：事件重开后 `sla_states` 回 `active`、`resolved_at` 清空、已超期事件重新进入 `FindOverdueAggregateIDs`；事件行 `resolved_at` 亦清。
+- `TestReopenIncident_WithoutSLABinding`：未绑定 SLA 的事件重开不失败（降级语义对照）。
+
+**关键数据库验证**：修复前重开后 `sla_states` 仍 `met` + `resolved_at` 非空，`FindOverdueAggregateIDs` 为空；修复后 `sla_states.status=active`、`resolved_at` 清空，已超期事件重新出现在逾期列表，与工单域（r45）一致。
+
+**未执行**：浏览器 E2E（无 Screenshot/Trace/Network Log）、场景 A–G、真实 PG 集成、首装/升级/备份恢复；Gate 3/4/5/6 不因本轮转绿。

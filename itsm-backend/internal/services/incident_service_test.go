@@ -20,7 +20,9 @@ import (
 	"itsm-backend/ent/incidentmetric"
 	"itsm-backend/ent/operationalcommand"
 	"itsm-backend/ent/problem"
+	"itsm-backend/ent/slastate"
 	"itsm-backend/internal/commandbus"
+	"itsm-backend/service/sla"
 
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
@@ -1445,4 +1447,91 @@ func TestIncidentService_EscalateToMajorIncident_RollsBackWhenAuditActorIsInvali
 	eventCount, err := client.IncidentEvent.Query().Where(incidentevent.IncidentIDEQ(inc.ID)).Count(ctx)
 	require.NoError(t, err)
 	assert.Zero(t, eventCount)
+}
+
+// QA-0318 回归锁：事件重开必须同事务恢复 SLA 权威状态。
+// 事件解决时 RecordResolutionInTx 把 sla_states 置为 met/breached 并写 resolved_at；
+// FindOverdueAggregateIDs 只扫描 status=active。重开若只清事件行时间戳、不回写权威表，
+// 这条已超期的事件就永久退出逾期扫描/看板分母，且下次解决被 RecordResolutionInTx 的
+// ResolvedAt 早退吞掉。与 r45 工单重开（QA-0311）同一语义；此前只修了工单域，事件域遗漏。
+func TestReopenIncident_ReactivatesSLAState(t *testing.T) {
+	client, _, ctx := setupIncidentTest(t)
+	defer client.Close()
+	logger := zaptest.NewLogger(t).Sugar()
+	slaStore := sla.NewStore(client, nil)
+	slaSvc := NewTicketSLAService(client, logger)
+	slaSvc.SetSLAStore(slaStore)
+	service := NewIncidentService(client, logger, slaSvc)
+
+	tenant, err := createIncidentTestTenant(ctx, client, "reopen-sla")
+	require.NoError(t, err)
+	user, err := createIncidentTestUser(ctx, client, tenant.ID, "reopen-sla")
+	require.NoError(t, err)
+
+	resolvedAt := time.Now().Add(-10 * time.Minute)
+	inc, err := client.Incident.Create().
+		SetTitle("重开恢复SLA").SetDescription("事件重开必须回写SLA权威表").
+		SetStatus(common.IncidentStatusResolved).SetPriority("high").SetSeverity("medium").
+		SetIncidentNumber("INC-REOPEN-SLA-1").
+		SetReporterID(user.ID).SetTenantID(tenant.ID).
+		SetDetectedAt(resolvedAt.Add(-time.Hour)).
+		SetResolvedAt(resolvedAt).
+		Save(ctx)
+	require.NoError(t, err)
+	_, err = client.SLAState.Create().
+		SetTenantID(tenant.ID).SetAggregateType("incident").SetAggregateID(inc.ID).
+		SetStatus("met").SetResolvedAt(resolvedAt).
+		SetResolutionDeadline(resolvedAt.Add(-time.Minute)).
+		Save(ctx)
+	require.NoError(t, err)
+
+	// 复现前提：met 行不在逾期扫描结果里，重开前该事件确实「消失」了。
+	before, err := slaStore.FindOverdueAggregateIDs(ctx, tenant.ID, "incident", time.Now())
+	require.NoError(t, err)
+	assert.NotContains(t, before, inc.ID)
+
+	require.NoError(t, service.ReopenIncident(ctx, inc.ID, user.ID, tenant.ID))
+
+	fresh, err := client.Incident.Get(ctx, inc.ID)
+	require.NoError(t, err)
+	assert.Equal(t, common.IncidentStatusInProgress, fresh.Status)
+	assert.True(t, fresh.ResolvedAt.IsZero(), "重开必须清事件行 resolved_at")
+
+	state, err := client.SLAState.Query().
+		Where(slastate.TenantID(tenant.ID), slastate.AggregateType("incident"), slastate.AggregateID(inc.ID)).
+		Only(ctx)
+	require.NoError(t, err)
+	assert.Equal(t, "active", state.Status, "重开后 SLA 权威状态必须回到 active")
+	assert.True(t, state.ResolvedAt.IsZero(), "重开后必须清 sla_states.resolved_at，否则下次解决被幂等早退吞掉")
+
+	after, err := slaStore.FindOverdueAggregateIDs(ctx, tenant.ID, "incident", time.Now())
+	require.NoError(t, err)
+	assert.Contains(t, after, inc.ID, "已超期的重开事件必须重新进入逾期扫描")
+}
+
+// 未绑定 SLA 的事件重开不应失败：与 RecordResolutionInTx 的降级语义一致，
+// 无 sla_state 是合法状态，不能因为补了 SLA 收口就把普通事件重开变成 500。
+func TestReopenIncident_WithoutSLABinding(t *testing.T) {
+	client, _, ctx := setupIncidentTest(t)
+	defer client.Close()
+	logger := zaptest.NewLogger(t).Sugar()
+	slaSvc := NewTicketSLAService(client, logger)
+	slaSvc.SetSLAStore(sla.NewStore(client, nil))
+	service := NewIncidentService(client, logger, slaSvc)
+
+	tenant, err := createIncidentTestTenant(ctx, client, "reopen-nosla")
+	require.NoError(t, err)
+	user, err := createIncidentTestUser(ctx, client, tenant.ID, "reopen-nosla")
+	require.NoError(t, err)
+	inc, err := client.Incident.Create().
+		SetTitle("无SLA重开").SetStatus(common.IncidentStatusResolved).
+		SetPriority("high").SetSeverity("medium").SetIncidentNumber("INC-REOPEN-NOSLA-1").
+		SetReporterID(user.ID).SetTenantID(tenant.ID).SetDetectedAt(time.Now()).
+		Save(ctx)
+	require.NoError(t, err)
+
+	require.NoError(t, service.ReopenIncident(ctx, inc.ID, user.ID, tenant.ID))
+	fresh, err := client.Incident.Get(ctx, inc.ID)
+	require.NoError(t, err)
+	assert.Equal(t, common.IncidentStatusInProgress, fresh.Status)
 }
