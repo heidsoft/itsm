@@ -25,6 +25,7 @@ const read = (rel) => fs.readFileSync(path.join(root, rel), 'utf8');
 
 const backendCi = read('.github/workflows/backend-ci.yml');
 const docsGate = read('.github/workflows/docs-gate.yml');
+const docsYaml = read('.github/workflows/docs.yml');
 const coverageGuard = read('.github/workflows/test-coverage-guard.yml');
 const makefile = read('Makefile');
 
@@ -93,6 +94,10 @@ test('docs-gate triggers on every workflow and script the contract tests read', 
     'scripts/check-ci-parity.sh',
     'itsm-frontend/src/**/*.test.ts',
     'itsm-frontend/src/**/*.test.tsx',
+    // docs.yml 是 docs-gate.yml 的复用方：改它会改变复用调用的形态
+    // （with / uses / 命名）。不列进来则「改了复用方却不自触发」——
+    // 例如复用方漏传 caller 时，只有本工作流自触发才能发现。
+    '.github/workflows/docs.yml',
   ];
   for (const name of ['pull_request', 'push']) {
     const trigger = section(docsGate, name, name === 'pull_request' ? 'push' : 'workflow_call');
@@ -146,4 +151,108 @@ test('make test includes the script guard self-tests', () => {
     makefile,
     /^test-scripts:[\s\S]*?node --test scripts\/__tests__\/\*\.test\.js/m
   );
+});
+
+// ---------------------------------------------------------------------------
+// docs-gate 的并发组：自触发与复用调用必须落到不同的组
+// ---------------------------------------------------------------------------
+//
+// 长期存在的结构性红（2026-12-11 根治）：docs-gate.yml 既被自己的
+// `on.pull_request` 直接触发，又被 docs.yml 以 `uses:` 复用，两条路径共用
+// 同一个 concurrency group + `cancel-in-progress: true` → 后启动者取消先
+// 启动者。稳定产出两个 `cancelled` 的 check（`Docs Gate (C.6 hard)` 与
+// `Script Guard Tests`，steps=[]、1-2 秒完成），其中裸名的
+// `Docs Gate (C.6 hard)` 正是被取消的那一份——它冒充 required check，
+// 于是「检查全绿却仍 BLOCKED」。
+//
+// 修法：把「谁在调用」编进 concurrency group。判据不是「group 里有没有
+// 某个变量」，而是**两条路径算出的 group 字符串必须不同**——这才是
+// 「不互撞」的真实含义。
+
+/** 从 workflow YAML 里取出 concurrency.group 的表达式文本。 */
+function concurrencyGroupExpression(yaml) {
+  // 剥掉注释行：注释里也写了 group 的示例文本，不剥会让断言在代码被删后
+  // 仍然绿（正是本文件头注释警告的那类假绿）。
+  const code = yaml.split('\n').filter((line) => !/^\s*#/.test(line)).join('\n');
+  const m = code.match(/^concurrency:\s*\n(?:[ \t]+.*\n)*?[ \t]+group:\s*(.+)$/m);
+  assert.ok(m, 'could not locate concurrency.group in workflow YAML');
+  return m[1].trim();
+}
+
+/**
+ * 按 GitHub 表达式语义，渲染 concurrency group 的两个实际取值。
+ *
+ * `inputs` 上下文只在 reusable workflow（workflow_call）与 workflow_dispatch
+ * 下可用（GitHub 官方 Context availability 表）。因此：
+ *   - on.pull_request 自触发   → inputs 上下文不存在 → inputs.caller 为空串
+ *   - workflow_call 复用调用   → inputs.caller = 复用方传入的值
+ *   - workflow_dispatch 手动   → inputs.caller = 默认值
+ * 本仓既有实践佐证这个语义不会让 workflow 失败：docs-gate.yml 的 gate job
+ * 里本来就有 `${{ inputs.strict }}`，而该 job 在自触发时同样没有 inputs
+ * 上下文，workflow 一直正常跑。
+ */
+function renderConcurrencyGroups(groupExpr, { caller, dispatchDefault }) {
+  const rendered = (inputValue) =>
+    groupExpr.replace(/\$\{\{\s*github\.ref\s*\}\}/g, 'refs/pull/1/merge')
+             .replace(/\$\{\{\s*inputs\.caller\s*\}\}/g, inputValue);
+  return {
+    selfTriggered: rendered(''),
+    reused: rendered(caller),
+    dispatched: rendered(dispatchDefault),
+  };
+}
+
+function assertDistinctConcurrencyGroups(docsGateYaml, docsYaml) {
+  const expr = concurrencyGroupExpression(docsGateYaml);
+  assert.match(
+    expr,
+    /inputs\.caller/,
+    'docs-gate concurrency.group must encode the caller identity, otherwise the ' +
+      'self-triggered run and the reused run share one group and cancel each other'
+  );
+
+  // 复用方必须真的传了这个 input：workflow_call 里声明了必填 input 而
+  // 调用方没传，workflow 会在启动阶段直接失败（不是静默退化）。
+  assert.match(
+    docsGateYaml,
+    /workflow_call:[\s\S]*?inputs:[\s\S]*?caller:[\s\S]*?required:\s*true/,
+    'workflow_call must declare caller as required so callers cannot forget it'
+  );
+  assert.match(
+    docsYaml,
+    /uses:\s*\.\/\.github\/workflows\/docs-gate\.yml[\s\S]*?caller:\s*\S+/,
+    'every caller of docs-gate.yml must pass caller explicitly'
+  );
+
+  const groups = renderConcurrencyGroups(expr, { caller: 'advisory', dispatchDefault: 'manual' });
+  assert.notEqual(
+    groups.selfTriggered,
+    groups.reused,
+    `self-triggered and reused runs must land in different concurrency groups ` +
+      `(both resolved to "${groups.selfTriggered}")`
+  );
+  assert.notEqual(
+    groups.selfTriggered,
+    groups.dispatched,
+    `self-triggered and manually dispatched runs must land in different concurrency groups ` +
+      `(both resolved to "${groups.selfTriggered}")`
+  );
+}
+
+test('docs-gate keeps self-triggered and reused runs in separate concurrency groups', () => {
+  assertDistinctConcurrencyGroups(docsGate, docsYaml);
+
+  // Reverse check: revert the group to the pre-fix form (no caller identity)
+  // and the assertion must fire.
+  const broken = docsGate.replace(
+    /^concurrency:\s*\n(?:[ \t]+.*\n)*?[ \t]+group:.*$/m,
+    'concurrency:\n  group: docs-gate-${{ github.ref }}\n  cancel-in-progress: true\n'
+  );
+  assert.notEqual(broken, docsGate, 'reverse check must actually mutate the group');
+  assert.throws(() => assertDistinctConcurrencyGroups(broken, docsYaml));
+
+  // Reverse check: a caller that omits `caller` must be rejected too.
+  const callerless = docsYaml.replace(/^\s*caller:\s*\S+\s*$/m, '');
+  assert.notEqual(callerless, docsYaml, 'reverse check must actually remove the caller input');
+  assert.throws(() => assertDistinctConcurrencyGroups(docsGate, callerless));
 });
