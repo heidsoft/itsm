@@ -474,6 +474,33 @@ func (r *EntRepository) ResolveTicketWithTxHook(
 	return r.toDomain(updated), nil
 }
 
+// ReopenTicketWithTxHook 以 CAS 把工单写成重开态（清空解决/关闭时间戳），并在同一事务内执行 hook。
+//
+// 与 ResolveTicketWithTxHook 对称：重开是「恢复计时」，权威 sla_states 的重新激活
+// 必须与工单状态写入共用同一事务。hook 失败回滚整个状态写入，绝不留下
+// 「工单已重开但 SLA 仍 met/breached 且 resolved_at 未清」的半截事实。
+func (r *EntRepository) ReopenTicketWithTxHook(
+	ctx context.Context, ticketID int, version int, tenantID int, status string, hook TxTicketReopenHook,
+) (*Ticket, error) {
+	updater, ok := r.repo.(ticket.TransactionalUpdater)
+	if !ok {
+		return nil, ErrTxCloserUnavailable
+	}
+	st := ticket.Status(status)
+	params := &ticket.UpdateParams{Status: &st, Version: version}
+	updated, err := updater.UpdateWithTxHook(ctx, ticketID, params, tenantID,
+		func(tx *ent.Tx, t *ticket.Ticket) error {
+			if hook == nil {
+				return nil
+			}
+			return hook(ctx, tx, r.toDomain(t))
+		})
+	if err != nil {
+		return nil, err
+	}
+	return r.toDomain(updated), nil
+}
+
 func (r *EntRepository) CloseTicket(ctx context.Context, id int, tenantID int) (*Ticket, error) {
 	t, err := r.repo.UpdateStatus(ctx, id, ticket.StatusClosed, tenantID)
 	if err != nil {

@@ -445,6 +445,14 @@ func slaResolutionHook(recorder TicketSLAResolutionRecorder, tenantID, ticketID 
 	}
 }
 
+// isTicketReopen 判定是否为「已解决工单回到在办态」的重开动作。
+// 状态机允许 resolved -> open / in_progress（见 common.ticketStatusTransitions）；
+// 这两条都清工单 resolved_at/closed_at，必须同步恢复权威 SLA 计时。
+func isTicketReopen(current, next string) bool {
+	return current == common.TicketStatusResolved &&
+		(next == common.TicketStatusOpen || next == common.TicketStatusInProgress)
+}
+
 // CloseTicket closes a ticket.
 // 生命周期写操作做行级校验，不能只校验租户隔离。
 //
@@ -524,6 +532,21 @@ func (s *Service) UpdateStatus(ctx context.Context, ticketID int, status string,
 			return resolver.ResolveTicketWithTxHook(ctx, ticketID, current.Version, tenantID, resolution,
 				slaResolutionHook(recorder, tenantID, ticketID))
 		}
+	}
+	if isTicketReopen(current.Status, status) {
+		// 列表页重开（resolved -> open/in_progress）与 /tickets/workflow/reopen 是
+		// 同一业务动作的两个入口；后者已在 r45 回写 SLA，这里必须共用同一事务钩子，
+		// 否则重开工单保留 met/breached + resolved_at，永远退出逾期扫描分母。
+		reopener, supportsHook := s.repo.(TxTicketReopener)
+		recorder, hasRecorder := s.slaMonitor.(TicketSLAReopenRecorder)
+		if supportsHook && hasRecorder {
+			return reopener.ReopenTicketWithTxHook(ctx, ticketID, current.Version, tenantID, status,
+				func(ctx context.Context, tx *ent.Tx, _ *Ticket) error {
+					return recorder.ReopenTx(ctx, tx, tenantID, ticketID)
+				})
+		}
+		s.logger.Warnw("工单重开未回写 SLA：缺少事务重开钩子或记录器，sla_states 会停留在已收口状态",
+			"ticket_id", ticketID, "tenant_id", tenantID, "status", status)
 	}
 	return s.repo.UpdateStatus(ctx, ticketID, status, tenantID)
 }

@@ -14,6 +14,36 @@
 - **修复**：新增 `businessRecordsCreated` 标志，在跟进工单建成后立即置 true；`defer` 改为仅当 `!completed && !businessRecordsCreated` 才 `Forget`。建单失败路径行为完全不变（既有 `TestPromoteFailureReleasesDedup` / `TestPromoteWithRealDedupRecoversAfterFailure` 保持绿）。
 - **回归**：`promoter_test.go` 新增 `TestPromoteMarkProcessedFailureKeepsDedup`（记账失败后 `forgotten==0` 且事件/工单 ID 仍回传）；`dedup_integration_test.go` 新增 `TestPromoteWithRealDedupMarkFailureKeepsDedupOnRedelivery`（真实去重器 + `MarkProcessed` 一次性失败，重投判 `Duplicate` 且事件/工单各只建 1）。
 - **验收证据**：两例修复前精确红（实际重投建了 2 事件 + 2 工单、`forgotten==1`）；两路反向注入（把标志赋值改 false、把标志置位挪到 `MarkProcessed` 之后）各精确红且可编译；`cp`+`cmp` 逐字恢复后 9/9 绿。详见 `test-coverage-matrix.md` §7。
+> r54 更新：本轮基于 `origin/main@7bdcd16aa`（CI 绿），新增 QA-0316（列表页重开未恢复 SLA 计时）。
+
+## QA-0316 — 列表页重开工单未恢复 SLA 权威计时（P1，API 成功但 SLA 状态错误）
+
+- **影响范围**：P0-01 工单闭环的重开环节；`PUT /api/v1/tickets/:id/status` 写 `open`/`in_progress`
+  是列表页重开的唯一入口。工单行被清 `resolved_at`/`closed_at` 并置回在办态，但 `sla_states`
+  仍保留解决时的 `status=met|breached` 与 `resolved_at`。`FindOverdueAggregateIDs` 只扫
+  `status=active`，导致重开且早已越截止时间的工单永久退出逾期列表与看板分母；下次解决还被
+  `RecordResolutionInTx` 的 `resolved_at` 幂等早退吞掉。与 r45 修复的 `/tickets/workflow/reopen`
+  是同一业务动作的两个入口，后者已回写、本入口此前未回写，形成状态分叉。
+- **复现步骤**：① 造一条 `resolved` 工单，`sla_states{status:met, resolved_at:now, resolution_deadline:过去}`；
+  ② `PUT /api/v1/tickets/:id/status {"status":"open"}` → 200；③ 读回工单为 `open`；
+  ④ 读 `sla_states` → 仍 `met` 且 `resolved_at` 非空；⑤ `FindOverdueAggregateIDs` → 不含该工单。
+- **根因**：`handlers/ticket.Service.UpdateStatus` 对 `resolved` 与 `closed` 都接了同事务 hook，
+  唯独对「回到在办态」的重开没有对应分支，直接落到无 hook 的 `repo.UpdateStatus`。
+  仓储层的 `Update` 会清工单时间戳，但权威 SLA 表没有任何写入方。
+- **涉及代码**：`itsm-backend/handlers/ticket/service.go`（`UpdateStatus`、`isTicketReopen`）；
+  `handlers/ticket/contracts.go`（`TicketSLAReopenRecorder` / `TxTicketReopener` / `TxTicketReopenHook`）；
+  `handlers/ticket/repository_impl.go`（`ReopenTicketWithTxHook`）；
+  `internal/services/sla_monitor_service.go`（`ReopenTx` → `sla.Store.ReopenInTx`）。
+  零 schema / 迁移 / 路由 / 权限码 / API 契约变更。
+- **修复**：在 `UpdateStatus` 识别 `resolved -> open|in_progress`，经窄接口断言拿到事务钩子，
+  在 CAS 状态写入的同一事务内调用 `ReopenInTx`（清 `resolved_at` + 回 `active`，截止时间不变）；
+  hook 失败整笔回滚。未接线时显式告警并保留旧行为，不静默伪装成已收口。
+- **回归**：`handlers/ticket/status_reopen_sla_test.go` 两例——重开后 SLA 清戳/回 active/重新进入逾期列表；
+  hook 注入失败时工单与 SLA 双双回滚（无半截事实）。
+- **验收证据**：两例修复前精确红（SLA `resolved_at` 未清、hook 失败仍返回 200）；
+  反向注入 1 令 `isTicketReopen` 恒 false → 两例精确红；反向注入 2 移除 `ReopenInTx` 的
+  `SetStatus("active")` → active 断言精确红；`cp`+`cmp` 逐字恢复后复绿（四文件字节一致）。
+  `go build ./...`、`go vet`、pinned gofumpt v0.7.0 全绿；其余门禁结果见 `test-coverage-matrix.md` §7。
 
 ## QA-0312 — 技能发布可覆盖并发拒绝结果（P1，审批门禁被绕过）
 
