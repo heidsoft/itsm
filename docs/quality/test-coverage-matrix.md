@@ -1,6 +1,6 @@
 # 自动化测试覆盖矩阵
 
-> 证据截止：2026-12-09 · 基线 `origin/main@8a6f9954c`
+> 证据截止：2026-12-10 · 基线 `origin/main@977ec54b1`（r41 记录见 §6）
 >
 > 「有测试文件」≠「测试通过」≠「证明真实业务闭环」。本表区分**存量规模**与**本轮执行**。
 
@@ -208,3 +208,29 @@ fix(incident): keep business recovery confirmation retryable)
 
 **新增用例**：`itsm-frontend/src/components/workflow/__tests__/WorkflowInstanceDetail.error-honesty.test.tsx`，
 三例分别锁定「摘要失败 ≠ 加载中 / 旧快照」「任务失败 ≠ 暂无任务」「历史重试必须重发请求」。
+
+## 6. V4.0 r41 — 工作流实例列表分页与错误态（QA-0309）
+
+> 隔离 worktree `/private/tmp/itsm-r41-workflow-instance-pagination`，基线 `origin/main@977ec54b1`，未合并/未部署。
+> 本轮只跑前端 Jest/类型/静态门禁；场景 A–G、Playwright E2E、Go 全量、PG 集成、空卷首装、升级预检、备份恢复均**未执行**。
+
+| 命令 | 环境 | 结果 | 备注 |
+|:---|:---|:---|:---|
+| `npx jest --runTestsByPath 'src/app/(main)/workflow/instances/__tests__/page.test.tsx' --coverage=false --runInBand` | 修复前 | **FAIL**，EXIT=1，2 新例红 / 2 存量例绿 | 精确红：`pageSize=50` ≠ 10；找不到「实例列表加载失败」而显示空态 |
+| 反向注入 ①：把 `pageSize: INSTANCE_PAGE_SIZE` 改回 `50`（断言匹配数=1） | 修复后代码注入旧缺陷 | **FAIL（预期）**，EXIT=1，仅分页用例红 | 证明第 51 条可达断言有判别力 |
+| `cp` 恢复 + `cmp` | 同上 | `RESTORE1_OK` | 逐字一致 |
+| 反向注入 ②：渲染 state 去掉 `listError` 分支（断言匹配数=1） | 修复后代码注入旧缺陷 | **FAIL（预期）**，EXIT=1，仅错误态用例红 | 证明「失败伪装为空」断言有判别力 |
+| `cp` 恢复 + `cmp` | 同上 | `RESTORE2_OK` | 逐字一致 |
+| 同上 Jest 命令 | 修复后 | **PASS**，EXIT=0，4/4 | 防抖/乱序两存量例仍绿 |
+| `npx jest --coverage=false --runInBand --testPathPattern='workflow/instances'` | 修复后 | **PASS**，EXIT=0，4/4 | 相关目录全绿 |
+| `npm run type-check` | 修复后 | EXIT=0 | `tsc --noEmit` |
+| `npx eslint <两个改动文件>` | 修复后 | EXIT=0，0 error / 1 warning | 唯一 warning 是未改动行 107 的存量无效 disable 指令；基线 stdin 同报，非本轮引入 |
+| `npm run lint:antd` | 修复后 | EXIT=0 | 无新增旧版 API |
+| `npm run test:unit`（全量） | 修复后 | **335/340 suites、3674 passed / 6 failed / 6 skipped**，EXIT=1 | 失败集中在登录反馈、审批文案、市场错误态等与本轮无关套件；同一命令在干净基线 `origin/main@977ec54b1` 上为 **325/340 suites、3653 passed / 25 failed / 6 skipped**，EXIT=1，失败集合更大且高度时序敏感，属存量不稳定，不由本轮引入 |
+| `bash scripts/docs-gate/run-all.sh --strict` | 修复后 | 8/8 gate PASS，EXIT=0 | — |
+
+**新增用例**（`itsm-frontend/src/app/(main)/workflow/instances/__tests__/page.test.tsx`）：
+- `按服务端 total 分页：第 51 条起可达，不靠本地截断`：断言首拉 `page=1/pageSize=10`、消费 `total=137`、点击第 2 页重新向服务端取 `page=2`。
+- `实例接口失败时显示错误态并可重试，不伪装成空列表`：断言错误标题出现、空态不出现、分页器不出现、重试能重新拉数并回到正常空态。
+
+**未执行**：浏览器 E2E（无 Screenshot/Trace/Network Log）、场景 A–G、真实 PG 集成、首装/升级/备份恢复；Gate 3/4/5/6 不因本轮转绿。

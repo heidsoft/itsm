@@ -40,6 +40,18 @@ const statusColorMap: Record<string, string> = {
 
 const { Text } = Typography;
 
+// 实例列表是运维监控列表：必须以服务端分页为准，不能只取前 50 条再本地切页，
+// 否则第 51 条起的实例永远不可达。页长与 Table 分页器共用同一常量。
+const INSTANCE_PAGE_SIZE = 10;
+
+const EMPTY_INSTANCE_STATS = {
+  total: 0,
+  running: 0,
+  completed: 0,
+  suspended: 0,
+  terminated: 0,
+};
+
 // 工作流实例状态文本映射
 const statusTextMap: Record<string, string> = {
   running: '运行中',
@@ -69,14 +81,11 @@ function WorkflowInstancesContent() {
   const urlInstanceId = searchParams.get('instanceId') || '';
   // 列表初值必须为 true：mount 必定发起首次拉取，初值 false 会让首帧先渲染空列表。
   const [listLoading, setListLoading] = useState(true);
+  const [listError, setListError] = useState(false);
   const [instances, setInstances] = useState<InstanceRow[]>([]);
-  const [stats, setStats] = useState({
-    total: 0,
-    running: 0,
-    completed: 0,
-    suspended: 0,
-    terminated: 0,
-  });
+  const [page, setPage] = useState(1);
+  const [total, setTotal] = useState(0);
+  const [stats, setStats] = useState(EMPTY_INSTANCE_STATS);
   const [keyword, setKeyword] = useState(urlWorkflowId);
   // 搜索框每敲一个字都直接进 loadData 会打出两次请求（实例 + 统计），且在慢网络下
   // 先发的请求可能后到，把新结果覆盖成旧结果。这里把「输入框值」与「查询值」分离：
@@ -110,8 +119,11 @@ function WorkflowInstancesContent() {
   const [definitionsLoading, setDefinitionsLoading] = useState(false);
   const [startForm] = Form.useForm();
 
-  const loadData = async () => {
+  // 默认回到第 1 页：筛选条件变化、状态操作后重拉都应从首页开始；
+  // 分页器翻页时显式传入目标页，刷新按钮则保留当前页。
+  const loadData = async (requestedPage = 1) => {
     const seq = ++loadSeqRef.current;
+    setPage(requestedPage);
     try {
       setListLoading(true);
       const [instanceResponse, statsResponse] = await Promise.all([
@@ -119,8 +131,8 @@ function WorkflowInstancesContent() {
           workflowId: queryKeyword || undefined,
           businessKey: urlBusinessKey || undefined,
           status,
-          page: 1,
-          pageSize: 50,
+          page: requestedPage,
+          pageSize: INSTANCE_PAGE_SIZE,
         }),
         WorkflowApi.getInstanceStats({
           processDefinitionKey: queryKeyword || undefined,
@@ -146,12 +158,19 @@ function WorkflowInstancesContent() {
       }));
 
       setInstances(rows);
+      setTotal(instanceResponse.total ?? rows.length);
       setStats(statsResponse);
+      setListError(false);
     } catch (error) {
       if (seq !== loadSeqRef.current) return;
       console.error('Failed to load workflow instances:', error);
       message.error('加载工作流实例失败');
+      // 接口失败 ≠ 没有实例：必须显示错误态，并清掉上一次的列表与统计，
+      // 避免「空列表 + 旧统计」互相矛盾，误导运维判断。
       setInstances([]);
+      setTotal(0);
+      setStats(EMPTY_INSTANCE_STATS);
+      setListError(true);
     } finally {
       if (seq === loadSeqRef.current) setListLoading(false);
     }
@@ -454,7 +473,12 @@ function WorkflowInstancesContent() {
                 发起流程
               </Button>
             )}
-            <Button icon={<RefreshCw className="h-4 w-4" />} onClick={loadData}>
+            <Button
+              icon={<RefreshCw className="h-4 w-4" />}
+              onClick={() => {
+                void loadData(page);
+              }}
+            >
               刷新
             </Button>
           </Space>
@@ -463,20 +487,40 @@ function WorkflowInstancesContent() {
 
       <Card className="rounded-xl shadow-sm">
         <LoadingEmptyError
-          state={listLoading ? 'loading' : instances.length === 0 ? 'empty' : 'success'}
+          state={
+            listLoading ? 'loading' : listError ? 'error' : instances.length === 0 ? 'empty' : 'success'
+          }
           loadingText="正在加载工作流实例..."
           empty={{
             title: '暂无工作流实例',
             description: '当前筛选条件下没有实例数据。',
             actionText: '重新加载',
-            onAction: loadData,
+            onAction: () => {
+              void loadData();
+            },
+          }}
+          error={{
+            title: '实例列表加载失败',
+            description: '无法确认当前实例的状态，请检查网络或服务后重试；此时不应视为没有实例。',
+            actionText: '重新加载实例',
+            onAction: () => {
+              void loadData(page);
+            },
           }}
         >
           <Table
             columns={columns}
             dataSource={instances}
             rowKey="id"
-            pagination={{ pageSize: 10 }}
+            pagination={{
+              current: page,
+              pageSize: INSTANCE_PAGE_SIZE,
+              total,
+              showSizeChanger: false,
+              onChange: nextPage => {
+                void loadData(nextPage);
+              },
+            }}
             scroll={{ x: 1140 }}
           />
         </LoadingEmptyError>
