@@ -51,6 +51,8 @@ fix(incident): keep business recovery confirmation retryable)
 fix(incident): keep business recovery confirmation retryable)
 fix(incident): keep business recovery confirmation retryable)
 
+| B-r54-1 | P2 | **r55 修复 + 判别性回归** | 业务恢复确认白名单手写 `assigned`，与状态机漂移：先落 pending 意图再被生命周期拒绝，同类拒绝两种文案 |
+
 详见 `defect-backlog.md`。
 
 ## 4. 近期轮次新增验证
@@ -163,3 +165,17 @@ claim-once 去重用例仍绿。
   `go build ./...`、`go vet`、pinned gofumpt v0.7.0、docs-gate `--strict` 8/8。详见 `test-coverage-matrix.md` §7。
 - **本轮未执行**：场景 A–G、Playwright E2E、真实 PG 并发、空卷首装、升级预检、备份恢复、两租户 IDOR 矩阵；
   Gate 3/4/5/6 状态不变。
+
+### 4.6 r55（业务恢复确认白名单从状态机推导）
+
+- 本轮分支：`fix/v4-r55-confirm-recovery-status-source`（隔离 worktree，基于 `origin/main@7bdcd16aa`，未合并/未部署）。
+- 修复 B-r54-1（P2）：`ConfirmRecovery` 手写白名单含 `assigned`，但状态机不允许 `assigned→resolved`；
+  该状态先落 `recoveryPending*` 意图再被权威生命周期拒绝，同类拒绝出现两种文案与两种副作用。
+  改为 `switch` 只显式保留 `closed`+pending 重放分支，其余用 `IsValidIncidentStatusTransition`
+  从状态机推导放行集合。零 schema / 迁移 / 路由 / 权限码 / API 契约 / 前端变更。
+- 验证：10 状态全词表契约用例修复前精确红（message 不一致 + `recoveryPendingBy` 残留两断言），
+  反向注入补回 `assigned` 放行分支（`MATCH_COUNT=1`，保持可编译）再精确红，
+  `cp`+`cmp` 逐字恢复后 9 例全绿；`go vet`、pinned gofumpt v0.7.0 零输出。
+- **本轮未执行**：场景 A–G、Playwright E2E、真实 PG、空卷首装、升级预检、备份恢复、两租户 IDOR 矩阵；
+  Gate 3/4/5/6 状态不变。默认 `go build ./...` 在本机因 DWARF 链接阶段 temp 空间耗尽失败（环境红），
+  `go build -p 1 -ldflags='-s -w' ./...` EXIT=0 证明源码可编译；详见 `test-coverage-matrix.md` r55 记录。

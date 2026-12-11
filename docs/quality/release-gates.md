@@ -125,3 +125,12 @@
 | Gate 1 代码质量 | `go build ./...`、`go vet`（三包）、pinned gofumpt v0.7.0 | **PASS**：BUILD_OK / VET_OK / GOFUMPT_CLEAN（docs-gate 结果以 PR 最终记录为准） |
 | Gate 2 领域逻辑 | 重开后 SLA 清戳/回 active/逾期扫描三断言 + hook 失败回滚 + 两路反向注入 | **PASS**（精确红 / 逐字恢复 / 复绿；相关包测试全绿） |
 | Gate 3/4/5/6 | 场景 A–G、E2E、空卷首装、升级预检、备份恢复、两租户 IDOR 矩阵 | **本轮未执行**，不因上述 PASS 转绿 |
+## V4.0 r55 增补（B-r54-1，隔离树 `fix/v4-r55-confirm-recovery-status-source`）
+
+| 门禁 | 本轮增量 | 状态 |
+|:---|:---|:---|
+| Gate 1 代码质量 | `go vet ./handlers/incident/`、pinned gofumpt v0.7.0 两文件均 EXIT=0 零输出；默认 `go build ./...` 因 DWARF 链接 temp 空间耗尽报环境红，`go build -p 1 -ldflags='-s -w' ./...` EXIT=0 证源码可编译 | **PASS（代码层）**；默认 build 为环境红非代码错 |
+| Gate 2 领域逻辑 | 10 状态全词表契约用例：修复前 `assigned` 两断言精确红（文案不一致 + pending 意图残留），反向注入补回放行分支再精确红，`cp`+`cmp` 逐字恢复后 9 例全绿；整包 `go test` EXIT=0 | **PASS** |
+| Gate 3/4/5/6 | 场景 A–G、Playwright E2E、真实 PG、空卷首装、升级预检、备份恢复、两租户 IDOR 矩阵 | **本轮未执行**，不因上述 PASS 转绿 |
+
+本轮为 P2 一致性修复（同类拒绝文案统一、被拒路径无副作用），不改 schema / 路由 / 权限码 / API 契约。

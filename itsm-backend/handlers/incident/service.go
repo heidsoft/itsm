@@ -145,15 +145,19 @@ func (s *Service) ConfirmRecovery(ctx context.Context, id, actorID, tenantID int
 	if err != nil {
 		return nil, lifecycleError(err)
 	}
-	switch current.Status {
-	case common.IncidentStatusAssigned, common.IncidentStatusInProgress, common.IncidentStatusResolved:
-	case common.IncidentStatusClosed:
+	// 白名单从事件状态机单一事实源推导：只有能合法进入 resolved 的状态（如
+	// in_progress）或已 resolved（IsValidIncidentStatusTransition 同态自反，
+	// 用于重放补写确认事实）才允许确认。禁止手写状态字面量——曾因手写白名单
+	// 误纳入 assigned（状态机不允许 assigned→resolved），导致先落 pending 意图
+	// 再被权威生命周期拒绝，既残留意图又返回不一致的拒绝文案。
+	switch {
+	case current.Status == common.IncidentStatusClosed:
 		// 只有「已登记确认意图、生命周期尚未收口」的关闭态才允许重放，补写确认事实；
 		// 普通手工关闭事件不得被事后追认为业务恢复确认。
 		if _, _, pending := recoveryPendingFrom(current.Metadata); !pending {
 			return nil, common.NewBusinessError(common.ConflictCode, "当前事件状态不允许业务恢复确认", "")
 		}
-	default:
+	case !common.IsValidIncidentStatusTransition(current.Status, common.IncidentStatusResolved):
 		return nil, common.NewBusinessError(common.ConflictCode, "当前事件状态不允许业务恢复确认", "")
 	}
 	if confirmed, _ := current.Metadata["recoveryConfirmed"].(bool); confirmed {
