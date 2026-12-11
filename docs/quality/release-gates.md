@@ -104,7 +104,8 @@
 | Gate 3/4/5/6 | 场景 A–G、Playwright E2E、真实 PG 并发、空卷首装、升级预检、备份恢复、两租户 IDOR 矩阵 | **本轮未执行**，不因上述 PASS 转绿 |
 
 本轮只改 `internal/services` 接单路径与其已有测试文件；**不**把「相关用例全绿」写成「商业可交付」。
-## V4.0 r58 增补（QA-0318，隔离树 `fix/v4-r58-email-correction-atomicity`）
+
+## V4.0 r59 增补（QA-0319，隔离树 `fix/v4-r58-email-correction-atomicity`）
 
 > 由 `origin/main@7bdcd16aa` 开发，最终 rebase 到 `1dd23e7f1a`；rebase 只并入他人的告警去重与定时器确定性修复，本轮代码未变。
 
