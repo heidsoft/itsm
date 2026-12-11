@@ -32,6 +32,10 @@ on:
       - '.env.prod'
       - 'scripts/docs-gate/**'
       - '.github/workflows/docs-gate.yml'
+      # docs.yml 是本工作流的复用方：改它（with / uses / 命名）会改变本工作流
+      # 的触发形态与 concurrency group，不列进来则「改了复用方却不自触发」——
+      # 守卫会静默失配（例如复用方漏传 caller 时，只有本工作流自触发才能发现）。
+      - '.github/workflows/docs.yml'
       # gate-unit-tests 现在整目录跑 scripts/__tests__/*.test.js；这些是被测对象，
       # 不列进来则「改了被测脚本却不触发测试」，守卫会静默假绿。
       - 'scripts/__tests__/**'
@@ -88,6 +92,10 @@ on:
       - '.env.prod'
       - 'scripts/docs-gate/**'
       - '.github/workflows/docs-gate.yml'
+      # docs.yml 是本工作流的复用方：改它（with / uses / 命名）会改变本工作流
+      # 的触发形态与 concurrency group，不列进来则「改了复用方却不自触发」——
+      # 守卫会静默失配（例如复用方漏传 caller 时，只有本工作流自触发才能发现）。
+      - '.github/workflows/docs.yml'
       # gate-unit-tests 现在整目录跑 scripts/__tests__/*.test.js；这些是被测对象，
       # 不列进来则「改了被测脚本却不触发测试」，守卫会静默假绿。
       - 'scripts/__tests__/**'
@@ -137,6 +145,20 @@ on:
         required: false
         type: boolean
         default: false
+      caller:
+        # 必填：复用方必须显式给一个区分值。
+        #
+        # 这个值只用于 concurrency group——本工作流既有 `on.pull_request`
+        # 自触发，又被 docs.yml 以 uses: 复用，两条路径若共用同一个 group
+        # 会互相 cancel（见下方 concurrency 注释）。把它编进 group 后，
+        # 自触发（inputs 上下文不存在 → 空串）与复用调用（caller=<值>）
+        # 落到不同的组，互不取消。
+        #
+        # 复用方只应传 'advisory'：目前唯一的复用方是 docs.yml，它跑的是
+        # advisory 模式（strict: false）。
+        description: 'Identity of the calling workflow, used to keep concurrency groups separate.'
+        required: true
+        type: string
   workflow_dispatch:
     inputs:
       strict:
@@ -144,12 +166,41 @@ on:
         required: false
         type: boolean
         default: false
+      caller:
+        # 手动触发同样需要区分值，否则它与 on.pull_request 自触发会共用同一个
+        # concurrency group（两者 inputs.caller 都为空串），手动触发会取消掉
+        # 正在跑的自触发那一份。
+        description: 'Identity of the trigger, used to keep concurrency groups separate.'
+        required: false
+        type: string
+        default: manual
 
 permissions:
   contents: read
 
+# 并发组必须区分「自触发」与「被复用调用」两条路径。
+#
+# 现象（2026-12-11 长期存在）：本文件既被自己的 `on.pull_request` 直接触发，
+# 又被 `docs.yml` 以 `uses:` 复用，两条路径共用同一个 concurrency group +
+# `cancel-in-progress: true` → **后启动者取消先启动者**。结果稳定出现两个
+# `cancelled` 的 check（`Docs Gate (C.6 hard)` 与 `Script Guard Tests`，
+# `steps=[]`、1-2 秒完成），它们**冒充 required check**——裸名的
+# `Docs Gate (C.6 hard)` 正是被取消的那一份（复用调用那一份带
+# `Docs Gate (advisory) / ` 前缀，是成功的）。
+#
+# 修法：把「谁在调用」编进 group，让两条路径落到不同的组。
+# `caller` 是 workflow_call 的**必填** input（复用方必须显式给值），
+# 而 `on.pull_request` 自触发时 `inputs` 上下文整体不存在 → `inputs.caller`
+# 渲染为空串。于是：
+#   自触发   → group = docs-gate-<ref>-            （空串）
+#   复用调用 → group = docs-gate-<ref>-advisory    （caller=advisory）
+# 两条路径不再互撞，各自的 cancel-in-progress 也只作用于自己这一路。
+#
+# 为什么不用 `inputs.strict` 区分：它是 boolean 且默认 false，在表达式里
+# 是 falsy → 渲染成空串，与自触发的空串**撞同一个 group**；且
+# `workflow_dispatch` 的默认值同为 false，三条路径无法两两分开。
 concurrency:
-  group: docs-gate-${{ github.ref }}
+  group: docs-gate-${{ github.ref }}-${{ inputs.caller }}
   cancel-in-progress: true
 
 env:
