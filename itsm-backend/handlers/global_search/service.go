@@ -9,6 +9,7 @@ import (
 	"itsm-backend/ent/knowledgearticle"
 	"itsm-backend/ent/problem"
 	"itsm-backend/ent/ticket"
+	"itsm-backend/internal/datascope"
 	"itsm-backend/middleware"
 )
 
@@ -55,15 +56,43 @@ func (s *Service) allowedDomains(ctx context.Context, tenantID int, roles []stri
 	return allowed
 }
 
-// Search 在调用者有权读的域内搜索。roles 为访问者的全部生效角色。
-func (s *Service) Search(ctx context.Context, tenantID int, keyword string, roles []string) (*SearchResponse, error) {
+// isFullScope 判定访问者是否拥有全租户行级可见范围。
+//
+// roles 为全部生效角色（主角色 + 附加角色）：任一角色命中管理词表即为全量。
+// 词表单源 datascope.IsDataScopeAllRole（→ domain/role.IsAdminLike），与各域
+// 列表读面的判定完全一致，避免搜索面与列表面口径漂移。
+func isFullScope(roles []string) bool {
+	for _, r := range roles {
+		if datascope.IsDataScopeAllRole(r) {
+			return true
+		}
+	}
+	return false
+}
+
+// Search 在调用者有权读的域内搜索。
+//
+// roles 为访问者的全部生效角色，userID 为当前用户 ID。两者缺一不可：
+// roles 决定"能搜哪个域"（能力），userID + roles 决定"能搜到该域里哪些行"
+// （行级范围）。搜索结果带标题与描述正文，只判能力不判范围会让同租户普通
+// 用户一次搜走全租户单据正文（2026-12-10 审计缺陷）。
+//
+// 收窄在 SQL 层完成，与 ticket/incident/problem/change 各域列表读面同口径：
+// 普通角色仅本人创建或受理，管理角色全量；userID<=0 且非全量角色 fail-closed
+// 返回空集。
+func (s *Service) Search(ctx context.Context, tenantID int, keyword string, roles []string, userID int) (*SearchResponse, error) {
 	allowed := s.allowedDomains(ctx, tenantID, roles)
+	fullScope := isFullScope(roles)
 	results := make([]*SearchResult, 0)
 
 	if allowed["ticket"] {
-		tickets, err := s.client.Ticket.Query().Where(ticket.TenantID(tenantID), ticket.Or(
+		query := s.client.Ticket.Query().Where(ticket.TenantID(tenantID), ticket.Or(
 			ticket.TitleContainsFold(keyword), ticket.DescriptionContainsFold(keyword), ticket.TicketNumberContainsFold(keyword),
-		)).Limit(perTypeLimit).All(ctx)
+		))
+		if !fullScope {
+			query = datascope.ApplyTicketFilter(query, userID, 0, datascope.DataScopeOwnedOrAssigned)
+		}
+		tickets, err := query.Limit(perTypeLimit).All(ctx)
 		if err != nil {
 			return nil, err
 		}
@@ -73,9 +102,17 @@ func (s *Service) Search(ctx context.Context, tenantID int, keyword string, role
 	}
 
 	if allowed["incident"] {
-		incidents, err := s.client.Incident.Query().Where(incident.TenantID(tenantID), incident.Or(
+		query := s.client.Incident.Query().Where(incident.TenantID(tenantID), incident.Or(
 			incident.TitleContainsFold(keyword), incident.DescriptionContainsFold(keyword), incident.IncidentNumberContainsFold(keyword),
-		)).Limit(perTypeLimit).All(ctx)
+		))
+		if !fullScope {
+			if userID <= 0 {
+				query = query.Where(incident.IDEQ(-1))
+			} else {
+				query = query.Where(incident.Or(incident.ReporterIDEQ(userID), incident.AssigneeIDEQ(userID)))
+			}
+		}
+		incidents, err := query.Limit(perTypeLimit).All(ctx)
 		if err != nil {
 			return nil, err
 		}
@@ -85,9 +122,17 @@ func (s *Service) Search(ctx context.Context, tenantID int, keyword string, role
 	}
 
 	if allowed["problem"] {
-		problems, err := s.client.Problem.Query().Where(problem.TenantID(tenantID), problem.Or(
+		query := s.client.Problem.Query().Where(problem.TenantID(tenantID), problem.Or(
 			problem.TitleContainsFold(keyword), problem.DescriptionContainsFold(keyword),
-		)).Limit(perTypeLimit).All(ctx)
+		))
+		if !fullScope {
+			if userID <= 0 {
+				query = query.Where(problem.IDEQ(-1))
+			} else {
+				query = query.Where(problem.Or(problem.CreatedByEQ(userID), problem.AssigneeIDEQ(userID)))
+			}
+		}
+		problems, err := query.Limit(perTypeLimit).All(ctx)
 		if err != nil {
 			return nil, err
 		}
@@ -97,9 +142,17 @@ func (s *Service) Search(ctx context.Context, tenantID int, keyword string, role
 	}
 
 	if allowed["change"] {
-		changes, err := s.client.Change.Query().Where(change.TenantID(tenantID), change.Or(
+		query := s.client.Change.Query().Where(change.TenantID(tenantID), change.Or(
 			change.TitleContainsFold(keyword), change.DescriptionContainsFold(keyword),
-		)).Limit(perTypeLimit).All(ctx)
+		))
+		if !fullScope {
+			if userID <= 0 {
+				query = query.Where(change.IDEQ(-1))
+			} else {
+				query = query.Where(change.Or(change.CreatedByEQ(userID), change.AssigneeIDEQ(userID)))
+			}
+		}
+		changes, err := query.Limit(perTypeLimit).All(ctx)
 		if err != nil {
 			return nil, err
 		}

@@ -59,7 +59,10 @@ func (h *Handler) Search(ctx *gin.Context) {
 		return
 	}
 
-	response, err := h.service.Search(ctx.Request.Context(), tenantID, keyword, middleware.GetContextRoles(ctx))
+	// 行级范围所需的两件身份：角色决定"能搜哪些域"，user_id 决定
+	// "能搜到该域里哪些行"。缺 user_id 时传 0，Search 内按非全量角色
+	// fail-closed 收窄为空集（管理角色不受影响，与列表面同口径）。
+	response, err := h.service.Search(ctx.Request.Context(), tenantID, keyword, middleware.GetContextRoles(ctx), ctx.GetInt("user_id"))
 	if err != nil {
 		common.Fail(ctx, common.InternalErrorCode, "搜索失败")
 		return
