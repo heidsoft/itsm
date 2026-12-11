@@ -476,8 +476,17 @@ func (s *Service) Create(ctx context.Context, tenantID int, i *Incident) (*Incid
 		return nil, err
 	}
 
-	// 在事务内创建工单
-	createdEnt, err := tx.Incident.Create().
+	// 在事务内创建工单。
+	//
+	// 本路径为把事件创建与 command outbox 放进同一事务而复刻了一份建库语句，
+	// 没有走 repository.Create。复刻的代价是字段会漂移：handler.Create 已把
+	// metadata / source / subcategory / impact_analysis / is_automated 透传进
+	// 领域对象，但这份语句长期漏掉它们，接口返回 200、库里却是 NULL/默认值。
+	// metadata 是告警来源、CI 关联、跟进工单等执行证据的载体（r48 恢复确认
+	// 就依赖其中的 ticketId/alertId），创建时丢失等于证据链从源头断裂。
+	// 补齐时保留字段语义：source 空串交给 schema 的 manual 默认，metadata 与
+	// impact_analysis 为 nil 时不写（Optional），避免臆造空对象。
+	create := tx.Incident.Create().
 		SetTenantID(i.TenantID).
 		SetIncidentNumber(i.IncidentNumber).
 		SetTitle(i.Title).
@@ -490,9 +499,20 @@ func (s *Service) Create(ctx context.Context, tenantID int, i *Incident) (*Incid
 		SetReporterID(i.ReporterID).
 		SetNillableAssigneeID(i.AssigneeID).
 		SetCategory(i.Category).
+		SetSubcategory(i.Subcategory).
+		SetIsAutomated(i.IsAutomated).
 		SetDetectedAt(i.DetectedAt).
-		SetNillableResolvedAt(i.ResolvedAt).
-		Save(ctx)
+		SetNillableResolvedAt(i.ResolvedAt)
+	if i.Source != "" {
+		create.SetSource(i.Source)
+	}
+	if i.ImpactAnalysis != nil {
+		create.SetImpactAnalysis(i.ImpactAnalysis)
+	}
+	if i.Metadata != nil {
+		create.SetMetadata(i.Metadata)
+	}
+	createdEnt, err := create.Save(ctx)
 	if err != nil {
 		return rollback(fmt.Errorf("failed to create incident: %w", err))
 	}
@@ -512,6 +532,11 @@ func (s *Service) Create(ctx context.Context, tenantID int, i *Incident) (*Incid
 		ReporterID:     createdEnt.ReporterID,
 		AssigneeID:     i.AssigneeID,
 		Category:       createdEnt.Category,
+		Subcategory:    createdEnt.Subcategory,
+		ImpactAnalysis: createdEnt.ImpactAnalysis,
+		Source:         createdEnt.Source,
+		Metadata:       createdEnt.Metadata,
+		IsAutomated:    createdEnt.IsAutomated,
 		DetectedAt:     createdEnt.DetectedAt,
 		ResolvedAt:     i.ResolvedAt,
 		CreatedAt:      createdEnt.CreatedAt,
