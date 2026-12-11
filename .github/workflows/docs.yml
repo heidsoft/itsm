@@ -86,6 +86,11 @@ jobs:
     uses: ./.github/workflows/docs-gate.yml
     with:
       strict: false
+      # 必填（见 docs-gate.yml 的 workflow_call.inputs.caller）：本工作流
+      # 既被自己的 on.pull_request 自触发、又被复用调用，两条路径若共用
+      # 同一个 concurrency group 会互相 cancel——稳定产出两个冒充 required
+      # check 的 cancelled。把 caller 编进 group 后两条路径各归各组。
+      caller: advisory
 
   version-truth:
     name: Version Truth
