@@ -104,3 +104,11 @@
 | Gate 3/5/6 | 场景 A–G、真实浏览器 E2E、首装/升级预检/备份恢复 | **本轮未执行**，不转绿 |
 
 本轮只改前端监控页与其测试；**不**把「相关用例全绿」写成「商业可交付」。
+
+## V4.0 r45 增补（QA-0311，隔离树 `fix/v4-r45-scoped-hardening`）
+
+| 门禁 | 本轮增量 | 状态 |
+|:---|:---|:---|
+| Gate 1 代码质量 | `go build ./...`、`go vet`（三包）、pinned gofumpt v0.7.0、docs-gate `--strict` | **PASS**：BUILD_OK / VET_OK / GOFUMPT_CLEAN；docs-gate 8/8 |
+| Gate 2 领域逻辑 | 重开后 SLA 状态/时间戳/逾期扫描三断言 + 无绑定降级用例 + 两路反向注入 | **PASS**（精确红/逐字恢复/复绿；相关三包 `go test` 全绿） |
+| Gate 3/4/5/6 | 场景 A–G、E2E、空卷首装、升级预检、备份恢复、两租户 IDOR 矩阵 | **本轮未执行**，不因上述 PASS 转绿 |

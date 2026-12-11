@@ -14,8 +14,10 @@ import (
 	"itsm-backend/dto"
 	"itsm-backend/ent"
 	"itsm-backend/ent/enttest"
+	"itsm-backend/ent/slastate"
 	"itsm-backend/ent/ticket"
 	"itsm-backend/ent/ticketworkflowrecord"
+	"itsm-backend/service/sla"
 
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
@@ -691,6 +693,76 @@ func TestMapTicketSaveErr_MapsNotFoundToVersionConflict(t *testing.T) {
 	plain := mapTicketSaveErr(context.DeadlineExceeded, 1, 1)
 	require.False(t, common.IsVersionConflictError(plain))
 	require.ErrorIs(t, plain, context.DeadlineExceeded)
+}
+
+// QA-0311（P1，重开后 SLA 计时失联）：工单从 resolved 重开时，权威 SLA 状态
+// 也必须同事务回到 active 并清 resolved_at。否则 FindOverdueAggregateIDs 只
+// 扫描 active 行，重开且已超期的工单永远不再进入逾期列表/看板分母。
+func TestTicketWorkflowService_ReopenTicket_ReactivatesSLAState(t *testing.T) {
+	service, client, ctx := setupTicketWorkflowTest(t)
+	defer client.Close()
+
+	tenant, err := createTicketWorkflowTestTenant(ctx, client, "sla-reopen")
+	require.NoError(t, err)
+	user, err := createTicketWorkflowTestUser(ctx, client, tenant.ID, "sla-reopen")
+	require.NoError(t, err)
+
+	resolvedAt := time.Now().Add(-10 * time.Minute)
+	tk, err := createTicketWorkflowTestTicket(ctx, client, tenant.ID, user.ID, "resolved")
+	require.NoError(t, err)
+	_, err = client.SLAState.Create().
+		SetTenantID(tenant.ID).
+		SetAggregateType("ticket").
+		SetAggregateID(tk.ID).
+		SetStatus("met").
+		SetResolvedAt(resolvedAt).
+		SetResolutionDeadline(resolvedAt.Add(-time.Minute)).
+		Save(ctx)
+	require.NoError(t, err)
+
+	store := sla.NewStore(client, nil)
+	service.slaStore = store
+
+	// 复现前提：met 行不在逾期扫描结果里，重开前该工单确实「消失」了。
+	before, err := store.FindOverdueAggregateIDs(ctx, tenant.ID, "ticket", time.Now())
+	require.NoError(t, err)
+	assert.NotContains(t, before, tk.ID)
+
+	require.NoError(t, service.ReopenTicket(ctx, &dto.ReopenTicketRequest{
+		TicketID: tk.ID, Reason: "用户反馈问题未解决",
+	}, user.ID, tenant.ID))
+
+	state, err := client.SLAState.Query().
+		Where(slastate.TenantID(tenant.ID), slastate.AggregateType("ticket"), slastate.AggregateID(tk.ID)).
+		Only(ctx)
+	require.NoError(t, err)
+	assert.Equal(t, "active", state.Status, "重开后 SLA 权威状态必须回到 active")
+	assert.True(t, state.ResolvedAt.IsZero(), "重开后必须清空 resolved_at，否则下次解决会被幂等早退吞掉")
+
+	after, err := store.FindOverdueAggregateIDs(ctx, tenant.ID, "ticket", time.Now())
+	require.NoError(t, err)
+	assert.Contains(t, after, tk.ID, "已超期的重开工单必须重新进入逾期扫描")
+}
+
+// 未绑定 SLA 的工单重开不应失败：与 RecordResolutionInTx 的降级语义一致，
+// 无 sla_state 是合法状态，不能因为补了 SLA 收口就把普通工单重开变成 500。
+func TestTicketWorkflowService_ReopenTicket_WithoutSLABinding(t *testing.T) {
+	service, client, ctx := setupTicketWorkflowTest(t)
+	defer client.Close()
+
+	tenant, err := createTicketWorkflowTestTenant(ctx, client, "sla-reopen-none")
+	require.NoError(t, err)
+	user, err := createTicketWorkflowTestUser(ctx, client, tenant.ID, "sla-reopen-none")
+	require.NoError(t, err)
+	tk, err := createTicketWorkflowTestTicket(ctx, client, tenant.ID, user.ID, "resolved")
+	require.NoError(t, err)
+
+	service.slaStore = sla.NewStore(client, nil)
+	require.NoError(t, service.ReopenTicket(ctx, &dto.ReopenTicketRequest{TicketID: tk.ID}, user.ID, tenant.ID))
+
+	fresh, err := client.Ticket.Get(ctx, tk.ID)
+	require.NoError(t, err)
+	assert.Equal(t, "open", fresh.Status)
 }
 
 // TestTicketWorkflowService_ReopenTicket_ClearsResolutionTimestamps 是 P0-01

@@ -53,6 +53,17 @@
 fix(incident): keep business recovery confirmation retryable)
 fix(incident): keep business recovery confirmation retryable)
 
+## QA-0311 — 工单重开后 SLA 权威状态仍停留 met/breached（P1，超时扫描漏单）
+
+- **影响范围**：`GET /api/v1/tickets/workflow/reopen`（前端「重新打开」按钮实际调用路径）重开工单后，`sla_states` 仍保留解决时写入的 `status=met|breached` 与 `resolved_at`。`FindOverdueAggregateIDs` 只扫描 `status=active`，因此已重开且早已越过解决截止时间的工单永久退出逾期列表、看板分母与超期过滤；下一次解决还会被 `RecordResolutionInTx` 的 `resolved_at` 幂等早退吞掉。
+- **复现步骤**：① 建已解决工单并写入 `sla_states{status:met, resolved_at:now, resolution_deadline:过去}`；② 调用 `POST /tickets/workflow/reopen`；③ 查 `sla_states` → 仍为 `met` 且 `resolved_at` 非空；④ `FindOverdueAggregateIDs` → 返回空列表。
+- **根因**：`TicketWorkflowService.ReopenTicket` 只把工单置 `open` 并写流转记录，与 `ResolveTicket` 的 `RecordResolutionInTx` 收口不对称；业务状态回到未解决，权威 SLA 表没有对应回写。
+- **涉及代码**：`internal/services/ticket_workflow_service.go`（`ReopenTicket`、`recordWorkflowReopenSLA`）；`service/sla/store.go`（`ReopenInTx`）。零 schema/迁移/路由/权限码/API 契约变更。
+- **修复**：在重开同一事务内调用 `ReopenInTx`：按 `(tenant_id, aggregate_type, aggregate_id)` 定位，CAS `ResolvedAtNotNil()` 后 `ClearResolvedAt()` + `SetStatus("active")`；截止时间保持原值（恢复计时而非重新起算）。未绑定 SLA 或已激活行按幂等跳过；未注入 recorder 仅告警不阻断，与解决路径降级语义一致。
+- **回归**：`ticket_workflow_service_test.go` 两例——重开后 SLA 状态/时间戳/逾期扫描三项断言、无 SLA 绑定重开不失败；并入既有文件（避免新增 `internal/services/*.go` 触发 C.6.4 产物面棘轮）。
+- **验收证据**：修复前精确红（status=met、resolved_at 非空、逾期列表空两例断言）；两路反向注入（摘掉事务 hook、移除 `ClearResolvedAt()`）各精确红、恢复 `cmp` 逐字一致后复绿；相关三包 `go test` 全绿（见 `test-coverage-matrix.md` §5）。
+- **未覆盖**：`PUT /tickets/:id/status` 的列表页重开路径与 incident/problem 域同类回写本轮未修，保留在下一轮 Backlog。
+
 ## QA-0308 — SLA 多级升级一次扫描只升到 L1（P1，超时升级失效）
 
 - **影响范围**：`EscalationService.processSLAEscalations` 的多级连续升级。默认 critical 矩阵 L1/L2/L3 分别在 15/30/60 分钟触发；一条已跨多级的告警在单次扫描中只推进到 L1，L2/L3 的通知与升级被推迟到后续轮询周期，严重时故障升级永远到不了正确的责任层级。
