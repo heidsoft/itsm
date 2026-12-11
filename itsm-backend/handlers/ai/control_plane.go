@@ -7,6 +7,7 @@ import (
 
 	"itsm-backend/ent"
 	"itsm-backend/ent/permission"
+	"itsm-backend/ent/predicate"
 	"itsm-backend/ent/toolinvocation"
 	"itsm-backend/internal/authz"
 	"itsm-backend/middleware"
@@ -151,7 +152,21 @@ const deniedStatus = "denied"
 // （与 ListTools 完全同一函数），所有队列数字来自 repo.ListToolInvocations
 // （与审批页同一查询），所有策略计数来自 permission 表的既有列。
 func (s *Service) GetControlPlaneOverview(ctx context.Context, tenantID int, role string) (*ControlPlaneOverview, error) {
-	return s.getControlPlaneOverview(ctx, s.repo, tenantID, role)
+	// ownerUserID=0 表示不按发起人收窄——保留全量入口给受信任的内部调用方
+	// 与既有测试。HTTP 读面必须走 GetControlPlaneOverviewScoped（带分段判定），
+	// 不得直接调本方法，否则 ai:read 的普通用户会读到全租户拒绝记录。
+	return s.getControlPlaneOverview(ctx, s.repo, tenantID, role, 0)
+}
+
+// GetControlPlaneOverviewScoped 是 GET /agent/control-plane 的 HTTP 读面收口入口。
+//
+// ownerUserID > 0 时 recentDenial 只返回该用户发起的拒绝记录；= 0 表示持
+// ai:approve 的审批人视角（租户全量）。判定由 handler 层的 invocationReadScope
+// 给出——与工具调用列表/详情/轮次、分析历史完全同一个函数，避免第四份会
+// 漂移的分段判定。其余聚合面（工具可见性/队列/策略计数）不含逐条个人数据，
+// 维持不变。
+func (s *Service) GetControlPlaneOverviewScoped(ctx context.Context, tenantID int, role string, ownerUserID int) (*ControlPlaneOverview, error) {
+	return s.getControlPlaneOverview(ctx, s.repo, tenantID, role, ownerUserID)
 }
 
 // getControlPlaneOverview 是聚合的实际实现，仓储作为显式参数。
@@ -161,7 +176,7 @@ func (s *Service) GetControlPlaneOverview(ctx context.Context, tenantID int, rol
 // 传参形式让失败注入只需在测试里构造一个带毒仓储，不必给 Service 加
 // SetRepository——那等于为测试开生产后门，且会让生产路径用哪个仓储
 // 变得可被外部替换。
-func (s *Service) getControlPlaneOverview(ctx context.Context, repo Repository, tenantID int, role string) (*ControlPlaneOverview, error) {
+func (s *Service) getControlPlaneOverview(ctx context.Context, repo Repository, tenantID int, role string, ownerUserID int) (*ControlPlaneOverview, error) {
 	// 超时派生：保留 ctx 上的租户/链路值，只替换取消信号。
 	ctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), controlPlaneQueryTimeout)
 	defer cancel()
@@ -224,8 +239,10 @@ func (s *Service) getControlPlaneOverview(ctx context.Context, repo Repository, 
 	}
 	overview.Policies = policies
 
-	// 4) 最近拒绝：只看真实调用（排除预演）。
-	denials, err := s.recentDenials(ctx, tenantID)
+	// 4) 最近拒绝：只看真实调用（排除预演），并按发起人收窄。
+	// ownerUserID > 0 时只返回该用户发起的拒绝——拒绝理由常含内网地址、
+	// 他人单据内容等敏感信息，不能让只持 ai:read 的普通用户逐条读走。
+	denials, err := s.recentDenials(ctx, tenantID, ownerUserID)
 	if err != nil {
 		return nil, err
 	}
@@ -318,13 +335,19 @@ func (s *Service) summarizePolicies(ctx context.Context, tenantID int) (ControlP
 //
 // 只按 permission_check 过滤会漏掉**最需要被看见的那一类**——策略生效了、
 // 但把调用挡住了，正是运维要确认的事。
-func (s *Service) recentDenials(ctx context.Context, tenantID int) ([]ControlPlaneRecentDenial, error) {
+func (s *Service) recentDenials(ctx context.Context, tenantID, ownerUserID int) ([]ControlPlaneRecentDenial, error) {
+	// 收窄必须在 SQL 层、且先于 Limit：查全量后在内存里丢弃会让「最近 10 条」
+	// 被他人记录占满（本人一条都看不到），且他人数据已经越过 DB 边界进进程。
+	predicates := []predicate.ToolInvocation{
+		toolinvocation.TenantIDEQ(tenantID),
+		toolinvocation.DryRunEQ(false),
+		toolinvocation.StatusEQ(deniedStatus),
+	}
+	if ownerUserID > 0 {
+		predicates = append(predicates, toolinvocation.UserIDEQ(ownerUserID))
+	}
 	rows, err := s.entClient.ToolInvocation.Query().
-		Where(
-			toolinvocation.TenantIDEQ(tenantID),
-			toolinvocation.DryRunEQ(false),
-			toolinvocation.StatusEQ(deniedStatus),
-		).
+		Where(predicates...).
 		Order(ent.Desc(toolinvocation.FieldCreatedAt)).
 		Limit(controlPlaneDenialLimit).
 		All(ctx)

@@ -13,5 +13,11 @@ import "context"
 //
 // 只在测试里用来注入带毒仓储；正常调用走 Service.GetControlPlaneOverview。
 func ControlPlaneWithRepoForTest(ctx context.Context, s *Service, repo Repository, tenantID int, role string) (*ControlPlaneOverview, error) {
-	return s.getControlPlaneOverview(ctx, repo, tenantID, role)
+	return s.getControlPlaneOverview(ctx, repo, tenantID, role, 0)
+}
+
+// ControlPlaneWithRepoScopedForTest 让「按发起人收窄」的判据可被证明：
+// 注入带毒仓储 + 指定 ownerUserID，验证收窄分支确实生效。
+func ControlPlaneWithRepoScopedForTest(ctx context.Context, s *Service, repo Repository, tenantID int, role string, ownerUserID int) (*ControlPlaneOverview, error) {
+	return s.getControlPlaneOverview(ctx, repo, tenantID, role, ownerUserID)
 }
