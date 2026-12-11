@@ -6,6 +6,7 @@ import (
 	"strconv"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -331,16 +332,17 @@ func TestTimerScheduler_ScheduleAndFire(t *testing.T) {
 	err = scheduler.Schedule(ctx, record)
 	require.NoError(t, err)
 
-	time.Sleep(300 * time.Millisecond)
+	// 回调由 time.AfterFunc 异步执行；固定 sleep 在全量并发的 CPU 争抢下
+	// 不可靠（同族 r52 已实测假红）。确定性等待最终不变量「状态收敛 completed」：
+	// CASComplete 在 callback 成功后执行，故 completed 必然意味回调链已完整走完。
+	require.Eventually(t, func() bool {
+		final, err := store.GetByTimerID(ctx, created.TimerID)
+		return err == nil && final.Status == string(TimerStatusCompleted)
+	}, 5*time.Second, 10*time.Millisecond, "timer 必须在超时内收敛为 completed")
 
 	firedMu.Lock()
 	assert.Equal(t, created.TimerID, firedTimerID)
 	firedMu.Unlock()
-
-	final, err := store.GetByTimerID(ctx, created.TimerID)
-	require.NoError(t, err)
-	// 回调成功后 fired 必须收敛为 completed；fired 只是执行中的中间态。
-	assert.Equal(t, string(TimerStatusCompleted), final.Status)
 }
 
 func TestTimerScheduler_Cancel(t *testing.T) {
@@ -378,7 +380,19 @@ func TestTimerScheduler_Recovery(t *testing.T) {
 	ctx := context.Background()
 
 	past := time.Now().Add(-10 * time.Minute)
-	_, err := store.Create(ctx, &CreateTimerRequest{
+
+	var firedCount atomic.Int32
+	scheduler := NewTimerScheduler(TimerSchedulerConfig{
+		Client: client,
+		Store:  store,
+		Logger: zaptest.NewLogger(t).Sugar(),
+		Callback: func(ctx context.Context, timer *TimerRecord) error {
+			firedCount.Add(1)
+			return nil
+		},
+	})
+
+	created, err := store.Create(ctx, &CreateTimerRequest{
 		TimerType:            TimerTypeIntermediate,
 		ProcessDefinitionKey: "rec_proc",
 		TimerExpression:      "PT5M",
@@ -388,30 +402,20 @@ func TestTimerScheduler_Recovery(t *testing.T) {
 	})
 	require.NoError(t, err)
 
-	var firedCount int
-	scheduler := NewTimerScheduler(TimerSchedulerConfig{
-		Client: client,
-		Store:  store,
-		Logger: zaptest.NewLogger(t).Sugar(),
-		Callback: func(ctx context.Context, timer *TimerRecord) error {
-			firedCount++
-			return nil
-		},
-	})
-
 	err = scheduler.Start(ctx)
 	require.NoError(t, err)
 	defer scheduler.Stop()
 
-	time.Sleep(300 * time.Millisecond)
+	// recover 把过期 pending timer 重新调度并触发回调；回调由后台 goroutine
+	// 异步执行，固定 sleep 会假绿/假红。确定性等待该 timer 收敛 completed，
+	// 并断言回调恰好触发一次——原测试把 timerCount/fired 用 `_ =` 丢弃，
+	// 实际只验证「不 panic」，是假绿。
+	require.Eventually(t, func() bool {
+		final, err := store.GetByTimerID(ctx, created.TimerID)
+		return err == nil && final.Status == string(TimerStatusCompleted)
+	}, 5*time.Second, 10*time.Millisecond, "过期 timer 必须在超时内被 recover 重驱并收敛 completed")
 
-	scheduler.mu.Lock()
-	timerCount := len(scheduler.timers)
-	scheduler.mu.Unlock()
-	_ = timerCount
-
-	fired, _, _, _ := scheduler.Metrics().Snapshot()
-	_ = fired
+	assert.Equal(t, int32(1), firedCount.Load(), "recover 重驱的回调必须恰好触发一次")
 }
 
 func TestTimerMetrics_Snapshot(t *testing.T) {
