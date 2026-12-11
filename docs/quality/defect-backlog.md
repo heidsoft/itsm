@@ -152,6 +152,21 @@ fix(incident): keep business recovery confirmation retryable)
 - **修复方案**：后续轮次逐个场景跑真实浏览器并落证据包；禁止直接改数据库代替用户操作。
 - **验收证据**：本轮**未通过**，不得标记 E2E Passed。
 
+## QA-0309 — 工作流实例详情页把接口失败伪装成无数据（P1，前端可用性）
+
+- **影响范围**：`/workflow/instances` 详情弹窗与 `/workflow/instances/[id]` 深链页三个 Tab。
+- **复现步骤**：登录 → 打开任一实例详情 → 拦截 `getInstance` / `getNodeInstances` / `getProcessTimeline` 使其返回 5xx →
+  基本信息 Tab 永久显示「正在加载基本信息...」；任务 Tab 显示「暂无任务数据」；
+  执行历史 Tab 的错误按钮标注「重试」但点击不发请求。
+- **根因**：`loadDetail` 对三路请求统一 `.catch(() => null/[])`，把失败与空结果合并；
+  摘要失败时保留旧 `summary` 快照；执行历史错误态未绑定 `onAction`。
+- **涉及代码**：`itsm-frontend/src/components/workflow/WorkflowInstanceDetail.tsx`。
+- **修复**：三路各自记录失败标志；摘要失败清空旧快照；三个 Tab 分别进入错误态并绑定可重试动作，
+  清掉重试后仍显示旧数据的可能。
+- **回归用例**：`.../__tests__/WorkflowInstanceDetail.error-honesty.test.tsx`（3 例）。
+- **验收证据**：3 例修复前精确红；三路反向注入各精确红 1 例；`cmp` 逐字恢复后复绿；
+  相关 4 suites / 29 tests 与工作流组件 14 suites / 175 tests 全绿。
+
 ## 已关闭的历史问题（仅列与本轮相关者）
 
 | ID | 原级别 | 关闭依据 |

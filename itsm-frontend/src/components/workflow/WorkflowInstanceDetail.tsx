@@ -222,6 +222,10 @@ export const WorkflowInstanceDetail: React.FC<WorkflowInstanceDetailProps> = ({
   const [loading, setLoading] = useState(false);
   const [summary, setSummary] = useState<InstanceSummary | undefined>(initialInstance);
   const [tasks, setTasks] = useState<NodeInstance[]>([]);
+  // 三路数据各自的成功/失败必须分开记录：把它们统一吞成 null/[] 会让
+  // 「接口失败」显示成「正在加载」或「暂无数据」，用户无法判断该重试还是继续等待。
+  const [instanceFailed, setInstanceFailed] = useState(false);
+  const [tasksFailed, setTasksFailed] = useState(false);
   const [timelineFailed, setTimelineFailed] = useState(false);
   const [auditLogs, setAuditLogs] = useState<ProcessTimelineEntry[]>([]);
   // 流程定义 XML 只在「流程进度」Tab 首次打开时拉取：定义体量大（prod 实测
@@ -257,23 +261,51 @@ export const WorkflowInstanceDetail: React.FC<WorkflowInstanceDetailProps> = ({
     initialSummaryConsumedRef.current = true;
     try {
       setLoading(true);
+      // 每路请求单独标记失败，不再把异常吞成「没有数据」。
+      // reuseInitial 是列表弹窗复用的正常分支，不算实例加载失败。
+      let instanceRequestFailed = false;
+      let tasksRequestFailed = false;
+      let timelineRequestFailed = false;
       const [instance, fetchedTasks, timeline] = await Promise.all([
-        reuseInitial ? Promise.resolve(null) : WorkflowApi.getInstance(instanceId).catch(() => null),
-        WorkflowApi.getNodeInstances(instanceId).catch(() => [] as NodeInstance[]),
-        BPMNDashboardApi.getProcessTimeline(instanceId).catch(() => null),
+        reuseInitial
+          ? Promise.resolve(null)
+          : WorkflowApi.getInstance(instanceId).catch(() => {
+              instanceRequestFailed = true;
+              return null;
+            }),
+        WorkflowApi.getNodeInstances(instanceId).catch(() => {
+          tasksRequestFailed = true;
+          return [] as NodeInstance[];
+        }),
+        BPMNDashboardApi.getProcessTimeline(instanceId).catch(() => {
+          timelineRequestFailed = true;
+          return null;
+        }),
       ]);
       // 乱序响应：更晚发起的请求已经接管，本次结果整体丢弃。
       if (seq !== requestSeqRef.current) return;
       if (instance) {
         setSummary(toSummary(instance));
+      } else if (instanceRequestFailed) {
+        // 摘要拉取失败时必须清掉旧快照，避免继续展示上一次的旧状态/旧节点。
+        setSummary(undefined);
       }
+      setInstanceFailed(instanceRequestFailed);
       setTasks(fetchedTasks || []);
-      setTimelineFailed(timeline === null);
+      setTasksFailed(tasksRequestFailed);
+      setTimelineFailed(timelineRequestFailed);
       setAuditLogs(timeline ?? []);
     } catch (error) {
       if (seq !== requestSeqRef.current) return;
       console.error('Failed to load instance detail:', error);
       message.error('加载实例详情失败');
+      // 兜底异常同样不能伪装成「没有数据」：三路统一进入错误态。
+      setSummary(undefined);
+      setInstanceFailed(true);
+      setTasks([]);
+      setTasksFailed(true);
+      setTimelineFailed(true);
+      setAuditLogs([]);
     } finally {
       if (seq === requestSeqRef.current) setLoading(false);
     }
@@ -285,6 +317,8 @@ export const WorkflowInstanceDetail: React.FC<WorkflowInstanceDetailProps> = ({
     // 甚至因为定义 Key 未变而一直停在 A 的画布上。
     setSummary(initialInstance);
     setTasks([]);
+    setInstanceFailed(false);
+    setTasksFailed(false);
     setAuditLogs([]);
     setTimelineFailed(false);
     setDefinitionXml(undefined);
@@ -506,6 +540,18 @@ export const WorkflowInstanceDetail: React.FC<WorkflowInstanceDetailProps> = ({
               </Descriptions.Item>
             )}
           </Descriptions>
+        ) : instanceFailed ? (
+          <LoadingEmptyError
+            state="error"
+            error={{
+              title: '实例信息加载失败',
+              description: '无法读取实例摘要，请检查网络或服务后重试；此时不应视为实例不存在。',
+              actionText: '重新加载实例信息',
+              onAction: () => {
+                void loadDetail({ refresh: true });
+              },
+            }}
+          />
         ) : (
           <LoadingEmptyError
             state="loading"
@@ -567,8 +613,18 @@ export const WorkflowInstanceDetail: React.FC<WorkflowInstanceDetailProps> = ({
         label: `任务列表 (${tasks.length})`,
         children: (
           <LoadingEmptyError
-            state={loading ? 'loading' : tasks.length === 0 ? 'empty' : 'success'}
+            state={
+              loading ? 'loading' : tasksFailed ? 'error' : tasks.length === 0 ? 'empty' : 'success'
+            }
             loadingText="正在加载任务列表..."
+            error={{
+              title: '任务列表加载失败',
+              description: '无法确认该实例是否产生任务，请检查网络或服务后重试；此时不应视为没有任务。',
+              actionText: '重新加载任务列表',
+              onAction: () => {
+                void loadDetail({ refresh: true });
+              },
+            }}
             empty={{
               title: '暂无任务数据',
               description: '该流程实例还没有产生任何任务',
@@ -591,7 +647,14 @@ export const WorkflowInstanceDetail: React.FC<WorkflowInstanceDetailProps> = ({
           <LoadingEmptyError
             state={loading ? 'loading' : timelineFailed ? 'error' : auditLogs.length === 0 ? 'empty' : 'success'}
             loadingText="正在加载执行历史..."
-            error={{ title: '执行历史加载失败', description: '请刷新实例详情后重试' }}
+            error={{
+              title: '执行历史加载失败',
+              description: '无法读取执行记录，请重试；此时不应视为实例没有执行历史。',
+              actionText: '重新加载执行历史',
+              onAction: () => {
+                void loadDetail({ refresh: true });
+              },
+            }}
             empty={{
               title: '暂无执行历史',
               description: '该流程实例还没有执行记录',
@@ -669,7 +732,9 @@ export const WorkflowInstanceDetail: React.FC<WorkflowInstanceDetailProps> = ({
     [
       loading,
       summary,
+      instanceFailed,
       tasks,
+      tasksFailed,
       auditLogs,
       timelineFailed,
       taskColumns,
