@@ -1,5 +1,19 @@
 ## [Unreleased]
 
+- **Fix（供应链 / Go 标准库漏洞，V4.0 r49）**：Go 1.26.11 的标准库带 5 个已披露漏洞
+  （`GO-2026-7037` / `GO-2026-7039` 等，涉及 `net/http`、`mime/multipart`），
+  `Go Vulnerability Check` 门禁在 2026-12-11 起对**所有分支**变红——这是漏洞库索引更新
+  导致的基线漂移，与任何具体 PR 的改动无关，但会阻塞全部在途 PR。升级 Go 到
+  `1.26.12`（`go.mod` 的 `go` 指令 + `Dockerfile.prod` 的 builder 基础镜像，两处必须同改；
+  CI 的 `go-version-file: itsm-backend/go.mod` 会自动跟随）。升到 1.26.12 后 std 库漏洞消失，
+  但暴露出此前被 std 库漏洞掩盖的 `golang.org/x/net` 的 `GO-2026-7052`
+  （`ReverseProxy` 转发大量 trailer 时 CPU 耗尽，Fixed in `x/net@v0.64.0`），
+  一并升级 `x/net` 到 `v0.64.0`（连带 `x/crypto` 到 `v0.60.0`）。验证：`govulncheck ./...`
+  从「affected by 1 vulnerability」变为 **`No vulnerabilities found.`**（exit 0）；
+  `go build ./...` 全量编译通过；`handlers/learning`、`handlers/incident`、`handlers/rbac`、
+  `middleware`、`internal/layering` 五个包测试全绿（layering 棘轮守卫未被突破）。
+  未采用「加豁免让门禁变绿」的方式绕过——那会把真实的 std 库与 x/net 漏洞留在生产镜像里。
+
 - 修复技能发布：审批期间若候选被另一位管理员拒绝，发布不再覆盖拒绝结果，也不会凭空生成一条已发布技能版本。
 
 - **Feat（AI / Agent Learning Plane 学习控制面）**：原 PR #203 的第 2/3 步。把「技能自我改进」从
