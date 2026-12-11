@@ -426,7 +426,7 @@ func TestDryRun_VisibleInRunReplayWithFlag(t *testing.T) {
 	executeToolAsCtx(t, f.handler, ctx, f.tenantID, f.userID, authz.PrincipalHuman,
 		`{"name":"probe_write_ticket","args":{"ticketId":1}}`)
 
-	status, replay := getRunInvocations(t, f.handler, f.tenantID, "run_dry_replay")
+	status, replay := getRunInvocations(t, f.handler, f.tenantID, f.userID, "run_dry_replay")
 	require.Equal(t, http.StatusOK, status)
 	require.Len(t, replay.Data.Items, 2, "同一 run_id 下预演与真实调用都要能取到")
 
@@ -438,7 +438,7 @@ func TestDryRun_VisibleInRunReplayWithFlag(t *testing.T) {
 	require.Equal(t, "pending", replay.Data.Items[1].Status)
 
 	// 详情读面同样必须暴露该字段：只在一处暴露会造成「列表有、详情缺」的漂移。
-	detailStatus, detail := getInvocationWithDryRun(t, f.handler, f.tenantID, replay.Data.Items[0].ID)
+	detailStatus, detail := getInvocationWithDryRun(t, f.handler, f.tenantID, f.userID, replay.Data.Items[0].ID)
 	require.Equal(t, http.StatusOK, detailStatus)
 	require.True(t, detail.Data.DryRun, "详情读面必须同样返回 dryRun")
 }
@@ -456,11 +456,16 @@ type invocationDetailWithDryRun struct {
 	} `json:"data"`
 }
 
-func getInvocationWithDryRun(t *testing.T, h *ai.Handler, tenantID, id int) (int, invocationDetailWithDryRun) {
+// getInvocationWithDryRun 取单条调用的详情。
+//
+// userID 必须传入：详情读面按发起人收窄（V4.0 r36），缺失 user_id 会被
+// handler 判为身份缺失（401）。
+func getInvocationWithDryRun(t *testing.T, h *ai.Handler, tenantID, userID, id int) (int, invocationDetailWithDryRun) {
 	t.Helper()
 	r := gin.New()
 	r.GET("/api/v1/agent/tools/:id", func(c *gin.Context) {
 		c.Set("tenant_id", tenantID)
+		c.Set("user_id", userID)
 		h.GetToolInvocation(c)
 	})
 	w := httptest.NewRecorder()
@@ -590,11 +595,16 @@ func listPendingInvocations(t *testing.T, h *ai.Handler, tenantID, userID int) (
 	return w.Code, d
 }
 
-func getRunInvocations(t *testing.T, h *ai.Handler, tenantID int, runID string) (int, invocationList) {
+// getRunInvocations 取某运行轮次的证据链。
+//
+// userID 必须传入：轮次读面按发起人收窄（V4.0 r36，无 ai:approve 只看本人
+// 发起），缺失 user_id 会被 handler 判为身份缺失（401）。
+func getRunInvocations(t *testing.T, h *ai.Handler, tenantID, userID int, runID string) (int, invocationList) {
 	t.Helper()
 	r := gin.New()
 	r.GET("/api/v1/agent/runs/:runId/invocations", func(c *gin.Context) {
 		c.Set("tenant_id", tenantID)
+		c.Set("user_id", userID)
 		h.ListRunInvocations(c)
 	})
 	w := httptest.NewRecorder()

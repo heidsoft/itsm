@@ -12,6 +12,7 @@ import (
 	"github.com/stretchr/testify/require"
 	"go.uber.org/zap"
 
+	"itsm-backend/ent"
 	"itsm-backend/ent/enttest"
 	"itsm-backend/ent/toolinvocation"
 	"itsm-backend/handlers/ai"
@@ -85,6 +86,13 @@ func TestToolInvocationBusinessRefsPersist(t *testing.T) {
 	assert.Equal(t, 404, invocations[0].ChangeID)
 }
 
+// bizRefFixtureUserID 是本夹具里「请求方用户」的 ID。
+//
+// 必须与 mock 记录的 UserID 一致：详情读面按发起人收窄（V4.0 r36，无
+// ai:approve 只看本人发起），两者不一致会让请求方读不到记录，表现为
+// 「业务外键断言失败」而根因是夹具不自洽。
+const bizRefFixtureUserID = 1
+
 // bizRefRepo 覆盖两个查询方法，让 handler 测试拿到带业务外键的记录。
 type bizRefRepo struct{ rbacMockRepo }
 
@@ -92,15 +100,33 @@ func (r *bizRefRepo) GetToolInvocation(_ context.Context, id, _ int) (*ai.ToolIn
 	return &ai.ToolInvocation{ID: id, TicketID: 501, ChangeID: 601, ToolName: "analyze_ddl", Status: "success"}, nil
 }
 
+// GetToolInvocationScoped 对齐真实仓储的收窄语义：ownerUserID > 0 时只返回
+// 该用户发起的记录。
+func (r *bizRefRepo) GetToolInvocationScoped(_ context.Context, id, _, ownerUserID int) (*ai.ToolInvocation, error) {
+	if ownerUserID > 0 && ownerUserID != bizRefFixtureUserID {
+		return nil, &ent.NotFoundError{}
+	}
+	return &ai.ToolInvocation{ID: id, TicketID: 501, ChangeID: 601, ToolName: "analyze_ddl", Status: "success", UserID: bizRefFixtureUserID}, nil
+}
+
 func (r *bizRefRepo) ListToolInvocations(_ context.Context, _ ai.ToolInvocationListFilter) ([]*ai.ToolInvocation, error) {
 	return []*ai.ToolInvocation{{ID: 1, TicketID: 501, ChangeID: 601, ToolName: "analyze_ddl", Status: "success"}}, nil
 }
 
-func (r *bizRefRepo) ListToolInvocationsByRun(_ context.Context, _ int, runID string) ([]*ai.ToolInvocation, error) {
+func (r *bizRefRepo) ListToolInvocationsByRun(ctx context.Context, tenantID int, runID string) ([]*ai.ToolInvocation, error) {
+	return r.ListToolInvocationsByRunScoped(ctx, tenantID, runID, 0)
+}
+
+// ListToolInvocationsByRunScoped 对齐真实仓储：ownerUserID > 0 时只返回
+// 该用户发起的调用。
+func (r *bizRefRepo) ListToolInvocationsByRunScoped(_ context.Context, _ int, runID string, ownerUserID int) ([]*ai.ToolInvocation, error) {
 	if runID == "" {
 		return []*ai.ToolInvocation{}, nil
 	}
-	return []*ai.ToolInvocation{{ID: 1, TicketID: 501, ChangeID: 601, ToolName: "analyze_ddl", Status: "success", RunID: runID}}, nil
+	if ownerUserID > 0 && ownerUserID != bizRefFixtureUserID {
+		return []*ai.ToolInvocation{}, nil
+	}
+	return []*ai.ToolInvocation{{ID: 1, TicketID: 501, ChangeID: 601, ToolName: "analyze_ddl", Status: "success", RunID: runID, UserID: bizRefFixtureUserID}}, nil
 }
 
 // 锁定 GET invocations 详情与列表响应都暴露 B6 业务外键，防止文档与实现漂移。
@@ -122,7 +148,7 @@ func TestToolInvocationBizRefsInHTTPResponse(t *testing.T) {
 			r := gin.New()
 			r.GET(tc.route, func(c *gin.Context) {
 				c.Set("tenant_id", 10)
-				c.Set("user_id", 1)
+				c.Set("user_id", bizRefFixtureUserID)
 				tc.handler(c)
 			})
 			path := tc.route

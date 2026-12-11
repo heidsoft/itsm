@@ -101,6 +101,13 @@ func (m *rbacMockRepo) GetToolInvocation(_ context.Context, _ int, _ int) (*ai.T
 	return nil, nil
 }
 
+// GetToolInvocationScoped 的 mock 语义：ownerUserID > 0 表示「只读本人发起的」。
+// 本 mock 不存真实数据，直接返回 nil, nil —— 调用方按「查不到」处理，
+// 与本文件其余零值方法一致（这些用例只关心 Gate 2 判定，不关心读面内容）。
+func (m *rbacMockRepo) GetToolInvocationScoped(_ context.Context, _, _, _ int) (*ai.ToolInvocation, error) {
+	return nil, nil
+}
+
 func (m *rbacMockRepo) DecideToolInvocation(_ context.Context, id, _, _ int, approve bool, reason string) (*ai.ToolInvocation, error) {
 	m.mu.Lock()
 	defer m.mu.Unlock()
@@ -147,12 +154,22 @@ func (m *rbacMockRepo) CountToolInvocationsByApprovalState(_ context.Context, _ 
 // ListToolInvocationsByRun 按运行轮次过滤 mock 里的调用记录。
 // 真实仓储按 (tenant_id, run_id) 查；mock 也照同一口径过滤，
 // 否则「按 run 取证据链」的测试会拿到全量记录而假绿。
-func (m *rbacMockRepo) ListToolInvocationsByRun(_ context.Context, _ int, runID string) ([]*ai.ToolInvocation, error) {
+func (m *rbacMockRepo) ListToolInvocationsByRun(ctx context.Context, tenantID int, runID string) ([]*ai.ToolInvocation, error) {
+	return m.ListToolInvocationsByRunScoped(ctx, tenantID, runID, 0)
+}
+
+// ListToolInvocationsByRunScoped 与真实仓储同口径：ownerUserID > 0 时
+// 只返回该用户发起的调用。mock 不实现这层收窄就会让「普通用户看整轮」
+// 的用例假绿——真实仓储有谓词，mock 没有。
+func (m *rbacMockRepo) ListToolInvocationsByRunScoped(_ context.Context, _ int, runID string, ownerUserID int) ([]*ai.ToolInvocation, error) {
 	m.mu.Lock()
 	defer m.mu.Unlock()
 	out := make([]*ai.ToolInvocation, 0, len(m.toolInvocations))
 	for _, inv := range m.toolInvocations {
 		if inv.RunID == runID && runID != "" {
+			if ownerUserID > 0 && inv.UserID != ownerUserID {
+				continue
+			}
 			out = append(out, inv)
 		}
 	}

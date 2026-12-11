@@ -53,7 +53,19 @@ type Repository interface {
 
 	// Tool Invocations
 	CreateToolInvocation(ctx context.Context, i *ToolInvocation) (*ToolInvocation, error)
+	// GetToolInvocation 按 id + 租户读单条调用（不按发起人收窄）。
+	//
+	// ⚠️ 这是**内部/审批路径**用的读法：服务层 ReviewInvocation 与 ApproveTool
+	// 需要读到他人发起的记录才能完成审批链。HTTP 读面不得直接用它——
+	// 详情端点 GET /agent/tools/:id 必须走 GetToolInvocationScoped 收窄，
+	// 否则普通用户（持 ai:read、end_user 就有）能读走全租户的调用参数。
 	GetToolInvocation(ctx context.Context, id int, tenantID int) (*ToolInvocation, error)
+	// GetToolInvocationScoped 是详情读面的收口入口：ownerUserID > 0 时只返回
+	// 该用户自己发起的调用，查不到即「不可见」（不区分「不存在」与「存在但
+	// 不属于你」——详情端点是按 id 精确寻址，错误差异本身会暴露 id 存在性）。
+	//
+	// ownerUserID = 0 表示不按发起人收窄（审批人/内部路径）。
+	GetToolInvocationScoped(ctx context.Context, id, tenantID, ownerUserID int) (*ToolInvocation, error)
 	DecideToolInvocation(ctx context.Context, id, tenantID, actorID int, approve bool, reason string) (*ToolInvocation, error)
 	ListToolInvocations(ctx context.Context, f ToolInvocationListFilter) ([]*ToolInvocation, error)
 	// CountToolInvocationsByApprovalState 按审批态分组计数（键 = approval_state）。
@@ -80,7 +92,17 @@ type Repository interface {
 	//
 	// 必须带 tenant_id 谓词：run_id 是客户端可影响的字符串，仅按 run 查等于
 	// 允许跨租户读取他人运行记录。
+	//
+	// ⚠️ 这是**租户级**读法。HTTP 读面 GET /agent/runs/:runId/invocations
+	// 必须走 ListToolInvocationsByRunScoped 按发起人收窄——否则普通用户
+	// 拿到 run_id 就能读走整轮他人的调用链（工具名 + 参数 + 策略版本）。
 	ListToolInvocationsByRun(ctx context.Context, tenantID int, runID string) ([]*ToolInvocation, error)
+	// ListToolInvocationsByRunScoped 是轮次读面的收口入口：ownerUserID > 0 时
+	// 只返回该用户自己发起的调用；ownerUserID = 0 表示不收窄（审批人/内部）。
+	//
+	// 收窄必须在 SQL 层做：查全量后在内存里丢弃会让「轮次里有多少步」
+	// 这个审计语义失真（调用方会以为这一轮只有自己那一步）。
+	ListToolInvocationsByRunScoped(ctx context.Context, tenantID int, runID string, ownerUserID int) ([]*ToolInvocation, error)
 
 	// Root Cause Analysis
 	CreateRCA(ctx context.Context, r *RootCauseAnalysis) (*RootCauseAnalysis, error)

@@ -1149,6 +1149,22 @@ func (h *Handler) CreateTicketByAI(c *gin.Context) {
 
 // GetToolInvocation handles GET /api/v1/agent/tools/:id
 // 查询工具执行记录（跨租户隔离）
+//
+// 读面收口（V4.0 r36）：路由闸只有 ai:read（end_user 持有），而仓储原实现
+// 只按 tenant_id 过滤——普通用户只要知道一个 invocation id 就能读走全租户
+// 任何人的调用详情：工具名、风险等级、**服务端解包后的真实参数**（可能带
+// 凭据、内网地址、他人单据内容）、执行结果、策略版本。
+//
+// 与 r18 已修的列表读面同源判据：「能看见」与「能审批」是两个层次的权限。
+// r18 把列表收口了，详情与轮次两条读面漏了——列表安全而详情可越权，
+// 是最容易被误判为「已收口」的状态。
+//
+// 现在按 ai:approve 分段（判定入口与审批端点同源）：
+//   - 持 ai:approve → 租户全量（审批链需要读他人参数，不破）；
+//   - 不持          → 仅本人发起；读他人的按「不存在」处理（404），
+//     与「不存在」同码，避免从错误差异反推 id 存在性；
+//   - 判定不可读（entClient=nil）→ fail-closed 收窄到本人；
+//   - 缺 user_id → 401，不得静默按租户全量。
 func (h *Handler) GetToolInvocation(c *gin.Context) {
 	idStr := c.Param("id")
 	id, err := strconv.Atoi(idStr)
@@ -1161,16 +1177,54 @@ func (h *Handler) GetToolInvocation(c *gin.Context) {
 		common.Fail(c, common.AuthFailedCode, "租户信息缺失")
 		return
 	}
+	userID := c.GetInt("user_id")
+	if userID <= 0 {
+		common.Fail(c, common.AuthFailedCode, "用户信息缺失")
+		return
+	}
 
-	inv, err := h.svc.repo.GetToolInvocation(c.Request.Context(), id, tenantID)
+	ownerUserID := h.invocationReadScope(c, tenantID, userID)
+	inv, err := h.svc.repo.GetToolInvocationScoped(c.Request.Context(), id, tenantID, ownerUserID)
 	if err != nil {
-		common.Fail(c, common.NotFoundCode, "invocation not found")
+		if ent.IsNotFound(err) {
+			// 「不存在」与「存在但不属于你」同码：不从错误差异暴露 id 存在性。
+			common.Fail(c, common.NotFoundCode, "invocation not found")
+			return
+		}
+		h.svc.logger.Warnw("查询工具调用详情失败", "error", err, "tenantID", tenantID)
+		common.Fail(c, common.InternalErrorCode, "查询工具调用失败")
 		return
 	}
 	// 统一走 toolInvocationView：此前这里手写一份 gin.H，导致新增审计字段
 	// （policyVersion/runId）只在列表页出现、详情页缺失。审计字段的字段级
 	// 漂移比缺字段更糟——详情页是复查单条调用时唯一会看的页面。
 	common.Success(c, h.toolInvocationView(c.Request.Context(), tenantID, inv))
+}
+
+// invocationReadScope 计算工具调用读面的「按发起人收窄」参数。
+//
+// 返回 ownerUserID：
+//   - 0 → 不收窄（持 ai:approve 的审批人视角，与列表读面同一判定）；
+//   - > 0 → 只读该用户发起的记录（普通用户视角 / 判定不可读时的 fail-closed）。
+//
+// 判定入口必须与审批端点 POST /agent/tools/:id/approve 同源：
+// 用 middleware.AuthorizeResource（多角色，主角色 + 附加角色）而不是
+// 单角色便捷入口——只读主角色会让「附加角色授予的 ai:approve」失效，
+// 表现为「审批队列是空的」而不是报错。
+//
+// entClient 为 nil 时判定必然不可读，此时**收窄**（返回 userID）而不是
+// 放宽：权限系统读不出来时，「看得更多」永远是错的那一侧。
+//
+// 三条读面（列表 / 详情 / 轮次）共用这一个函数：分段口径一旦分叉，
+// 就会出现「列表里看不到、详情里能点开」这种前后不一致的越权缺口。
+func (h *Handler) invocationReadScope(c *gin.Context, tenantID, userID int) int {
+	canApprove := h.svc.entClient != nil &&
+		middleware.AuthorizeResource(c.Request.Context(), h.svc.entClient,
+			middleware.GetContextRoles(c), "ai", "approve", tenantID)
+	if canApprove {
+		return 0
+	}
+	return userID
 }
 
 // invocationPolicyMeta 返回该工具对应权限码的风险摘要，供展示面使用。
@@ -1270,14 +1324,11 @@ func (h *Handler) ListToolInvocations(c *gin.Context) {
 	// 无 ai:approve 则收窄到本人发起；判定不可读时 middleware 侧 fail-closed
 	// （返回 false），即「读不出权限就不给租户全量视图」，这是安全的一侧。
 	//
-	// 用 AuthorizeResource（多角色）而不是 HasResourcePermission（单角色）：
-	// RBACMiddleware 会把主角色 + 附加角色物化到 context，附加角色同样是
-	// 生效角色。只读主角色会让「附加角色授予的 ai:approve」失效——用户
-	// 实际能审批（审批端点走同一多角色入口），却在这里被降级成只看自己的，
-	// 表现为「队列是空的」而不是报错。判定入口必须与审批端点同源。
-	canApprove := h.svc.entClient != nil &&
-		middleware.AuthorizeResource(c.Request.Context(), h.svc.entClient,
-			middleware.GetContextRoles(c), "ai", "approve", tenantID)
+	// 判定与详情 / 轮次两条读面共用 invocationReadScope：三处各写一份判定
+	// 必然漂移，漂移的后果是「列表里看不到、详情里能点开」这种前后不一致
+	// 的越权缺口——比单点越权更难被发现。
+	ownerUserID := h.invocationReadScope(c, tenantID, userID)
+	canApprove := ownerUserID == 0
 
 	filter := ToolInvocationListFilter{
 		TenantID:      tenantID,
@@ -1355,6 +1406,12 @@ func (h *Handler) ControlPlaneOverview(c *gin.Context) {
 // 跨租户隔离：run_id 是调用方可传的字符串，仓储层强制带 tenant_id 谓词；
 // 若只按 run_id 查，任何人都能读到别人的运行记录。
 //
+// 读面收口（V4.0 r36）：租户隔离挡不住**同租户内**的越权——run_id 由服务端
+// 生成（run_ + 32 hex）但会随响应回传给调用方，拿到别人的 run_id 就能读走
+// 整轮证据链（工具名 + 真实参数 + 结果 + 策略版本）。路由闸只有 ai:read
+// （end_user 持有），因此按 ai:approve 分段：持码看整轮，不持只看本人发起。
+// 判定与列表 / 详情两条读面共用 invocationReadScope，避免口径分叉。
+//
 // 空 run_id 返回 400 而不是全表：空串语义是「不属于任何运行轮次」，
 // 没有可聚合的内容，静默返回空集会让调用方以为「这轮什么都没做」。
 func (h *Handler) ListRunInvocations(c *gin.Context) {
@@ -1362,6 +1419,11 @@ func (h *Handler) ListRunInvocations(c *gin.Context) {
 	tenantID := c.GetInt("tenant_id")
 	if tenantID == 0 {
 		common.Fail(c, common.AuthFailedCode, "租户信息缺失")
+		return
+	}
+	userID := c.GetInt("user_id")
+	if userID <= 0 {
+		common.Fail(c, common.AuthFailedCode, "用户信息缺失")
 		return
 	}
 	if runID == "" {
@@ -1375,7 +1437,8 @@ func (h *Handler) ListRunInvocations(c *gin.Context) {
 		return
 	}
 
-	invs, err := h.svc.repo.ListToolInvocationsByRun(c.Request.Context(), tenantID, runID)
+	ownerUserID := h.invocationReadScope(c, tenantID, userID)
+	invs, err := h.svc.repo.ListToolInvocationsByRunScoped(c.Request.Context(), tenantID, runID, ownerUserID)
 	if err != nil {
 		h.svc.logger.Warnw("按运行轮次查询工具调用失败",
 			"error", err, "tenantID", tenantID, "runId", runID)

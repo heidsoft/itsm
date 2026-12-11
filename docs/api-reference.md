@@ -2889,6 +2889,42 @@ Authorization: Bearer <accessToken>
 `POST /api/v1/ai/tickets/{id}/analyze` 同批补 `ticket:read` 双权限（与
 investigate / incident analyze 同口径）。
 
+**工具调用「详情」与「按运行轮次」读面的越权收口（2026-12-10）**：上一条
+只收口了**列表**读面，同域的另外两条读面漏了——`GET /api/v1/agent/tools/{id}`
+（详情）与 `GET /api/v1/agent/runs/{runId}/invocations`（运行轮次证据链）
+的路由闸同样只有 `ai:read`（`end_user` 默认持有），而仓储原实现只按
+`tenant_id`（+ `run_id`）过滤。于是普通用户只要拿到一个 invocation id 或
+run_id，就能读走全租户他人的工具调用：工具名、风险等级、**服务端解包后的
+真实参数**（可能含凭据、内网地址、他人单据内容）、执行结果、审批态与策略版本。
+
+「列表安全而详情可越权」是最容易被误判为「已收口」的状态：列表页看不到，
+但知道 id 就能直接点开详情；审批页展开「本轮证据链」会拉出整轮他人调用。
+
+现在两条读面按 `ai:approve` 分段，判定入口与列表读面、与审批端点
+`POST /agent/tools/{id}/approve` **完全同源**（`middleware.AuthorizeResource`
+多角色，主角色 + 附加角色）：
+
+| 持有 `ai:approve` | 详情 `GET /agent/tools/{id}` | 轮次 `GET /agent/runs/{runId}/invocations` |
+|:---|:---|:---|
+| 是 | 租户内任意调用（原行为不变） | 整轮全部调用（原行为不变） |
+| 否 | **仅本人发起**；读他人记录返回 404 / `4004` | **仅本人发起**的调用 |
+| RBAC 真源不可读（`entClient` 为 nil） | fail-closed 收窄到本人 | fail-closed 收窄到本人 |
+
+要点：
+
+- 缺 `user_id` 返回 401 / `2001` 且零数据，不得静默按租户全量；
+- 收窄在 **SQL 层**完成（`user_id` 谓词），不是查全量后在内存丢弃——后者
+  会让他人参数越过数据库边界进入进程，且轮次读面的条数会与真实步骤数不符，
+  审计回放据此推断的因果链就是错的；
+- 详情读他人记录返回 404 而非 403：按 id 精确寻址的端点若用不同错误码，
+  调用方能从错误差异反推某个 id 是否存在；
+- 三条读面（列表 / 详情 / 轮次）共用同一个判定函数 `invocationReadScope`：
+  三处各写一份判定必然漂移，漂移的后果正是「列表里看不到、详情里能点开」；
+- 响应结构与字段集合**完全不变**，只收窄「谁能读到哪一条」（安全修复属行为
+  收窄，非能力回退）；两个端点无 swagger 注解，swagger 产物零漂移。
+
+设计与证据见 `docs/engineering/ai-invocation-detail-readscope-design.md`。
+
 **DDL/SOP 工具与 `ai:triage`（Phase B3–B5，2026-11-17）**：新增权限码
 `ai:triage`（资源动作 `ai:triage`），授予 technician / agent / manager /
 it_admin / change_manager 与 sysadmin，`end_user` 不授。四个新只读工具

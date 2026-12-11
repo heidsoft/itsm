@@ -20,6 +20,7 @@ import (
 	"net/http/httptest"
 	"testing"
 
+	"itsm-backend/ent"
 	"itsm-backend/handlers/ai"
 	"itsm-backend/internal/invocationid"
 	service "itsm-backend/internal/services"
@@ -43,6 +44,16 @@ func (r *auditFieldsRepo) GetToolInvocation(_ context.Context, id, _ int) (*ai.T
 	return r.invocation(id, "run_detail"), nil
 }
 
+// GetToolInvocationScoped 对齐真实仓储的收窄语义：ownerUserID > 0 时
+// 只返回该用户发起的记录（mock 的 invocation 固定 UserID=42）。
+func (r *auditFieldsRepo) GetToolInvocationScoped(_ context.Context, id, _, ownerUserID int) (*ai.ToolInvocation, error) {
+	inv := r.invocation(id, "run_detail")
+	if ownerUserID > 0 && inv.UserID != ownerUserID {
+		return nil, &ent.NotFoundError{}
+	}
+	return inv, nil
+}
+
 func (r *auditFieldsRepo) DecideToolInvocation(_ context.Context, id, _, _ int, _ bool, reason string) (*ai.ToolInvocation, error) {
 	inv := r.invocation(id, "run_decide")
 	inv.ApprovalReason = reason
@@ -63,15 +74,32 @@ func (r *auditFieldsRepo) CountToolInvocationsByApprovalState(_ context.Context,
 	return map[string]int{"pending_agent_two": 2}, nil
 }
 
-func (r *auditFieldsRepo) ListToolInvocationsByRun(_ context.Context, _ int, runID string) ([]*ai.ToolInvocation, error) {
+func (r *auditFieldsRepo) ListToolInvocationsByRun(ctx context.Context, tenantID int, runID string) ([]*ai.ToolInvocation, error) {
+	return r.ListToolInvocationsByRunScoped(ctx, tenantID, runID, 0)
+}
+
+// ListToolInvocationsByRunScoped 对齐真实仓储：ownerUserID > 0 时只返回
+// 该用户发起的调用（mock 的 invocation 固定 UserID=42）。
+func (r *auditFieldsRepo) ListToolInvocationsByRunScoped(_ context.Context, _ int, runID string, ownerUserID int) ([]*ai.ToolInvocation, error) {
 	r.lastRunID = runID
 	if runID == "" {
 		return []*ai.ToolInvocation{}, nil
 	}
 	inv := r.invocation(9, runID)
 	inv.PolicyVersion = "unknown"
+	if ownerUserID > 0 && inv.UserID != ownerUserID {
+		return []*ai.ToolInvocation{}, nil
+	}
 	return []*ai.ToolInvocation{inv}, nil
 }
+
+// auditFieldsFixtureUserID 是本夹具里「请求方用户」的 ID。
+//
+// 必须与 invocation() 里的 UserID 一致：详情与轮次两条读面现在按发起人收窄
+// （V4.0 r36，无 ai:approve 只看本人发起），夹具里的 user_id 与记录里的
+// UserID 不一致会让请求方读不到任何记录，表现为「字段断言失败」而根因是
+// 夹具不自洽——那是最难排查的一类假红。
+const auditFieldsFixtureUserID = 42
 
 func (r *auditFieldsRepo) invocation(id int, runID string) *ai.ToolInvocation {
 	// 服务端信封：工具参数只有 page，主体为 agent。
@@ -86,7 +114,7 @@ func (r *auditFieldsRepo) invocation(id int, runID string) *ai.ToolInvocation {
 		Arguments:       withEnvelope,
 		Status:          "pending",
 		ApprovalState:   "pending_agent_two",
-		UserID:          42,
+		UserID:          auditFieldsFixtureUserID,
 		PermissionCheck: "passed",
 		PolicyVersion:   "a1b2c3d4e5f60718293a4b5c6d7e8f90",
 		RunID:           runID,
@@ -154,10 +182,12 @@ func newAuditFieldsHandler(t *testing.T) (*gin.Engine, *auditFieldsRepo) {
 	r := gin.New()
 	// 统一注入租户与用户：handler 内两处都要求 tenant_id 存在，
 	// 缺失会提前返回 401，掩盖真正的字段断言。
+	// user_id 必须与 invocation() 的 UserID 一致——详情 / 轮次读面按发起人
+	// 收窄（V4.0 r36），两者不一致会让请求方读不到任何记录。
 	withCtx := func(fn gin.HandlerFunc) gin.HandlerFunc {
 		return func(c *gin.Context) {
 			c.Set("tenant_id", 10)
-			c.Set("user_id", 1)
+			c.Set("user_id", auditFieldsFixtureUserID)
 			fn(c)
 		}
 	}
@@ -251,6 +281,9 @@ func TestListRunInvocationsRejectsEmptyRunID(t *testing.T) {
 	c.Request = httptest.NewRequest(http.MethodGet, "/runs//invocations", nil)
 	c.Params = gin.Params{{Key: "runId", Value: ""}}
 	c.Set("tenant_id", 10)
+	// user_id 必须注入：轮次读面要求有效发起人身份（V4.0 r36 收口），
+	// 否则会先被 401 拦下，掩盖「空 runId 应返回 400」这条断言。
+	c.Set("user_id", auditFieldsFixtureUserID)
 
 	h.ListRunInvocations(c)
 
