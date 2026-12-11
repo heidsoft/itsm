@@ -18,6 +18,10 @@
 
 - **Fix（Agent Learning Plane）**：修复并发发布与拒绝竞态——拒绝候选时在状态更新上加乐观锁，已发布技能不会再被拒绝操作覆盖成「rejected」。
 
+- 修复事件业务恢复确认：解决或关闭失败时不再留下「已确认但未关闭」的卡死状态，重试可继续完成闭环。
+fix(incident): keep business recovery confirmation retryable)
+fix(incident): keep business recovery confirmation retryable)
+
 - **Feat（AI / Agent Learning Plane 学习控制面）**：原 PR #203 的第 2/3 步。把「技能自我改进」从
   一次性脚本变成有状态、可审计、可回滚的控制面：技能版本不可变（无 Update 路径，回滚靠
   `parent_version_id` 指向旧版本）、数据集必须 train/val/test 三份非空且不得跨租户泄漏、训练任务以

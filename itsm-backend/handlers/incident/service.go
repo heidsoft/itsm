@@ -147,6 +147,12 @@ func (s *Service) ConfirmRecovery(ctx context.Context, id, actorID, tenantID int
 	}
 	switch current.Status {
 	case common.IncidentStatusAssigned, common.IncidentStatusInProgress, common.IncidentStatusResolved:
+	case common.IncidentStatusClosed:
+		// 只有「已登记确认意图、生命周期尚未收口」的关闭态才允许重放，补写确认事实；
+		// 普通手工关闭事件不得被事后追认为业务恢复确认。
+		if _, _, pending := recoveryPendingFrom(current.Metadata); !pending {
+			return nil, common.NewBusinessError(common.ConflictCode, "当前事件状态不允许业务恢复确认", "")
+		}
 	default:
 		return nil, common.NewBusinessError(common.ConflictCode, "当前事件状态不允许业务恢复确认", "")
 	}
@@ -157,29 +163,92 @@ func (s *Service) ConfirmRecovery(ctx context.Context, id, actorID, tenantID int
 		return nil, common.NewBusinessError(common.UnprocessableEntityCode, "该事件未关联跟进工单，无法执行业务恢复确认", "")
 	}
 
-	metadata := make(map[string]interface{}, len(current.Metadata)+4)
-	for key, value := range current.Metadata {
-		metadata[key] = value
+	// 两阶段确认：先落「待确认」意图（不置 recoveryConfirmed），再走权威生命周期。
+	// 任一步失败后重放都可继续推进；只有全部成功才落正式确认事实。
+	pendingBy, pendingNote, pending := recoveryPendingFrom(current.Metadata)
+	if !pending {
+		metadata := cloneMetadata(current.Metadata)
+		metadata[recoveryPendingByKey] = actorID
+		metadata[recoveryPendingAtKey] = time.Now().UTC().Format(time.RFC3339)
+		metadata[recoveryPendingNoteKey] = note
+		updated := *current
+		updated.Metadata = metadata
+		if _, err := s.repo.Update(ctx, &updated); err != nil {
+			return nil, lifecycleError(err)
+		}
+		current, err = s.repo.Get(ctx, id, tenantID) // 取回 CAS 新版本，避免陈旧版本覆盖生命周期写入
+		if err != nil {
+			return nil, lifecycleError(err)
+		}
+		pendingBy, pendingNote = actorID, note
 	}
-	metadata["recoveryConfirmed"] = true
-	metadata["recoveryConfirmedBy"] = actorID
-	metadata["recoveryConfirmedAt"] = time.Now().UTC().Format(time.RFC3339)
-	metadata["recoveryNote"] = note
-	updated := *current
-	updated.Metadata = metadata
-	if _, err := s.repo.Update(ctx, &updated); err != nil {
-		return nil, lifecycleError(err)
+	if pendingNote == "" {
+		pendingNote = note
 	}
 
-	if current.Status != common.IncidentStatusResolved {
-		if err := s.productionService.ResolveIncident(ctx, id, actorID, tenantID, "业务确认恢复："+note, "业务侧确认业务已恢复"); err != nil {
+	if current.Status != common.IncidentStatusResolved && current.Status != common.IncidentStatusClosed {
+		if err := s.productionService.ResolveIncident(ctx, id, pendingBy, tenantID, "业务确认恢复："+pendingNote, "业务侧确认业务已恢复"); err != nil {
 			return nil, lifecycleError(err)
 		}
 	}
-	if err := s.productionService.CloseIncident(ctx, id, actorID, tenantID, "业务确认恢复后关闭："+note); err != nil {
+	if current.Status != common.IncidentStatusClosed {
+		if err := s.productionService.CloseIncident(ctx, id, pendingBy, tenantID, "业务确认恢复后关闭："+pendingNote); err != nil {
+			return nil, lifecycleError(err)
+		}
+	}
+
+	final, err := s.repo.Get(ctx, id, tenantID)
+	if err != nil {
 		return nil, lifecycleError(err)
 	}
-	return s.repo.Get(ctx, id, tenantID)
+	confirmedMetadata := cloneMetadata(final.Metadata)
+	confirmedMetadata["recoveryConfirmed"] = true
+	confirmedMetadata["recoveryConfirmedBy"] = pendingBy
+	confirmedMetadata["recoveryConfirmedAt"] = time.Now().UTC().Format(time.RFC3339)
+	confirmedMetadata["recoveryNote"] = pendingNote
+	delete(confirmedMetadata, recoveryPendingByKey)
+	delete(confirmedMetadata, recoveryPendingAtKey)
+	delete(confirmedMetadata, recoveryPendingNoteKey)
+	final.Metadata = confirmedMetadata
+	if _, err := s.repo.Update(ctx, final); err != nil {
+		return nil, lifecycleError(err)
+	}
+	return final, nil
+}
+
+const (
+	recoveryPendingByKey   = "recoveryPendingBy"
+	recoveryPendingAtKey   = "recoveryPendingAt"
+	recoveryPendingNoteKey = "recoveryPendingNote"
+)
+
+func cloneMetadata(metadata map[string]interface{}) map[string]interface{} {
+	cloned := make(map[string]interface{}, len(metadata)+4)
+	for key, value := range metadata {
+		cloned[key] = value
+	}
+	return cloned
+}
+
+// recoveryPendingFrom 兼容 Ent JSON 回读的 float64 与内存态的 int/int64。
+func recoveryPendingFrom(metadata map[string]interface{}) (int, string, bool) {
+	raw, ok := metadata[recoveryPendingByKey]
+	if !ok {
+		return 0, "", false
+	}
+	var actorID int
+	switch value := raw.(type) {
+	case int:
+		actorID = value
+	case int64:
+		actorID = int(value)
+	case float64:
+		actorID = int(value)
+	default:
+		return 0, "", false
+	}
+	note, _ := metadata[recoveryPendingNoteKey].(string)
+	return actorID, note, true
 }
 
 // linkedTicketID 读取告警提升时写入的 ticketId。Ent JSON 回读为 float64，

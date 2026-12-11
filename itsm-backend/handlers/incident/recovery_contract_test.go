@@ -3,6 +3,7 @@ package incident
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"net/http"
 	"net/http/httptest"
 	"strconv"
@@ -30,6 +31,14 @@ type recoveryFixture struct {
 
 func newRecoveryFixture(t *testing.T, status string, metadata map[string]interface{}) *recoveryFixture {
 	t.Helper()
+	placeholder := &recordingProduction{}
+	f := newRecoveryFixtureWithProduction(t, status, metadata, placeholder)
+	placeholder.IncidentProductionService = service.NewIncidentService(f.client, zap.NewNop().Sugar(), nil)
+	return f
+}
+
+func newRecoveryFixtureWithProduction(t *testing.T, status string, metadata map[string]interface{}, production IncidentProductionService) *recoveryFixture {
+	t.Helper()
 	dsn := "file:recovery-" + strings.ReplaceAll(t.Name(), "/", "_") + "?mode=memory&cache=shared&_fk=1"
 	client := enttest.Open(t, "sqlite3", dsn)
 	t.Cleanup(func() { _ = client.Close() })
@@ -41,9 +50,30 @@ func newRecoveryFixture(t *testing.T, status string, metadata map[string]interfa
 		SetStatus(status).SetReporterID(user.ID).SetTenantID(tenant.ID).
 		SetMetadata(metadata).SaveX(ctx)
 
-	production := service.NewIncidentService(client, zap.NewNop().Sugar(), nil)
 	h := NewHandler(NewService(NewEntRepository(client), nil, production, nil, nil, nil, nil, zap.NewNop().Sugar()))
 	return &recoveryFixture{client: client, tenantID: tenant.ID, userID: user.ID, incident: inc, handler: h}
+}
+
+// recordingProduction 只覆盖 ConfirmRecovery 会调用的两个生命周期方法，其余方法
+// 由嵌入接口委托给真实服务。failResolve / failClose 用于精确注入瞬时失败。
+type recordingProduction struct {
+	IncidentProductionService
+	failResolve bool
+	failClose   bool
+}
+
+func (p *recordingProduction) ResolveIncident(ctx context.Context, id, userID, tenantID int, resolution, rootCause string) error {
+	if p.failResolve {
+		return errors.New("injected resolve failure")
+	}
+	return p.IncidentProductionService.ResolveIncident(ctx, id, userID, tenantID, resolution, rootCause)
+}
+
+func (p *recordingProduction) CloseIncident(ctx context.Context, id, userID, tenantID int, closeNotes string) error {
+	if p.failClose {
+		return errors.New("injected close failure")
+	}
+	return p.IncidentProductionService.CloseIncident(ctx, id, userID, tenantID, closeNotes)
 }
 
 func (f *recoveryFixture) post(t *testing.T, tenantID, userID int, body string) (int, map[string]interface{}) {
@@ -136,4 +166,48 @@ func TestConfirmRecoveryRejectsTerminalAndDuplicate(t *testing.T) {
 	_ = confirmed
 	status, response = f.post(t, f.tenantID, f.userID, `{"note":"已恢复"}`)
 	require.Equal(t, http.StatusConflict, status, response)
+}
+
+// QA-0314: 生命周期写失败后不得把事件永久钉在「已确认但未关闭」的不可重试状态。
+func TestConfirmRecoveryResolveFailureRemainsRetryable(t *testing.T) {
+	production := &recordingProduction{failResolve: true}
+	f := newRecoveryFixtureWithProduction(t, "in_progress", map[string]interface{}{"ticketId": float64(77), "alertId": "wms-err-retry"}, production)
+	production.IncidentProductionService = service.NewIncidentService(f.client, zap.NewNop().Sugar(), nil)
+
+	status, response := f.post(t, f.tenantID, f.userID, `{"note":"出库任务已恢复"}`)
+	require.NotEqual(t, http.StatusOK, status, response)
+	ctx := context.Background()
+	afterFailure := f.client.Incident.GetX(ctx, f.incident.ID)
+	require.Equal(t, "in_progress", afterFailure.Status)
+	require.NotEqual(t, true, afterFailure.Metadata["recoveryConfirmed"], "生命周期失败后不得落正式确认标记")
+
+	production.failResolve = false
+	status, response = f.post(t, f.tenantID, f.userID, `{"note":"出库任务已恢复"}`)
+	require.Equal(t, http.StatusOK, status, response)
+	saved := f.client.Incident.GetX(ctx, f.incident.ID)
+	require.Equal(t, "closed", saved.Status)
+	require.Equal(t, true, saved.Metadata["recoveryConfirmed"])
+	require.Equal(t, "出库任务已恢复", saved.Metadata["recoveryNote"])
+	require.Equal(t, "wms-err-retry", saved.Metadata["alertId"])
+}
+
+func TestConfirmRecoveryCloseFailureRemainsRetryable(t *testing.T) {
+	production := &recordingProduction{failClose: true}
+	f := newRecoveryFixtureWithProduction(t, "resolved", map[string]interface{}{"ticketId": float64(88)}, production)
+	production.IncidentProductionService = service.NewIncidentService(f.client, zap.NewNop().Sugar(), nil)
+
+	status, response := f.post(t, f.tenantID, f.userID, `{"note":"分拣线已恢复"}`)
+	require.NotEqual(t, http.StatusOK, status, response)
+	ctx := context.Background()
+	afterFailure := f.client.Incident.GetX(ctx, f.incident.ID)
+	require.Equal(t, "resolved", afterFailure.Status)
+	require.NotEqual(t, true, afterFailure.Metadata["recoveryConfirmed"], "关闭失败后不得落正式确认标记")
+
+	production.failClose = false
+	status, response = f.post(t, f.tenantID, f.userID, `{"note":"分拣线已恢复"}`)
+	require.Equal(t, http.StatusOK, status, response)
+	saved := f.client.Incident.GetX(ctx, f.incident.ID)
+	require.Equal(t, "closed", saved.Status)
+	require.Equal(t, true, saved.Metadata["recoveryConfirmed"])
+	require.Equal(t, "分拣线已恢复", saved.Metadata["recoveryNote"])
 }

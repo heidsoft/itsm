@@ -27,6 +27,32 @@
 - **回归**：`handlers/learning/reject_candidate_cas_test.go` 两例——并发发布后拒绝必须失败且已发布版本保留；普通 accepted 拒绝仍成功。共享内存 SQLite 双连接 + `s.now()` 注入点确定性复现，无 goroutine。
 - **验收证据**：修复前竞态用例精确红（期望 error 得到 nil），正常用例绿；修复后两例全绿；反向注入分别移除 CAS 谓词与 `n==0` 守卫（`MATCH_COUNT=1`）各精确红，`cp`+`cmp` 逐字恢复后复绿。详见 `test-coverage-matrix.md` §5。
 
+> r48 更新：本轮基于 `origin/main@3d07db231`（含已合并 #248），新增 QA-0314（业务恢复确认不可重试）。
+> 历史条目保留其原轮次口径，不因主干推进而改写已记录的证据范围。
+
+## QA-0314 — 业务恢复确认：生命周期失败后不可重试（P1，事件闭环卡死）
+
+- **影响范围**：场景 B（物流仓储设备故障）最后一环 `POST /api/v1/incidents/:id/confirm-recovery`，
+  由 #248 新引入。业务人员确认恢复时，若 `ResolveIncident` 或 `CloseIncident` 瞬时失败
+  （版本冲突、SLA hook 失败、BPMN 桥接失败），事件被永久钉在 `recoveryConfirmed=true` 且未关闭的状态。
+- **复现步骤**：① 建一条 `in_progress`、metadata 含 `ticketId` 的事件；② 注入一次 `ResolveIncident` 失败；
+  ③ 调用确认恢复 → 返回错误；④ 修复瞬时故障后原样重试 → 返回 409「该事件已完成业务恢复确认」，
+  事件状态仍为 `in_progress`，无法再通过该入口关闭。
+- **根因**：`Service.ConfirmRecovery` 在权威生命周期**之前**用 `repo.Update` 写入 `recoveryConfirmed=true`；
+  后续生命周期失败不回滚该标记，而方法开头的重复确认守卫把该标记视为终态，重试被永久拒绝。
+  这是「API 报错但数据库状态错误」的反向形态：失败路径污染了成功语义所需的状态。
+- **涉及代码**：`itsm-backend/handlers/incident/service.go`（`ConfirmRecovery`）；
+  新增端点 `handlers/incident/recovery_handler.go`、路由 `router/incident_routes.go`（零 schema/迁移/权限码变更）。
+- **修复**：改为两阶段确认——先写 `recoveryPending*` 意图标记（不置 `recoveryConfirmed`），
+  再经权威 `ResolveIncident`/`CloseIncident` 收口，全部成功后按最新 CAS 版本落正式确认事实并清理 pending；
+  `closed` 状态仅在存在 pending 标记时允许重放补写，避免把手工关闭事件事后追认为业务确认。
+- **回归**：`recovery_contract_test.go` 两例（`Resolve` 失败 / `Close` 失败），断言失败后无正式确认标记、
+  故障解除后原样重试可关闭且保留原说明与关联；原有 6 例（含终态/重复确认 409）全部保持。
+- **验收证据**：修复前两例精确红在「生命周期失败后不得落正式确认标记」；反向注入提前写 `recoveryConfirmed`
+  （`MATCH_COUNT=1`）后两例精确红，`cp`+`cmp` 逐字恢复后复绿。详见 `test-coverage-matrix.md` §6。
+fix(incident): keep business recovery confirmation retryable)
+fix(incident): keep business recovery confirmation retryable)
+
 ## QA-0308 — SLA 多级升级一次扫描只升到 L1（P1，超时升级失效）
 
 - **影响范围**：`EscalationService.processSLAEscalations` 的多级连续升级。默认 critical 矩阵 L1/L2/L3 分别在 15/30/60 分钟触发；一条已跨多级的告警在单次扫描中只推进到 L1，L2/L3 的通知与升级被推迟到后续轮询周期，严重时故障升级永远到不了正确的责任层级。

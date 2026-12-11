@@ -139,3 +139,31 @@ AI 准确率/命中率/Token 成本度量。
 | `bash scripts/docs-gate/run-all.sh --strict` | 修复后 | 见本轮 quality report |
 
 环境：隔离 worktree，共享内存 SQLite（两连接经 `SkillVersion.Create` hook 精确注入 TOCTOU 窗口）；**未使用真实 PostgreSQL，未启动浏览器，未部署服务**。
+
+## 6. V4.0 r48 — 业务恢复确认可重试性（QA-0314）
+
+> 隔离 worktree `fix/v4-r48-incident-recovery-retry`，基线 `origin/main@3d07db231`（已含 #248）。
+> 本轮只跑 Go 层与文档门禁；场景 A–G / Playwright / 真实 PG / 空卷首装 / 升级预检 / 备份恢复**未执行**。
+
+| 命令 | 环境 | 结果 | 备注 |
+|:---|:---|:---|:---|
+| `go test ./handlers/incident/ -run 'TestConfirmRecovery' -count=1`（修复前） | 隔离树，未改生产代码 | **FAIL（预期）**，EXIT=1 | 两例精确红在 `Should not be: true`（`recoveryConfirmed` 在生命周期失败后已落库） |
+| `go test ./handlers/incident/ -run 'TestConfirmRecovery' -count=1`（反向注入） | 在 pending 写入处提前补 `metadata["recoveryConfirmed"]=true`（`MATCH_COUNT=1`） | **FAIL（预期）**，EXIT=1 | 两例再次精确红，证明用例锁定的是「确认标记不得早于生命周期」而非别的分支 |
+| `cp` 备份 + `cmp` 逐字恢复 | 同上 | `RESTORED=byte-identical` | 无残留哨兵 |
+| `go test ./handlers/incident/ -run 'TestConfirmRecovery' -count=1`（修复后） | 同上 | **PASS**，0.595s | 两例新增 + 6 例存量（终态/重复 409、租户/非属主、空说明、缺工单、成功闭环）全部绿 |
+| `go test ./handlers/incident/ -count=1` | 同上 | **PASS**，5.656s | 事件域全包回归 |
+| `go build ./...` | 同上 | **PASS**，EXIT=0 | 全模块编译 |
+| `go vet ./handlers/incident/` | 同上 | **PASS**，EXIT=0 | — |
+| `go run mvdan.cc/gofumpt@v0.7.0 -l handlers/incident/service.go handlers/incident/recovery_contract_test.go` | 同上 | **PASS**，零输出 | pinned 版本，非本地新版 |
+| `go test ./... -count=1`（首次） | 同上，默认 `GOTMPDIR` | **FAIL（环境）**，EXIT=1 | Go 在 14m 运行中把 `$WORK/go-build2757713645` 整个目录删掉：`vet.out` / `importcfg` / 测试二进制 `no such file or directory`。不是编译错误（同树 `go build ./...` EXIT=0），本机另有并行 Go 会话共用 `/var/folders` 临时目录 |
+| `GOTMPDIR=/private/tmp/itsm-r48-gotmp go test ./... -count=1` | 同上，独占临时目录 | **PASS**，EXIT=0，25m51s，139 个 `ok` 包，零 `FAIL` | 含 `tests/{contract,multi_tenant,parity,rbac,scenarios}`；首次红按环境问题归因，不作为本批缺陷 |
+| `bash scripts/docs-gate/run-all.sh --strict` | 同上 | **PASS**，8 total / 0 failed（最终文档态复跑） | C.8 L.1 仍 124 个生产文件，未触发棘轮 |
+
+**新增判别用例**（`itsm-backend/handlers/incident/recovery_contract_test.go`）：
+- `TestConfirmRecoveryResolveFailureRemainsRetryable`：注入 `ResolveIncident` 失败 → 无正式确认标记 → 故障解除后原样重试可关闭，
+  原 `alertId` / `recoveryNote` 不丢失。
+- `TestConfirmRecoveryCloseFailureRemainsRetryable`：从 `resolved` 起，注入 `CloseIncident` 失败 → 同上可重试闭环。
+
+**未执行/不等于通过**：用例使用共享内存 SQLite 夹具与接口级瞬时故障注入，未覆盖真实 PostgreSQL 事务冲突、
+浏览器端操作与审计 UI；因此 Gate 3/4/5/6 状态不变。
+fix(incident): keep business recovery confirmation retryable)
