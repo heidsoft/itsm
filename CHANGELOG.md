@@ -173,6 +173,9 @@ fix(incident): keep business recovery confirmation retryable)
 
 - **Fix（AI 分析历史读面越权收口 / 信息泄露，V4.0 r40）**：`GET /api/v1/ai/analysis-results` 列表与 `GET /api/v1/ai/analysis-results/:id` 详情的路由闸只有 `ai:read`（`end_user` 默认持有），而 `AIAnalysisResult` 表自带 `user_id`（分析发起人）字段，仓储 `ListAIAnalysisResults` / `GetAIAnalysisResult` 却只按 `tenant_id` 过滤——**同租户普通用户一次列表就能捞走全租户所有人的 AI 分析正文**：`request_prompt`（用户原始提问，可能含工单内容/内网地址/凭据片段）与 `result_json`（完整分析结论）；详情按 id 精确寻址，知道或枚举一个 id 即可点开他人的分析。这与 r18/r27/r36/r38/r39 是同一类「同一域多条读面、修一条漏一条」的泄露——列表读面（工具调用/审计日志/全局搜索）早已分段收窄，分析历史这条一直漏着，且夹具全用管理员导致越权测试真空。现在抽共享判定 `analysisReadScope`（列表与详情共用单一真源，避免「列表看不到、详情能点开」的漂移），按 `ai:approve` 分段：持该码（审批/审计视角）→ 租户全量原行为不变；不持 → SQL 层按 `user_id` 谓词只返回本人发起的分析；`entClient=nil`（RBAC 真源不可读）fail-closed 收窄到本人；缺 `user_id` 返回 401 且零数据。判定走多角色 `AuthorizeResource`+`GetContextRoles`，附加角色授予的 `ai:approve` 同样生效，与审批端点同一入口。仓储侧用 `AnalysisReadScope`（`FullAccess` 显式声明意图 + `OwnerUserID` 必须 >0）替代位置参数，非全量而 owner 缺失即报错，绝不静默退化成「不过滤」。详情读他人与「不存在」同码 404，不通过错误差异暴露 id 是否存在。零 schema / 迁移 / 权限码 / 路由 / API 契约 / 前端变更（响应字段集合完全不变，两端点无 swagger 注解 → swagger 三件套零漂移）。回归走真实 ent + 真实 RBAC 真源 + 真实路由（不 mock 判定）：审批人见全量两条含他人 canary、普通用户列表只见本人一条且响应体不含他人提问/结论正文、详情读他人被拒且正文不泄漏、读自己正常、entClient=nil 收窄、缺 user_id 401，共 7 例。TDD 红前置：修复前 4 条越权断言精确红（普通用户列表见 2 条含他人正文、详情读到他人 200、nil client 未收窄、缺 user_id 未拒）；反向验证中和 `analysisReadScope` 收窄为强制全量后 3 条核心越权断言精确红，`cmp` 逐字恢复后全绿。设计见 `docs/engineering/analysis-result-readscope-design.md`。
 
+
+- 修复工单重开：重开后不再保留旧「解决时间」，工单状态与 SLA 报表一致。
+
 ## [1.6.73] - 2026-12-08
 
 ### 发布说明

@@ -167,3 +167,21 @@ AI 准确率/命中率/Token 成本度量。
 **未执行/不等于通过**：用例使用共享内存 SQLite 夹具与接口级瞬时故障注入，未覆盖真实 PostgreSQL 事务冲突、
 浏览器端操作与审计 UI；因此 Gate 3/4/5/6 状态不变。
 fix(incident): keep business recovery confirmation retryable)
+
+## 6. V4.0 r44 — 工单重开时间戳清理回归（QA-0310）
+
+> 证据对应隔离 worktree `fix/v4-r44-ticket-reopen-state`，基于 `origin/main@68090d869`。
+> 本轮只跑 Go 层；场景 A–G / E2E / 空卷首装 / 升级预检 / 备份恢复**本轮未执行**。
+
+| 命令 | 环境 | 结果 | 备注 |
+|:---|:---|:---|:---|
+| `go test ./internal/services -run TestTicketWorkflowService_ReopenTicket_ClearsResolutionTimestamps -count=1 -v` | 修复前隔离树（首次编译 3m43s） | **FAIL（预期）** | 精确红在两断言：`resolved_at`/`closed_at` 仍非空；status/version 通过 |
+| 反向注入：从 CAS 更新链移除 `ClearResolvedAt().ClearClosedAt()` | 修复后隔离树 | **FAIL（预期）** | 同样精确红在两断言，证明用例有判别力 |
+| `cp` 备份恢复 + `cmp` | 同上 | **逐字一致** | 与修复后源码逐字相同 |
+| `go test ./internal/services -run TestTicketWorkflowService_ReopenTicket -count=1 -v` | 修复后隔离树 | **PASS 2/2**，0.252s | 新用例 + 既有 `ClosedIsTerminal` 守卫均绿 |
+| `go test ./internal/services ./handlers/ticket ./handlers/ticket_workflow -count=1` | 修复后隔离树 | **PASS 3 包 ok**（`internal/services` 120.6s） | — |
+| `go build ./...`、`go vet ./internal/services/` | 修复后隔离树 | **EXIT=0 / EXIT=0** | — |
+| `go run mvdan.cc/gofumpt@v0.7.0 -l <2 changed .go>` | 修复后隔离树 | **零输出** | pinned 版本无格式差异 |
+
+**新增用例**（`itsm-backend/internal/services/ticket_workflow_service_test.go`）：
+- `TestTicketWorkflowService_ReopenTicket_ClearsResolutionTimestamps`：resolved 工单带非空 `resolved_at`/`closed_at`，重开后断言 status=open、版本 +1、两时间字段清零。为不触发 C.6.4 产物面棘轮，用例并入既有测试文件而非新建 `.go`。

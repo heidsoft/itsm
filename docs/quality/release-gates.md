@@ -58,6 +58,16 @@
 | 完整证据包（Scenario→Case→API→DB→UI→Audit） | **不完整**；见 `customer-acceptance.md` |
 | 人工签字支持材料 | 未生成 |
 
+## V4.0 r44 增补（QA-0310，隔离树 `fix/v4-r44-ticket-reopen-state`）
+
+| 门禁 | 本轮增量 | 状态 |
+|:---|:---|:---|
+| Gate 1 代码质量 | `go build ./...`、`go vet ./internal/services/`、pinned gofumpt v0.7.0（零输出）、docs-gate `--strict` 8/8 | **PASS**，EXIT=0 |
+| Gate 2 领域逻辑 | 重开时间戳清理用例 + 反向注入精确红 + `cmp` 逐字恢复；reopen 2/2、三包 `go test` 全绿 | **PASS** |
+| Gate 3/4/5/6 | 场景 A–G、E2E、租户 IDOR 矩阵、空卷首装、升级预检、备份恢复 | **本轮未执行**，不因上述 PASS 转绿 |
+
+**注意**：本轮 Gate 1/2 PASS 只覆盖 `internal/services` 及相关包；其余门禁沿用上方基线，不重复宣称。
+
 ## 门禁增加纪律
 
 ## V4.0 r32 增补（QA-0307，隔离树 `fix/v4-r32-escalation-config-revive`）

@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"sync/atomic"
 	"testing"
+	"time"
 
 	_ "github.com/mattn/go-sqlite3"
 
@@ -690,4 +691,52 @@ func TestMapTicketSaveErr_MapsNotFoundToVersionConflict(t *testing.T) {
 	plain := mapTicketSaveErr(context.DeadlineExceeded, 1, 1)
 	require.False(t, common.IsVersionConflictError(plain))
 	require.ErrorIs(t, plain, context.DeadlineExceeded)
+}
+
+// TestTicketWorkflowService_ReopenTicket_ClearsResolutionTimestamps 是 P0-01
+// 「工单重开后状态是否正确」的判别性回归：工作流的 ReopenTicket 此前只把
+// status 改回 open，却把 resolved_at / closed_at 留在行上，导致重开后的
+// 工单在 DB 中仍带解决时间戳，SLA 解决耗时与报表（ticket_sla_service /
+// dashboard）据此把仍在处理的工单当成已解决。规范路径
+// （TicketLifecycleService.UpdateStatus 与 IncidentService.ReopenIncident）
+// 在迁出 resolved/closed 时都会 ClearResolvedAt/ClearClosedAt。
+// 修复前红（两断言），修复后绿。
+func TestTicketWorkflowService_ReopenTicket_ClearsResolutionTimestamps(t *testing.T) {
+	service, client, ctx := setupTicketWorkflowTest(t)
+	defer client.Close()
+
+	tenant, err := createTicketWorkflowTestTenant(ctx, client, "reopenstate")
+	require.NoError(t, err)
+	user, err := createTicketWorkflowTestUser(ctx, client, tenant.ID, "reopenstate")
+	require.NoError(t, err)
+
+	atomic.AddInt64(&ticketWorkflowTicketCounter, 1)
+	resolvedAt := time.Now().Add(-2 * time.Hour)
+	closedAt := time.Now().Add(-time.Hour)
+	tk, err := client.Ticket.Create().
+		SetTitle("Reopen state regression ticket").
+		SetStatus("resolved").
+		SetPriority("medium").
+		SetTicketNumber(fmt.Sprintf("WFRS-TKT-%d", atomic.LoadInt64(&ticketWorkflowTicketCounter))).
+		SetRequesterID(user.ID).
+		SetTenantID(tenant.ID).
+		SetResolvedAt(resolvedAt).
+		SetClosedAt(closedAt).
+		Save(ctx)
+	require.NoError(t, err)
+
+	require.NoError(t, service.ReopenTicket(ctx, &dto.ReopenTicketRequest{
+		TicketID: tk.ID,
+		Reason:   "用户复核后问题重现",
+	}, user.ID, tenant.ID))
+
+	fresh, err := client.Ticket.Get(ctx, tk.ID)
+	require.NoError(t, err)
+
+	assert.Equal(t, "open", fresh.Status, "重开后状态应为 open")
+	assert.Equal(t, tk.Version+1, fresh.Version, "重开应推进 CAS 版本")
+	assert.True(t, fresh.ResolvedAt.IsZero(),
+		"重开后 resolved_at 必须清空（实际=%v），否则 SLA 解决耗时与报表仍按旧解决时间计算", fresh.ResolvedAt)
+	assert.True(t, fresh.ClosedAt == nil || fresh.ClosedAt.IsZero(),
+		"重开后 closed_at 必须清空（实际=%v），与生命周期规范路径一致", fresh.ClosedAt)
 }

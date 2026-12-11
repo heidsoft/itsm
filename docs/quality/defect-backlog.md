@@ -159,3 +159,15 @@ fix(incident): keep business recovery confirmation retryable)
 | r25 变更审批事务内自锁 | P1 | 单连接池判别用例 + 三路反向注入；已并入 main（#224） |
 | r23 CMDB↔工单关联跨租户写 | P1 | 写语句自身带租户谓词 + 真实 PG 判别用例；PR #218 OPEN |
 | r27 AI 审计日志读面泄露 | P1 | 按 `ai:write` 分段 + 五键信封守卫；已并入 main（#225） |
+
+> r44 更新：本轮基于 `origin/main@68090d869`，新增 QA-0310。
+
+## QA-0310 — 工作流重开未清解决时间戳（P1，API 成功但 DB 状态错误）
+
+- **影响范围**：P0-01 工单闭环「重开后状态是否正确」；`POST /api/v1/tickets/workflow/reopen`。重开后工单 `status=open`，但行上 `resolved_at`/`closed_at` 仍保留旧值，导致 SLA 解决耗时（`ticket_sla_service.go`）、解决时间展示（`ticket_service.go` GetTicketSLAInfo）、仪表盘解决率与处理时长（`dashboard_service.go`）把仍在处理的工单当成已解决，报表失真且时间被冻结。
+- **复现步骤**：① 造一条 `status=resolved` 且 `resolved_at`、`closed_at` 非空的工单；② 调 `ReopenTicket` → 返回成功；③ 读回该工单 → `status=open` 但两个时间字段仍是旧值。
+- **根因**：`TicketWorkflowService.ReopenTicket` 的 CAS 更新只 `SetStatus("open")` + `SetVersion(+1)`，未清时间字段；而另两条重开路径——`TicketLifecycleService.UpdateStatus(open)` 用 `ClearResolvedAt().ClearClosedAt()`、`IncidentService.ReopenIncident` 用 `ClearResolvedAt().ClearClosedAt()`——都会在迁出 resolved/closed 时清理。工作流路径是唯一遗漏，造成同一业务动作三条入口状态分叉。
+- **涉及代码**：`itsm-backend/internal/services/ticket_workflow_service.go`（`ReopenTicket`）。
+- **修复**：在同一 CAS 更新链上补 `ClearResolvedAt().ClearClosedAt()`，与生命周期 / 事件重开语义对齐；零 schema / 零迁移 / 零路由 / 零权限码 / 零 API 契约变更。
+- **回归用例**：`itsm-backend/internal/services/ticket_workflow_service_test.go::TestTicketWorkflowService_ReopenTicket_ClearsResolutionTimestamps`（断言 status=open、版本 +1、两个时间字段清零；并入既有文件以不触发产物面棘轮）。
+- **验收证据**：修复前精确红（两断言 failure）；反向注入移除两行修复后再次精确红；`cp` + `cmp` 逐字恢复；修复后 2 个 reopen 用例全绿，三包 `go test` ok；详见 `test-coverage-matrix.md` §6、`release-gates.md` r44 增补。
