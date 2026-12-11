@@ -66,6 +66,53 @@ func TestPromoteWithRealDedupRecoversAfterFailure(t *testing.T) {
 	assert.Equal(t, 1, tickets.created)
 }
 
+// flakyMarkDedup 包装真实去重器，仅让 MarkProcessed 第一次失败，
+// 用于复现「记账瞬时失败后上游重投」而不改业务步骤。
+type flakyMarkDedup struct {
+	inner    *connector.InboundDedup
+	failNext bool
+}
+
+func (f *flakyMarkDedup) HandleBeforeProcess(ctx context.Context, tenantID int, connectorName, eventID string, payload []byte) (bool, error) {
+	return f.inner.HandleBeforeProcess(ctx, tenantID, connectorName, eventID, payload)
+}
+
+func (f *flakyMarkDedup) MarkProcessed(ctx context.Context, tenantID int, connectorName, eventID, status string) error {
+	if f.failNext {
+		f.failNext = false
+		return assert.AnError
+	}
+	return f.inner.MarkProcessed(ctx, tenantID, connectorName, eventID, status)
+}
+
+func (f *flakyMarkDedup) Forget(ctx context.Context, tenantID int, connectorName, eventID string) error {
+	return f.inner.Forget(ctx, tenantID, connectorName, eventID)
+}
+
+// QA-0315 判别用例：MarkProcessed 失败后去重登记必须保留，
+// 上游原样重投应判为重复，不得再建第二套事件+工单。
+func TestPromoteWithRealDedupMarkFailureKeepsDedupOnRedelivery(t *testing.T) {
+	client := enttest.Open(t, "sqlite3", "file:alert-promotion-"+strings.ReplaceAll(t.Name(), "/", "_")+"?mode=memory&cache=shared&_fk=1")
+	defer client.Close()
+
+	dedup := &flakyMarkDedup{inner: connector.NewInboundDeduper(client, 5*time.Minute), failNext: true}
+	incidents := &countingIncidents{}
+	tickets := &countingTickets{}
+	p := New(incidents, nil, tickets, nil, dedup, nil, 9, nil)
+	ctx := context.Background()
+	a := testAlert()
+
+	_, err := p.Promote(ctx, 1, a, []byte("first"))
+	require.Error(t, err, "记账失败必须上抛")
+
+	result, err := p.Promote(ctx, 1, a, []byte("retry"))
+	require.NoError(t, err)
+	assert.True(t, result.Duplicate, "记账失败后去重登记必须保留，重投判重复")
+	assert.False(t, result.Applied)
+	assert.Equal(t, 1, incidents.created, "不得重复建事件")
+	assert.Equal(t, 1, tickets.created, "不得重复建工单")
+}
+
 type countingIncidents struct {
 	created int
 }

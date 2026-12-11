@@ -253,3 +253,20 @@ fix(incident): keep business recovery confirmation retryable)
 **新增用例**（并入 `itsm-backend/internal/services/ticket_workflow_service_test.go`）：
 - `TestTicketWorkflowService_ReopenTicket_ReactivatesSLAState`：重开后权威状态回 `active`、`resolved_at` 清空、已超期工单重新进入 `FindOverdueAggregateIDs`。
 - `TestTicketWorkflowService_ReopenTicket_WithoutSLABinding`：未绑定 SLA 的工单重开不失败（降级语义对照）。
+## 7. V4.0 r51 — 告警提升去重记账失败可重入（QA-0315）
+
+> 基线 `origin/main@7bdcd16aa`，隔离树 `fix/v4-r51-alert-promotion-dedup`（未合并/未部署）。
+> 只跑 Go 层；场景 A–G / Playwright E2E / 真实 PG 并发 / 首装 / 升级 / 备份恢复**本轮未执行**，Gate 3/4/5/6 状态不变。
+
+| 命令 | 环境 | 结果 | 备注 |
+|:---|:---|:---|:---|
+| `go test ./internal/alertpromotion/ -run 'TestPromoteMarkProcessedFailureKeepsDedup\|TestPromoteWithRealDedupMarkFailureKeepsDedupOnRedelivery' -count=1` | 修复前隔离树 | **FAIL**，EXIT=1 | 精确红：重投建了 2 事件+2 工单、`forgotten==1` |
+| 反向注入 1：`businessRecordsCreated = true` 改 false | 修复后代码 | **FAIL（预期）**，EXIT=1 | 两例精确红，证明置位时点是判别点 |
+| 反向注入 2：置位从工单建成后挪到 `MarkProcessed` 之后 | 修复后代码 | **FAIL（预期）**，EXIT=1 | 两例精确红，证明置位顺序独立可判别 |
+| `cp` + `cmp` 逐字恢复 | promoter.go | **RESTORED_OK / NO_SENTINEL** | 注入前备份、恢复逐字比对，无残留 |
+| `go test ./internal/alertpromotion/ -count=1 -v` | 修复后 | **PASS**，9/9，0.236s | 含既有 `TestPromoteFailureReleasesDedup` / `RecoversAfterFailure`，建单失败释放语义不变 |
+| `go build ./...`、`go vet ./internal/alertpromotion/... ./connector/alert/...`、pinned gofumpt v0.7.0 -l（三文件） | 修复后 | 见本轮 PR body | 三文件 gofumpt 零输出 |
+
+**新增用例**：
+- `promoter_test.go::TestPromoteMarkProcessedFailureKeepsDedup`：记账失败如实上抛，但去重登记不释放（`forgotten==0`），事件/工单 ID 仍回传排障。
+- `dedup_integration_test.go::TestPromoteWithRealDedupMarkFailureKeepsDedupOnRedelivery`：真实 `connector.InboundDedup` + `MarkProcessed` 一次性失败，第二次原样重投判 `Duplicate`，事件/工单各只建 1。
