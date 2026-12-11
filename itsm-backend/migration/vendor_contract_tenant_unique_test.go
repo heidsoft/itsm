@@ -319,7 +319,15 @@ func TestVendorContractUniqueMigration_RefusesExistingDuplicates(t *testing.T) {
 		ctx, db := newUserUniqueTestSchema(t)
 		schema := schemaOfTestDB(t, ctx, db)
 
-		_, err := db.ExecContext(ctx, legacyContractsDDL)
+		// 这一份迁移同时处理 vendors 与 contracts 两张表（迁移文件里两段
+		// DO 块各查一张表），因此两张表都必须存在，否则迁移在第一段
+		// 查 vendors 时就会报 "relation \"vendors\" does not exist"——
+		// 那是夹具缺失，不是本用例要断言的「重复即中止」。
+		// vendors 建空表（无重复行），让迁移顺利走到 contracts 的校验段。
+		_, err := db.ExecContext(ctx, legacyVendorsDDL)
+		require.NoError(t, err)
+
+		_, err = db.ExecContext(ctx, legacyContractsDDL)
 		require.NoError(t, err)
 		_, err = db.ExecContext(ctx, `DROP INDEX contracts_contract_number_key`)
 		require.NoError(t, err)
