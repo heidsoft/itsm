@@ -1,0 +1,268 @@
+# 真实 PostgreSQL 集成测试门禁
+#
+# 为什么需要这个门禁（2026-12-11 实测得出）：
+#
+# 仓库里有一批**只有在真实 PostgreSQL 上才有意义**的守卫：迁移的唯一约束
+# 收敛、索引撞车收敛、租户隔离的唯一键、幂等键、连接池自锁、SLA 绑定……
+# 它们统一以「DSN 环境变量存在才跑」的约定接入，DSN 不在就 `t.Skip`。
+#
+# 此前 `backend-ci.yml` **既没有 PG 服务、也没有这些变量**，于是这批守卫在
+# CI 上**一律 skip——从未真正执行过**。守卫存在于仓库里却不生效，正是最隐蔽
+# 的一类假绿：CI 全绿，但「跨租户唯一键」「幂等键」「迁移收敛」这些回归可以
+# 畅通无阻地合入。
+#
+# 2026-12-11 把这批守卫接上真实 PG 的当天，就暴露了 3 处从未被验证过的问题：
+#   ① `EnsureIndexConvergence` 用 `res.RowsAffected()` 统计删除数，而 lib/pq
+#      对 DDL（DROP INDEX）恒返回 0 → 「返回删除条数」永远返回 0，调用方
+#      （bootstrap 的收敛日志）拿不到任何信息；
+#   ② `TestVendorContractUniqueMigration_RefusesExistingDuplicates/contracts`
+#      夹具只建 contracts 表，而该迁移同时操作 vendors 表 → 报
+#      "relation \"vendors\" does not exist"；
+#   ③ `TestTicketNumberUniqueMigration_ReplacesGlobalKeyWithTenantScope` 的
+#      断言漏算 PostgreSQL 为列级 UNIQUE 自动生成的同名唯一索引。
+# 三者都不是新引入的缺陷，而是**从未跑过**的证据。
+#
+# 为什么单独成 job 而不是并入 backend-ci 的 Test job：
+#   - Test job 跑全量包，起 PG 会拖慢主链路；
+#   - 这些守卫需要独占的库（enttest 建表 + 造夹具数据），与全量测试共库
+#     会互相污染表数据；
+#   - 职责分离后，守卫红了能一眼看出是「真实 PG 回归」而不是别的测试红了。
+#
+# 与 backend-ci 的关系：本 job 目前为**非必需检查**（不阻断合并），
+# 先让守卫在 CI 上真实跑起来并观察稳定性；确认稳定后再考虑升级为必需。
+#
+# 库命名约定（安全护栏，防止误连生产库）：
+#   - 多数守卫要求库名以 `itsm_init_test_` 开头
+#     （见 internal/initialization/fence_helpers_test.go 的 prefix 校验）；
+#   - CI 关联守卫要求 `itsm_ci_link_test_` 开头
+#     （见 internal/services/ci_ticket_link_tenant_postgres_test.go）；
+#   - 工业模板守卫硬断言库名必须恰好是 `itsm_init_test_industrial`。
+#   违反这些前缀的守卫会 fail-closed（报「requires a database named ...」），
+#   而不是静默跳过。
+name: pg-integration-guard
+
+on:
+  push:
+    branches: [main, develop]
+    paths:
+      - 'itsm-backend/migrations/**'
+      - 'itsm-backend/ent/schema/**'
+      - 'itsm-backend/database/**'
+      - 'itsm-backend/migration/**'
+      - 'itsm-backend/internal/initialization/**'
+      - 'itsm-backend/internal/services/**'
+      - 'itsm-backend/handlers/incident/**'
+      - 'itsm-backend/handlers/learning/**'
+      - 'itsm-backend/handlers/service_request/**'
+      - 'itsm-backend/handlers/skill/**'
+      - 'itsm-backend/pkg/seeder/**'
+      - 'itsm-backend/service/bpmn/**'
+      - '.github/workflows/pg-integration-guard.yml'
+  pull_request:
+    paths:
+      - 'itsm-backend/migrations/**'
+      - 'itsm-backend/ent/schema/**'
+      - 'itsm-backend/database/**'
+      - 'itsm-backend/migration/**'
+      - 'itsm-backend/internal/initialization/**'
+      - 'itsm-backend/internal/services/**'
+      - 'itsm-backend/handlers/incident/**'
+      - 'itsm-backend/handlers/learning/**'
+      - 'itsm-backend/handlers/service_request/**'
+      - 'itsm-backend/handlers/skill/**'
+      - 'itsm-backend/pkg/seeder/**'
+      - 'itsm-backend/service/bpmn/**'
+      - '.github/workflows/pg-integration-guard.yml'
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: pg-integration-guard-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  pg-integration-guard:
+    name: Real PostgreSQL integration guards
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    env:
+      # 与 rls-golden-path.yml / pg-pool-guard.yml 同款 PG 镜像（pgvector 扩展预装）。
+      POSTGRES_IMAGE: pgvector/pgvector:pg17
+      PGPASSWORD: postgres
+      # 每个守卫用独立库：enttest 建表 + 造夹具数据，共库会互相污染表数据。
+      # 库名必须满足各守卫的白名单校验（见本文件头部「库命名约定」）。
+      ITSM_INITIALIZATION_TEST_DSN: 'postgres://postgres:postgres@127.0.0.1:5432/itsm_init_test_regressions?sslmode=disable'
+      LEARNING_PG_DSN: 'postgres://postgres:postgres@127.0.0.1:5432/itsm_init_test_learning?sslmode=disable'
+      ITSM_INDUSTRIAL_TEST_DSN: 'postgres://postgres:postgres@127.0.0.1:5432/itsm_init_test_industrial?sslmode=disable'
+      ITSM_TEST_POSTGRES_DSN: 'postgres://postgres:postgres@127.0.0.1:5432/itsm_init_test_skill?sslmode=disable'
+      ITSM_INCIDENT_SLA_DSN: 'postgres://postgres:postgres@127.0.0.1:5432/itsm_init_test_sla?sslmode=disable'
+      ITSM_SR_IDEM_DSN: 'postgres://postgres:postgres@127.0.0.1:5432/itsm_init_test_sr_idem?sslmode=disable'
+      ITSM_CI_LINK_TEST_DSN: 'postgres://postgres:postgres@127.0.0.1:5432/itsm_ci_link_test_link?sslmode=disable'
+      ITSM_TICKET_WF_SLA_DSN: 'postgres://postgres:postgres@127.0.0.1:5432/itsm_init_test_ticket_wf_sla?sslmode=disable'
+      ITSM_BPMN_SR_IDEM_DSN: 'postgres://postgres:postgres@127.0.0.1:5432/itsm_init_test_bpmn_sr_idem?sslmode=disable'
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v7
+
+      - name: Set up Go
+        uses: actions/setup-go@v7
+        with:
+          # 跟随 go.mod 的 go 指令，不在此硬编码版本号（与 backend-ci 一致）。
+          go-version-file: itsm-backend/go.mod
+          cache: true
+          cache-dependency-path: itsm-backend/go.sum
+
+      - name: Start PostgreSQL
+        run: |
+          docker run -d --name pg-integration-guard-pg \
+            -e POSTGRES_PASSWORD=postgres \
+            -e POSTGRES_USER=postgres \
+            -p 127.0.0.1:5432:5432 \
+            "${POSTGRES_IMAGE}"
+
+      - name: Wait for PostgreSQL
+        # 必须先等 PG 完成初始化再做任何 psql 调用：镜像拉取完成 ≠ 容器内
+        # postgres 已就绪，初始化期间 socket 尚不存在（CI 实测：
+        # "connection to server on socket /var/run/postgresql/.s.PGSQL.5432
+        # failed: No such file or directory"）。
+        run: |
+          for i in $(seq 1 60); do
+            if docker exec pg-integration-guard-pg pg_isready -U postgres >/dev/null 2>&1; then
+              echo "PostgreSQL ready after ${i} attempts"
+              exit 0
+            fi
+            sleep 2
+          done
+          echo "PostgreSQL failed to become ready"
+          docker logs pg-integration-guard-pg || true
+          exit 1
+
+      - name: Create guard databases
+        # 容器启动时只建默认库 postgres；每个守卫各需独立库。
+        run: |
+          for db in \
+            itsm_init_test_regressions \
+            itsm_init_test_learning \
+            itsm_init_test_industrial \
+            itsm_init_test_skill \
+            itsm_init_test_sla \
+            itsm_init_test_sr_idem \
+            itsm_ci_link_test_link \
+            itsm_init_test_ticket_wf_sla \
+            itsm_init_test_bpmn_sr_idem; do
+            docker exec pg-integration-guard-pg psql -U postgres -d postgres \
+              -c "CREATE DATABASE ${db};" >/dev/null
+            docker exec pg-integration-guard-pg psql -U postgres -d "${db}" -Atc "SELECT 1;" >/dev/null
+            echo "database ${db} ready"
+          done
+
+      - name: Run migration convergence guards
+        working-directory: itsm-backend
+        # 迁移唯一约束收敛 + 索引撞车收敛：这些守卫验证「存量库升级后不会因为
+        # 全局唯一键而让第二个租户建不出单」这类真实生产故障。
+        # 每个守卫自己建独立 schema 并在退出时 DROP，不会互相干扰。
+        run: |
+          go test ./migration/ -count=1 -timeout 15m -v
+          go test ./database/ -count=1 -timeout 10m -v \
+            -run 'TestDuplicateIndexPairs|TestEnsureIndexConvergence'
+          go test ./internal/initialization/ -count=1 -timeout 10m -v \
+            -run 'TestInitializationTestDatabaseGuard|TestPostgresSQLStore|TestPostgresEngine'
+
+      - name: Run tenant isolation and idempotency guards
+        working-directory: itsm-backend
+        # 租户维度的唯一键、幂等键、连接池自锁、SLA 绑定：这些守卫验证的是
+        # 「同租户可重复、跨租户必须拒绝」与「池=1 时事务不自锁」。
+        run: |
+          go test ./handlers/skill/ -count=1 -timeout 10m -v \
+            -run 'TestUpsertDefinition_PostgreSQLDialect'
+          go test ./handlers/incident/ -count=1 -timeout 10m -v \
+            -run 'TestPostgres_Pool1_IncidentCreateBindsSLAWithoutDeadlock|TestPostgres_PoolSaturation_ConcurrentIncidentCreatesDoNotExhaustPool'
+          go test ./handlers/service_request/ -count=1 -timeout 10m -v \
+            -run 'TestPostgres_IdempotencyUniqueConstraint'
+          go test ./handlers/learning/ -count=1 -timeout 10m -v \
+            -run 'TestPGIntegration'
+          go test ./internal/services/ -count=1 -timeout 10m -v \
+            -run 'TestCITicketLinkTenantPostgres|TestTicketWorkflowResolve'
+          go test ./service/bpmn/ -count=1 -timeout 10m -v \
+            -run 'TestPostgresBPMNSRCreateReplayIdempotent'
+
+      - name: Run seeder guards
+        working-directory: itsm-backend
+        # 种子路径：角色序列收敛 + 工业服务模板按租户安装的生命周期。
+        # 工业模板守卫要求库必须**完全为空**（它断言 pg_tables 计数为 0），
+        # 所以它独占 itsm_init_test_industrial 这个库。
+        #
+        # 两个用例分两次 go test 跑、且各自限定 -run：工业模板用例会建满表，
+        # 角色序列用例会建自己的 schema 并在退出时 DROP，两者在同一库里的
+        # 先后顺序会影响对方的「库必须为空」前提。分成两次调用让每个用例
+        # 独占一次 go test 生命周期。
+        run: |
+          go test ./pkg/seeder/ -count=1 -timeout 15m -v \
+            -run 'TestSeedRolesReconcilesRolesIDSequenceAfterExplicitIDMigration'
+          go test ./pkg/seeder/ -count=1 -timeout 15m -v \
+            -run 'TestPostgresIndustrialTemplateLifecycle'
+
+      - name: Verify no guard silently skipped
+        working-directory: itsm-backend
+        # 关键防假绿断言：上面的每条命令都带了 -run 精确限定用例，若某个 DSN
+        # 没接上（或库名不满足白名单），守卫会 t.Skip 而不是失败——那正是
+        # 「绿但未验证」。这里统计输出里的 SKIP 行，出现即红。
+        #
+        # 判据：`-v` 输出里每个 `--- SKIP:` 行都是一次静默跳过。守卫本该
+        # 全部执行，任何 SKIP 都说明接线断了（例如 DSN 拼错、库名不满足
+        # 前缀校验、或者用例名写错导致 -run 没匹配到）。
+        #
+        # 注意必须带 -run 限定：整包跑会带上**其他** DSN 的守卫（如 BPMN
+        # 瓶颈守卫 ITSM_BPMN_BOTTLENECK_DSN，已在 pg-bottleneck-guard.yml
+        # 单独接线），它们在本 workflow 里没有 DSN、会 SKIP——那不是接线
+        # 断了，是本 workflow 的职责范围之外。限定 -run 后统计的才是本次
+        # 真正该跑的守卫。
+        #
+        # 工业模板守卫不在这条统计里：它要求库完全为空，重跑必然失败。
+        # 它的「真跑」由上面 Run seeder guards 那一步的失败来保证。
+        run: |
+          set -o pipefail
+          echo "=== 重跑并统计 SKIP ==="
+          # 结果写进临时文件而不是拼进变量：block scalar 里以 " 开头的行会被
+          # YAML 解析成新的键（实测报 "could not find expected ':'"），
+          # 逐批 append 也要处理换行转义，踩坑多。临时文件最直白。
+          output_file=$(mktemp)
+          # 每批 3 个包：一次加载 9 个包的测试二进制会把编译期内存峰值推高
+          # （本机实测一次跑 9-10 个包触发 exit 137）。分小批后峰值低得多，
+          # CI runner 上也更稳。
+          for batch in \
+            "./migration/ ./database/ ./internal/initialization/" \
+            "./handlers/skill/ ./handlers/incident/ ./handlers/service_request/" \
+            "./handlers/learning/ ./internal/services/ ./service/bpmn/"; do
+            go test $batch -count=1 -timeout 20m -v \
+              -run 'TestDuplicateIndexPairs|TestEnsureIndexConvergence|TestInitializationTestDatabaseGuard|TestPostgresSQLStore|TestPostgresEngine|TestUpsertDefinition_PostgreSQLDialect|TestPostgres_Pool1_IncidentCreateBindsSLAWithoutDeadlock|TestPostgres_PoolSaturation_ConcurrentIncidentCreatesDoNotExhaustPool|TestPostgres_IdempotencyUniqueConstraint|TestPGIntegration|TestCITicketLinkTenantPostgres|TestTicketWorkflowResolve|TestPostgresBPMNSRCreateReplayIdempotent' \
+              2>&1 | tee -a "$output_file" || true
+          done
+          grep -E '^(--- (PASS|FAIL|SKIP)|ok|FAIL|PASS)' "$output_file" | head -80
+          skips=$(grep -c '^--- SKIP:' "$output_file" || true)
+          fails=$(grep -c '^--- FAIL:' "$output_file" || true)
+          if [ "$skips" -ne 0 ]; then
+            echo "::error::${skips} 个 PostgreSQL 守卫被静默跳过——接线断了（DSN 未生效 / 库名不满足白名单 / 用例名写错）"
+            grep -A2 '^--- SKIP:' "$output_file" | head -40
+            exit 1
+          fi
+          if [ "$fails" -ne 0 ]; then
+            echo "::error::${fails} 个 PostgreSQL 守卫失败"
+            exit 1
+          fi
+          echo "✅ 所有 PostgreSQL 守卫均真实执行，无静默跳过"
+
+      - name: Show guard results
+        if: always()
+        run: |
+          echo "=== 守卫说明 ==="
+          echo "本门禁把 9 个 DSN 接上真实 PostgreSQL，覆盖迁移唯一约束收敛、"
+          echo "索引撞车收敛、租户维度唯一键、幂等键、连接池自锁、SLA 绑定、"
+          echo "租户隔离与工业模板安装。"
+          echo
+          echo "库命名是安全护栏：各守卫会 fail-closed 校验库名（itsm_init_test_* /"
+          echo "itsm_ci_link_test_*），防止误连生产库。"
+          echo
+          echo "2026-12-11 首次接线即暴露 3 处从未验证过的问题（详见本文件头部注释）。"

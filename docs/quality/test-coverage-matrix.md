@@ -13,9 +13,9 @@
 | E2E | 74 个 `*.spec.ts`；`tests/e2e/`、`scripts/e2e-isolated-stack.sh` | 真实浏览器流程 | `find . -name '*.spec.ts'` |
 | API Integration | `tests/api/`、`tests/fixtures/`、`scripts/itsm_api_runner.py` | 鉴权、持久化、租户隔离 | 目录与脚本存在 |
 | Security | 19 个 security 相关文件；`.github/workflows/security.yml` | 越权、XSS、SSRF、依赖漏洞 | 目录与 workflow |
-| Performance / DB | `tests/database/`、`.github/workflows/pg-pool-guard.yml`、`pg-bottleneck-guard.yml` | 连接池、慢查询 | workflow 存在 |
+| Performance / DB | `tests/database/`、`.github/workflows/pg-pool-guard.yml`、`pg-bottleneck-guard.yml`、`pg-integration-guard.yml` | 连接池、慢查询、迁移唯一约束收敛、租户维度唯一键与幂等键 | workflow 存在 |
 | Scenario | `docs/acceptance/`、`scripts/acceptance/` | 跨域工作流验收 | 目录存在 |
-| 门禁 | 19 个 `.github/workflows/*.yml`；`scripts/docs-gate/` | 代码质量、契约、fresh install、GA | 文件清单 |
+| 门禁 | 20 个 `.github/workflows/*.yml`；`scripts/docs-gate/` | 代码质量、契约、fresh install、GA | 文件清单 |
 
 **未覆盖/未证实**：100/500/1000 并发与 10 万/100 万数据的容量结论；场景 A–G 完整证据链；
 AI 准确率/命中率/Token 成本度量。
