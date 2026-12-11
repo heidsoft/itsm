@@ -111,6 +111,7 @@ Concretely that means:
 - **[x] AI 决策内容绑定（V3.0 §10）** — 底账存被审批的建议本体与内容指纹，内容变化即 409/4090 零写入，落实「审批后参数变化须重新审批」。
 - **[x] 产品加固** — 菜单权限码注册表校验与两级收敛、通知未读计数与筛选契约、键盘焦点可见性、企微/飞书按 provider 的配置字段契约与凭据脱敏白名单。
 - **[x] 真实 PG 守卫接入 CI** — 新增 `pg-pool-guard` 工作流，此前两份连接池守卫因缺 PG 服务与 DSN 而在 CI 上一律 skip（纸面防御），现已真实执行。
+- **[x] 真实 PG 集成守卫全面接入 CI（V4.0 r38）** — 新增 `pg-integration-guard` 工作流，把 **9 个此前从未在 CI 执行过的 DSN** 接上真实 PostgreSQL（迁移唯一约束收敛、索引撞车收敛、租户维度唯一键、幂等键、SLA 绑定、租户隔离、工业模板安装）。首次接线即暴露 3 处「从未验证过」的问题：①`EnsureIndexConvergence` 用 `RowsAffected()` 统计 DDL 删除数，而 lib/pq 恒返回 0 → 收敛条数永远为 0；②供应商合同迁移测试夹具只建 contracts 表而该迁移同时操作 vendors 表 → 报 relation "vendors" does not exist；③工单号迁移断言漏算 PostgreSQL 为列级 UNIQUE 自动生成的同名唯一索引。工作流内含「零静默跳过」哨兵：任一守卫 `t.Skip` 即 `::error::` 让 job 变红，杜绝「绿但未验证」复发。
 - [x] **工业服务模板首版（IND-002）** — 按租户安装工业设备 CI、维修工单和动态表单、角色权限及 BPMN 绑定。验收范围见 [工业模板运维说明](docs/product/cloudmesh-industrial-service-gap-analysis.md#ind-002-运维说明)。
 
 - **部门级变更路由** — 创建变更时将创建人的同租户部门随 `workflow.start` 命令保存，Worker 校验后匹配部门绑定。定向用例 `TestWorkflowStart_ChangeRouting_DepartmentSnapshot` 覆盖两部门分流、跨租户和已删除部门兜底、旧命令兼容及重试去重。目标 QA 租户的审批验收待执行。

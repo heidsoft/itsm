@@ -160,7 +160,21 @@ func stripSQLCommentLines(sql string) string {
 // autocommit，随后的 tx.Commit 在 idle 连接上报
 // "pq: unexpected transaction status idle"，并把后续 pending 迁移整体中止。
 func TestApplyMigration_EmbeddedTxControl(t *testing.T) {
-	db, err := sql.Open("postgres", "host=127.0.0.1 port=5432 user=itsm dbname=itsm sslmode=disable")
+	// 连接参数走环境变量，不再硬编码。
+	//
+	// 历史实现硬编码 `host=127.0.0.1 port=5432 user=itsm dbname=itsm`，
+	// 于是本用例在**任何**环境（包括 PG 就绪的 CI）都连不上——Ping 失败
+	// → t.Skip。这是一条「守卫存在于仓库里却从未真正执行过」的典型：
+	// 它保护的是真实生产故障（迁移脚本内含 BEGIN;/COMMIT; 时托管事务必须
+	// 原子执行、账本 checksum 必须正确），但从未验证过。
+	//
+	// 现在与本包其余守卫同口径：读 ITSM_INITIALIZATION_TEST_DSN，并校验
+	// 库名以 itsm_init_test_ 开头（fail-closed，防误连生产库）。
+	dsn := strings.TrimSpace(os.Getenv("ITSM_INITIALIZATION_TEST_DSN"))
+	if dsn == "" {
+		t.Skip("set ITSM_INITIALIZATION_TEST_DSN to an isolated itsm_init_test_<name> database to run the embedded tx-control regression")
+	}
+	db, err := sql.Open("postgres", dsn)
 	if err != nil {
 		t.Skip("Database not available, skipping integration test")
 	}
@@ -169,6 +183,11 @@ func TestApplyMigration_EmbeddedTxControl(t *testing.T) {
 	if err := db.PingContext(ctx); err != nil {
 		t.Skip("Cannot ping database, skipping integration test: " + err.Error())
 	}
+	// 库名白名单：与其他守卫一致，误连生产库即拒绝执行（不 skip，直接红）。
+	var dbName string
+	require.NoError(t, db.QueryRowContext(ctx, "SELECT current_database()::text").Scan(&dbName))
+	require.True(t, strings.HasPrefix(dbName, "itsm_init_test_") && dbName != "itsm_init_test_",
+		"this regression requires a database named itsm_init_test_<name>, got %q", dbName)
 
 	version := "99990001_tx_control_regression"
 	table := "test_tx_control_regression"

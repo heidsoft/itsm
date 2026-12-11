@@ -242,12 +242,24 @@ func ensureIndexConvergenceWithPairs(ctx context.Context, db *sql.DB, pairs [][2
 			continue
 		}
 
-		res, err := db.ExecContext(ctx, `DROP INDEX IF EXISTS `+redundant)
-		if err != nil {
+		// 删除前先探测冗余索引是否存在，用它来计数。
+		//
+		// 不能用 res.RowsAffected()：lib/pq 对 DDL（DROP INDEX）不返回影响行数，
+		// 恒为 0——那样「返回删除条数」的语义就变成了永远返回 0，调用方
+		// （bootstrap 的 "duplicate indexes converged" 日志）拿不到任何信息。
+		// 幂等语义也要求「不存在的索引不算一次删除」，探测正好给出这个判据。
+		var redundantExists bool
+		if err := db.QueryRowContext(ctx,
+			`SELECT to_regclass($1) IS NOT NULL`, redundant).Scan(&redundantExists); err != nil {
+			errs = append(errs, fmt.Errorf("index convergence: 探测 %s: %w", redundant, err))
+			continue
+		}
+
+		if _, err := db.ExecContext(ctx, `DROP INDEX IF EXISTS `+redundant); err != nil {
 			errs = append(errs, fmt.Errorf("index convergence: 删除 %s: %w", redundant, err))
 			continue
 		}
-		if n, err := res.RowsAffected(); err == nil && n > 0 {
+		if redundantExists {
 			dropped++
 		}
 	}

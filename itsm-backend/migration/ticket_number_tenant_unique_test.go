@@ -252,7 +252,13 @@ func TestTicketNumberUniqueMigration_ReplacesGlobalKeyWithTenantScope(t *testing
 
 	requireUniqueViolation(t, insertTicketPG(t, ctx, db, 2, "TKT-202610-000001"),
 		"legacy global key must block a second tenant's first ticket of the month")
-	require.Equal(t, []string{"ticket_ticket_number"}, uniqueTicketIndexesInPG(t, ctx, db, schema))
+	// legacy 形态有两个唯一对象：显式索引 ticket_ticket_number，以及列级
+	// `ticket_number text NOT NULL UNIQUE` 自动生成的约束 tickets_ticket_number_key。
+	// PostgreSQL 为列级 UNIQUE 建约束时会**同时**建一个同名唯一索引，
+	// 且该索引在 pg_indexes 里可见——所以这里必须期望 2 个而不是 1 个。
+	// （迁移后约束被 DROP，才只剩租户维度的 1 个。）
+	require.Equal(t, []string{"ticket_ticket_number", "tickets_ticket_number_key"},
+		uniqueTicketIndexesInPG(t, ctx, db, schema))
 
 	_, err = db.ExecContext(ctx, migrationSQL(t, ticketNumberUniqueVersion))
 	require.NoError(t, err, "migration must apply cleanly to the legacy shape")
