@@ -1,6 +1,10 @@
 # CloudMesh ITSM 商业化成熟度基线
 
 > 证据截止：2026-12-11 · 基线：`origin/main@9195502ec`（r47 隔离树；r31 已并入 main，r32/r34/r44/r45/r46 仍在未合并 PR 中）
+
+> 证据截止：2026-12-11 · 基线：`origin/main@3d07db231`（r48 复核已合并 #248；r31 已并入 main，
+> r32/r34/r42/r44–r47 仍为各自未合并 PR，本文件保留其原轮次证据口径）
+fix(incident): keep business recovery confirmation retryable)
 >
 > 本文件只记录**可核查的事实**：代码路径、可执行门禁、已实际跑过的测试。
 > 菜单存在、API 返回 200、设计文档写明「已实现」都不构成通过证据。
@@ -41,6 +45,10 @@
 | QA-0312 | P1 | **r46 修复 + 判别性回归** | 技能发布门禁在事务外读快照，状态写入无 CAS；并发拒绝被静默覆盖（HITL 审批可绕过） |
 
 | QA-0313 | P1 | **r47 修复 + 判别性回归** | 技能审批并发发布被拒绝覆盖，接口成功但 DB 状态与已发布版本不一致 |
+
+| QA-0314 | P1 | **r48 修复 + 判别性回归** | #248 新增业务恢复确认：生命周期写失败后落正式确认标记，重试被 409 永久拒绝，事件无法关闭 |
+fix(incident): keep business recovery confirmation retryable)
+fix(incident): keep business recovery confirmation retryable)
 
 详见 `defect-backlog.md`。
 
@@ -83,6 +91,20 @@ claim-once 去重用例仍绿。
 
 **注意**：上述通过的门禁**只覆盖代码质量与领域/契约单测**；
 场景 A–G、真实浏览器 E2E、空卷首装、升级预检、备份恢复在 r34 仍未执行，Gate 3/5/6 不因此转为通过。
+
+### 4.4 r48（#248 新域复核：业务恢复确认 QA-0314）
+
+- 本轮分支：`fix/v4-r48-incident-recovery-retry`（隔离 worktree，基于 `origin/main@3d07db231`，未合并/未部署）。
+- 复核对象：#248 新合并的告警→事件/工单提升、工业模板、邮件报修与 `confirm-recovery` 端点。
+  前三者本轮只做静态代码审计；`confirm-recovery` 做了可执行复现与修复。
+- 缺陷：确认恢复先写 `recoveryConfirmed=true` 再走权威生命周期；生命周期失败后重试被 409 永久拒绝，
+  事件停在未关闭状态（P1，场景 B 最后一环）。
+- 修复：两阶段 pending 意图 → 生命周期收口 → 正式确认回写；零 schema/迁移/路由/权限码/API 契约变更。
+- 验证：两例判别性用例修复前精确红、反向注入精确红、`cmp` 逐字恢复后复绿；
+  `handlers/incident` 全包、后端全量 139 包（独占 `GOTMPDIR`，首次默认临时目录被并行会话清除导致环境红）、
+  编译/vet/pinned gofumpt 与 docs-gate 结果见 `test-coverage-matrix.md` §6。
+- **本轮未执行**：场景 A–G、Playwright E2E、真实 PG、升级预检、备份恢复、两租户 IDOR 矩阵；
+  Gate 3/4/5/6 状态不变。
 
 ## 5. 主要交付风险
 

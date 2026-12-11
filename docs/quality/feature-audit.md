@@ -40,6 +40,20 @@
 | 100/500/1000 并发与 10 万/100 万数据量容量结论 | 无本轮压测数据；档位≠容量 |
 | AI 分类准确率、检索命中率、Token 成本 | 无评测集与度量脚本 |
 
+## 5. r48 复核：#248 新合并的告警/事件协同域（2026-12-11）
+
+> 基线 `origin/main@3d07db231`。本节只记录代码路径与已执行验证；未跑的场景不计通过。
+
+| 能力 | 代码证据 | 本轮结论 |
+|:---|:---|:---|
+| 告警提升为事件+跟进工单 | `connector/alert/handler.go:125-135`（提升失败如实返回 422）、`internal/alertpromotion/promoter.go:96-166`（事件→工单→CI→back-link→去重记账） | 静态证据齐备；真实 PG 并发去重未执行 |
+| 告警标签→同租户 CI | `internal/alertpromotion/ci_lookup.go:62-67`（`TenantIDEQ` + 精确标签） | 租户谓词存在；端到端关联未跑 |
+| 业务恢复确认 | `router/incident_routes.go`（`incident:write` + `acknowledgeGuard`）、`handlers/incident/recovery_handler.go`、`service.go` | 修复前存在 QA-0314 不可重试缺陷；本轮已做判别性复现+修复+回归 |
+| 工业维护模板 / 邮件报修 | `pkg/seeder/industrial_template.go`、`handlers/email_intake/repair_ticket.go` | 本轮仅静态审计，未执行安装/幂等场景，不计通过 |
+
+**新增反例**：`confirm-recovery` 的 6 个存量单测全部通过，仍漏掉「生命周期写失败后重试被 409 拒绝」——
+单测覆盖成功路径与权限/租户路径，不等于覆盖失败后的状态可恢复性（QA-0314）。
+
 ## 4. 复用入口（避免重复建框架）
 
 - 场景/API 测试：`tests/api/`、`tests/fixtures/`、`itsm_api_runner.py`
