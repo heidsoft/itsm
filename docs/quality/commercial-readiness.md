@@ -38,10 +38,19 @@
 | QA-0304 | P1（流程） | 持续隔离 | 主工作树有并行会话未提交 WIP，直接提交会产生编译不过的快照 |
 | QA-0306 | P1（门禁漏检） | **r31 修复** | 首装门禁不校验管理员/角色/权限/菜单/服务目录基线，seed 组件整体跳过仍会假绿 |
 | QA-0308 | P1 | **r34 修复 + 判别性回归** | SLA 多级升级一次扫描只升到 L1，超时升级链滞后；claim-once CAS 用未推进的旧快照 |
+| QA-0312 | P1 | **r46 修复 + 判别性回归** | 技能发布门禁在事务外读快照，状态写入无 CAS；并发拒绝被静默覆盖（HITL 审批可绕过） |
 
 详见 `defect-backlog.md`。
 
 ## 4. 近期轮次新增验证
+
+### 4.5 r46（技能发布 CAS 门禁）
+
+- 本轮分支：`fix/v4-r46-scoped-hardening`（独立 worktree，基于 `origin/main@9195502ec`，未合并/未部署）。
+- 修复 QA-0312（P1）：`PublishCandidate` 六门禁判定基于事务外快照、写回无 `status=accepted` CAS，并发拒绝可被覆盖；补同语句 CAS + 0 行命中报冲突回滚。
+- 验证：新例修复前精确红；反向注入移除 CAS 与 0 行守卫（各 `MATCH_COUNT=1`）再次精确红；`cp`+`cmp` 逐字恢复后复绿；`handlers/learning` 全量绿、`go build ./...`、`go vet`、pinned gofumpt v0.7.0、docs-gate `--strict` 全绿。
+- **本轮未执行**：场景 A–G、Playwright E2E、空卷首装、升级预检、备份恢复；Gate 3/5/6 状态不变。
+
 
 ### 4.1 r31（空卷首装门禁）
 

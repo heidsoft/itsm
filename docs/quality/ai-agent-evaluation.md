@@ -14,7 +14,7 @@
 | 6 AI 关联 CMDB | `handlers/ai`（CMDB 工具） | 未核实 | 无端到端证据 |
 | 7 运维操作建议 | `handlers/ai`、`handlers/mcp` | 预览 | 建议≠执行，需明确边界 |
 | 8 Agent 只读工具调用 | `handlers/ai/control_plane.go`、`tool_invocation.go` | 已验证部分 | 越权读面已按 `ai:approve`/`ai:write` 收口（r18/r27） |
-| 9 Human-in-the-Loop 审批 | `handlers/ai/control_plane.go`、`process_approval_decision.go` | 已验证部分 | 审批 CAS 基线贯穿快照（PR #228 OPEN） |
+| 9 Human-in-the-Loop 审批 | `handlers/ai/control_plane.go`、`process_approval_decision.go`、`handlers/learning/service.go` | 已验证部分 | 审批 CAS 基线快照（PR #228 OPEN）；r46 补技能发布 `status=accepted` CAS，并发拒绝不再被覆盖 |
 | 10 执行审计与效果评价 | `handlers/ai/audit_*`、AI 审计读面 | 已验证部分 | 读面收口 r27；效果评价无指标 |
 
 ## 2. 高风险操作硬契约
