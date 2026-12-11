@@ -659,9 +659,17 @@ func (r *EntRepository) GetLatestAIAnalysisResultByTicket(ctx context.Context, t
 	return toAIAnalysisResultDomain(e), nil
 }
 
-func (r *EntRepository) ListAIAnalysisResults(ctx context.Context, tenantID int, analysisType string, limit int) ([]*AIAnalysisResult, error) {
+func (r *EntRepository) ListAIAnalysisResults(ctx context.Context, tenantID int, analysisType string, limit int, scope AnalysisReadScope) ([]*AIAnalysisResult, error) {
+	// fail-closed：非全量视角必须给出有效 ownerUserID，否则返回错误而不是
+	// 静默退化成「不过滤」——那会把「上下文缺失」翻成「看全租户」。
+	if !scope.FullAccess && scope.OwnerUserID <= 0 {
+		return nil, fmt.Errorf("ai: ListAIAnalysisResults 按发起人收窄时 ownerUserID 必须 > 0，得到 %d", scope.OwnerUserID)
+	}
 	q := r.client.AIAnalysisResult.Query().
 		Where(aianalysisresult.TenantID(tenantID))
+	if !scope.FullAccess {
+		q = q.Where(aianalysisresult.UserIDEQ(scope.OwnerUserID))
+	}
 	if analysisType != "" {
 		q = q.Where(aianalysisresult.AnalysisType(analysisType))
 	}
@@ -679,10 +687,17 @@ func (r *EntRepository) ListAIAnalysisResults(ctx context.Context, tenantID int,
 	return res, nil
 }
 
-func (r *EntRepository) GetAIAnalysisResult(ctx context.Context, id int, tenantID int) (*AIAnalysisResult, error) {
-	e, err := r.client.AIAnalysisResult.Query().
-		Where(aianalysisresult.ID(id), aianalysisresult.TenantID(tenantID)).
-		Only(ctx)
+func (r *EntRepository) GetAIAnalysisResult(ctx context.Context, id int, tenantID int, scope AnalysisReadScope) (*AIAnalysisResult, error) {
+	// fail-closed：与列表读面同一口径，缺归属参数即报错，绝不静默放开。
+	if !scope.FullAccess && scope.OwnerUserID <= 0 {
+		return nil, fmt.Errorf("ai: GetAIAnalysisResult 按发起人收窄时 ownerUserID 必须 > 0，得到 %d", scope.OwnerUserID)
+	}
+	q := r.client.AIAnalysisResult.Query().
+		Where(aianalysisresult.ID(id), aianalysisresult.TenantID(tenantID))
+	if !scope.FullAccess {
+		q = q.Where(aianalysisresult.UserIDEQ(scope.OwnerUserID))
+	}
+	e, err := q.Only(ctx)
 	if err != nil {
 		return nil, err
 	}

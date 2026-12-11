@@ -73,11 +73,11 @@ func (m *rbacMockRepo) SaveAIAnalysisResult(_ context.Context, r *ai.AIAnalysisR
 	return r, nil
 }
 
-func (m *rbacMockRepo) ListAIAnalysisResults(_ context.Context, _ int, _ string, _ int) ([]*ai.AIAnalysisResult, error) {
+func (m *rbacMockRepo) ListAIAnalysisResults(_ context.Context, _ int, _ string, _ int, _ ai.AnalysisReadScope) ([]*ai.AIAnalysisResult, error) {
 	return nil, nil
 }
 
-func (m *rbacMockRepo) GetAIAnalysisResult(_ context.Context, _ int, _ int) (*ai.AIAnalysisResult, error) {
+func (m *rbacMockRepo) GetAIAnalysisResult(_ context.Context, _ int, _ int, _ ai.AnalysisReadScope) (*ai.AIAnalysisResult, error) {
 	return nil, nil
 }
 

@@ -29,6 +29,21 @@ type ToolInvocationListFilter struct {
 	OwnerUserID int
 }
 
+// AnalysisReadScope 是分析历史读面的归属收窄参数（列表与详情共用，单一真源）。
+//
+// 读面收口（V4.0 r40）：AIAnalysisResult 带 user_id（分析发起人），而路由闸
+// 只有 ai:read（end_user 持有）。无 ai:approve 的角色只看自己发起的分析，
+// 不能一次列表捞走全租户的 request_prompt（用户原始提问正文）与 result_json
+// （完整分析结论）——「能看见」与「能发起分析」是两个层次，不能共用一个码。
+//
+// FullAccess=true 表示租户全量（持 ai:approve 的审批/审计视角）；
+// 否则必须给出 OwnerUserID>0，repository 会校验，缺失即报错而非静默退化成
+// 「不过滤」（那会把「上下文缺失」翻成「看全租户」）。
+type AnalysisReadScope struct {
+	FullAccess  bool
+	OwnerUserID int
+}
+
 // Repository interface for AI domain
 type Repository interface {
 	// Conversations
@@ -111,8 +126,9 @@ type Repository interface {
 
 	// AI Analysis Results
 	SaveAIAnalysisResult(ctx context.Context, r *AIAnalysisResult) (*AIAnalysisResult, error)
-	ListAIAnalysisResults(ctx context.Context, tenantID int, analysisType string, limit int) ([]*AIAnalysisResult, error)
-	GetAIAnalysisResult(ctx context.Context, id int, tenantID int) (*AIAnalysisResult, error)
+	// scope 做行级归属收窄：无 ai:approve 的角色只能看到自己发起的分析。
+	ListAIAnalysisResults(ctx context.Context, tenantID int, analysisType string, limit int, scope AnalysisReadScope) ([]*AIAnalysisResult, error)
+	GetAIAnalysisResult(ctx context.Context, id int, tenantID int, scope AnalysisReadScope) (*AIAnalysisResult, error)
 	DeleteAIAnalysisResult(ctx context.Context, id int, tenantID int) error
 	// GetLatestAIAnalysisResultByTicket 返回该工单指定分析类型的最近一条结果。
 	//

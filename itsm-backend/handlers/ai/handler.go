@@ -539,11 +539,43 @@ func respondConversationError(c *gin.Context, err error) {
 	common.RespondError(c, err, "会话操作失败")
 }
 
+// analysisReadScope 计算分析历史读面的归属收窄参数。
+//
+// 列表与详情两条读面共用这一个判定入口——各写一份必然漂移，漂移的后果正是
+// 「列表里看不到，但知道 id 就能点开详情」。判据与 AI 域其余读面（工具调用
+// 列表/详情/轮次，r18/r36）同源：
+//   - 持 ai:approve → 租户全量（审批/审计链不破）；
+//   - 不持       → 仅本人发起的分析；
+//   - entClient 为 nil（RBAC 真源不可读）→ fail-closed 收窄到本人；
+//   - 用 AuthorizeResource（多角色）而非单角色入口：附加角色同样生效，
+//     与主角色物化到 context 的 RBACMiddleware 一致。
+//
+// 返回 (scope, ok)：ok=false 表示身份上下文缺失（缺 user_id），调用方必须
+// 直接 401，不得继续用零值 userID 走后续查询。
+func (h *Handler) analysisReadScope(c *gin.Context, tenantID int) (AnalysisReadScope, bool) {
+	userID := c.GetInt("user_id")
+	if userID <= 0 {
+		return AnalysisReadScope{}, false
+	}
+	canApprove := h.svc.entClient != nil &&
+		middleware.AuthorizeResource(c.Request.Context(), h.svc.entClient,
+			middleware.GetContextRoles(c), "ai", "approve", tenantID)
+	if canApprove {
+		return AnalysisReadScope{FullAccess: true}, true
+	}
+	return AnalysisReadScope{FullAccess: false, OwnerUserID: userID}, true
+}
+
 // ListAIAnalysisResults handles GET /api/v1/ai/analysis-results
 func (h *Handler) ListAIAnalysisResults(c *gin.Context) {
 	tenantID := c.GetInt("tenant_id")
 	if tenantID == 0 {
 		common.Fail(c, common.AuthFailedCode, "租户信息缺失")
+		return
+	}
+	scope, ok := h.analysisReadScope(c, tenantID)
+	if !ok {
+		common.Fail(c, common.AuthFailedCode, "用户信息缺失")
 		return
 	}
 	analysisType := c.Query("type")
@@ -553,7 +585,7 @@ func (h *Handler) ListAIAnalysisResults(c *gin.Context) {
 			limit = parsed
 		}
 	}
-	results, err := h.svc.ListAIAnalysisResults(c.Request.Context(), tenantID, analysisType, limit)
+	results, err := h.svc.ListAIAnalysisResults(c.Request.Context(), tenantID, analysisType, limit, scope)
 	if err != nil {
 		common.FailWithErr(c, err, "获取分析历史失败")
 		return
@@ -568,13 +600,25 @@ func (h *Handler) GetAIAnalysisResult(c *gin.Context) {
 		common.Fail(c, common.AuthFailedCode, "租户信息缺失")
 		return
 	}
+	scope, ok := h.analysisReadScope(c, tenantID)
+	if !ok {
+		common.Fail(c, common.AuthFailedCode, "用户信息缺失")
+		return
+	}
 	id, err := strconv.Atoi(c.Param("id"))
 	if err != nil {
 		common.ParamError(c, "无效的记录ID")
 		return
 	}
-	result, err := h.svc.GetAIAnalysisResult(c.Request.Context(), id, tenantID)
+	result, err := h.svc.GetAIAnalysisResult(c.Request.Context(), id, tenantID, scope)
 	if err != nil {
+		// 读他人记录与「不存在」同码（404），不通过错误差异暴露 id 是否存在。
+		// 保留 FailWithErr 的业务错误语义（如仓储 fail-closed 配置错误），
+		// 但按 id 寻址的分析详情，NotFound 是最贴合的对外码。
+		if ent.IsNotFound(err) {
+			common.NotFound(c, "分析结果不存在")
+			return
+		}
 		common.FailWithErr(c, err, "获取分析结果失败")
 		return
 	}
