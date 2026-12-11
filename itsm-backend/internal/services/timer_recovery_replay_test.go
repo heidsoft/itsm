@@ -71,16 +71,20 @@ func TestTimerScheduler_StaleFiredReclaimedAndRedriven(t *testing.T) {
 
 	// 下一个同步周期拾起并重新驱动到 completed。
 	scheduler.syncWithDB(ctx)
-	time.Sleep(500 * time.Millisecond)
+
+	// 回调由 time.AfterFunc 在独立 goroutine 异步执行；固定 sleep 在 CI 全量并发
+	// 的 CPU 争抢下不可靠（r49 实测假红：500ms 内回调未跑完，状态停在 fired）。
+	// 改为确定性等待最终不变量「状态收敛 completed」：CASComplete 在 callback
+	// 成功之后执行，故 completed 必然意味着回调链路已完整走完；带超时避免死等。
+	require.Eventually(t, func() bool {
+		final, err := store.GetByTimerID(ctx, created.TimerID)
+		return err == nil && final.Status == string(TimerStatusCompleted)
+	}, 5*time.Second, 10*time.Millisecond, "重驱成功后必须在超时内收敛为 completed")
 
 	mu.Lock()
 	runs := callbackRuns
 	mu.Unlock()
 	assert.Equal(t, 1, runs, "重驱后回调必须恰好执行一次")
-
-	final, err := store.GetByTimerID(ctx, created.TimerID)
-	require.NoError(t, err)
-	assert.Equal(t, string(TimerStatusCompleted), final.Status, "重驱成功后必须收敛为 completed")
 }
 
 // TestTimerScheduler_DeadLetterOnRetryExhaustion 重试预算耗尽必须进入终态 failed
