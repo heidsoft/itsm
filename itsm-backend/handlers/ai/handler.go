@@ -1422,8 +1422,15 @@ func (h *Handler) ListToolInvocations(c *gin.Context) {
 func (h *Handler) ControlPlaneOverview(c *gin.Context) {
 	tenantID := c.GetInt("tenant_id")
 	role := c.GetString("role")
+	userID := c.GetInt("user_id")
 	if tenantID <= 0 || role == "" {
 		common.Fail(c, common.AuthFailedCode, "缺少有效身份上下文")
+		return
+	}
+	// 缺 user_id 必须 401：不能让零值 userID 走「不收窄」的租户全量分支，
+	// 否则任何注入了 tenant_id/role 却漏了 user_id 的链路都能读走全租户拒绝记录。
+	if userID <= 0 {
+		common.Fail(c, common.AuthFailedCode, "用户信息缺失")
 		return
 	}
 	if h.svc.entClient == nil || h.svc.tools == nil {
@@ -1431,7 +1438,10 @@ func (h *Handler) ControlPlaneOverview(c *gin.Context) {
 		return
 	}
 
-	overview, err := h.svc.GetControlPlaneOverview(c.Request.Context(), tenantID, role)
+	// 与工具调用列表/详情/轮次、分析历史共用同一个分段判定：持 ai:approve
+	// 看全量，不持只看本人，RBAC 真源不可读时 fail-closed 收窄。
+	ownerUserID := h.invocationReadScope(c, tenantID, userID)
+	overview, err := h.svc.GetControlPlaneOverviewScoped(c.Request.Context(), tenantID, role, ownerUserID)
 	if err != nil {
 		h.svc.logger.Warnw("聚合控制面读面失败", "error", err, "tenantID", tenantID, "role", role)
 		common.Fail(c, common.InternalErrorCode, "聚合控制面数据失败")
