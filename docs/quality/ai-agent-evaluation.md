@@ -15,6 +15,8 @@
 | 7 运维操作建议 | `handlers/ai`、`handlers/mcp` | 预览 | 建议≠执行，需明确边界 |
 | 8 Agent 只读工具调用 | `handlers/ai/control_plane.go`、`tool_invocation.go` | 已验证部分 | 越权读面已按 `ai:approve`/`ai:write` 收口（r18/r27） |
 | 9 Human-in-the-Loop 审批 | `handlers/ai/control_plane.go`、`process_approval_decision.go`、`handlers/learning/service.go` | 已验证部分 | 审批 CAS 基线快照（PR #228 OPEN）；r46 补技能发布 `status=accepted` CAS，并发拒绝不再被覆盖 |
+
+| 9 Human-in-the-Loop 审批 | `handlers/ai/control_plane.go`、`handlers/learning/service.go` | 已验证部分（r47 增量） | 技能审批的拒绝路径补并发 CAS（QA-0313）；通用审批 CAS 仍见 PR #228 |
 | 10 执行审计与效果评价 | `handlers/ai/audit_*`、AI 审计读面 | 已验证部分 | 读面收口 r27；效果评价无指标 |
 
 ## 2. 高风险操作硬契约
@@ -26,7 +28,7 @@ Plan → Policy Check → Human Approval → Execute → Verify → Audit
 - 生产数据库变更：高风险 SQL 必须人工审批；执行凭据不得进入前端或模型上下文。
 - OT/生产控制：必须人工审批，Agent 不得自动执行危险操作。
 - 越权调用：读面与动作面分别鉴权——r27 证明「动作被拒绝」不等于「数据没被看到」。
-- 审批状态：CAS 基线必须贯穿审批快照，避免乐观锁失效后执行与审批不一致（#228）。
+- 审批状态：CAS 基线必须贯穿审批快照，避免乐观锁失效后执行与审批不一致（#228）。r47 在技能候选拒绝路径验证：并发发布后拒绝操作不再把已发布状态覆盖为 rejected。
 
 ## 3. 质量指标状态（全部未测，禁止填假值）
 

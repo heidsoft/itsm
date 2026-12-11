@@ -882,15 +882,26 @@ func (s *Service) RejectCandidate(ctx context.Context, actor Actor, id int, req 
 		return nil, common.NewStateConflictError("候选已发布，不能拒绝",
 			fmt.Sprintf("candidate=%d status=%s", row.ID, row.Status))
 	}
-	if _, err := s.client.SkillCandidate.Update().
-		Where(skillcandidate.IDEQ(row.ID), skillcandidate.TenantIDEQ(actor.TenantID)).
+	// 发布可能在上面的快照读取之后、此处写回之前完成；把「未发布」收紧到
+	// UPDATE 本身，避免并发拒绝覆盖已发布结果（API 200 但 DB 自相矛盾）。
+	n, err := s.client.SkillCandidate.Update().
+		Where(
+			skillcandidate.IDEQ(row.ID),
+			skillcandidate.TenantIDEQ(actor.TenantID),
+			skillcandidate.StatusNEQ(CandidateStatusPublished),
+		).
 		SetStatus(CandidateStatusRejected).
 		SetRejectionReason(truncate(reason, 1000)).
 		SetApprovedBy(actor.Subject()).
 		SetApprovedAt(s.now()).
 		SetApprovalNote(truncate(reason, 1000)).
-		Save(ctx); err != nil {
+		Save(ctx)
+	if err != nil {
 		return nil, err
+	}
+	if n == 0 {
+		return nil, common.NewStateConflictError("候选已发布，不能拒绝",
+			fmt.Sprintf("candidate=%d status=%s", row.ID, CandidateStatusPublished))
 	}
 	s.audit(ctx, actor, "skill_candidate", "reject", row.ID, map[string]interface{}{
 		"reason": reason, "skillCode": row.SkillCode,

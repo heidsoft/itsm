@@ -20,6 +20,21 @@
 **未覆盖/未证实**：100/500/1000 并发与 10 万/100 万数据的容量结论；场景 A–G 完整证据链；
 AI 准确率/命中率/Token 成本度量。
 
+## 5. r47 执行记录（技能审批竞态 QA-0313）
+
+> 隔离 worktree `fix/v4-r47-reject-candidate-cas`，基线 `origin/main@9195502ec`（未合并、未部署）。
+
+| 命令 / 注入 | 结果 | 备注 |
+|:---|:---|:---|
+| `go -C itsm-backend test ./handlers/learning/ -run 'TestRejectCandidate_(ConcurrentPublishMustNotBeOverwritten\|StillRejectsAccepted)$' -count=1 -v`（修复前） | **FAIL / EXIT=1** | 竞态用例精确红：`An error is expected but got nil`；正常拒绝用例绿 |
+| 反向注入 1：移除 `StatusNEQ(published)`（`MATCH_COUNT=1`） | **FAIL / EXIT=1** | 同一断言精确红，证明 CAS 谓词是判别力来源 |
+| 反向注入 2：`n==0` 守卫替换为 `_ = n`（`MATCH_COUNT=1`） | **FAIL / EXIT=1** | 同一断言精确红；保留编译通过避免「红」来自构建失败 |
+| `cp` + `cmp` 逐字恢复（两次） | `RESTORE_*_BYTE_IDENTICAL=0` | 注入后源码与备份逐字一致 |
+| 修复后同命令（两例） | **PASS / EXIT=0**，0.931s | 并发发布后拒绝失败、已发布版本保留；正常拒绝仍成功 |
+| 环境 | 共享内存 SQLite 双连接 + `s.now()` 注入并发发布 | 确定性复现，无 goroutine / 栅栏；未用真实 PG、未启浏览器、未部署 |
+
+未执行：场景 A–G、Playwright E2E、真实 PostgreSQL、空卷首装、升级预检、备份恢复；Gate 3/4/5/6 状态不变。
+
 ## 4. r34 执行记录（SLA 多级升级 QA-0308）
 
 > 隔离 worktree `fix/v4-r34-tenant-write-guard`，基线 `origin/main@d5f538a3`（未合并、未部署）。
