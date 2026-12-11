@@ -8,6 +8,14 @@
 - 修复 QA-0317（P1）：`AcceptTicket` 无条件写 `first_response_at`，重开工单再次接单会把首次响应改成第二次接单时间，污染 SLA 首次响应耗时/仪表盘/报表（API 200 但 DB 状态错误）。现仅在尚未落戳时写入。
 - 验证：保留用例修复前精确红、反向注入再次精确红、`cmp` 逐字恢复后两例全绿；`internal/services` 全包 95.54s、`handlers/ticket` 包、vet、pinned gofumpt v0.7.0 全绿。
 - **本轮未执行**：场景 A–G、Playwright E2E、真实 PG 并发、空卷首装、升级预检、备份恢复、两租户 IDOR 矩阵；Gate 3/4/5/6 状态不变。
+> 证据截止：2026-12-12 · 基线：`origin/main@7bdcd16aa`（r58 隔离树；r31 已并入 main，r32/r34/r44/r45/r46/r48/r51/r54/r55/r57 仍在各自未合并 PR 中）
+
+### 4.6 r58（邮件报修人工修正原子性）
+
+- 本轮分支：`fix/v4-r58-email-correction-atomicity`（隔离 worktree，基于 `origin/main@7bdcd16aa`，未合并/未部署）。
+- 修复 QA-0318（P1）：人工修正的会话更新、字段来源与 AI 分析修订原为三次独立写入，后两次失败会留下「版本已推进、分析仍 pending」的半提交状态，操作员用原版本重试永久冲突。现三处写入同一事务，失败整笔回滚。
+- 验证：保留用例修复前精确红、两路反向注入再次精确红、`cmp` 逐字恢复后两例全绿；`handlers/email_intake` 整包与全 handler 包、build/vet/pinned gofumpt 全绿；严格文档门禁在复审 `documentation-governance.md` 后恢复。
+- **本轮未执行**：场景 A–G、Playwright E2E、真实 PG 并发、空卷首装复跑、升级预检、备份恢复、两租户 IDOR 矩阵；Gate 3/4/5/6 状态不变。
 
 > 证据截止：2026-12-11 · 基线：`origin/main@9195502ec`（r47 隔离树；r31 已并入 main，r32/r34/r44/r45/r46 仍在未合并 PR 中）
 
@@ -59,6 +67,7 @@ fix(incident): keep business recovery confirmation retryable)
 | QA-0316 | P1 | **r54 修复 + 判别性回归** | 列表页 `PUT /tickets/:id/status` 重开时未回写 SLA 权威表，重开工单永久退出逾期扫描 |
 fix(incident): keep business recovery confirmation retryable)
 fix(incident): keep business recovery confirmation retryable)
+| QA-0318 | P1 | **r58 修复 + 判别性回归** | 邮件报修人工修正失败后会话版本已推进、AI 分析仍 pending，重试永久冲突 |
 
 | B-r54-1 | P2 | **r55 修复 + 判别性回归** | 业务恢复确认白名单手写 `assigned`，与状态机漂移：先落 pending 意图再被生命周期拒绝，同类拒绝两种文案 |
 

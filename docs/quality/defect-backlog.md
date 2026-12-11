@@ -56,6 +56,17 @@
 - **修复**：仅在 `tk.FirstResponseAt.IsZero()` 时写入 `SetFirstResponseAt(now)`；首次接单照常落戳，重开后再接单保留原值。零 schema / 迁移 / 路由 / 权限码 / API 契约变更。
 - **回归用例**：并入 `internal/services/ticket_workflow_accept_owner_test.go`——`TestAcceptTicketPreservesFirstResponseAtOnReopen`（重开保留原值）、`TestAcceptTicketSetsFirstResponseAtOnFirstAccept`（首次仍落戳，防「只保留不写」假修复）。
 - **验收证据**：修复前保留用例精确红（期望 2026-12-01T09:30:00Z，实际 2026-12-11 接单时间），对照用例绿；反向注入无条件覆盖（`MATCH_COUNT=1`，仍可编译）再次精确红；`cp`+`cmp` 逐字恢复后两例全绿；`internal/services` 全包 95.54s、`handlers/ticket` 包、vet、pinned gofumpt v0.7.0 全绿。详见 `test-coverage-matrix.md` §7、`release-gates.md` r57 增补。
+> r58 更新：本轮基于 `origin/main@7bdcd16aa`，新增 QA-0318（邮件报修人工修正半提交）。
+
+## QA-0318 — 人工修正半提交，失败后不可重试（P1，审计状态分叉）
+
+- **影响范围**：`POST /api/v1/email-intake/conversations/:id/corrections`（邮件报修人工复核）。会话主记录的「规范化字段 + 状态 + 版本」先落库，`field_sources` 与 `EmailIntakeAnalysis` 的 `corrected` 修订随后各自写入。第二次或第三次写入失败时，页面报失败，但会话已推进版本；操作员按原版本重试只会得到「已被他人修改」，AI 分析记录永远停在 `pending`，审计无法回答这次修正谁确认了哪些字段。
+- **复现步骤**：① 造一条 `MANUAL_REVIEW` 会话（带一条 `pending` AI 分析、`field_sources.title=ai`）；② 在 `EmailIntakeAnalysis.UpdateOne` 上注入一次性错误；③ 调 `ApplyCorrections` → 返回错误；④ 读回会话发现 `version` 已从 1 变成 2、状态已变为解析结果，但 `field_sources.title` 仍是 `ai`、分析仍是 `pending`；⑤ 用原版本 1 重试被拒。
+- **根因**：`ApplyCorrections` 三处业务写入不在同一事务；`updateConversation` 用 `o.client` 单独提交，后两处再用根客户端写，任一失败都不会回滚已提交的主记录。版本 CAS 保护了并发，却让失败恢复无路可走。
+- **涉及代码**：`itsm-backend/handlers/email_intake/orchestrator.go`（`ApplyCorrections`、`updateConversation`）。
+- **修复**：`ApplyCorrections` 开一个事务，三处写入统一用 `tx.Client()`（新增 `updateConversationWithClient` 承载连接归属）；任一写入失败整笔回滚，成功才 `Commit`。零 schema / 迁移 / 路由 / 权限码 / API 契约变更。
+- **回归用例**：新增 `handlers/email_intake/orchestrator_correction_atomicity_test.go`——失败注入用例断言版本/状态/字段来源/分析状态都保持原值；成功路径用例断言三处写入同时可见。
+- **验收证据**：修复前失败注入用例精确红（version 期望 1、实际 2），成功路径用例绿；两路反向注入（字段来源写回根客户端、`tx.Commit()` 改成 `tx.Rollback()`）各精确红且可编译；`cp` + `cmp` 逐字恢复后两例全绿；`handlers/email_intake` 整包、全 handler 包、build/vet/pinned gofumpt 全绿。详见 `test-coverage-matrix.md` §8、`release-gates.md` r58 增补。
 
 ## QA-0312 — 技能发布可覆盖并发拒绝结果（P1，审批门禁被绕过）
 

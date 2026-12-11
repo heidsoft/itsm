@@ -56,6 +56,28 @@ AI 准确率/命中率/Token 成本度量。
 - `TestAcceptTicketSetsFirstResponseAtOnFirstAccept`：首次接单必须落下 `first_response_at`（防「只保留不写」的假修复）。
 
 **关键数据库验证**：修复前重开再接单后 `ticket.first_response_at` 被改为当前时间；修复后保留 `2026-12-01T09:30:00Z` 原值，而 `sla_states.first_response_at` 从未被本路径触碰——两处一致性不再被覆盖破坏。
+## 8. r58 执行记录（邮件报修人工修正半提交 QA-0318）
+
+> 隔离 worktree `fix/v4-r58-email-correction-atomicity`，基线 `origin/main@7bdcd16aa`（未合并、未部署）。
+> 只跑 Go 层与文档门禁；场景 A–G / Playwright E2E / 空卷首装复跑 / 升级预检 / 备份恢复**本轮未执行**，Gate 3/4/5/6 状态不变。
+
+| 命令 / 注入 | 环境 | 结果 | 备注 |
+|:---|:---|:---|:---|
+| `go test ./handlers/email_intake -run 'TestApplyCorrections' -count=1`（修复前） | 修复前隔离树 | **FAIL / EXIT=1** | 失败注入用例精确红：`version` 期望 1、实际 2；成功路径用例绿 |
+| 反向注入 1：`field_sources` 写回根客户端 `o.client`（`MATCH_COUNT=1`，仍可编译） | 修复后代码 | **FAIL / EXIT=1** | 失败注入用例精确红：写入脱离事务，报 `database table is locked` |
+| 反向注入 2：`tx.Commit()` 改为 `tx.Rollback()`（`MATCH_COUNT=1`，仍可编译） | 修复后代码 | **FAIL / EXIT=1** | 成功路径用例精确红：版本仍为 1，三处写入不可见 |
+| `cp` + `cmp` 逐字恢复（两次） | 单文件 | **BYTE_IDENTICAL** | 无残留注入 |
+| `go test ./handlers/email_intake -count=1` | 修复后 | **PASS / EXIT=0**，1.697s | 整包全绿 |
+| `go test ./handlers/... -count=1` | 修复后 | **PASS / EXIT=0**，16m45s | 69 个 handler 包全绿 |
+| `go build -p 1 -ldflags='-s -w' ./...`、`go vet ./handlers/email_intake` | 修复后 | **PASS**：EXIT=0 | 全量编译 + 目标包静态检查 |
+| `go run mvdan.cc/gofumpt@v0.7.0 -l`（两文件） | 修复后 | **PASS**：零输出 | pinned 版本，非本地新版 |
+| `bash scripts/docs-gate/run-all.sh --strict` | 文档复审后 | **PASS**：8/8，EXIT=0 | 复审前因 `documentation-governance.md` 超过 90 天阈值 C.5 FAIL；实际复审后更新审查日期 |
+
+**新增用例**（`itsm-backend/handlers/email_intake/orchestrator_correction_atomicity_test.go`）：
+- `TestApplyCorrections_AnalysisWriteFailureRollsBackConversation`：注入 AI 分析写入失败，断言会话版本、状态、字段来源与分析记录全部保持原值。
+- `TestApplyCorrections_CommitsAllReviewStateTogether`：成功路径断言会话 `version=2`、`NEED_INFORMATION`、字段来源 `human`，分析记录 `corrected` + 审阅人 + 修订内容同时可见。
+
+**关键数据库验证**：修复前失败注入后 `email_conversations.version` 已是 2、`field_sources.title` 仍为 `ai`、`email_intake_analyses.status` 仍为 `pending`；修复后三处写入同事务，失败整笔回滚，成功整笔落库。
 
 **未执行**：浏览器 E2E（无 Screenshot/Trace/Network Log）、场景 A–G、真实 PG 集成、首装/升级/备份恢复；Gate 3/4/5/6 不因本轮转绿。
 
