@@ -95,6 +95,10 @@
   `go build ./...` 全量编译通过；`handlers/learning`、`handlers/incident`、`handlers/rbac`、
   `middleware`、`internal/layering` 五个包测试全绿（layering 棘轮守卫未被突破）。
   未采用「加豁免让门禁变绿」的方式绕过——那会把真实的 std 库与 x/net 漏洞留在生产镜像里。
+- 修复学习控制面：候选被门禁拒绝时补写拒绝原因的那条更新，现在也带租户条件（原先按主键直改，
+  租户写审计门禁 `make tenant-audit-strict` 因此报出基线外新增）。同时补齐两租户隔离契约测试
+  （读、列表、Worker 抢占/心跳/完成/失败/取消、候选拒绝/发布），在 sqlite 与真实 PostgreSQL 上
+  各跑一遍，断言跨租户访问一律以 404 结束且属主状态不变。
 
 - 修复技能发布：审批期间若候选被另一位管理员拒绝，发布不再覆盖拒绝结果，也不会凭空生成一条已发布技能版本。
 
