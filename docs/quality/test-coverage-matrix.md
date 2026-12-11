@@ -36,6 +36,28 @@ AI 准确率/命中率/Token 成本度量。
 | `go build -p 1 -ldflags='-s -w' ./...`（串行 + 去调试符号） | **PASS / EXIT=0** | 绕开 DWARF 空间尖峰后全量编译链接通过，证明源码无编译错；默认 `go build ./...` 的红为环境红 |
 
 未执行：场景 A–G、Playwright E2E、真实 PostgreSQL、空卷首装、升级预检、备份恢复、两租户 IDOR 矩阵；Gate 3/4/5/6 状态不变。
+## 8. r57 执行记录（重开再接单重置首次响应 QA-0317）
+
+> 隔离 worktree `fix/v4-r57-accept-first-response`，基线 `origin/main@7bdcd16aa`（未合并、未部署）。
+> 只跑 Go 层；场景 A–G / Playwright E2E / 空卷首装 / 升级预检 / 备份恢复**本轮未执行**，Gate 3/4/5/6 状态不变。
+
+| 命令 / 注入 | 环境 | 结果 | 备注 |
+|:---|:---|:---|:---|
+| `go test ./internal/services/ -run '^TestAcceptTicket(PreservesFirstResponseAtOnReopen\|SetsFirstResponseAtOnFirstAccept)$' -count=1 -v`（修复前） | 修复前隔离树 | **FAIL / EXIT=1** | 保留用例精确红（期望 `2026-12-01T09:30:00Z`，实际 `2026-12-11T23:07+08:00`）；首次落戳对照用例绿 |
+| 反向注入：无条件 `SetFirstResponseAt(now)`（`MATCH_COUNT=1`，仍可编译） | 修复后代码 | **FAIL / EXIT=1** | 同一断言精确红，证明 `IsZero()` 守卫是判别力来源 |
+| `cp` + `cmp` 逐字恢复 | 单文件 | **CMP=byte-identical** | 无残留注入（grep 哨兵 0 命中） |
+| `go test ./internal/services/ -run '^TestAcceptTicket(Preserves...\|Sets...)$' -count=1 -v`（恢复后） | 修复后 | **PASS / EXIT=0** | 两例全绿 |
+| `go test ./internal/services/ -count=1` | 修复后 | **PASS / EXIT=0**，95.540s | 整包全绿 |
+| `go test ./handlers/ticket/ -count=1` | 修复后 | **PASS / EXIT=0**，0.935s | 相关域回归 |
+| `go vet ./internal/services/`、`go run mvdan.cc/gofumpt@v0.7.0 -l`（两文件） | 修复后 | **PASS**：EXIT=0 / 零输出 | 静态检查干净 |
+
+**新增用例**（并入 `itsm-backend/internal/services/ticket_workflow_accept_owner_test.go`，不新建 `.go` 避免 C.6.4 产物面棘轮）：
+- `TestAcceptTicketPreservesFirstResponseAtOnReopen`：`status=open` 且已落首次响应的工单接单后仍保留原 `first_response_at`，状态推进到 `in_progress`。
+- `TestAcceptTicketSetsFirstResponseAtOnFirstAccept`：首次接单必须落下 `first_response_at`（防「只保留不写」的假修复）。
+
+**关键数据库验证**：修复前重开再接单后 `ticket.first_response_at` 被改为当前时间；修复后保留 `2026-12-01T09:30:00Z` 原值，而 `sla_states.first_response_at` 从未被本路径触碰——两处一致性不再被覆盖破坏。
+
+**未执行**：浏览器 E2E（无 Screenshot/Trace/Network Log）、场景 A–G、真实 PG 集成、首装/升级/备份恢复；Gate 3/4/5/6 不因本轮转绿。
 
 ## 5. r47 执行记录（技能审批竞态 QA-0313）
 

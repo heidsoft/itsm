@@ -1,5 +1,14 @@
 # CloudMesh ITSM 商业化成熟度基线
 
+> 证据截止：2026-12-11 · 基线：`origin/main@7bdcd16aa`（r57 隔离树；r31 已并入 main，r32/r34/r44/r45/r46/r48/r51/r54/r55 仍在各自未合并 PR 中）
+
+### 4.5 r57（重开再接单保留首次响应时间）
+
+- 本轮分支：`fix/v4-r57-accept-first-response`（隔离 worktree，基于 `origin/main@7bdcd16aa`，未合并/未部署）。
+- 修复 QA-0317（P1）：`AcceptTicket` 无条件写 `first_response_at`，重开工单再次接单会把首次响应改成第二次接单时间，污染 SLA 首次响应耗时/仪表盘/报表（API 200 但 DB 状态错误）。现仅在尚未落戳时写入。
+- 验证：保留用例修复前精确红、反向注入再次精确红、`cmp` 逐字恢复后两例全绿；`internal/services` 全包 95.54s、`handlers/ticket` 包、vet、pinned gofumpt v0.7.0 全绿。
+- **本轮未执行**：场景 A–G、Playwright E2E、真实 PG 并发、空卷首装、升级预检、备份恢复、两租户 IDOR 矩阵；Gate 3/4/5/6 状态不变。
+
 > 证据截止：2026-12-11 · 基线：`origin/main@9195502ec`（r47 隔离树；r31 已并入 main，r32/r34/r44/r45/r46 仍在未合并 PR 中）
 
 > 证据截止：2026-12-11 · 基线：`origin/main@3d07db231`（r48 复核已合并 #248；r31 已并入 main，

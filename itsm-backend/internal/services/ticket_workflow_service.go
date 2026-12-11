@@ -153,15 +153,20 @@ func (s *TicketWorkflowService) AcceptTicket(ctx context.Context, req *dto.Accep
 	txClient := tx.Client()
 
 	// 更新工单状态和分配人
-	// 接单同时设置 first_response_at，供 SLA 计时使用
+	// first_response_at 是「首次响应」的权威时间戳，只在第一次接单时落戳，
+	// 供 SLA 首次响应耗时/仪表盘/报表使用。重开工单回到 open 后再次接单
+	// 若无条件覆盖，会把已记录的首次响应改成第二次接单时间（API 200 但
+	// DB 状态错误），故仅当尚未落戳时才写入。
 	now := time.Now()
-	_, err = txClient.Ticket.UpdateOneID(req.TicketID).
+	update := txClient.Ticket.UpdateOneID(req.TicketID).
 		Where(ticket.TenantIDEQ(tenantID), ticket.DeletedAtIsNil(), ticket.VersionEQ(tk.Version), ticket.StatusIn("new", "open")).
 		SetAssigneeID(userID).
 		SetStatus("in_progress").
-		SetFirstResponseAt(now).
-		SetVersion(tk.Version + 1).
-		Save(ctx)
+		SetVersion(tk.Version + 1)
+	if tk.FirstResponseAt.IsZero() {
+		update = update.SetFirstResponseAt(now)
+	}
+	_, err = update.Save(ctx)
 	if err != nil {
 		txErr = mapTicketSaveErr(err, req.TicketID, tk.Version)
 		return txErr
