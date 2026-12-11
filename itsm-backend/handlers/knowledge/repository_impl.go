@@ -170,21 +170,10 @@ func (r *EntRepository) List(ctx context.Context, tenantID int, page, size int, 
 }
 
 // applyVisibility 把分类级可见性收窄到 SQL 谓词。
-// 权限状态不可得（DenyAllSentinel）时只放行无分类文章；作者本人豁免。
+// 谓词实现委托给 knowledgeaccess.ApplyArticleVisibility——知识库列表与
+// 全局搜索知识域共用同一份收窄逻辑，避免两处各自拼装导致读面口径漂移。
 func applyVisibility(q *ent.KnowledgeArticleQuery, vis Visibility) *ent.KnowledgeArticleQuery {
-	if len(vis.DeniedCategories) == 0 {
-		return q
-	}
-	if len(vis.DeniedCategories) == 1 && vis.DeniedCategories[0] == knowledgeaccess.DenyAllSentinel {
-		return q.Where(knowledgearticle.CategoryEQ(""))
-	}
-	if vis.ViewerUserID > 0 {
-		return q.Where(knowledgearticle.Or(
-			knowledgearticle.CategoryNotIn(vis.DeniedCategories...),
-			knowledgearticle.AuthorIDEQ(vis.ViewerUserID),
-		))
-	}
-	return q.Where(knowledgearticle.CategoryNotIn(vis.DeniedCategories...))
+	return knowledgeaccess.ApplyArticleVisibility(q, vis.DeniedCategories, vis.ViewerUserID)
 }
 
 // categoryVisible 判定没有作者归属的分类（默认分类基线）是否对访问者可见。

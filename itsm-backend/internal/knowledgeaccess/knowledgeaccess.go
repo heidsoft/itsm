@@ -36,6 +36,7 @@ import (
 	"time"
 
 	"itsm-backend/ent"
+	"itsm-backend/ent/knowledgearticle"
 	"itsm-backend/ent/permission"
 	"itsm-backend/middleware"
 
@@ -236,6 +237,31 @@ func (g *Guard) FilterArticles(ctx context.Context, tenantID int, v Viewer, arti
 		}
 	}
 	return kept, len(articles) - len(kept)
+}
+
+// ApplyArticleVisibility 把分类级可见性收窄到文章查询的 SQL 谓词。
+//
+// 这是知识域所有「列表/搜索」读面的单一谓词源：知识库列表、全局搜索知识域
+// 都必须经它收窄，避免各自拼装 CategoryNotIn 遗漏 DenyAllSentinel 或作者豁免，
+// 造成「列表看不到但搜索能搜到正文」的越权。收窄在 SQL 层完成——先过滤再
+// 取数，Limit/top-N 才不会把本该隐藏的文章算进配额。
+//
+// denied 来自 DeniedCategories；viewerUserID>0 时作者本人豁免（可读自己写的
+// 受限分类文章）；DenyAllSentinel 表示权限状态不可得，只放行无分类文章。
+func ApplyArticleVisibility(q *ent.KnowledgeArticleQuery, denied []string, viewerUserID int) *ent.KnowledgeArticleQuery {
+	if len(denied) == 0 {
+		return q
+	}
+	if len(denied) == 1 && denied[0] == DenyAllSentinel {
+		return q.Where(knowledgearticle.CategoryEQ(""))
+	}
+	if viewerUserID > 0 {
+		return q.Where(knowledgearticle.Or(
+			knowledgearticle.CategoryNotIn(denied...),
+			knowledgearticle.AuthorIDEQ(viewerUserID),
+		))
+	}
+	return q.Where(knowledgearticle.CategoryNotIn(denied...))
 }
 
 // Invalidate 清除某租户的受限分类缓存（纳管配置变更后调用）。

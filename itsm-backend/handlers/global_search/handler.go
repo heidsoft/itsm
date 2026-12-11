@@ -4,6 +4,7 @@ import (
 	"strings"
 
 	"itsm-backend/common"
+	"itsm-backend/internal/knowledgeaccess"
 	"itsm-backend/middleware"
 
 	"github.com/gin-gonic/gin"
@@ -62,7 +63,13 @@ func (h *Handler) Search(ctx *gin.Context) {
 	// 行级范围所需的两件身份：角色决定"能搜哪些域"，user_id 决定
 	// "能搜到该域里哪些行"。缺 user_id 时传 0，Search 内按非全量角色
 	// fail-closed 收窄为空集（管理角色不受影响，与列表面同口径）。
-	response, err := h.service.Search(ctx.Request.Context(), tenantID, keyword, middleware.GetContextRoles(ctx), ctx.GetInt("user_id"))
+	// 同时注入 Viewer 供知识分类可见性判定（与知识库读面同口径）：
+	// 角色决定能否读受限分类，user_id 用于作者豁免。
+	reqCtx := knowledgeaccess.WithViewer(ctx.Request.Context(), knowledgeaccess.Viewer{
+		UserID: ctx.GetInt("user_id"),
+		Role:   ctx.GetString("role"),
+	})
+	response, err := h.service.Search(reqCtx, tenantID, keyword, middleware.GetContextRoles(ctx), ctx.GetInt("user_id"))
 	if err != nil {
 		common.Fail(ctx, common.InternalErrorCode, "搜索失败")
 		return
