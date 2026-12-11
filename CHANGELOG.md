@@ -55,6 +55,15 @@
   按用户 ID 指派是显式指向，不受影响。任务完成、会签投票、工单驳回处理人校验、业务审批委派四条
   共用这一判定。新增 `bpmn_task_actor_username_collision_test.go`（sqlite 与真实 PostgreSQL 同一套
   7 子例，PostgreSQL 由 `ITSM_BPMN_ACTOR_USERNAME_DSN` 注入）。
+- **Fix（工作流 / 任务对象级授权）**：任务对象级授权过去按任务自身的 `tenant_id` 取角色定义，
+  调用方一旦传入非本租户的任务，当前用户就能凭 `task:admin` 换到对方租户的授权；请求缺租户
+  上下文时同样会走到这条短路。现在判定先落在请求租户内：任务不属于请求租户按「任务不存在」
+  处理，缺租户上下文直接拒绝。现有生产调用方都先按请求租户收窄再判定，所以这是接口边界的
+  补齐，同租户内 admin / 处理人 / 非处理人的既有语义不变。取消任务的更新同时补上租户谓词。
+  新增 `internal/services/bpmn_task_object_auth_tenant_scope_test.go`（sqlite + 真实 PostgreSQL，
+  未设 `ITSM_BPMN_TASK_AUTH_DSN` 时跳过），覆盖跨租户、缺租户上下文、本租户 admin、处理人、
+  非处理人、跨租户取消、本租户取消七条。表面棘轮基线 `shared_services_go_files` 同 commit
+  登记 386→387，新增文件是测试，零新增生产文件。
 
 - **Fix（供应链 / Go 标准库漏洞，V4.0 r49）**：Go 1.26.11 的标准库带 5 个已披露漏洞
   （`GO-2026-7037` / `GO-2026-7039` 等，涉及 `net/http`、`mime/multipart`），
