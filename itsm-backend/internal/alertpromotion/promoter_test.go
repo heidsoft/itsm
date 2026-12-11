@@ -178,6 +178,21 @@ func TestPromoteFailureReleasesDedup(t *testing.T) {
 	assert.Equal(t, 0, dedup.marked)
 }
 
+func TestPromoteMarkProcessedFailureKeepsDedup(t *testing.T) {
+	// QA-0315: MarkProcessed 是去重记账的收尾步骤，此时事件与工单均已建成。
+	// 若记账瞬时失败，去重登记必须保留，否则上游重投会重复建单。
+	p, _, _, _, _, dedup, _ := newHarness()
+	dedup.markErr = errors.New("dedup store temporarily unavailable")
+
+	result, err := p.Promote(context.Background(), 1, testAlert(), []byte("first"))
+	require.Error(t, err, "记账失败必须如实上抛")
+	assert.False(t, result.Applied)
+	assert.Equal(t, 41, result.IncidentID, "事件已建成，反馈给调用方便于排障")
+	assert.Equal(t, 77, result.TicketID, "工单已建成，反馈给调用方便于排障")
+	assert.Equal(t, 1, dedup.marked)
+	assert.Equal(t, 0, dedup.forgotten, "业务单据已落地，去重登记不得释放")
+}
+
 func TestPromoteWithoutReporterFailsClosed(t *testing.T) {
 	p, _, _, _, _, dedup, _ := newHarness()
 	p.reporterID = 0

@@ -120,8 +120,13 @@ func (p *Promoter) Promote(ctx context.Context, tenantID int, a *alert.StandardA
 	}
 
 	completed := false
+	// businessRecordsCreated 标记「事件 + 跟进工单」是否都已落库。一旦为 true，
+	// 收尾阶段的记账失败（MarkProcessed）就不得再释放去重登记：否则上游重投会
+	// 重新走完整条提升链，重复建出第二套事件与工单（QA-0315）。
+	// 与之相对，建单本身失败时业务记录尚未完整落地，仍释放登记让重投接管。
+	businessRecordsCreated := false
 	defer func() {
-		if !completed {
+		if !completed && !businessRecordsCreated {
 			if forgetErr := p.dedup.Forget(ctx, tenantID, connectorName, eventID); forgetErr != nil {
 				p.logger.Warnw("release alert dedup failed", "tenant_id", tenantID, "alert_id", eventID, "error", forgetErr)
 			}
@@ -147,6 +152,7 @@ func (p *Promoter) Promote(ctx context.Context, tenantID int, a *alert.StandardA
 		return result, errors.New("ticket service returned an empty response")
 	}
 	result.TicketID = ticketResp.ID
+	businessRecordsCreated = true
 
 	if len(ciIDs) > 0 && p.ticketCIs != nil {
 		if err := p.ticketCIs.SetConfigurationItems(ctx, ticketResp.ID, ciIDs, tenantID); err != nil {

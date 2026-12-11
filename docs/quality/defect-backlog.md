@@ -3,6 +3,17 @@
 > 每项必须有：ID / 级别 / 影响范围 / 复现 / 根因 / 涉及代码 / 修复 / 回归 / 验收证据。
 > 未验证的修复写「待回填」，不得预写「已通过」。
 > r46 更新：本轮基于 `origin/main@9195502ec`（CI 绿），新增 QA-0312（Agent Learning Plane 发布门禁 TOCTOU）。
+> r51 更新：本轮基于 `origin/main@7bdcd16aa`（CI 绿），新增 QA-0315（告警提升去重记账失败后重投重复建单）。
+
+## QA-0315 — 告警提升记账失败后释放去重，重投重复建事件+工单（P1，场景 B 告警去重失效）
+
+- **影响范围**：`Promote` 收尾步骤 `MarkProcessed` 把去重结果状态写回 `connector_inbound_dedups`。事件与跟进工单**均已建成**后，若该写回瞬时失败（DB 抖动/约束/超时），`defer` 里的 `Forget` 会删除去重登记；监控平台收到 422 后原样重投（Webhook 重试是常态），第二投再次走完整条提升链，**重复创建第二个事件与跟进工单**。每条告警在 SLA/审计/看板里裂成两条，与场景 B「告警去重 + 事件唯一」要求直接冲突。这是「API 报错但数据库状态错误」的形态：失败路径污染了幂等语义所需的状态。
+- **复现步骤**：① 用真实 `connector.InboundDedup` 装配 `Promoter`；② 包装 `MarkProcessed` 让其第一次返回错误；③ 首次 `Promote` → 报错，但事件/工单各已建 1；④ 原样重投同一告警 → 判为新事件，事件/工单各变成 2。
+- **根因**：`completed` 标志只在全流程成功末尾置 true，`defer` 以 `!completed` 为唯一释放条件；未区分「建单失败（无业务记录，应释放让重投接管）」与「建单成功但收尾记账失败（已有业务记录，必须保留去重）」两种失败语义。
+- **涉及代码**：`itsm-backend/internal/alertpromotion/promoter.go`（`Promote` 的 `defer` 与 `completed` 标志）。零 schema / 迁移 / 路由 / 权限码 / API 契约变更。
+- **修复**：新增 `businessRecordsCreated` 标志，在跟进工单建成后立即置 true；`defer` 改为仅当 `!completed && !businessRecordsCreated` 才 `Forget`。建单失败路径行为完全不变（既有 `TestPromoteFailureReleasesDedup` / `TestPromoteWithRealDedupRecoversAfterFailure` 保持绿）。
+- **回归**：`promoter_test.go` 新增 `TestPromoteMarkProcessedFailureKeepsDedup`（记账失败后 `forgotten==0` 且事件/工单 ID 仍回传）；`dedup_integration_test.go` 新增 `TestPromoteWithRealDedupMarkFailureKeepsDedupOnRedelivery`（真实去重器 + `MarkProcessed` 一次性失败，重投判 `Duplicate` 且事件/工单各只建 1）。
+- **验收证据**：两例修复前精确红（实际重投建了 2 事件 + 2 工单、`forgotten==1`）；两路反向注入（把标志赋值改 false、把标志置位挪到 `MarkProcessed` 之后）各精确红且可编译；`cp`+`cmp` 逐字恢复后 9/9 绿。详见 `test-coverage-matrix.md` §7。
 
 ## QA-0312 — 技能发布可覆盖并发拒绝结果（P1，审批门禁被绕过）
 

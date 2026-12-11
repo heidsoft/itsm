@@ -112,3 +112,9 @@
 | Gate 1 代码质量 | `go build ./...`、`go vet`（三包）、pinned gofumpt v0.7.0、docs-gate `--strict` | **PASS**：BUILD_OK / VET_OK / GOFUMPT_CLEAN；docs-gate 8/8 |
 | Gate 2 领域逻辑 | 重开后 SLA 状态/时间戳/逾期扫描三断言 + 无绑定降级用例 + 两路反向注入 | **PASS**（精确红/逐字恢复/复绿；相关三包 `go test` 全绿） |
 | Gate 3/4/5/6 | 场景 A–G、E2E、空卷首装、升级预检、备份恢复、两租户 IDOR 矩阵 | **本轮未执行**，不因上述 PASS 转绿 |
+## V4.0 r51 增补（QA-0315，隔离树 `fix/v4-r51-alert-promotion-dedup`）
+
+- **Gate 1（代码质量）**：`go build ./...`、`go vet`（alertpromotion + connector/alert）、pinned gofumpt v0.7.0 三文件零输出、docs-gate `--strict` —— 见本轮 PR body 实测结论。
+- **Gate 2（领域逻辑）**：告警提升 `Promote` 9/9 用例绿；两路反向注入精确红、`cmp` 逐字恢复后复绿（QA-0315 判别点）。
+- **Gate 3/4/5/6**：**不因本轮转绿**。场景 A–G、真实浏览器 E2E、两租户 IDOR 矩阵、空卷首装复跑、升级预检、备份恢复仍未在本轮执行。
+- 结论：本轮是 P1 领域逻辑修复，不改变「未达商业可交付」的总体判定。

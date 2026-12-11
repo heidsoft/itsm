@@ -60,3 +60,16 @@
 - E2E：`tests/e2e/`、`scripts/e2e-isolated-stack.sh`
 - 验收证据：`docs/acceptance/`、`scripts/acceptance/`
 - 门禁：`scripts/docs-gate/`、`scripts/fresh-install-gate.sh`、`scripts/preflight.sh`
+
+## 6. r51 复核：告警提升的失败可重入性（2026-12-11）
+
+> 基线 `origin/main@7bdcd16aa`。在 §5 静态审计基础上补一条失败路径判别证据；其余能力本轮未执行，不计通过。
+
+| 能力 | 代码证据 | 本轮结论 |
+|:---|:---|:---|
+| 告警提升去重记账失败可重入 | `internal/alertpromotion/promoter.go:125-166`（`businessRecordsCreated` + `defer` 释放条件）、`connector/inbound_dedup.go:103-141`（`MarkProcessed`/`Forget`） | 修复前记账失败释放去重 → 重投重复建事件+工单（QA-0315）；本轮判别性复现+修复+回归，9/9 绿 |
+| 建单失败释放去重让重投接管 | `promoter_test.go` 既有 `TestPromoteFailureReleasesDedup`、`dedup_integration_test.go::TestPromoteWithRealDedupRecoversAfterFailure` | 全绿，与 QA-0315 修复不冲突：仅「已建单后记账失败」保留去重，「建单失败」仍释放 |
+
+**新增反例**：9 个存量/新例覆盖成功、重复、建单失败、无 reporter、CI 查询失败等路径仍漏掉
+「事件+工单已建成、仅收尾记账失败」这一窗口——失败可重入性必须专门审计失败发生的位置，
+而不是只测「某个步骤报错了」。

@@ -145,3 +145,9 @@ claim-once 去重用例仍绿。
 - 验证：修复前三项精确红；两路反向注入各精确红、`cmp` 逐字恢复后复绿；相关三包 `go test` 全绿（109.95s / 1.70s / 1.09s）；`go build ./...`、`go vet`、pinned gofumpt v0.7.0、docs-gate `--strict` 8/8 全绿。
 - **本轮未执行**：场景 A–G、Playwright E2E、真实 PG 集成、空卷首装、升级预检、备份恢复；Gate 3/4/5/6 不因此转绿。
 - 未覆盖同类路径：`PUT /tickets/:id/status` 的列表页重开、incident/problem 域重开回写；列入下一轮 Backlog。
+## 4.4 r51（告警提升去重记账失败后重投重复建单）
+
+- 本轮分支：`fix/v4-r51-alert-promotion-dedup`（独立 worktree，基于 `origin/main@7bdcd16aa`，未合并/未部署）。
+- 修复 QA-0315（P1，场景 B 告警去重）：`MarkProcessed` 在事件+工单均已建成后瞬时失败时，`defer` 无条件 `Forget` 释放去重，监控平台重投会重复建出第二套事件与工单。修复以 `businessRecordsCreated` 区分「建单失败」与「建单成功但记账失败」，仅后者保留去重登记。
+- 验证：两例新例修复前精确红（重投建 2 事件+2 工单）；两路反向注入各精确红且可编译；`cp`+`cmp` 逐字恢复后 9/9 绿。零 schema / 迁移 / 路由 / 权限码 / API 契约变更。
+- **本轮未执行**：场景 A–G、Playwright E2E、真实 PG 并发、空卷首装、升级预检、备份恢复；Gate 3/4/5/6 状态不变。
