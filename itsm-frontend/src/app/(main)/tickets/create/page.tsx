@@ -137,6 +137,11 @@ function CreateTicketPageContent() {
   const { markDirty, clearDirty, handleCancel, confirmLeave } = useUnsavedChangesGuard(router);
   // 提交动作态（表单页首帧是空表单，无列表假空态问题）
   const [actionLoading, setActionLoading] = useState(false);
+  // 提交同步锁：双击/连击时阻断重复建单。actionLoading 是 React state，
+  // 置位异步且按钮 loading 生效前第二次 click 已进入 handler；用 ref 在
+  // await 之前同步置位，才是真正挡住同一会话重复提交的闸门。
+  // 失败/校验不通过必须复位，成功保持锁定直到路由跳转卸载组件。
+  const submittingRef = useRef(false);
   const [ticketTypes, setTicketTypes] = useState<RuntimeTicketType[]>([]);
   const [ticketTypesLoading, setTicketTypesLoading] = useState(true);
   const [ticketTypesError, setTicketTypesError] = useState<string | null>(null);
@@ -290,6 +295,10 @@ function CreateTicketPageContent() {
 
   // 处理提交
   const handleSubmit = async () => {
+    // 同步闸门：必须在任何 await 之前判定并置位。双击时两次 click 会连续进入，
+    // 若只用 actionLoading state，第二次仍读到 false 而重复建单（P0：重复工单）。
+    if (submittingRef.current) return;
+    submittingRef.current = true;
     try {
       const values = await form.validateFields();
       setActionLoading(true);
@@ -320,6 +329,7 @@ function CreateTicketPageContent() {
       if (description.length < 10) {
         message.warning('描述至少需要10个字符，请详细描述问题');
         setActionLoading(false);
+        submittingRef.current = false;
         return;
       }
 
@@ -381,6 +391,8 @@ function CreateTicketPageContent() {
       const errorMsg =
         errorObj?.message || errorObj?.error?.message || '创建工单失败，请检查输入或重新登录';
       message.error(errorMsg);
+      // 校验/建单失败：放行重试，否则用户被永久锁死。
+      submittingRef.current = false;
     } finally {
       setActionLoading(false);
     }

@@ -1,5 +1,7 @@
 ## [Unreleased]
 
+- **Fix（工单创建 / 双击重复建单，V4.0 r71）**：新建工单页连续双击「创建工单」会以同一个表单提交两笔请求，后端无幂等去重，产生两张内容相同、编号不同的工单（P0 数据污染）。根因是提交态只有 `actionLoading` 这一个异步 React state，按钮 `loading` 生效前第二次 `click` 已进入 handler。修法加 `submittingRef` 同步闸门：在 `await validateFields()` **之前**置位，双击的第二次进入立即被拒；校验失败/创建失败复位（不把用户锁死），成功保持直到路由跳转卸载。零 API/schema/权限码变更。回归走真实整页渲染 + 慢速 `createTicket` mock + 两次真实点击，断言仅调用一次；反向验证移除同步闸门后该用例精确红在「调用 2 次」，逐字恢复全绿；create 页三套件 8 用例全通过。服务端 `requestId` 幂等去重（跨会话/网络重试）为独立后续项。
+
 - 服务申请审批提交期间锁定通过和拒绝操作，提交后重新读取审批资格。CMDB 影响分析失败时提示重试，并隐藏失效的影响范围。
 
 - **Fix（服务申请 / 交付任务读面越权，V4.0 r68）**：`GET /api/v1/service-requests/:id/provisioning-tasks` 此前只挂 `service_request:read`（普通 end_user 持有）与 `tenant_id` 谓词，没有对象级授权——同租户任意登录用户只要猜到他人服务申请 ID，就能读走该申请下交付任务的 `payload`/`result`/`resolutionNote`（云资源规格、实例 ID、处理说明）。这与详情页的 `GetForActor` 行级收窄形成「详情看不到、子读面却读得到」的聚合读面越权。修法复用详情同源判据：`service_request.Service` 导出 `AssertReadable`（内部就是 `GetForActor`），由组合根注入 provisioning handler 的同签名回调；列表读面在查询任务前先判可见性，不可见/不存在统一 404/4004，不泄漏同租户内他人资源存在性。未装配判定器时 fail-closed 拒绝，不静默放行。零 schema/迁移/权限码/路由/API 契约变更（`AssertReadable` 为新增导出方法，签名不含跨包类型）。回归走真实 `SetupRoutes`+JWT+RBAC+ent：普通用户读他人任务 404 且响应无 payload/result、读本人与管理角色 200、跨租户 404、未装配判定器 fail-closed；反向验证中和授权检查后越权用例精确红在真实数据泄漏（`secret_note`/`i-private` 出现在响应），`cmp` 逐字恢复后全绿。设计见 `docs/engineering/provisioning-task-readscope-design.md`。
