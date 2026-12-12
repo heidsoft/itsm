@@ -254,7 +254,10 @@ func TestSPRGatesStayStrongAfterRelocation(t *testing.T) {
 	// internal/services/bpmn_task_actor_username_collision_test.go（sqlite + 真实 PG，
 	// DSN=ITSM_BPMN_ACTOR_USERNAME_DSN），零新增生产文件，实测 386→387，
 	// 基线与钉值同 commit 同步。
-	for _, needle := range []string{"service_go_files=0", "shared_services_go_files=387"} {
+	// 2026-12-11 任务对象级授权按请求租户 fail-closed 守卫新增
+	// internal/services/bpmn_task_object_auth_tenant_scope_test.go（sqlite + 真实 PG，
+	// DSN=ITSM_BPMN_TASK_AUTH_DSN），零新增生产文件，实测 387→388，基线与钉值同 commit 同步。
+	for _, needle := range []string{"service_go_files=0", "shared_services_go_files=388"} {
 		if !strings.Contains(pb, needle) {
 			t.Errorf("C.6.4 基线缺少 %q（不得留旧上界或漏登记新目录）", needle)
 		}

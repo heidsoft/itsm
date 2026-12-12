@@ -94,6 +94,16 @@ func (s *bpmnTaskService) authorizeTaskAccessWithClient(ctx context.Context, cli
 	if tenantctx.IsSystemBypass(ctx) {
 		return nil
 	}
+	// 授权判定必须落在请求租户内：下面 task:admin 短路按 task.TenantID 取角色定义，
+	// 传入非本租户任务等于拿对方租户的角色配置给当前用户授权。跨租户按不存在处理，
+	// 与 resolveCounterSignTask 的口径一致，不向调用方确认任务归属。
+	tenantID, err := requireBPMNTenantContext(ctx)
+	if err != nil {
+		return err
+	}
+	if task.TenantID != tenantID {
+		return common.NewBusinessError(common.NotFoundCode, "任务不存在", "")
+	}
 	userID, _ := ctx.Value(bpmn.BPMNUserIDContextKey).(int)
 	if userID <= 0 {
 		return common.NewBusinessError(common.UnauthorizedCode, "缺少执行人身份，无法校验任务归属", "")
@@ -803,6 +813,7 @@ func (s *bpmnTaskService) CancelTask(ctx context.Context, taskID string, reason 
 	updated, err := s.client.ProcessTask.Update().
 		Where(
 			processtask.ID(task.ID),
+			processtask.TenantID(task.TenantID),
 			processtask.StatusNotIn("completed", "cancelled"),
 		).
 		SetStatus("cancelled").
