@@ -3,6 +3,14 @@
 > Status: current
 
 > 最后审查：2026-12-12。本文定义仓库文档的权威层级；历史测试报告不得作为当前功能或发布状态的依据。
+>
+> 2026-12-12 复审结论：权威层级、文档状态标识、变更→同步触发矩阵、双向驱动循环四部分内容
+> 与当前仓库状态一致，所引用的路径与文件均实际存在（`docs/product/`、`docs/architecture/`、
+> `docs/delivery/production-readiness-program.md`、`plans/`、`output/` 的 gitignore 规则等逐项核对）。
+> 本次复审同时发现并修复了 C.5 守卫自身的失效：新鲜度判定原用 BSD 专有的
+> `date -j -f`，在 GNU coreutils（CI 的 ubuntu-latest）上解析失败即被
+> `if [ -n "$ts" ]` 静默跳过 —— 本节「最后审查」日期实际已 91 天未复审而 CI 全绿。
+> 现改为跨平台解析且解析失败一律 fail-closed，见 `scripts/docs-gate/check-doc-sync.sh`。
 
 ## 权威层级
 

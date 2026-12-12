@@ -77,6 +77,219 @@ test('C.4 accepts an evidence anchor after a release claim', (t) => {
 });
 
 // ---------------------------------------------------------------------------
+// Gate C.5 — 文档同步新鲜度守卫
+//
+// 2026-12-12 实测：守卫用 `date -j -f`（BSD/macOS 专有）解析日期。
+// GitHub Actions 的 ubuntu-latest 是 GNU coreutils，`date -j` 直接失败 →
+// 旧代码用 `if [ -n "$ts" ]` 包裹判定 → 两项新鲜度检查被**静默跳过**
+// （既不 PASS 也不 FAIL）→ 治理文档 91 天未复审而 CI 全绿。
+//
+// 因此这里的测试必须在**模拟 GNU 环境**下跑，否则在 macOS 上永远是绿的，
+// 抓不到这个缺陷。fakeDateBin 造一个只支持 `date -d` 的 date 放进 PATH 首位。
+// ---------------------------------------------------------------------------
+
+// 只支持 GNU 语义的 date：`-d` 可用，`-j` 报错（还原 CI 的真实行为）。
+function fakeGnuDateBin(root) {
+  const bin = join(root, '.fake-gnu-bin');
+  mkdirSync(bin, { recursive: true });
+  writeFileSync(
+    join(bin, 'date'),
+    [
+      '#!/usr/bin/env bash',
+      'if [ "$1" = "-j" ]; then',
+      '  echo "date: invalid option -- \'j\'" >&2',
+      '  exit 1',
+      'fi',
+      'if [ "$1" = "-d" ]; then',
+      '  d="$2"',
+      '  if [[ "$d" =~ ^[0-9]{4}-[0-9]{2}-[0-9]{2}$ ]]; then',
+      '    /usr/bin/python3 -c "',
+      'import datetime,sys',
+      'print(int(datetime.datetime.strptime(sys.argv[1], \'%Y-%m-%d\')',
+      '.replace(tzinfo=datetime.timezone.utc).timestamp()))" "$d"',
+      '    exit $?',
+      '  fi',
+      '  echo "date: invalid date \'$d\'" >&2',
+      '  exit 1',
+      'fi',
+      'exec /bin/date "$@"',
+      '',
+    ].join('\n'),
+    { mode: 0o755 },
+  );
+  return bin;
+}
+
+// C.5 需要的最小合规仓库：README 不引用任何 make 目标、ROADMAP 新鲜、
+// CHANGELOG 有 [Unreleased]、治理文档新鲜、swagger 含核心路径。
+//
+// 必须有真实 commit：ROADMAP 新鲜度是拿「最近一次提交日期」做基准的，
+// 没有 commit 时基准为空 → 该项检查无从执行。
+function docSyncFixture({ reviewed, synced, swagger = true }) {
+  const files = {
+    'README.md': '# root\n',
+    'CHANGELOG.md': '## [Unreleased]\n\n## [v1.0.0]\n',
+    'ROADMAP.md': `# roadmap\n\nLast synced: ${synced}\n`,
+    'docs/documentation-governance.md': `# 治理\n\n> 最后审查：${reviewed}\n`,
+  };
+  if (swagger) {
+    files['itsm-backend/docs/swagger.json'] =
+      JSON.stringify({ paths: { '/api/v1/incidents': {}, '/api/v1/problems': {}, '/api/v1/changes': {}, '/api/v1/users': {} } });
+  }
+  const root = fixture(files);
+  execFileSync('git', ['commit', '-q', '-m', 'fixture'], {
+    cwd: root,
+    env: {
+      ...process.env,
+      GIT_AUTHOR_NAME: 'fixture',
+      GIT_AUTHOR_EMAIL: 'fixture@example.com',
+      GIT_COMMITTER_NAME: 'fixture',
+      GIT_COMMITTER_EMAIL: 'fixture@example.com',
+    },
+  });
+  return root;
+}
+
+function runDocSync(root, extraPath = '') {
+  const env = { ...process.env, DOCS_GATE_ROOT: root };
+  if (extraPath) {
+    env.PATH = `${extraPath}:${process.env.PATH}`;
+  }
+  return spawnSync('bash', [join(gateDir, 'check-doc-sync.sh'), '--strict'], {
+    cwd: root,
+    env,
+    encoding: 'utf8',
+  });
+}
+
+test('C.5 blocks a governance document that has not been reviewed in over 90 days', (t) => {
+  const root = docSyncFixture({
+    reviewed: '2020-01-01',
+    synced: '2099-01-01',
+  });
+  t.after(() => rmSync(root, { recursive: true, force: true }));
+
+  const result = runDocSync(root);
+  assert.equal(result.status, 1, result.stdout + result.stderr);
+  assert.match(result.stdout, /最后审查.*超过 90 天阈值/);
+});
+
+test('C.5 still evaluates date freshness under GNU date (CI environment)', (t) => {
+  // 这是 2026-12-12 的真实缺陷：BSD `date -j -f` 在 ubuntu runner 上失败，
+  // 旧实现把整段判定静默跳过 → 本该红的用例在 CI 上是绿的。
+  const root = docSyncFixture({
+    reviewed: '2020-01-01',
+    synced: '2099-01-01',
+  });
+  t.after(() => rmSync(root, { recursive: true, force: true }));
+
+  const bin = fakeGnuDateBin(root);
+  const result = runDocSync(root, bin);
+  assert.equal(result.status, 1, result.stdout + result.stderr);
+  assert.match(result.stdout, /最后审查.*超过 90 天阈值/);
+  // 两项新鲜度都必须真的被执行，不能是「没输出所以没检查」
+  assert.match(result.stdout, /ROADMAP Last synced/);
+});
+
+test('C.5 fails closed when no date implementation can parse the timestamp', (t) => {
+  // 守卫自己失效时必须让守卫红，而不是安静地不检查。
+  const root = docSyncFixture({
+    reviewed: '2020-01-01',
+    synced: '2099-01-01',
+  });
+  t.after(() => rmSync(root, { recursive: true, force: true }));
+
+  // 一个什么都不支持的 date：既不认 -d 也不认 -j
+  const bin = join(root, '.fake-dead-bin');
+  mkdirSync(bin, { recursive: true });
+  writeFileSync(join(bin, 'date'), '#!/usr/bin/env bash\nexit 1\n', { mode: 0o755 });
+
+  const result = runDocSync(root, bin);
+  assert.equal(result.status, 1, result.stdout + result.stderr);
+  assert.match(result.stdout, /无法解析为时间戳/);
+});
+
+test('C.5 fails closed on a governance date that is not in YYYY-MM-DD form', (t) => {
+  // 声明写错格式时必须红。旧实现靠 grep 的严格正则兜底（取不到日期就报
+  // 「缺少声明」），修复后又加了一道显式格式校验 —— 两条路径都必须 FAIL。
+  const root = docSyncFixture({
+    reviewed: 'last tuesday',
+    synced: '2099-01-01',
+  });
+  t.after(() => rmSync(root, { recursive: true, force: true }));
+
+  const result = runDocSync(root);
+  assert.equal(result.status, 1, result.stdout + result.stderr);
+  assert.match(result.stdout, /最后审查/);
+});
+
+test('C.5 rejects a malformed Last synced declaration instead of skipping it', (t) => {
+  // GNU `date -d` 会把任意字符串解释成相对日期；不校验格式的话，
+  // 写错的声明会被静默当成合法日期。修复后的显式格式校验在这里生效。
+  const root = docSyncFixture({
+    reviewed: new Date().toISOString().slice(0, 10),
+    synced: '2099-01-01',
+  });
+  t.after(() => rmSync(root, { recursive: true, force: true }));
+
+  // 手工改坏 ROADMAP 的声明：grep 仍能取到日期串，但取到的不是合法日期
+  writeFileSync(join(root, 'ROADMAP.md'), '# roadmap\n\nLast synced: 2026-13-45\n');
+  execFileSync('git', ['add', '.'], { cwd: root });
+  execFileSync('git', ['commit', '-q', '-m', 'break roadmap date'], {
+    cwd: root,
+    env: {
+      ...process.env,
+      GIT_AUTHOR_NAME: 'fixture',
+      GIT_AUTHOR_EMAIL: 'fixture@example.com',
+      GIT_COMMITTER_NAME: 'fixture',
+      GIT_COMMITTER_EMAIL: 'fixture@example.com',
+    },
+  });
+
+  const result = runDocSync(root);
+  assert.equal(result.status, 1, result.stdout + result.stderr);
+  assert.match(result.stdout, /ROADMAP/);
+});
+
+test('C.5 passes when the governance document is fresh', (t) => {
+  const root = docSyncFixture({
+    reviewed: new Date().toISOString().slice(0, 10),
+    synced: '2099-01-01',
+  });
+  t.after(() => rmSync(root, { recursive: true, force: true }));
+
+  const result = runDocSync(root);
+  assert.equal(result.status, 0, result.stdout + result.stderr);
+  assert.match(result.stdout, /最后审查.*新鲜度正常/);
+});
+
+test('C.5 passes when the governance document is fresh under GNU date', (t) => {
+  const root = docSyncFixture({
+    reviewed: new Date().toISOString().slice(0, 10),
+    synced: '2099-01-01',
+  });
+  t.after(() => rmSync(root, { recursive: true, force: true }));
+
+  const bin = fakeGnuDateBin(root);
+  const result = runDocSync(root, bin);
+  assert.equal(result.status, 0, result.stdout + result.stderr);
+  assert.match(result.stdout, /最后审查.*新鲜度正常/);
+});
+
+test('C.5 blocks a ROADMAP that has fallen out of sync with the latest commit', (t) => {
+  const root = docSyncFixture({
+    reviewed: new Date().toISOString().slice(0, 10),
+    synced: '2020-01-01',
+  });
+  t.after(() => rmSync(root, { recursive: true, force: true }));
+
+  const bin = fakeGnuDateBin(root);
+  const result = runDocSync(root, bin);
+  assert.equal(result.status, 1, result.stdout + result.stderr);
+  assert.match(result.stdout, /ROADMAP Last synced.*超过 14 天阈值/);
+});
+
+// ---------------------------------------------------------------------------
 // Gate C.6 — 产品口径漂移守卫
 //
 // C.6 是"口径不一致 = 构建失败"的守卫。它的价值完全取决于能否真的 FAIL，
