@@ -70,6 +70,36 @@
 
 > r48 更新：本轮基于 `origin/main@3d07db231`（含已合并 #248），新增 QA-0314（业务恢复确认不可重试）。
 > 历史条目保留其原轮次口径，不因主干推进而改写已记录的证据范围。
+> r55 更新：本轮基于 `origin/main@7bdcd16aa`，新增 B-r54-1（恢复确认白名单漂移）；
+> 该靶子由 r54 只读审计轮登记，r55 完成复现→修复→判别性回归，未合并/未部署。
+
+## B-r54-1 — 业务恢复确认：状态白名单与状态机单一事实源漂移（P2，拒绝不一致 + 意图残留）
+
+- **影响范围**：场景 B（物流仓储设备故障）最后一环 `POST /api/v1/incidents/:id/confirm-recovery`。
+  事件处于 `assigned` 时，业务人员点「确认恢复」得到 409「当前事件状态不允许此操作」，
+  看起来是操作不被允许，但事件 metadata 已被写入 `recoveryPendingBy/At/Note` 待确认意图；
+  同样被拒的 `acknowledged` 却返回「当前事件状态不允许业务恢复确认」且无残留。
+  同一类拒绝出现两种文案、两种副作用；残留意图落在 r48 的可重试保护内，不阻断正常闭环。
+- **复现步骤**：① 建一条 `assigned`、metadata 含 `ticketId` 的事件；② 调用 confirm-recovery；
+  ③ 观察 HTTP 409、message「当前事件状态不允许此操作」；④ 读回 metadata，
+  `recoveryPendingBy/At/Note` 已写入但状态仍是 `assigned`。
+- **根因**：`ConfirmRecovery` 手写白名单 `assigned, in_progress, resolved`，但
+  `common/constants.go` 的状态机只有 `in_progress → resolved`（`assigned → resolved` 非法）。
+  白名单先放行 `assigned`，落 pending 意图后再被权威 `ResolveIncident` 以非法转换拒绝，
+  错误经 `lifecycleError` 映射成另一种 409 文案；手写白名单与状态机各说一套，缺少推导关系。
+- **涉及代码**：`itsm-backend/handlers/incident/service.go`（`ConfirmRecovery` 状态门禁）；
+  `itsm-backend/common/constants.go`（`IsValidIncidentStatusTransition` / `incidentStatusTransitions` 单一事实源）。
+- **修复**：把白名单改成从状态机推导——`switch` 只显式保留 `closed` + pending 的重放分支；
+  其余状态用 `!common.IsValidIncidentStatusTransition(status, resolved)` 判定拒绝，
+  该函数同态自反故 `resolved` 自动允许，`in_progress` 由状态机放行，`assigned` 等非法状态
+  在进入两阶段写意图之前被统一拒绝。零 schema / 迁移 / 路由 / 权限码 / API 契约 / 前端变更。
+- **回归**：`recovery_contract_test.go` 新增 `TestConfirmRecoveryStatusWhitelistDerivesFromStateMachine`，
+  遍历 10 个事件状态常量，断言「被放行的状态 ⊆ 状态机允许 resolve 的状态」，且所有被拒路径
+  返回统一 409 文案、状态不变、不写任何 pending 意图；既有 8 例恢复确认契约测试保持全绿。
+- **验收证据**：修复前精确红——`assigned` 子例同时报 message「当前事件状态不允许此操作」
+  与 `recoveryPendingBy` 残留；反向注入「补回 assigned 放行分支」（`MATCH_COUNT=1`，保持可编译）
+  再精确红；`cp` + `cmp` 逐字恢复后 9 例全绿；`go vet`、pinned gofumpt v0.7.0 零输出；
+  详见 `test-coverage-matrix.md` r55 记录。
 
 ## QA-0314 — 业务恢复确认：生命周期失败后不可重试（P1，事件闭环卡死）
 

@@ -20,6 +20,23 @@
 **未覆盖/未证实**：100/500/1000 并发与 10 万/100 万数据的容量结论；场景 A–G 完整证据链；
 AI 准确率/命中率/Token 成本度量。
 
+## 7. r55 执行记录（业务恢复确认白名单漂移 B-r54-1）
+
+> 隔离 worktree `fix/v4-r55-confirm-recovery-status-source`，基线 `origin/main@7bdcd16aa`（未合并、未部署）。
+
+| 命令 / 注入 | 结果 | 备注 |
+|:---|:---|:---|
+| 新增 `TestConfirmRecoveryStatusWhitelistDerivesFromStateMachine`，修复前跑assigned子例 | **FAIL / EXIT=1** | 两条断言精确红：message「当前事件状态不允许此操作」≠「当前事件状态不允许业务恢复确认」；metadata 残留 `recoveryPendingBy/At/Note` |
+| 反向注入：在状态机推导 case 前补回 `case current.Status == common.IncidentStatusAssigned:`（`MATCH_COUNT=1`，可编译） | **FAIL / EXIT=1** | 同一子例同样两条断言精确红，证明白名单推导是判别力来源 |
+| `cp` + `cmp` 逐字恢复 | `CMP=byte-identical` | 注入后源码与备份逐字一致；无 `REVERSE-INJECTION`/`NEUTRALIZED` 哨兵残留 |
+| `go test ./handlers/incident/ -run '^TestConfirmRecovery' -count=1 -v`（修复后） | **PASS / EXIT=0**，9 例含 10 状态子例全绿 | 既有 8 例恢复确认契约不回归；被放行状态 ⊆ 状态机允许 resolve |
+| `go test ./handlers/incident/ -count=1`（整包） | **PASS / EXIT=0**，4.772s | 无回归 |
+| `go vet ./handlers/incident/` / pinned `gofumpt v0.7.0 -l`（两文件） | 均 EXIT=0、零输出 | Lint 干净 |
+| `go build ./...`（默认带 DWARF） | **FAIL（环境红）** | `dsymutil`/`clang` 报 `No space left on device`，发生在链接阶段生成 `.dwarf`，非编译错误；本机 temp 卷并行链接耗尽空间 |
+| `go build -p 1 -ldflags='-s -w' ./...`（串行 + 去调试符号） | **PASS / EXIT=0** | 绕开 DWARF 空间尖峰后全量编译链接通过，证明源码无编译错；默认 `go build ./...` 的红为环境红 |
+
+未执行：场景 A–G、Playwright E2E、真实 PostgreSQL、空卷首装、升级预检、备份恢复、两租户 IDOR 矩阵；Gate 3/4/5/6 状态不变。
+
 ## 5. r47 执行记录（技能审批竞态 QA-0313）
 
 > 隔离 worktree `fix/v4-r47-reject-candidate-cas`，基线 `origin/main@9195502ec`（未合并、未部署）。
