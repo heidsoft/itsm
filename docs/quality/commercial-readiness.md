@@ -254,3 +254,7 @@ claim-once 去重用例仍绿。
 - 修复 QA-0323（P1）：`PUT /api/v1/system-configs/batch` 单条写入失败被吞掉后仍返回 200 + 部分结果，安全相关配置可能与界面不一致且无可操作失败信号。现整批一个事务，失败整笔回滚并带 key 上抛；更新写路径补租户谓词。零 schema / 迁移 / 路由 / 权限码 / API 契约 / 前端变更。
 - 验证：三例判别性回归（失败注入 / 全成功正控制 / 跨租户同名 key），修复前 1 红 2 绿，两路反向注入各精确红，`cp`+`cmp` 逐字恢复后 3/3 绿；静态门禁见 `release-gates.md` r73 增补。
 - **本轮未执行**：场景 A–G、Playwright E2E、真实 PG 并发、空卷首装复跑、升级预检、备份恢复、两租户 IDOR 全矩阵；Gate 3/5/6 不变，Gate 4 仅补该单点证据。
+## 4.10 r74（CMDB 批量删除回滚计数诚实性，QA-0324）
+
+基于 `origin/main@bd4365515` 隔离树实测：`DELETE /api/v1/cmdb/cis/batch` 曾在一批里只要有一条 retire 失败就整笔回滚、一条未删，却仍把回滚前已 retire 的条数计入 `successCount` 返回 200（API 成功但数据库状态错误）。已改为回滚成功后将 `successCount` 归零，与同文件 `BatchCreateCI`/`BatchUpdateCI` 的回滚语义一致。判别性用例修复前精确红、反向注入再次精确红、逐字恢复后两例全绿；`internal/services` 整包 105.345s 全绿、build/vet/pinned gofumpt 通过。零 schema/迁移/路由/权限码/API 契约/前端变更。Gate 3/5/6 不变，Gate 4 不因本单点转绿。
+

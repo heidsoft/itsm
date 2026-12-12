@@ -1,6 +1,8 @@
 ## [Unreleased]
 
 - **Fix（系统配置 / 批量保存假成功，V4.0 r73）**：`PUT /api/v1/system-configs/batch` 曾吞掉单条写入错误后继续，接口返回 200 + 只含成功项的数组，管理员无从得知哪条配置未落库。现整批共用事务，任一条失败即整笔回滚并向上报错，更新写路径补租户谓词。零 schema / 迁移 / 路由 / 权限码 / API 契约变更。
+- **Fix（CMDB 批量删除 / 回滚假成功，V4.0 r74）**：`DELETE /api/v1/cmdb/cis/batch` 曾在一批里只要有一条 CI retire 失败就整笔事务回滚、实际一条都没删，却把回滚前 `retireCIInTx` 成功过的条数计入 `successCount` 以 200 返回（API 成功但数据库状态错误）；运维据此误判部分已删。修法：回滚成功后将 `successCount` 归零，与同文件 `BatchCreateCI`/`BatchUpdateCI` 的回滚语义一致。零 schema/迁移/路由/权限码/API 契约/前端变更。回归并入既有 `cmdb_audit_regression_test.go` 两例（部分失败回滚报 0 + 全成功真提交正控制）：修复前精确红、反向注入再次精确红、`cmp` 逐字恢复后全绿；`internal/services` 整包 105.345s、build/vet/pinned gofumpt v0.7.0 通过。
+
 
 - **Fix（工单创建 / 双击重复建单，V4.0 r71）**：新建工单页连续双击「创建工单」会以同一个表单提交两笔请求，后端无幂等去重，产生两张内容相同、编号不同的工单（P0 数据污染）。根因是提交态只有 `actionLoading` 这一个异步 React state，按钮 `loading` 生效前第二次 `click` 已进入 handler。修法加 `submittingRef` 同步闸门：在 `await validateFields()` **之前**置位，双击的第二次进入立即被拒；校验失败/创建失败复位（不把用户锁死），成功保持直到路由跳转卸载。零 API/schema/权限码变更。回归走真实整页渲染 + 慢速 `createTicket` mock + 两次真实点击，断言仅调用一次；反向验证移除同步闸门后该用例精确红在「调用 2 次」，逐字恢复全绿；create 页三套件 8 用例全通过。服务端 `requestId` 幂等去重（跨会话/网络重试）为独立后续项。
 - **Docs（QA-0303 / 值班人员确认回执三态契约入库，V4.0 r72）**：唯一开放 P0（商业验收阻断项）的停滞根因是「需先定契约再实现」——该契约此前只存在于并行会话隔离树的未跟踪文件，随 /tmp 清理风险丢失。本轮将定稿契约接管入库（`docs/engineering/qa-0303-oncall-ack-contract.md`，对 `origin/main@4cf55b2ea` 代码核验后定稿）：pending/acknowledged/declined/escalated 四态闭集状态机、幂等键 `(tenant_id, target_type, target_id)`、version CAS、审计字段清单、SLA 起算点方案 A/B（默认推荐 A：零报表口径变更）、四切片实施计划（领域内核→API+隔离→派单接线+超时升级→前端）。同轮产出第一轮产品审计报告（`docs/audits/product-audit-2026-12-12.md`：逐项排除已修项，唯一开放 P0 = QA-0303，P1/P2 清单与依赖关系）。QA-0303 保持 P0 未闭合直至四切片验收通过；实现待产品对 SLA 起算点拍板后启动。
