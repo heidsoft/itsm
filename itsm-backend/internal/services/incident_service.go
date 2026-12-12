@@ -1806,6 +1806,14 @@ func (s *IncidentService) ReopenIncident(ctx context.Context, id, userID, tenant
 	}, tenantID); err != nil {
 		return fmt.Errorf("create reopen event: %w", err)
 	}
+	// SLA 合规必须在同一事务里回写：事件已重开但 sla_states 仍是 met/breached
+	// 会让违规扫描不再盯这个事件（只扫 active 行），也会让后续解决被
+	// RecordResolutionInTx 的「已 resolved 幂等早退」吞掉。
+	if s.slaSvc != nil && s.slaSvc.SLAStore() != nil {
+		if err := s.slaSvc.SLAStore().ReopenInTx(ctx, tx, tenantID, "incident", id); err != nil {
+			return fmt.Errorf("reopen incident SLA state: %w", err)
+		}
+	}
 	return tx.Commit()
 }
 

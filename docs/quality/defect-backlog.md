@@ -199,6 +199,39 @@ fix(incident): keep business recovery confirmation retryable)
 
 > r44 更新：本轮基于 `origin/main@68090d869`，新增 QA-0310。
 
+## QA-0318 — 事件重开后 SLA 权威状态未回写（P1，计时失联 / 逾期漏单）
+
+- **影响范围**：事件闭环「重开后状态是否正确」与 SLA 逾期统计。
+  `POST /api/v1/incidents/:id/reopen`（`handlers/incident` → `IncidentService.ReopenIncident`）。
+  事件从 `resolved`/`closed` 重开后，事件侧 `resolved_at`/`closed_at` 已清空，
+  但 `sla_states` 仍停在 `status=met|breached` 且 `resolved_at` 非空。
+  由于 `FindOverdueAggregateIDs` / `FindResponseBreachedAggregateIDs` 只扫描
+  `status=active` 的行，重开且早已越过解决截止时间的事件**永久退出**逾期列表、
+  看板分母与超期过滤；后续再次解决时，`RecordResolutionInTx` 的「已 resolved 幂等早退」
+  还会把这次真正的解决吞掉，`resolved_at` 停在第一次的旧时间戳上，解决耗时随之失真。
+  这是 QA-0311（工单重开，SLA 未回写，r45 已修）的**事件域同构缺陷**。
+- **复现步骤**：① 建一条 `status=resolved` 的事件，并写 `sla_states{status:met, resolved_at:过去, resolution_deadline:过去}`；
+  ② 调用重开 → 返回成功；③ 读回 `sla_states` → 仍为 `met` 且 `resolved_at` 非空；
+  ④ `FindOverdueAggregateIDs(tenant, "incident", now)` → 返回空列表，该事件「消失」。
+- **根因**：`ReopenIncident` 的 CAS 更新链清了事件侧的 `resolved_at`/`closed_at`，
+  但从未调用 `sla.Store.ReopenInTx`；而同一文件的解决路径（`ResolveIncident`）
+  已经在同一事务内调用 `RecordResolutionInTx(... "incident" ...)` 收口 SLA——
+  **收口有、回开无**，两条路径不对称。
+- **涉及代码**：`itsm-backend/internal/services/incident_service.go`（`ReopenIncident`）。
+- **修复**：在重开事务内、事件流转记录之后同步调用 `sla.Store.ReopenInTx(ctx, tx, tenantID, "incident", id)`
+  （清 `resolved_at` + 回 `active`，截止时间保持原值以恢复计时而非重新起算）；
+  未注入 SLA store 或未绑定 SLA 均按降级跳过，与工单重开、解决路径的语义一致。
+  零 schema / 零迁移 / 零路由 / 零权限码 / 零 API 契约变更。
+- **回归**：`itsm-backend/internal/services/incident_service_test.go` 两例——
+  重开后 SLA 状态回 `active`、`resolved_at` 清零、已超期事件重新进入 `FindOverdueAggregateIDs`；
+  未绑定 SLA 的事件重开不失败（降级语义对照）。
+- **验收证据**：修复前精确红三项（`met≠active`、`resolved_at` 非空、逾期列表 `[]int{}`），
+  对照用例绿；反向注入移除回写调用（`MATCH_COUNT=1`，仍可编译）后同三项精确红；
+  `cp` + `cmp` 逐字恢复后复绿；`go test ./internal/services/` 整包 EXIT=0（137.567s）。
+  详见 `test-coverage-matrix.md` §5、`release-gates.md` r59 增补。
+- **同类未覆盖路径**：`problem` 域重开回写（问题管理域当前无独立的 SLA 收口入口），
+  以及 `PUT /tickets/:id/status` 的列表页重开（r45 已登记，均保留在下一轮 Backlog）。
+
 ## QA-0310 — 工作流重开未清解决时间戳（P1，API 成功但 DB 状态错误）
 
 - **影响范围**：P0-01 工单闭环「重开后状态是否正确」；`POST /api/v1/tickets/workflow/reopen`。重开后工单 `status=open`，但行上 `resolved_at`/`closed_at` 仍保留旧值，导致 SLA 解决耗时（`ticket_sla_service.go`）、解决时间展示（`ticket_service.go` GetTicketSLAInfo）、仪表盘解决率与处理时长（`dashboard_service.go`）把仍在处理的工单当成已解决，报表失真且时间被冻结。

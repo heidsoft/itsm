@@ -138,6 +138,18 @@ claim-once 去重用例仍绿。
 - 验证：两条新例修复前精确红、两路反向注入各精确红 1 例、`cmp` 逐字恢复后 4/4 绿；相关目录 Jest 4/4、全量 Jest 335/340 suites（失败为存量时序不稳定，干净基线更多）、`tsc`/eslint/lint:antd 干净、docs-gate `--strict` 8/8。命令与数字见 `test-coverage-matrix.md` §6。
 - **本轮未执行**：场景 A–G、Playwright E2E、Go 全量、真实 PG 集成、空卷首装、升级预检、备份恢复；Gate 3/5/6 状态不变。
 
+## 4.4 r59（事件重开后 SLA 权威状态回写）
+
+- 本轮分支 `fix/v4-r59-incident-reopen-sla`（隔离 worktree，基于 `origin/main@7bdcd16aa`，未合并/未部署）。
+- 修复 QA-0318（P1）：事件重开只清事件侧 `resolved_at`/`closed_at`，`sla_states` 仍是 `met`/`breached` 且保留 `resolved_at`，
+  `FindOverdueAggregateIDs` 不再扫描该事件；后续再次解决还会被「已 resolved 幂等早退」吞掉。
+  现于重开事务内同步调用 `sla.Store.ReopenInTx(... "incident" ...)`（清 `resolved_at` + 回 `active`，截止时间不变），
+  未绑定 SLA 幂等跳过。这是 r45（QA-0311 工单域同构修复）的事件域补齐。
+- 验证：修复前三项精确红；反向注入移除回写后同三项精确红；`cmp` 逐字恢复后复绿；
+  `internal/services` 整包 `go test` 全绿（137.567s）；构建 / vet / gofumpt / docs-gate 见 `test-coverage-matrix.md` §5。
+- **本轮未执行**：场景 A–G、Playwright E2E、真实 PG 集成、空卷首装、升级预检、备份恢复；Gate 3/4/5/6 不因此转绿。
+- 未覆盖同类路径：`problem` 域重开回写、`PUT /tickets/:id/status` 列表页重开；列入下一轮 Backlog。
+
 ## 4.4 r45（工单重开后 SLA 权威状态回写）
 
 - 本轮分支 `fix/v4-r45-scoped-hardening`（隔离 worktree，基于 `origin/main@68090d869`，未合并/未部署）。
