@@ -76,6 +76,7 @@ export const useCIDetail = (): UseCIDetailReturn => {
     loading: ciQuery.isPending || (!!id && typesQuery.isPending),
     impactAnalysis: (impactQuery.data as unknown as UseCIDetailReturn['impactAnalysis']) ?? null,
     impactLoading: impactQuery.isFetching,
+    impactError: impactQuery.isError,
     changeHistory: historyQuery.data ?? null,
     historyLoading: historyQuery.isFetching,
     historyError: historyQuery.isError,

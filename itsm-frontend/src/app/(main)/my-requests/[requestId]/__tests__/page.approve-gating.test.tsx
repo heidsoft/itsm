@@ -1,5 +1,5 @@
 import React from 'react';
-import { render, screen, waitFor } from '@testing-library/react';
+import { fireEvent, render, screen, waitFor } from '@testing-library/react';
 import { App } from 'antd';
 import '@testing-library/jest-dom';
 
@@ -15,6 +15,7 @@ import '@testing-library/jest-dom';
  */
 
 const mockGetServiceRequest = jest.fn();
+const mockApproveServiceRequest = jest.fn();
 
 jest.mock('next/navigation', () => ({
   useParams: () => ({ requestId: '3' }),
@@ -25,6 +26,7 @@ jest.mock('@/lib/api/service-catalog-api', () => ({
   ServiceCatalogApi: {
     getServiceRequest: (...args: unknown[]) => mockGetServiceRequest(...args),
     cancelServiceRequest: jest.fn(),
+    approveServiceRequest: (...args: unknown[]) => mockApproveServiceRequest(...args),
   },
 }));
 
@@ -87,6 +89,34 @@ describe('服务请求详情审批入口门控', () => {
     expect(approveButton).toBeInTheDocument();
     expect(screen.getByRole('button', { name: /^拒\s*绝$/ })).toBeInTheDocument();
     expect(screen.getByText('审批操作')).toBeInTheDocument();
+  });
+
+  it('审批处理中锁定两个操作，刷新失败后可重新读取审批资格', async () => {
+    mockGetServiceRequest
+      .mockResolvedValueOnce(detailWith('submitted', true))
+      .mockRejectedValueOnce(new Error('网络连接失败'))
+      .mockResolvedValueOnce(detailWith('manager_approved', false));
+    let resolveApproval!: () => void;
+    mockApproveServiceRequest.mockReturnValue(new Promise<void>(resolve => {
+      resolveApproval = resolve;
+    }));
+
+    renderPage();
+
+    const approve = await screen.findByRole('button', { name: /^通\s*过$/ });
+    const reject = screen.getByRole('button', { name: /^拒\s*绝$/ });
+    fireEvent.click(approve);
+    expect(approve).toBeDisabled();
+    expect(reject).toBeDisabled();
+    fireEvent.click(approve);
+    expect(mockApproveServiceRequest).toHaveBeenCalledTimes(1);
+
+    resolveApproval();
+    await screen.findByText('请求详情加载失败');
+    expect(screen.queryByText('审批操作')).not.toBeInTheDocument();
+    fireEvent.click(screen.getByRole('button', { name: /重\s*试/ }));
+    await screen.findByText('测试服务请求');
+    expect(screen.queryByText('审批操作')).not.toBeInTheDocument();
   });
 
   it('后端未下发 canApprove 字段时（老响应），不渲染审批入口', async () => {
