@@ -13,6 +13,7 @@ import (
 
 	"go.uber.org/zap"
 
+	"itsm-backend/common"
 	"itsm-backend/connector/alert"
 	"itsm-backend/dto"
 	repositoryTicket "itsm-backend/repository/ticket"
@@ -37,6 +38,13 @@ type IncidentCreator interface {
 // IncidentMetadataUpdater 回写事件 metadata 中的工单 ID，形成双向关联。
 type IncidentMetadataUpdater interface {
 	UpdateIncident(ctx context.Context, id int, req *dto.UpdateIncidentRequest, tenantID int) (*dto.IncidentResponse, error)
+}
+
+// incidentMetadataReader 是可选的窄读面：写回遇到版本冲突时，用它取最新
+// metadata + version 重试。生产 IncidentService 同时实现这两个接口；单测
+// 夹具只实现写接口时，冲突不再重试而是如实上抛，不会静默丢关联。
+type incidentMetadataReader interface {
+	GetIncidentMetadata(ctx context.Context, id, tenantID int) (map[string]interface{}, int, error)
 }
 
 // TicketCreator 由 ticket 域的生产服务实现（含 SLA、通知、outbox 副作用）。
@@ -92,7 +100,8 @@ func New(incidents IncidentCreator, incidentUpd IncidentMetadataUpdater, tickets
 }
 
 // Promote 对同一 (租户, 告警源, 外部告警 ID) 在同一去重窗口内只生效一次。
-// 任一步失败都会释放去重登记，让上游重投可以重新接管。
+// 建单前失败释放去重登记让上游重投接管；业务单据已落地后的失败必须保留登记，
+// 避免重投重复建出第二套事件与工单（QA-0315）。
 func (p *Promoter) Promote(ctx context.Context, tenantID int, a *alert.StandardAlert, rawPayload []byte) (alert.PromotionResult, error) {
 	var result alert.PromotionResult
 	if p == nil || a == nil || tenantID <= 0 {
@@ -161,7 +170,11 @@ func (p *Promoter) Promote(ctx context.Context, tenantID int, a *alert.StandardA
 			p.logger.Warnw("associate alert CIs to ticket failed", "tenant_id", tenantID, "ticket_id", ticketResp.ID, "error", err)
 		}
 	}
-	p.linkIncidentToTicket(ctx, tenantID, incidentResp, ticketResp.ID)
+	if err := p.linkIncidentToTicket(ctx, tenantID, incidentResp, ticketResp.ID); err != nil {
+		// 关联写失败不能伪装成成功：事件缺少 ticketId 时 ConfirmRecovery 会以 422
+		// 永久拒绝业务恢复确认。单据已落地故保留去重（重投判重复，不重复建单）。
+		return result, err
+	}
 
 	if err := p.dedup.MarkProcessed(ctx, tenantID, connectorName, eventID, "ok"); err != nil {
 		return result, fmt.Errorf("mark alert dedup processed: %w", err)
@@ -184,23 +197,53 @@ func (p *Promoter) relatedCIIDs(ctx context.Context, tenantID int, a *alert.Stan
 	return ids
 }
 
+const maxIncidentTicketLinkAttempts = 3
+
 // linkIncidentToTicket 把工单 ID 写回事件 metadata（乐观锁版本来自建单响应）。
-// 写回失败只告警：事件与工单均已存在，且工单 form_fields 已持有事件 ID。
-func (p *Promoter) linkIncidentToTicket(ctx context.Context, tenantID int, incidentResp *dto.IncidentResponse, ticketID int) {
+// 事件创建后规则/工作流可能同步推进版本，旧快照 CAS 必然冲突；此时取最新
+// metadata + version 重试，避免用过期快照覆盖并发写入的字段。重试耗尽或非
+// 冲突类错误一律上抛——ConfirmRecovery 依赖 ticketId，静默丢关联会让事件
+// 永久无法确认业务恢复（QA-0321）。
+func (p *Promoter) linkIncidentToTicket(ctx context.Context, tenantID int, incidentResp *dto.IncidentResponse, ticketID int) error {
 	if p.incidentUpd == nil {
-		return
+		return nil
 	}
-	metadata := make(map[string]interface{}, len(incidentResp.Metadata)+1)
-	for key, value := range incidentResp.Metadata {
-		metadata[key] = value
+	reader, _ := p.incidentUpd.(incidentMetadataReader)
+	metadata := cloneMetadata(incidentResp.Metadata)
+	version := incidentResp.Version
+	var lastErr error
+	for attempt := 0; attempt < maxIncidentTicketLinkAttempts; attempt++ {
+		next := cloneMetadata(metadata)
+		next["ticketId"] = ticketID
+		_, err := p.incidentUpd.UpdateIncident(ctx, incidentResp.ID, &dto.UpdateIncidentRequest{
+			Metadata: next,
+			Version:  version,
+		}, tenantID)
+		if err == nil {
+			return nil
+		}
+		lastErr = err
+		var conflict *common.VersionConflictError
+		if !errors.As(err, &conflict) || reader == nil {
+			break
+		}
+		fresh, freshVersion, readErr := reader.GetIncidentMetadata(ctx, incidentResp.ID, tenantID)
+		if readErr != nil {
+			return fmt.Errorf("reload incident %d metadata for ticket back-link: %w", incidentResp.ID, readErr)
+		}
+		metadata, version = fresh, freshVersion
 	}
-	metadata["ticketId"] = ticketID
-	if _, err := p.incidentUpd.UpdateIncident(ctx, incidentResp.ID, &dto.UpdateIncidentRequest{
-		Metadata: metadata,
-		Version:  incidentResp.Version,
-	}, tenantID); err != nil {
-		p.logger.Warnw("link incident to ticket failed", "tenant_id", tenantID, "incident_id", incidentResp.ID, "ticket_id", ticketID, "error", err)
+	p.logger.Warnw("link incident to ticket failed", "tenant_id", tenantID,
+		"incident_id", incidentResp.ID, "ticket_id", ticketID, "error", lastErr)
+	return fmt.Errorf("link incident %d to ticket %d: %w", incidentResp.ID, ticketID, lastErr)
+}
+
+func cloneMetadata(metadata map[string]interface{}) map[string]interface{} {
+	cloned := make(map[string]interface{}, len(metadata)+1)
+	for key, value := range metadata {
+		cloned[key] = value
 	}
+	return cloned
 }
 
 func buildIncidentRequest(a *alert.StandardAlert, ciIDs []int) *dto.CreateIncidentRequest {

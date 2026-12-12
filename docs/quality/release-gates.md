@@ -166,3 +166,24 @@
 | Gate 3/4/5/6 | 场景 A–G、Playwright E2E、真实 PG、空卷首装、升级预检、备份恢复、两租户 IDOR 矩阵 | **本轮未执行**，不因上述 PASS 转绿 |
 
 本轮为 P2 一致性修复（同类拒绝文案统一、被拒路径无副作用），不改 schema / 路由 / 权限码 / API 契约。
+
+## V4.0 r65 增补（QA-0321 PR #268 rebase 复核，无新增业务代码）
+
+| 门禁 | 本轮增量 | 状态 |
+|:---|:---|:---|
+| Gate 1 代码质量 | `go build -p 1 -ldflags='-s -w' ./...`、`go vet`（三包）、pinned gofumpt v0.7.0 三文件零输出、`DOCS_GATE_ARGS=--strict make docs-gate` 8/8 | **PASS**（均 EXIT=0） |
+| Gate 2 领域逻辑 | 新基线三包 `go test` EXIT=0；r61 判别用例经反向注入仍精确红，`cp`+`cmp` 逐字恢复 | **PASS**（复核，未新增用例） |
+| Gate 3/4/5/6 | 场景 A–G、Playwright E2E、真实 PG、两租户 IDOR 矩阵、空卷首装复跑、升级预检、备份恢复 | **本轮未执行**，不因上述 PASS 转绿 |
+
+交付状态：PR #268 从 `CONFLICTING` 变为 `MERGEABLE`（OPEN，未合并/未部署）；`mergeStateStatus=BLOCKED`
+是分支保护等待用户 review，按本项目口径不计 P0 技术阻断。总体仍**未达商业可交付**。
+## V4.0 r66 增补（QA-0322，隔离树 `fix/v4-r66-batch-delete-honesty`）
+
+| Gate | 增量结论 |
+|:---|:---|
+| Gate 1 代码质量 | PASS：build / vet / pinned gofumpt / docs-gate --strict 8/8 全绿（新基线 `8e4b98fe4` 实测） |
+| Gate 2 领域逻辑 | PASS：三包 go test 全绿 + 两路反向注入精确红 + 正控制保绿；批量删除「请求数=落库数」不变量有判别性守卫 |
+| Gate 3 业务闭环 | 不变：场景 A–G 未执行 |
+| Gate 4 安全 | 部分增量：批量删除跨租户夹带不再伪造成功，对端行零副作用（Repository/Service 级证据）；两租户 IDOR 全矩阵仍未执行 |
+| Gate 5 交付 | 不变：首装 r31 PASS；升级预检 / 备份恢复未执行 |
+| Gate 6 客户验收 | 不变：证据包不完整，无签字材料 |

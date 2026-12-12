@@ -18,16 +18,27 @@ import (
 // Handler 持有 ProvisioningService 依赖.
 type Handler struct {
 	provisioningService ProvisioningTaskService
+	readable            ServiceRequestReadable
 	logger              *zap.SugaredLogger
 }
 
 // NewHandler 构造 provisioning Handler.
-func NewHandler(provisioningService ProvisioningTaskService, logger *zap.SugaredLogger) *Handler {
+//
+// readable 可选：交付任务列表读面（GET /service-requests/:id/provisioning-tasks）
+// 挂在服务申请详情下，必须复用详情同源的行级可见性判定，否则普通角色可越权
+// 读取他人交付任务的 Payload/Result。未注入时该读面 fail-closed（见
+// ListProvisioningTasks），其余交付动作不依赖此判定。
+func NewHandler(provisioningService ProvisioningTaskService, logger *zap.SugaredLogger, readable ...ServiceRequestReadable) *Handler {
 	if logger == nil {
 		logger = zap.NewNop().Sugar()
 	}
+	var checker ServiceRequestReadable
+	if len(readable) > 0 {
+		checker = readable[0]
+	}
 	return &Handler{
 		provisioningService: provisioningService,
+		readable:            checker,
 		logger:              logger,
 	}
 }
@@ -75,6 +86,17 @@ func (h *Handler) ListProvisioningTasks(c *gin.Context) {
 	tenantID := c.GetInt("tenant_id")
 	if tenantID == 0 {
 		common.Fail(c, common.UnauthorizedCode, "租户信息缺失")
+		return
+	}
+
+	// 对象级授权：交付任务是服务申请详情的子读面，必须与详情同源收窄。
+	// 判定器未装配时 fail-closed——宁可让读面不可用，也不静默放行越权读。
+	if h.readable == nil {
+		common.Fail(c, common.NotFoundErrorCode, "Not Found")
+		return
+	}
+	if err := h.readable(c.Request.Context(), id, tenantID, c.GetInt("user_id"), c.GetString("role")); err != nil {
+		common.RespondError(c, err, "获取交付任务列表失败")
 		return
 	}
 

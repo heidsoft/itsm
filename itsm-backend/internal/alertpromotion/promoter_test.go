@@ -9,6 +9,7 @@ import (
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 
+	"itsm-backend/common"
 	"itsm-backend/connector/alert"
 	"itsm-backend/dto"
 	repositoryTicket "itsm-backend/repository/ticket"
@@ -200,6 +201,78 @@ func TestPromoteWithoutReporterFailsClosed(t *testing.T) {
 	_, err := p.Promote(context.Background(), 1, testAlert(), nil)
 	assert.ErrorIs(t, err, ErrReporterUnconfigured)
 	assert.Equal(t, 0, dedup.registered)
+}
+
+// fakeIncidentMetadataReader 模拟事件域最新读面：CAS 冲突后返回推进过的 metadata/version。
+type fakeIncidentMetadataReader struct {
+	metadata map[string]interface{}
+	version  int
+	calls    int
+}
+
+func (f *fakeIncidentMetadataReader) GetIncidentMetadata(_ context.Context, _, _ int) (map[string]interface{}, int, error) {
+	f.calls++
+	return f.metadata, f.version, nil
+}
+
+// flakyIncidentUpdater 第一次写回抛版本冲突（事件创建后规则/工作流可能同步改版本），
+// 之后成功；同时实现 reader，验证冲突后按最新 metadata 重试而不是覆盖并发写入。
+type flakyIncidentUpdater struct {
+	reqs         []*dto.UpdateIncidentRequest
+	reader       *fakeIncidentMetadataReader
+	permanentErr error
+}
+
+func (f *flakyIncidentUpdater) UpdateIncident(_ context.Context, id int, req *dto.UpdateIncidentRequest, _ int) (*dto.IncidentResponse, error) {
+	f.reqs = append(f.reqs, req)
+	if f.permanentErr != nil {
+		return nil, f.permanentErr
+	}
+	if len(f.reqs) == 1 {
+		return nil, common.NewVersionConflictError("事件", id, req.Version, f.reader.version)
+	}
+	return nil, nil
+}
+
+func (f *flakyIncidentUpdater) GetIncidentMetadata(ctx context.Context, id, tenantID int) (map[string]interface{}, int, error) {
+	return f.reader.GetIncidentMetadata(ctx, id, tenantID)
+}
+
+// QA-0321 判别用例 1：事件创建后版本被并发推进，回写 ticketId 必须重试且保留最新 metadata。
+func TestPromoteRelinksTicketAfterIncidentVersionConflict(t *testing.T) {
+	p, incidents, _, _, _, dedup, _ := newHarness()
+	incidents.resp.Version = 1
+	reader := &fakeIncidentMetadataReader{
+		metadata: map[string]interface{}{"alertId": "wms-outbound-api-500", "workflowInstanceId": 902},
+		version:  2,
+	}
+	updater := &flakyIncidentUpdater{reader: reader}
+	p.incidentUpd = updater
+
+	result, err := p.Promote(context.Background(), 1, testAlert(), nil)
+	require.NoError(t, err)
+	assert.True(t, result.Applied)
+	require.Len(t, updater.reqs, 2, "版本冲突后必须按最新版本重试回写")
+	assert.Equal(t, 1, updater.reqs[0].Version)
+	assert.Equal(t, 2, updater.reqs[1].Version, "重试必须使用服务端最新版本")
+	assert.Equal(t, 77, updater.reqs[1].Metadata["ticketId"])
+	assert.Equal(t, 902, updater.reqs[1].Metadata["workflowInstanceId"], "重试必须基于最新 metadata，不能覆盖并发写入")
+	assert.Equal(t, "wms-outbound-api-500", updater.reqs[1].Metadata["alertId"])
+	assert.Equal(t, 1, reader.calls)
+	assert.Equal(t, 0, dedup.forgotten)
+}
+
+// QA-0321 判别用例 2：关联写最终失败必须如实上抛；事件与工单已建成，去重登记不得释放。
+func TestPromoteFailsClosedWhenIncidentTicketLinkCannotBeWritten(t *testing.T) {
+	p, _, _, _, _, dedup, _ := newHarness()
+	p.incidentUpd = &flakyIncidentUpdater{permanentErr: errors.New("incident store unavailable")}
+
+	result, err := p.Promote(context.Background(), 1, testAlert(), nil)
+	require.Error(t, err, "关联写失败必须上抛，不能 API 200 但事件永远无法确认业务恢复")
+	assert.Equal(t, 41, result.IncidentID)
+	assert.Equal(t, 77, result.TicketID)
+	assert.Equal(t, 0, dedup.forgotten, "业务单据已落地，去重登记不得释放（重投判重复）")
+	assert.Equal(t, 0, dedup.marked, "关联未建成时不得记为处理完成")
 }
 
 func TestPromoteCILookupErrorDoesNotBlock(t *testing.T) {

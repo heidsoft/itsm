@@ -656,6 +656,21 @@ func (s *IncidentService) GetIncidentCIs(ctx context.Context, incidentID int, te
 // UpdateIncident 更新事件
 // P2 #27：DTO 的 Force 死字段已删除（handler 从不透传，且 force-update
 // 权限从未授予任何角色、无 HTTP 链路可达此处）——版本乐观锁恒生效。
+// GetIncidentMetadata 返回事件最新 metadata 与版本。告警提升在回写跟进工单关联
+// 遇到版本冲突时用它在同一租户边界内重读，避免拿建单时的过期快照覆盖并发写入。
+func (s *IncidentService) GetIncidentMetadata(ctx context.Context, id, tenantID int) (map[string]interface{}, int, error) {
+	row, err := s.client.Incident.Query().
+		Where(incident.IDEQ(id), incident.TenantIDEQ(tenantID), incident.DeletedAtIsNil()).
+		Only(ctx)
+	if err != nil {
+		if ent.IsNotFound(err) {
+			return nil, 0, ErrIncidentNotFound
+		}
+		return nil, 0, fmt.Errorf("get incident metadata: %w", err)
+	}
+	return row.Metadata, row.Version, nil
+}
+
 func (s *IncidentService) UpdateIncident(ctx context.Context, id int, req *dto.UpdateIncidentRequest, tenantID int) (*dto.IncidentResponse, error) {
 	s.logger.Infow("Updating incident", "id", id, "tenant_id", tenantID)
 

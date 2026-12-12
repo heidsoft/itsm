@@ -27,6 +27,9 @@ type Repository interface {
 
 	// 批量操作
 	BatchDelete(ctx context.Context, ids []int, tenantID int) error
+	// BatchDeleteWithCount 返回真正被软删的行数，供 HTTP 批量入口诚实反馈
+	// deletedCount；受影响行少于请求行时调用方必须报错而不是伪装成功。
+	BatchDeleteWithCount(ctx context.Context, ids []int, tenantID int) (int, error)
 	Exists(ctx context.Context, id int, tenantID int) (bool, error)
 
 	// 业务查询

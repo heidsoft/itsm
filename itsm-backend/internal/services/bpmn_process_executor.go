@@ -586,10 +586,27 @@ func (e *CustomProcessEngine) authorizeTaskActorWithClient(ctx context.Context, 
 	if err != nil {
 		return fmt.Errorf("审批用户不存在: %w", err)
 	}
+	// 用户名唯一性是 (tenant_id, username) 组合唯一。跨租户进来的操作人（MSP 员工 /
+	// super_admin 经 SwitchTenant 拿到客户租户令牌，users.tenant_id 仍是原租户）若与
+	// 任务租户内某个用户同名，按用户名匹配等于顶替对方处理审批。任务租户内存在同名
+	// 用户时按歧义拒绝；按用户 ID 指派是显式指向（ID 全局唯一），不受影响。
+	usernameUsable := true
+	if actor.TenantID != task.TenantID {
+		collision, err := client.User.Query().
+			Where(user.TenantIDEQ(task.TenantID), user.UsernameEQ(actor.Username)).
+			Exist(ctx)
+		if err != nil {
+			return fmt.Errorf("校验任务处理人身份失败: %w", err)
+		}
+		usernameUsable = !collision
+	}
 	matches := func(csv string) bool {
 		for _, candidate := range strings.Split(csv, ",") {
 			candidate = strings.TrimSpace(candidate)
-			if candidate == strconv.Itoa(userID) || candidate == actor.Username {
+			if candidate == strconv.Itoa(userID) {
+				return true
+			}
+			if usernameUsable && candidate == actor.Username {
 				return true
 			}
 		}

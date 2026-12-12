@@ -17,3 +17,13 @@ type ProvisioningTaskService interface {
 	ResolveTaskManually(ctx context.Context, taskID, tenantID, actorUserID int, outcome, note string) (*ent.ProvisioningTask, error)
 	RetryTask(ctx context.Context, taskID, tenantID, actorUserID int, reason string) (*ent.ProvisioningTask, error)
 }
+
+// ServiceRequestReadable 是交付任务读面复用的服务申请行级可见性判定。
+// 由组合根注入 service_request.Service.AssertReadable（其内部就是详情同源的
+// GetForActor 判据），签名与之一致。只判可见性、不返回业务数据：
+//   - 可见返回 nil；
+//   - 不可见/不存在返回 *common.AppError(NotFound)，handler 统一映射 404/4004，
+//     不在响应层区分，避免泄漏同租户内他人资源的存在性。
+//
+// 零依赖：签名不使用 service_request 包的类型，避免 provisioning → 该包横向依赖。
+type ServiceRequestReadable func(ctx context.Context, serviceRequestID, tenantID, actorID int, actorRole string) error

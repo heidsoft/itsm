@@ -5,6 +5,17 @@
 > r46 更新：本轮基于 `origin/main@9195502ec`（CI 绿），新增 QA-0312（Agent Learning Plane 发布门禁 TOCTOU）。
 > r51 更新：本轮基于 `origin/main@7bdcd16aa`（CI 绿），新增 QA-0315（告警提升去重记账失败后重投重复建单）。
 > r60 更新：本轮基于 `origin/main@0439958cd2`，新增 QA-0320（问题重开未回写 SLA 权威状态）。
+> r66 更新：本轮基于 `origin/main@8e4b98fe4`，新增 QA-0322（批量删除假成功 / 跨租户 ID 静默跳过）。
+
+## QA-0322 — 工单批量删除伪造 deletedCount、跨租户 ID 静默跳过（P1，API 成功但数据库状态错误）
+
+- **影响范围**：`POST /api/v1/tickets/batch-delete`（路由带 `ticket:delete`，`super_admin` 走 DataScopeAll 跳过逐单归属校验）。管理员在批量删除中夹带他租户工单 ID、不存在 ID 或已软删 ID 时，仓储 UPDATE 的 `TenantID` / `DeletedAtIsNil` 谓词会跳过这些行，但 `Save()` 返回的 affected rows 被丢弃，handler 直接把 `len(req.TicketIDs)` 作为 `deletedCount` 返回 200 +「批量删除成功」。用户看到删除成功，库里部分或全部工单仍在，复发时无从追溯。
+- **复现步骤**：① 租户 A 建两张工单、租户 B 建一张；② 以租户 A `super_admin` 调 `POST /api/v1/tickets/batch-delete` 请求体 `{ticketIds:[A1,A2,B1,99999999]}`；③ 修复前返回 200、`deletedCount=4`、`message=批量删除成功`；④ 查库：仅 A1/A2 被软删，B1 与不存在 ID 从未被触及。
+- **根因**：`repository/ticket/repository_impl.go::BatchDelete` 丢弃 `Save()` 的影响行数；`handlers/ticket/service.go::BatchDelete` 与 handler 均无法得知真实删除行数，遂以请求条数代替落库事实。这是「API 200 ≠ 业务成功」的典型形态。
+- **涉及代码**：`repository/ticket/repository.go`、`repository/ticket/repository_impl.go`、`handlers/ticket/repository_impl.go`、`handlers/ticket/service.go`、`handlers/ticket/handler.go`（handler 未改，因成功响应现在由 Service 的 fail-closed 守卫保证诚实）。
+- **修复**：仓储新增 `BatchDeleteWithCount`，返回真正被 UPDATE 命中的行数（原 `BatchDelete` 委托给它，签名与既有调用方兼容）；`handlers/ticket.Service.BatchDelete` 经可选窄接口消费该计数，请求条数 ≠ 实际删除条数即返回 `StateConflictError`（409），文案提示刷新并核对工单归属/是否已删除。零 schema / 零迁移 / 零路由 / 零权限码 / 零 API 契约 / 零前端变更。
+- **回归用例**：`handlers/ticket/batch_delete_honesty_test.go` 三例——① 夹带他租户+不存在 ID 必须报错且对端数据零副作用；② 全部本租户 ID 照常成功（正控制）；③ 仓储计数只算真正命中的行且与软删标记一致。
+- **验收证据**：修复前 2 例精确红（「期望报错实得 nil」/ 窄接口不存在）、正控制绿；两路反向注入（服务层中和计数守卫 `if false &&`，仓储层伪造 `return len(ids)` 并 `_ = n` 保编译）各精确红；`cp`+`cmp` 逐字恢复后 3/3 绿。三包 `go test`（handlers/ticket / repository/ticket / internal/services）EXIT=0；build(`-p 1 -s -w`)/vet/pinned gofumpt v0.7.0/docs-gate --strict 8/8 全绿。详见 `test-coverage-matrix.md` 与 `release-gates.md` 的 r66 记录。
 
 ## QA-0320 — 问题重开后 sla_states 停留 met/breached（P1，逾期扫描漏单）
 
@@ -15,6 +26,38 @@
 - **修复**：以 `reopenedFromResolved` 捕获「首次从 resolved/closed 回到 investigating」，原子路径在同一事务内调 `sla.Store.ReopenInTx`（清 resolved_at + 回 active，截止不变），失败整笔回滚；非原子仓储路径降级为业务提交后单独事务回写并告警。未绑定 SLA 由 Store 幂等跳过。
 - **回归**：`handlers/problem/sla_reopen_test.go` 两例——重开后状态回 active / resolved_at 清零 / 重新进入逾期扫描；未绑定 SLA 重开不失败。
 - **验收证据**：修复前精确红三项（active≠breached、resolved_at 未清、逾期列表空），未绑定对照绿；反向注入移除事务内 hook（`MATCH_COUNT=1`）再精确红；`cp`+`cmp` 逐字恢复后两例全绿。详见 `test-coverage-matrix.md` §7。
+
+> r61 更新：本轮基于 `origin/main@6223c8cf5`（CI 绿），新增 QA-0321（告警提升回写事件-工单关联静默丢失）。
+
+## QA-0321 — 告警提升回写事件-工单关联静默丢失，业务恢复确认永久不可用（P1，场景 B 闭环阻断）
+
+- **影响范围**：场景 B「告警 → 事件 + 跟进工单 → 业务恢复确认」。`Promote` 在事件、工单建成后把
+  `ticketId` 写回事件 metadata；这一步用的是**建单时返回的旧版本与旧 metadata 快照**做 CAS。
+  事件创建后规则/工作流/SLA 同步推进版本是常态，CAS 必然 0 行命中；旧实现只 `Warnw` 后继续，
+  并对调用方返回 `Applied=true`。事件永久缺少 `ticketId`，`ConfirmRecovery` 以 422
+  「该事件未关联跟进工单，无法执行业务恢复确认」拒绝，而去重登记已置 processed，重投判重复，
+  没有自动修复路径。属于「API 成功但数据库状态错误」且直接卡死业务闭环。
+- **复现步骤**：① 造 `CreateAutomatedIncident` 返回 version=1 的事件；② 令 metadata 回写第一次
+  抛 `VersionConflictError`（服务端已到 version=2，且新增了 `workflowInstanceId`）；③ 调 `Promote`
+  → 旧实现返回 nil error、`Applied=true`；④ 读回事件 metadata 无 `ticketId`；⑤ 调 `ConfirmRecovery`
+  → 422，事件无法关闭。
+- **根因**：① 关联写用陈旧快照 CAS，冲突后没有重读；② 写失败被降级为告警，业务事实与 API 响应分叉。
+- **涉及代码**：`itsm-backend/internal/alertpromotion/promoter.go`（`linkIncidentToTicket`、`Promote`）；
+  `itsm-backend/internal/services/incident_service.go`（新增窄读面 `GetIncidentMetadata`）。
+  零 schema / 迁移 / 路由 / 权限码 / API 契约 / 前端变更；生产装配无需改（IncidentService 天然满足可选读面）。
+- **修复**：写回遇版本冲突时，经可选窄接口重读最新 metadata + version，按最新版本重试（上限 3 次），
+  且始终基于最新 metadata 追加 `ticketId`，不覆盖并发写入字段；非冲突错误或重试耗尽如实上抛，
+  保留去重登记（业务单据已落地，重投判重复、不重复建单），不伪装成 `Applied=true`。
+- **回归**：`promoter_test.go` 新增 `TestPromoteRelinksTicketAfterIncidentVersionConflict`（冲突后第二次写
+  Version=2、保留 `workflowInstanceId` 与 `alertId`、`ticketId=77`、去重不释放）与
+  `TestPromoteFailsClosedWhenIncidentTicketLinkCannotBeWritten`（永久失败上抛、`forgotten==0`、`marked==0`）。
+- **验收证据**：两例修复前精确红（用例1 写回仅 1 次；用例2 期望 error 得到 nil）；两路反向注入
+  （关闭重试 / 吞掉关联错误，各 `MATCH_COUNT=1` 且可编译）各精确红；`cp` + `cmp` 逐字恢复后
+  `internal/alertpromotion`、`handlers/incident`、`internal/services` 三包全绿。详见 `test-coverage-matrix.md` §8。
+- **r65 复核（2026-12-12）**：上游 #266 合并后 PR #268 变 `CONFLICTING`；本轮 rebase 到
+  `origin/main@8e4b98fe4`，四处文档冲突均保留双方内容，零冲突标记；修复语义与代码未改。
+  新基线三包 `go test` EXIT=0，关闭重试反向注入精确红且逐字恢复，build/vet/pinned gofumpt/docs-gate 8/8 通过。
+  推送后 PR `mergeable=MERGEABLE`，技术性 merge 阻断已解除（仍 OPEN，未合并/未部署）。
 
 ## QA-0315 — 告警提升记账失败后释放去重，重投重复建事件+工单（P1，场景 B 告警去重失效）
 

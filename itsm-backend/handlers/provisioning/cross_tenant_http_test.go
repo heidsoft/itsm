@@ -68,9 +68,12 @@ func newFixture(t *testing.T) *fixture {
 		SetPasswordHash("hash").SetRole("super_admin").SetActive(true).SetTenantID(tenantB.ID).SaveX(ctx)
 
 	// SR handler 需要真实构造（provisioning 子路由挂在 service-requests 组内）。
-	srHandler := serviceRequestHandler.NewHandler(serviceRequestHandler.NewService(
-		serviceRequestHandler.NewEntRepository(client), nil, nil, client, logger, nil))
-	provHandler := provisioningHandler.NewHandler(service.NewProvisioningService(client, logger), logger)
+	// srService.AssertReadable 注入交付任务读面，与详情共用同一行级判定。
+	srService := serviceRequestHandler.NewService(
+		serviceRequestHandler.NewEntRepository(client), nil, nil, client, logger, nil)
+	srHandler := serviceRequestHandler.NewHandler(srService)
+	provHandler := provisioningHandler.NewHandler(
+		service.NewProvisioningService(client, logger), logger, srService.AssertReadable)
 
 	gin.SetMode(gin.TestMode)
 	engine := gin.New()
@@ -299,13 +302,16 @@ func TestProvisioningCrossTenant_HTTP(t *testing.T) {
 	// ---------- 任务列表（GET /service-requests/:id/provisioning-tasks） ----------
 
 	t.Run("跨租户任务列表零泄漏", func(t *testing.T) {
+		// 交付任务读面已装配服务申请详情同源的对象级判定：跨租户访问他人 SR
+		// 返回 404/4004，与「资源不存在」同形态，不泄漏同租户外的存在性。
 		w := fx.do(t, http.MethodGet, fmt.Sprintf("/api/v1/service-requests/%d/provisioning-tasks", srA.ID), fx.stranger, nil)
-		require.Equal(t, http.StatusOK, w.Code)
-		require.Contains(t, w.Body.String(), `"code":0`)
-		assert.Empty(t, envelopeItems(t, w), "租户外的任务是查询黑洞，不是列表可见项")
+		require.Equal(t, http.StatusNotFound, w.Code)
+		require.Contains(t, w.Body.String(), fmt.Sprintf(`"code":%d`, common.NotFoundCode))
+		assert.NotContains(t, w.Body.String(), "ecs", "失败响应不得内嵌任务 payload")
 
 		wOwn := fx.do(t, http.MethodGet, fmt.Sprintf("/api/v1/service-requests/%d/provisioning-tasks", srA.ID), fx.userA, nil)
-		require.Len(t, envelopeItems(t, wOwn), 1, "正控制：owner 必须能看到自己的任务")
+		require.Equal(t, http.StatusOK, wOwn.Code)
+		require.Len(t, envelopeItems(t, wOwn), 1, "正控制：owner/admin 必须能看到自己的任务")
 	})
 
 	t.Run("未认证请求 401", func(t *testing.T) {

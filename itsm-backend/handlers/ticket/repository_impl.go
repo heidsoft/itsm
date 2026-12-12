@@ -262,6 +262,12 @@ func (r *EntRepository) BatchDelete(ctx context.Context, ids []int, tenantID int
 	return r.repo.BatchDelete(ctx, ids, tenantID)
 }
 
+// BatchDeleteWithCount 透传影响行数，供 Service.BatchDelete 校验
+// 「请求 N 条、实际删除 M 条」是否一致（QA-0322）。
+func (r *EntRepository) BatchDeleteWithCount(ctx context.Context, ids []int, tenantID int) (int, error) {
+	return r.repo.BatchDeleteWithCount(ctx, ids, tenantID)
+}
+
 func (r *EntRepository) Exists(ctx context.Context, id int, tenantID int) (bool, error) {
 	return r.repo.Exists(ctx, id, tenantID)
 }

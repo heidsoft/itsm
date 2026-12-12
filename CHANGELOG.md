@@ -20,6 +20,20 @@
 - 修复新工单通知范围过宽：未分配工单不再广播给只读角色（如报障人、审计员），只通知可处置角色。
 - 修复工单详情交互：审批弹窗按钮文案改为「确认通过/确认驳回」；人员列表无读取权限时在分配/抄送弹窗内提示原因；写操作失败只弹一次本地化错误提示（此前会先弹英文再弹中文，且覆盖后端的业务错误原文）。
 
+- **Fix（服务申请 / 交付任务读面越权，V4.0 r68）**：`GET /api/v1/service-requests/:id/provisioning-tasks` 此前只挂 `service_request:read`（普通 end_user 持有）与 `tenant_id` 谓词，没有对象级授权——同租户任意登录用户只要猜到他人服务申请 ID，就能读走该申请下交付任务的 `payload`/`result`/`resolutionNote`（云资源规格、实例 ID、处理说明）。这与详情页的 `GetForActor` 行级收窄形成「详情看不到、子读面却读得到」的聚合读面越权。修法复用详情同源判据：`service_request.Service` 导出 `AssertReadable`（内部就是 `GetForActor`），由组合根注入 provisioning handler 的同签名回调；列表读面在查询任务前先判可见性，不可见/不存在统一 404/4004，不泄漏同租户内他人资源存在性。未装配判定器时 fail-closed 拒绝，不静默放行。零 schema/迁移/权限码/路由/API 契约变更（`AssertReadable` 为新增导出方法，签名不含跨包类型）。回归走真实 `SetupRoutes`+JWT+RBAC+ent：普通用户读他人任务 404 且响应无 payload/result、读本人与管理角色 200、跨租户 404、未装配判定器 fail-closed；反向验证中和授权检查后越权用例精确红在真实数据泄漏（`secret_note`/`i-private` 出现在响应），`cmp` 逐字恢复后全绿。设计见 `docs/engineering/provisioning-task-readscope-design.md`。
+
+- **Fix（工作流 / 任务处理人授权）**：跨租户操作人不再能凭同名用户名顶替任务租户内的认领人或候选人。
+  用户名唯一性是租户内组合唯一，MSP 员工或 super_admin 切换到客户租户后，只要与该租户内某个用户
+  同名，就能处理指派给对方用户名或列入对方候选人的审批任务。现改为：操作人租户与任务租户不同、
+  且任务租户内存在同名用户时按歧义拒绝（403）；任务租户内无同名用户时保留既有跨租户用户名指派；
+  按用户 ID 指派是显式指向，不受影响。任务完成、会签投票、工单驳回处理人校验、业务审批委派四条
+  共用这一判定。新增 `bpmn_task_actor_username_collision_test.go`（sqlite 与真实 PostgreSQL 同一套
+  7 子例，PostgreSQL 由 `ITSM_BPMN_ACTOR_USERNAME_DSN` 注入并已接进 `pg-integration-guard.yml`）。
+  该守卫会建表写入，故补库名 fail-closed 护栏：DSN 指向的库名必须以 `itsm_init_test_actor_username`
+  开头，否则拒绝连接（防误连生产库）。反向验证：中和用户名判定后 sqlite 与真实 PG 均精确红在
+  三个「跨租户同名」子例。详见 `docs/engineering/bpmn-task-actor-username-collision-design.md`。
+- 修复工单批量删除的假成功：跨租户、不存在或已删除的工单 ID 不再被静默跳过并计入「删除成功」，实际删除行数与请求不一致时明确报错并提示刷新核对（V4.0 r66）。
+
 - **Fix（AI 控制面「最近拒绝」读面路由级回归守卫，V4.0 r43）**：补上 `GET /api/v1/agent/control-plane`
   的**路由级**回归测试——打在真实 `SetupRoutes` 上，走 JWT → `RBACMiddleware` → `RequirePermission(ai,read)`
   → handler → SQL 层 `user_id` 谓词整条链路。此前只有 handler 层用例（直接往 `gin.Context` 写身份），
@@ -38,6 +52,7 @@
   不得被事后追认为业务恢复确认。生产代码不动（r48 的两阶段确认语义已在 main）。
   反向验证：中和 closed 分支后**只有**新用例精确红（期望 200 实得 409），既有 8 例仍全绿——
   证明它是该语义的唯一判别性守卫，而非恒绿补数。
+- 修复告警转事件工单：事件版本被并行更新后，跟进工单关联不再丢失，业务恢复确认可正常完成。
 
 - 修复告警转事件工单：去重记账短暂失败后监控平台重投，不再重复创建事件和工单。
 - 修复工单重开：在列表页把已解决工单改回处理中时，SLA 计时同步恢复，超时工单重新进入逾期列表。
@@ -55,6 +70,13 @@
 - 修复问题单重开：把已解决问题改回调查中时，SLA 计时同步恢复，超时问题重新进入逾期列表。
 
 - 修复邮件报修人工修正：修正失败时不再留下「会话已更新、AI 分析未同步」的半提交状态，重试可继续操作。
+- **Fix（工作流 / 任务处理人授权）**：跨租户操作人不再能凭同名用户名顶替任务租户内的认领人或候选人。
+  用户名唯一性是租户内组合唯一，MSP 员工或 super_admin 切换到客户租户后，只要与该租户内某个用户
+  同名，就能处理指派给对方用户名或列入对方候选人的审批任务。现改为：操作人租户与任务租户不同、
+  且任务租户内存在同名用户时按歧义拒绝（403）；任务租户内无同名用户时保留既有跨租户用户名指派；
+  按用户 ID 指派是显式指向，不受影响。任务完成、会签投票、工单驳回处理人校验、业务审批委派四条
+  共用这一判定。新增 `bpmn_task_actor_username_collision_test.go`（sqlite 与真实 PostgreSQL 同一套
+  7 子例，PostgreSQL 由 `ITSM_BPMN_ACTOR_USERNAME_DSN` 注入）。
 
 - **Fix（供应链 / Go 标准库漏洞，V4.0 r49）**：Go 1.26.11 的标准库带 5 个已披露漏洞
   （`GO-2026-7037` / `GO-2026-7039` 等，涉及 `net/http`、`mime/multipart`），
@@ -242,6 +264,22 @@ fix(incident): keep business recovery confirmation retryable)
 - 修复工单重开后 SLA 停止计时的问题：重开时同步恢复 SLA 状态并清除解决时间，已超期工单重新进入逾期列表。
 
 - **Fix（AI 控制面最近拒绝读面越权 / 信息泄露，V4.0 r50）**：`GET /api/v1/agent/control-plane` 的路由闸只有 `ai:read`（`end_user` 默认持有），其 `recentDenial` 聚合此前只按 `tenant_id` 过滤，把全租户最近 10 条被拒调用的工具名、拒绝理由、角色快照、策略版本与发起者 userId 全部投影出来——拒绝理由常含内网地址、他人单据内容等敏感信息，普通用户打开控制面即可逐条读走他人记录。这是 r18/r27/r36/r38/r39/r40 之后 AI 域最后一条未分段的主读面（列表/详情/轮次/分析历史均已收口）。现在判定复用与其余 AI 读面**完全同一个** `invocationReadScope`（持 `ai:approve` 看租户全量、不持只看本人、RBAC 真源不可读时 fail-closed 收窄、附加角色同口径）；handler 缺 `user_id` 返回 401，不能让零值走不收窄分支；`recentDenials` 在 SQL 层按 `user_id` 谓词收窄且**先过滤再 Limit**（他人记录不占最近 10 条配额、不越过 DB 边界进进程）。零 schema / 迁移 / 权限码 / 路由 / API 契约 / 前端变更（响应字段集合不变、端点无 swagger 注解 → 三件套零漂移）。回归走真实 ent + 真实 RBAC 真源 + 真实 HTTP handler（不 mock 判定）：普通用户只见本人拒绝、审批人与附加角色审批人见全量、跨租户隔离、缺 user_id 401，共 5 例；TDD 红前置（普通用户读到他人 canary、缺 user_id 未拒）精确红，两路反向验证（中和 SQL 收窄谓词 / 中和 handler 401 校验）分别精确红后 `cmp` 逐字恢复。
+
+- **Fix（文档门禁 C.5 在 CI 上静默失效，V4.0 r62）**：文档同步新鲜度守卫用 BSD 专有的
+  `date -j -f` 解析日期，在 GitHub Actions 的 ubuntu-latest（GNU coreutils）上
+  `date -j` 直接失败返回空值，而旧实现用 `if [ -n "$ts" ]` 包裹判定 ——
+  整段检查被**静默跳过**：既不报通过也不报失败。结果是
+  `docs/documentation-governance.md` 的「最后审查」日期实际已 91 天越过 90 天阈值，
+  治理规则早已失效，CI 上 C.5 却依然全绿（CI 日志里找不到任何新鲜度输出行）；
+  ROADMAP 的同步新鲜度检查是同一份写法，同样从未在 CI 上执行过。
+  现改为跨平台解析（GNU `date -d` 优先、BSD `date -j -f` 兜底），并加两道护栏：
+  日期格式不符 `YYYY-MM-DD` 一律拒绝（GNU `date -d` 会把任意字符串解释成相对日期），
+  **解析失败一律 fail-closed 显式失败**，禁止再出现「跳过即通过」。
+  补齐 C.5 的门禁自测（此前 C.5 零自测覆盖，这正是缺陷能存活 91 天无人察觉的原因），
+  覆盖陈旧治理文档、GNU 环境下的新鲜度判定、无可用 date 实现时 fail-closed、
+  格式非法拒绝、ROADMAP 脱节五类场景。同时完成治理文档真实复审并更新复审日期。
+  本轮不涉及任何后端代码、Schema、迁移、路由、权限码、API 契约与前端变更。
+
 
 ## [1.6.73] - 2026-12-08
 

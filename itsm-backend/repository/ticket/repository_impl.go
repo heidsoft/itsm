@@ -586,12 +586,16 @@ func (r *EntRepository) List(ctx context.Context, tenantID int, filters *FilterP
 	return result, nil
 }
 
-// BatchDelete 批量软删除工单。
-func (r *EntRepository) BatchDelete(ctx context.Context, ids []int, tenantID int) error {
+// BatchDeleteWithCount 批量软删除工单，并返回真正被 UPDATE 命中的行数。
+//
+// UPDATE 带 TenantID / DeletedAtIsNil 谓词：越权 ID、不存在 ID、已软删 ID 都会被
+// 静默跳过。丢弃 Save 的 affected rows 会让上层把「一行未删」当成「全部删除成功」，
+// 因此这里把落库事实直接交给调用方，由调用方决定如何诚实反馈。
+func (r *EntRepository) BatchDeleteWithCount(ctx context.Context, ids []int, tenantID int) (int, error) {
 	if len(ids) == 0 {
-		return nil
+		return 0, nil
 	}
-	_, err := r.Client().Ticket.Update().
+	n, err := r.Client().Ticket.Update().
 		Where(
 			ticket.IDIn(ids...),
 			ticket.TenantID(tenantID),
@@ -600,9 +604,15 @@ func (r *EntRepository) BatchDelete(ctx context.Context, ids []int, tenantID int
 		SetDeletedAt(time.Now()).
 		Save(ctx)
 	if err != nil {
-		return fmt.Errorf("batch delete tickets: %w", err)
+		return 0, fmt.Errorf("batch delete tickets: %w", err)
 	}
-	return nil
+	return n, nil
+}
+
+// BatchDelete 批量软删除工单（只关心错误、不关心影响行数的调用方）。
+func (r *EntRepository) BatchDelete(ctx context.Context, ids []int, tenantID int) error {
+	_, err := r.BatchDeleteWithCount(ctx, ids, tenantID)
+	return err
 }
 
 // Exists 检查工单是否存在
