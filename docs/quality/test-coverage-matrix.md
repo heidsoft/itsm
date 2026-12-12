@@ -44,6 +44,27 @@ AI 准确率/命中率/Token 成本度量。
 
 未执行：场景 A–G、Playwright E2E、真实 PG 并发、空卷首装、升级预检、备份恢复、两租户 IDOR 矩阵；Gate 3/4/5/6 不变。
 
+## 9. r65 执行记录（PR #268 rebase 复核，无新增业务代码）
+
+> 隔离树 `/private/tmp/itsm-r65-rebase`，分支 `fix/v4-r61-scoped-hardening`，
+> 从 `origin/main@b2ef6d94a` rebase 到 `origin/main@8e4b98fe4`（未合并/未部署）。
+
+| 命令 / 检查 | 环境 | 结果 | 备注 |
+|:---|:---|:---|:---|
+| `git rebase origin/main` + 四处冲突逐项保留双方条目 | 隔离树 | **SUCCESS**，冲突标记数 0 | CHANGELOG 保留 r43/r56/r61；QA-0320 与 QA-0321 并存；治理审查日 2026-12-12 |
+| `go test ./internal/alertpromotion/ ./handlers/incident/ ./internal/services/ -count=1` | 新基线，`GOTMPDIR` 独占 | **PASS / EXIT=0**（0.394s / 4.702s / 105.135s） | 三包无 FAIL |
+| 反向注入 `if !errors.As(err, &conflict) \|\| true {`（`MATCH_COUNT=1`，仍可编译） | 新基线 | **FAIL / EXIT=1** | `TestPromoteRelinksTicketAfterIncidentVersionConflict` 精确红：版本冲突未重试直接上抛 |
+| `cp` + `cmp` 恢复 `promoter.go` | 新基线 | **RESTORED_BYTE_IDENTICAL=YES** | 工作树无注入残留 |
+| `go build -p 1 -ldflags='-s -w' ./...` | 新基线 | **PASS / EXIT=0** | 串行去调试符号规避本机 DWARF temp 尖峰 |
+| `go vet ./internal/alertpromotion/... ./handlers/incident/... ./internal/services/...` | 新基线 | **PASS / EXIT=0** | 零输出 |
+| `go run mvdan.cc/gofumpt@v0.7.0 -l`（3 个改动 Go 文件） | 新基线 | **PASS / EXIT=0**，零输出 | pinned 版本 |
+| `DOCS_GATE_ARGS=--strict make docs-gate` | 新基线 | **PASS / 8 gates 0 failed** | C.8 分层收敛 0 failures |
+| `git push --force-with-lease origin HEAD:fix/v4-r61-scoped-hardening` | 推送后 | **SUCCESS** | 仅重写自有 PR 分支 |
+| `gh pr view 268 --json mergeable,mergeStateStatus` | 推送后 | **`mergeable=MERGEABLE`, `mergeStateStatus=BLOCKED`** | 技术性 CONFLICTING 已解除；BLOCKED 为分支保护等待用户 review，按口径不计阻断 |
+
+本轮未产生新的业务用例：上表反向注入用于证明 r61 判别用例在新基线仍有判别力。
+场景 A–G、Playwright E2E、真实 PG 并发、空卷首装、升级预检、备份恢复、两租户 IDOR 矩阵未执行，Gate 3/4/5/6 不变。
+
 ## 7. r55 执行记录（业务恢复确认白名单漂移 B-r54-1）
 
 > 隔离 worktree `fix/v4-r55-confirm-recovery-status-source`，基线 `origin/main@7bdcd16aa`（未合并、未部署）。

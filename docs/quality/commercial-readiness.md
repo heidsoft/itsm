@@ -95,6 +95,20 @@ fix(incident): keep business recovery confirmation retryable)
 - **本轮未执行**：场景 A–G、Playwright E2E、真实 PG 并发、空卷首装、升级预检、备份恢复、两租户 IDOR 矩阵；
   Gate 3/4/5/6 状态不变。
 
+### 4.8 r65（PR #268 rebase 复核，无新增业务代码）
+
+- 目标：清除 r61 在途 PR 因上游 #266 合并产生的 `CONFLICTING` 技术阻断；把 `fix/v4-r61-scoped-hardening`
+  从 `origin/main@b2ef6d94a` rebase 到 `origin/main@8e4b98fe4`，未改修复语义、未合并、未部署。
+- 冲突处理四处：`CHANGELOG.md`、`docs/documentation-governance.md`、`commercial-readiness.md`、`defect-backlog.md`
+  均保留双方条目（QA-0320 r60 与 QA-0321 r61 并存，审查日保持 2026-12-12）；冲突标记数复核为 0。
+- 新基线复验：`go test ./internal/alertpromotion/ ./handlers/incident/ ./internal/services/ -count=1` EXIT=0
+  （0.394s / 4.702s / 105.135s）；反向注入「关闭版本冲突重试」（`MATCH_COUNT=1`，仍可编译）使判别用例精确红，
+  `cp` + `cmp` 逐字恢复；`go build -p 1 -ldflags='-s -w' ./...` / `go vet` / pinned gofumpt v0.7.0 均 EXIT=0；
+  `DOCS_GATE_ARGS=--strict make docs-gate` 8 gates / 0 failed。
+- 推送后 GitHub 复核：PR #268 `mergeable=MERGEABLE`（`mergeStateStatus=BLOCKED` 为分支保护等待 human review，
+  按项目口径属用户自有动作，不计技术阻断）。
+- Gate 3/4/5/6 不变：场景 A–G、Playwright E2E、真实 PG 并发、两租户 IDOR 矩阵、升级预检、备份恢复本轮未执行。
+
 ### 4.5 r46（技能发布 CAS 门禁）
 
 - 本轮分支：`fix/v4-r46-scoped-hardening`（独立 worktree，基于 `origin/main@9195502ec`，未合并/未部署）。

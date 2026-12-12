@@ -166,3 +166,14 @@
 | Gate 3/4/5/6 | 场景 A–G、Playwright E2E、真实 PG、空卷首装、升级预检、备份恢复、两租户 IDOR 矩阵 | **本轮未执行**，不因上述 PASS 转绿 |
 
 本轮为 P2 一致性修复（同类拒绝文案统一、被拒路径无副作用），不改 schema / 路由 / 权限码 / API 契约。
+
+## V4.0 r65 增补（QA-0321 PR #268 rebase 复核，无新增业务代码）
+
+| 门禁 | 本轮增量 | 状态 |
+|:---|:---|:---|
+| Gate 1 代码质量 | `go build -p 1 -ldflags='-s -w' ./...`、`go vet`（三包）、pinned gofumpt v0.7.0 三文件零输出、`DOCS_GATE_ARGS=--strict make docs-gate` 8/8 | **PASS**（均 EXIT=0） |
+| Gate 2 领域逻辑 | 新基线三包 `go test` EXIT=0；r61 判别用例经反向注入仍精确红，`cp`+`cmp` 逐字恢复 | **PASS**（复核，未新增用例） |
+| Gate 3/4/5/6 | 场景 A–G、Playwright E2E、真实 PG、两租户 IDOR 矩阵、空卷首装复跑、升级预检、备份恢复 | **本轮未执行**，不因上述 PASS 转绿 |
+
+交付状态：PR #268 从 `CONFLICTING` 变为 `MERGEABLE`（OPEN，未合并/未部署）；`mergeStateStatus=BLOCKED`
+是分支保护等待用户 review，按本项目口径不计 P0 技术阻断。总体仍**未达商业可交付**。

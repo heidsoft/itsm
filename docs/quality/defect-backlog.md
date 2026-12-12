@@ -43,6 +43,10 @@
 - **验收证据**：两例修复前精确红（用例1 写回仅 1 次；用例2 期望 error 得到 nil）；两路反向注入
   （关闭重试 / 吞掉关联错误，各 `MATCH_COUNT=1` 且可编译）各精确红；`cp` + `cmp` 逐字恢复后
   `internal/alertpromotion`、`handlers/incident`、`internal/services` 三包全绿。详见 `test-coverage-matrix.md` §8。
+- **r65 复核（2026-12-12）**：上游 #266 合并后 PR #268 变 `CONFLICTING`；本轮 rebase 到
+  `origin/main@8e4b98fe4`，四处文档冲突均保留双方内容，零冲突标记；修复语义与代码未改。
+  新基线三包 `go test` EXIT=0，关闭重试反向注入精确红且逐字恢复，build/vet/pinned gofumpt/docs-gate 8/8 通过。
+  推送后 PR `mergeable=MERGEABLE`，技术性 merge 阻断已解除（仍 OPEN，未合并/未部署）。
 
 ## QA-0315 — 告警提升记账失败后释放去重，重投重复建事件+工单（P1，场景 B 告警去重失效）
 
