@@ -1,5 +1,7 @@
 ## [Unreleased]
 
+- 服务申请审批提交期间锁定通过和拒绝操作，提交后重新读取审批资格。CMDB 影响分析失败时提示重试，并隐藏失效的影响范围。
+
 - **Fix（服务申请 / 交付任务读面越权，V4.0 r68）**：`GET /api/v1/service-requests/:id/provisioning-tasks` 此前只挂 `service_request:read`（普通 end_user 持有）与 `tenant_id` 谓词，没有对象级授权——同租户任意登录用户只要猜到他人服务申请 ID，就能读走该申请下交付任务的 `payload`/`result`/`resolutionNote`（云资源规格、实例 ID、处理说明）。这与详情页的 `GetForActor` 行级收窄形成「详情看不到、子读面却读得到」的聚合读面越权。修法复用详情同源判据：`service_request.Service` 导出 `AssertReadable`（内部就是 `GetForActor`），由组合根注入 provisioning handler 的同签名回调；列表读面在查询任务前先判可见性，不可见/不存在统一 404/4004，不泄漏同租户内他人资源存在性。未装配判定器时 fail-closed 拒绝，不静默放行。零 schema/迁移/权限码/路由/API 契约变更（`AssertReadable` 为新增导出方法，签名不含跨包类型）。回归走真实 `SetupRoutes`+JWT+RBAC+ent：普通用户读他人任务 404 且响应无 payload/result、读本人与管理角色 200、跨租户 404、未装配判定器 fail-closed；反向验证中和授权检查后越权用例精确红在真实数据泄漏（`secret_note`/`i-private` 出现在响应），`cmp` 逐字恢复后全绿。设计见 `docs/engineering/provisioning-task-readscope-design.md`。
 
 - **Fix（工作流 / 任务处理人授权）**：跨租户操作人不再能凭同名用户名顶替任务租户内的认领人或候选人。
