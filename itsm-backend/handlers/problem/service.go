@@ -133,6 +133,36 @@ func (s *Service) bindSLAOnCreate(ctx context.Context, tenantID, problemID int, 
 	}
 }
 
+// recordReopenOnSLAInTx 在调用方事务内把已收口的 SLA 权威状态重新激活。
+// 与工单/事件重开同构：截止不变（恢复计时而非重新起算），未绑定或已激活幂等跳过。
+func (s *Service) recordReopenOnSLAInTx(ctx context.Context, tx *ent.Tx, tenantID, problemID int) error {
+	if s.slaSvc == nil || s.slaSvc.SLAStore() == nil {
+		return nil
+	}
+	return s.slaSvc.SLAStore().ReopenInTx(ctx, tx, tenantID, "problem", problemID)
+}
+
+// reopenSLAOutsideTx 是非原子仓储路径的降级：业务已提交后单独开事务回写权威 SLA。
+// 与 recordResolutionOnSLA 同序——SLA 存储失败只告警，不回滚已提交的业务状态。
+func (s *Service) reopenSLAOutsideTx(ctx context.Context, tenantID, problemID int) {
+	if s.slaSvc == nil || s.slaSvc.SLAStore() == nil || s.entClient == nil {
+		return
+	}
+	tx, err := s.entClient.Tx(ctx)
+	if err != nil {
+		s.logger.Warnw("start problem SLA reopen tx failed", "problem_id", problemID, "tenant_id", tenantID, "error", err)
+		return
+	}
+	defer func() { _ = tx.Rollback() }()
+	if err := s.slaSvc.SLAStore().ReopenInTx(ctx, tx, tenantID, "problem", problemID); err != nil {
+		s.logger.Warnw("reopen problem SLA state failed", "problem_id", problemID, "tenant_id", tenantID, "error", err)
+		return
+	}
+	if err := tx.Commit(); err != nil {
+		s.logger.Warnw("commit problem SLA reopen tx failed", "problem_id", problemID, "tenant_id", tenantID, "error", err)
+	}
+}
+
 // recordResolutionOnSLA 问题进入 resolved/closed 时在 sla_states 打解决时间戳。
 // 迟到解决不抹除违规事实（已 breached 的状态保持 breached），未违才转 met。
 func (s *Service) recordResolutionOnSLA(ctx context.Context, tenantID, problemID int, at time.Time) {
@@ -467,6 +497,10 @@ func (s *Service) Update(ctx context.Context, tenantID int, id int, p *Problem, 
 	// enteredResolvedFreshly 捕获「本次调用首次把问题推进到 resolved/closed」，
 	// 供仓储写入成功后打 SLA 解决时间戳（重复进入同一状态不打）。
 	enteredResolvedFreshly := false
+	// reopenedFromResolved 捕获「本次把已解决问题回退到 investigating」：业务侧清了
+	// ResolvedAt/ClosedAt，权威 sla_states 也必须同事务回 active，否则逾期扫描
+	// （只扫 active）永远看不到这条已重开的问题。
+	reopenedFromResolved := false
 
 	if p.Title != "" {
 		existing.Title = p.Title
@@ -506,6 +540,7 @@ func (s *Service) Update(ctx context.Context, tenantID int, id int, p *Problem, 
 			if prevStatus == "resolved" || prevStatus == "closed" {
 				existing.ResolvedAt = nil
 				existing.ClosedAt = nil
+				reopenedFromResolved = true
 			}
 		}
 	}
@@ -581,6 +616,13 @@ func (s *Service) Update(ctx context.Context, tenantID int, id int, p *Problem, 
 			if err := s.advanceProblemWorkflow(ctx, tx.Client(), id, actorID, tenantID, p.Status); err != nil {
 				return nil, err
 			}
+			// 重开与 SLA 权威态回写同生共死：失败整笔回滚，不留「问题已重开但
+			// sla_states 仍 met/breached」的半截事实。
+			if reopenedFromResolved {
+				if err := s.recordReopenOnSLAInTx(ctx, tx, tenantID, id); err != nil {
+					return nil, fmt.Errorf("reopen problem SLA state: %w", err)
+				}
+			}
 			if err := tx.Commit(); err != nil {
 				return nil, err
 			}
@@ -610,6 +652,10 @@ func (s *Service) Update(ctx context.Context, tenantID int, id int, p *Problem, 
 	// 重复进入同一状态不打（enteredResolvedFreshly 为 false）。
 	if enteredResolvedFreshly {
 		s.recordResolutionOnSLA(ctx, tenantID, id, time.Now())
+	}
+	// 非原子路径降级：业务状态已提交，单独事务回写权威 SLA；失败仅告警。
+	if reopenedFromResolved {
+		s.reopenSLAOutsideTx(ctx, tenantID, id)
 	}
 	return result, nil
 }

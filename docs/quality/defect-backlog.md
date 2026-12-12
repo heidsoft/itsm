@@ -4,6 +4,17 @@
 > 未验证的修复写「待回填」，不得预写「已通过」。
 > r46 更新：本轮基于 `origin/main@9195502ec`（CI 绿），新增 QA-0312（Agent Learning Plane 发布门禁 TOCTOU）。
 > r51 更新：本轮基于 `origin/main@7bdcd16aa`（CI 绿），新增 QA-0315（告警提升去重记账失败后重投重复建单）。
+> r60 更新：本轮基于 `origin/main@0439958cd2`，新增 QA-0320（问题重开未回写 SLA 权威状态）。
+
+## QA-0320 — 问题重开后 sla_states 停留 met/breached（P1，逾期扫描漏单）
+
+- **影响范围**：`PUT /api/v1/problems/:id` 把 `resolved` 改回 `investigating`（状态机允许的重开路径）。业务侧清了问题的 `resolved_at`/`closed_at`，但 `sla_states` 仍是 `met|breached` 且 `resolved_at` 非空。`FindOverdueAggregateIDs` 只扫 `status=active` → 已重开且越过解决截止时间的问题永久退出逾期列表与看板分母；下次解决被 `RecordResolution` 的 `resolved_at` 早退吞掉，MTTR/达成率失真。与 QA-0311（工单）、QA-0318（事件）同构，问题域此前遗漏。
+- **复现步骤**：① 建问题并写入 `sla_states{aggregate_type:"problem", status:breached, resolved_at:now, resolution_deadline:过去}`；② `PUT /problems/:id {"status":"investigating"}`；③ 查 `sla_states` → 仍 `breached` 且 resolved_at 非空；④ `FindOverdueAggregateIDs("problem")` → 不含该问题。
+- **根因**：`handlers/problem.Service.Update` 的 `case "investigating"` 只清业务侧时间戳，SLA 解决收口（`recordResolutionOnSLA`）有、回开无；与工单 `ReopenTicket`/事件 `ReopenIncident` 的修复不对称。
+- **涉及代码**：`itsm-backend/handlers/problem/service.go`（`Update`、新增 `recordReopenOnSLAInTx`/`reopenSLAOutsideTx`）。零 schema / 迁移 / 路由 / 权限码 / API 契约变更。
+- **修复**：以 `reopenedFromResolved` 捕获「首次从 resolved/closed 回到 investigating」，原子路径在同一事务内调 `sla.Store.ReopenInTx`（清 resolved_at + 回 active，截止不变），失败整笔回滚；非原子仓储路径降级为业务提交后单独事务回写并告警。未绑定 SLA 由 Store 幂等跳过。
+- **回归**：`handlers/problem/sla_reopen_test.go` 两例——重开后状态回 active / resolved_at 清零 / 重新进入逾期扫描；未绑定 SLA 重开不失败。
+- **验收证据**：修复前精确红三项（active≠breached、resolved_at 未清、逾期列表空），未绑定对照绿；反向注入移除事务内 hook（`MATCH_COUNT=1`）再精确红；`cp`+`cmp` 逐字恢复后两例全绿。详见 `test-coverage-matrix.md` §7。
 
 ## QA-0315 — 告警提升记账失败后释放去重，重投重复建事件+工单（P1，场景 B 告警去重失效）
 

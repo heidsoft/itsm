@@ -21,7 +21,7 @@
 | 权限策略 / 菜单后端一致 | `internal/layering/*contract_test.go`、r11/r13/r20 | 存量证据；本轮未重跑 |
 | 工作流执行语义 | `scripts/acceptance/workflow-cross-domain-acceptance.sh` | 本轮未执行 |
 | CMDB 关系 | r23 真实 PG 判别用例（5 子例） | 存量证据；PR #218 OPEN |
-| SLA 计算 | r18 未绑定/单侧配置判别用例 | 存量证据 |
+| SLA 计算 | r18 未绑定/单侧配置判别用例；r60 QA-0320 问题重开 SLA 回写三断言判别用例 | 存量证据 + r60 新判别用例全绿 |
 
 ## Gate 3 — 业务闭环
 
