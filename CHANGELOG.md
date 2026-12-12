@@ -12,6 +12,19 @@
   三个「跨租户同名」子例。详见 `docs/engineering/bpmn-task-actor-username-collision-design.md`。
 - 修复工单批量删除的假成功：跨租户、不存在或已删除的工单 ID 不再被静默跳过并计入「删除成功」，实际删除行数与请求不一致时明确报错并提示刷新核对（V4.0 r66）。
 
+- **Fix（工作流 / 任务对象级授权）**：BPMN 任务的对象级授权判定必须落在**请求租户**内。
+  `AuthorizeTaskAccess` 接收调用方传入的任务实体，而 `task:admin` 短路按 `task.TenantID`
+  取角色定义——传入非本租户任务时，当前用户会拿**对方租户的角色配置**换到授权；
+  请求缺租户上下文时同样走到这条短路。现改为：判定先落在请求租户内，跨租户任务按
+  「任务不存在」（404）处理（与 `resolveCounterSignTask` 口径一致，不向调用方确认归属），
+  缺租户上下文直接拒绝；取消任务的更新同时补上租户谓词。同租户内 admin / 处理人 /
+  非处理人的语义不变。新增 `bpmn_task_object_auth_tenant_scope_test.go`（sqlite 与真实
+  PostgreSQL 同一套 7 子例，PostgreSQL 由 `ITSM_BPMN_TASK_AUTH_DSN` 注入，CI 接线见 #271）。
+  该守卫会建表写入，故补库名 fail-closed 护栏：DSN 指向的库名必须以
+  `itsm_init_test_bpmn_task_auth` 开头，否则拒绝连接。反向验证：移除租户收窄后 sqlite
+  与真实 PG 均精确红在「跨租户 task:admin 放行」与「缺租户上下文放行」两条。详见
+  `docs/engineering/bpmn-task-object-auth-tenant-scope-design.md`。
+
 - **Fix（AI 控制面「最近拒绝」读面路由级回归守卫，V4.0 r43）**：补上 `GET /api/v1/agent/control-plane`
   的**路由级**回归测试——打在真实 `SetupRoutes` 上，走 JWT → `RBACMiddleware` → `RequirePermission(ai,read)`
   → handler → SQL 层 `user_id` 谓词整条链路。此前只有 handler 层用例（直接往 `gin.Context` 写身份），
