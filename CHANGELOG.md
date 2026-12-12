@@ -1,5 +1,16 @@
 ## [Unreleased]
 
+- **Fix（AI 控制面「最近拒绝」读面路由级回归守卫，V4.0 r43）**：补上 `GET /api/v1/agent/control-plane`
+  的**路由级**回归测试——打在真实 `SetupRoutes` 上，走 JWT → `RBACMiddleware` → `RequirePermission(ai,read)`
+  → handler → SQL 层 `user_id` 谓词整条链路。此前只有 handler 层用例（直接往 `gin.Context` 写身份），
+  证明不了「路由闸到底放谁进来」；而该缺陷的前提正是路由闸只要求 `ai:read`（普通用户持有）。
+  新用例证明两件事：只持 `ai:read` 的普通用户**确实进得来**（日后若把路由闸改成 `ai:approve`，
+  本用例会 403 而失败——契约变更必须被看见），且进来后**读不到他人拒绝**（他人拒绝理由 canary 不得出现）。
+  生产代码不动：收窄实现已在 main（r50，`ownerUserID` 语义与 r43 的 `ControlPlaneReadScope` 等价），
+  重复实现会引入第二份分段判定。反向验证：中和收窄判定后用例精确红（应 1 条实 2 条，
+  canary 出现在普通用户响应里），`cp`+`cmp` 逐字恢复后复跑全绿。详见
+  `docs/engineering/control-plane-recent-denial-readscope-design.md`。
+
 - 修复告警转事件工单：去重记账短暂失败后监控平台重投，不再重复创建事件和工单。
 - 修复工单重开：在列表页把已解决工单改回处理中时，SLA 计时同步恢复，超时工单重新进入逾期列表。
 - 修复事件业务恢复确认：仅允许处置中或已解决的事件确认恢复，其他状态明确拒绝且不留待确认记录。
