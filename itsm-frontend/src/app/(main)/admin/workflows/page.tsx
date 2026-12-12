@@ -566,7 +566,7 @@ const WorkflowManagement = () => {
       <div>
         <Title level={2} className="!mb-2">
           <GitBranch className="inline-block w-6 h-6 mr-2" />
-          工作流管理
+          工作流配置
         </Title>
         <Text type="secondary">设计和管理业务流程，配置审批节点和自动化规则</Text>
       </div>

@@ -8,7 +8,7 @@ import { useSearchParams } from 'next/navigation';
 import BPMNDiagramPreview from '@/components/workflow/BPMNDiagramPreview';
 import { FilterToolbarCard } from '@/components/ui/FilterToolbarCard';
 import { LoadingEmptyError } from '@/components/ui/LoadingEmptyError';
-import { ManagementNotice, ManagementPageHeader } from '@/components/ui/ManagementPageHeader';
+import { ManagementPageHeader } from '@/components/ui/ManagementPageHeader';
 import { StatsOverview } from '@/components/ui/StatsOverview';
 import {
   WorkflowAPI,
@@ -19,6 +19,8 @@ import {
 import { BACKEND_MAX_PAGE_SIZE } from '@/lib/api/pagination';
 import { formatDateTime as formatStandardDateTime } from '@/lib/formatters';
 import { compareVersionStrings } from '@/lib/version-compare';
+import { usePermissions } from '@/lib/hooks/use-permissions';
+import { PERM } from '@/lib/permissions';
 
 // 全站时间统一为 YYYY-MM-DD HH:mm，避免 zh-CN locale 的斜杠格式与其它页并存。
 const formatDateTime = (value?: string) => formatStandardDateTime(value) || '-';
@@ -52,6 +54,9 @@ const changeRowKey = (record: BpmnVersionChange) =>
 
 export default function WorkflowVersionsPage() {
   const { message, modal } = App.useApp();
+  const { hasPermission } = usePermissions();
+  const canWrite = hasPermission(PERM.bpmn.write);
+  const canDelete = hasPermission(PERM.bpmn.delete);
   const searchParams = useSearchParams();
   const [processKey, setProcessKey] = useState(searchParams.get('workflowId') || '');
   const [processKeyOptions, setProcessKeyOptions] = useState<{ label: string; value: string }[]>([]);
@@ -197,56 +202,60 @@ export default function WorkflowVersionsPage() {
               aria-label={`查看版本 v${record.version} 详情`}
               onClick={() => setSelectedVersion(record)}
             />
-            <Button
-              type="text"
-              icon={<PlayCircle className="h-4 w-4" />}
-              aria-label={`激活版本 v${record.version}`}
-              disabled={record.isActive}
-              onClick={() => {
-                modal.confirm({
-                  title: '激活版本',
-                  content: `确定要激活版本 v${record.version} 吗？激活后新发起的流程实例将使用该版本。`,
-                  okText: '激活',
-                  cancelText: '取消',
-                  onOk: async () => {
-                    try {
-                      await WorkflowAPI.activateVersion(record.processDefinitionKey, record.version);
-                      message.success(`已激活版本 v${record.version}`);
-                      await loadVersions();
-                    } catch {
-                      message.error('激活版本失败');
-                    }
-                  },
-                });
-              }}
-            />
-            <Button
-              type="text"
-              icon={<RotateCcw className="h-4 w-4" />}
-              aria-label={`回滚到版本 v${record.version}`}
-              onClick={() => {
-                modal.confirm({
-                  title: '回滚版本',
-                  content: `确定要回滚到版本 v${record.version} 吗？回滚将替换当前生效的流程定义。`,
-                  okText: '回滚',
-                  okType: 'danger',
-                  cancelText: '取消',
-                  onOk: async () => {
-                    try {
-                      await WorkflowAPI.rollbackVersion(
-                        record.processDefinitionKey,
-                        record.version,
-                        '前端回滚'
-                      );
-                      message.success(`已回滚到版本 v${record.version}`);
-                      await loadVersions();
-                    } catch {
-                      message.error('回滚版本失败');
-                    }
-                  },
-                });
-              }}
-            />
+            {canWrite && (
+              <Button
+                type="text"
+                icon={<PlayCircle className="h-4 w-4" />}
+                aria-label={`激活版本 v${record.version}`}
+                disabled={record.isActive}
+                onClick={() => {
+                  modal.confirm({
+                    title: '激活版本',
+                    content: `确定要激活版本 v${record.version} 吗？激活后新发起的流程实例将使用该版本。`,
+                    okText: '激活',
+                    cancelText: '取消',
+                    onOk: async () => {
+                      try {
+                        await WorkflowAPI.activateVersion(record.processDefinitionKey, record.version);
+                        message.success(`已激活版本 v${record.version}`);
+                        await loadVersions();
+                      } catch {
+                        message.error('激活版本失败');
+                      }
+                    },
+                  });
+                }}
+              />
+            )}
+            {canWrite && (
+              <Button
+                type="text"
+                icon={<RotateCcw className="h-4 w-4" />}
+                aria-label={`回滚到版本 v${record.version}`}
+                onClick={() => {
+                  modal.confirm({
+                    title: '回滚版本',
+                    content: `确定要回滚到版本 v${record.version} 吗？回滚将替换当前生效的流程定义。`,
+                    okText: '回滚',
+                    okType: 'danger',
+                    cancelText: '取消',
+                    onOk: async () => {
+                      try {
+                        await WorkflowAPI.rollbackVersion(
+                          record.processDefinitionKey,
+                          record.version,
+                          '前端回滚'
+                        );
+                        message.success(`已回滚到版本 v${record.version}`);
+                        await loadVersions();
+                      } catch {
+                        message.error('回滚版本失败');
+                      }
+                    },
+                  });
+                }}
+              />
+            )}
             <Button
               type="text"
               icon={<Diff className="h-4 w-4" />}
@@ -254,36 +263,38 @@ export default function WorkflowVersionsPage() {
               loading={comparingId === record.id}
               onClick={() => void handleCompare(record)}
             />
-            <Button
-              type="text"
-              danger
-              icon={<Trash2 className="h-4 w-4" />}
-              aria-label={`删除版本 v${record.version}`}
-              disabled={record.isActive}
-              onClick={() => {
-                modal.confirm({
-                  title: '删除版本',
-                  content: `确定要删除版本 v${record.version}（${record.name}）吗？删除后不可恢复。`,
-                  okText: '删除',
-                  okType: 'danger',
-                  cancelText: '取消',
-                  onOk: async () => {
-                    try {
-                      await WorkflowAPI.deleteVersion(record.processDefinitionKey, record.version);
-                      message.success(`已删除版本 v${record.version}`);
-                      await loadVersions();
-                    } catch {
-                      message.error('删除版本失败');
-                    }
-                  },
-                });
-              }}
-            />
+            {canDelete && (
+              <Button
+                type="text"
+                danger
+                icon={<Trash2 className="h-4 w-4" />}
+                aria-label={`删除版本 v${record.version}`}
+                disabled={record.isActive}
+                onClick={() => {
+                  modal.confirm({
+                    title: '删除版本',
+                    content: `确定要删除版本 v${record.version}（${record.name}）吗？删除后不可恢复。`,
+                    okText: '删除',
+                    okType: 'danger',
+                    cancelText: '取消',
+                    onOk: async () => {
+                      try {
+                        await WorkflowAPI.deleteVersion(record.processDefinitionKey, record.version);
+                        message.success(`已删除版本 v${record.version}`);
+                        await loadVersions();
+                      } catch {
+                        message.error('删除版本失败');
+                      }
+                    },
+                  });
+                }}
+              />
+            )}
           </Space>
         ),
       },
     ],
-    [comparingId, handleCompare, loadVersions, message, modal]
+    [canDelete, canWrite, comparingId, handleCompare, loadVersions, message, modal]
   );
 
   const activeCount = versions.filter(item => item.isActive).length;
@@ -291,14 +302,8 @@ export default function WorkflowVersionsPage() {
   return (
     <div className="space-y-6">
       <ManagementPageHeader
-        title="工作流版本"
-        description="查看流程的历史版本和当前激活版本，支持版本激活、回滚和比较。"
-        notice={
-          <ManagementNotice
-            message="本版本"
-            description="支持版本列表、流程图形化预览、激活、回滚与差异比较。导入导出和版本说明编辑将在后续版本补充。"
-          />
-        }
+        title="流程版本"
+        description="查看历史版本与当前生效版本，预览流程图并比较版本差异。"
       />
 
       <StatsOverview

@@ -29,15 +29,15 @@ func TestSeedMenusPreservesOperatorVisibilityAcrossReconcile(t *testing.T) {
 	root, err := seeder.client.Tenant.Query().Where(tenant.CodeEQ("default")).Only(ctx)
 	require.NoError(t, err)
 	_, err = seeder.client.Menu.Update().Where(
-		menu.TenantIDEQ(root.ID), menu.PathEQ("/dashboard"),
-	).SetIsVisible(false).SetIsEnabled(false).Save(ctx)
+		menu.TenantIDEQ(root.ID), menu.PathEQ("/workflow/versions"),
+	).SetName("版本管理").SetPermissionCode("bpmn:write").SetIsVisible(false).SetIsEnabled(false).Save(ctx)
 	require.NoError(t, err)
 
 	_, err = applyTestComponent(ctx, seeder, identity, scope, plan)
 	require.NoError(t, err, "second reconcile must succeed")
 
 	hidden, err := seeder.client.Menu.Query().Where(
-		menu.TenantIDEQ(root.ID), menu.PathEQ("/dashboard"),
+		menu.TenantIDEQ(root.ID), menu.PathEQ("/workflow/versions"),
 	).Only(ctx)
 	require.NoError(t, err)
 	assert.False(t, hidden.IsVisible, "operator-hidden menu must stay hidden")
@@ -48,10 +48,12 @@ func TestSeedMenusPreservesOperatorVisibilityAcrossReconcile(t *testing.T) {
 	var expectedSort int
 	var expectedIcon string
 	for _, spec := range manifest {
-		if spec.Path == "/dashboard" {
+		if spec.Path == "/workflow/versions" {
 			expectedSort, expectedIcon = spec.SortOrder, spec.Icon
 		}
 	}
+	assert.Equal(t, "流程版本", hidden.Name)
+	assert.Equal(t, "bpmn:read", hidden.PermissionCode)
 	assert.Equal(t, expectedSort, hidden.SortOrder)
 	assert.Equal(t, expectedIcon, hidden.Icon)
 

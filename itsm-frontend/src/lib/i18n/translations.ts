@@ -2099,7 +2099,7 @@ export const translations = {
     },
     bpmn: {
       audit: {
-        title: 'BPMN审计日志',
+        title: '流程操作日志',
         timestamp: '时间',
         action: '操作类型',
         activityName: '活动名称',
@@ -3811,7 +3811,7 @@ export const translations = {
     },
     // 权限管理
     permissions: {
-      title: '权限配置管理',
+      title: '角色权限',
       description: '配置系统功能模块和操作权限，定义访问控制策略',
       selectRole: '选择角色：',
       placeholders: {

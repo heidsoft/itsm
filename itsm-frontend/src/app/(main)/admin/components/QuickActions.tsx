@@ -31,7 +31,10 @@ import {
   Folder,
   Cog,
 } from 'lucide-react';
-import { useI18n } from '@/lib/i18n';
+import { useUserMenusQuery } from '@/lib/hooks/useUserMenusQuery';
+import { usePermissions } from '@/lib/hooks/use-permissions';
+import { PERM } from '@/lib/permissions';
+import type { MenuItem } from '@/lib/api/menu-api';
 import type { LucideIcon } from 'lucide-react';
 
 const { Title, Text } = Typography;
@@ -70,8 +73,18 @@ const DESIGN = {
   },
 };
 
+function collectMenuNames(nodes: MenuItem[], names: Map<string, string>) {
+  for (const menu of nodes) {
+    if (!menu.isNavContainer) names.set(menu.path, menu.name);
+    if (menu.children) collectMenuNames(menu.children, names);
+  }
+}
+
 export const QuickActions: React.FC = () => {
-  const { t } = useI18n();
+  const { data: menus } = useUserMenusQuery();
+  const { hasPermission } = usePermissions();
+  const menuNames = new Map<string, string>();
+  collectMenuNames([...(menus?.main ?? []), ...(menus?.admin ?? [])], menuNames);
 
   const actionGroups = [
     {
@@ -83,7 +96,7 @@ export const QuickActions: React.FC = () => {
       items: [
         { title: '用户管理', desc: '用户账户与组织', href: '/admin/users', color: '#3b82f6', icon: UserCheck },
         { title: '角色管理', desc: '角色与权限配置', href: '/admin/roles', color: '#6366f1', icon: UserCog },
-        { title: '用户组', desc: '组织架构管理', href: '/admin/groups', color: '#06b6d4', icon: UserPlus },
+        { title: '用户组', desc: '维护用户组和组成员', href: '/admin/groups', color: '#06b6d4', icon: UserPlus },
         { title: '权限矩阵', desc: '细粒度权限控制', href: '/admin/permissions', color: '#8b5cf6', icon: Lock },
       ],
     },
@@ -95,10 +108,10 @@ export const QuickActions: React.FC = () => {
       accent: '#10b981',
       items: [
         { title: '工单类型', desc: '绑定流程、SLA、审批与分配', href: '/tickets/types', color: '#059669', icon: ClipboardList },
-        { title: '工作流设计', desc: 'BPMN流程编排', href: '/admin/workflows', color: '#10b981', icon: Workflow },
+        { title: '工作流设计', desc: '维护流程定义和使用流程模板', href: '/admin/workflows', color: '#10b981', icon: Workflow },
         { title: '审批链', desc: '多级审批规则', href: '/admin/approval-chains', color: '#14b8a6', icon: CheckSquare },
         { title: 'SLA定义', desc: '服务级别协议', href: '/admin/sla-definitions', color: '#f59e0b', icon: Clock },
-        { title: 'SLA 告警规则', desc: '阈值告警配置', href: '/admin/escalation-rules', color: '#f97316', icon: AlertTriangle },
+        { title: '超时升级', desc: '配置 SLA 超时升级规则', href: '/admin/escalation-rules', color: '#f97316', icon: AlertTriangle },
       ],
     },
     {
@@ -109,13 +122,24 @@ export const QuickActions: React.FC = () => {
       accent: '#8b5cf6',
       items: [
         { title: '服务目录', desc: '服务项管理', href: '/admin/service-catalogs', color: '#ec4899', icon: BookOpen },
-        { title: '通知配置', desc: '消息推送规则', href: '/notifications', color: '#ef4444', icon: Megaphone },
+        { title: '通知配置', desc: '查看个人通知和管理通知偏好', href: '/notifications', color: '#ef4444', icon: Megaphone },
         { title: '死信与重放', desc: '命令死信重放 / 失败投递重试', href: '/admin/operations', color: '#dc2626', icon: AlertTriangle },
-        { title: '工单分类', desc: '分类与模板', href: '/admin/ticket-categories', color: '#64748b', icon: Folder },
+        { title: '工单分类', desc: '维护工单分类', href: '/admin/ticket-categories', color: '#64748b', icon: Folder },
         { title: '系统设置', desc: '全局参数配置', href: '/admin/system-config', color: '#0f172a', icon: Cog },
       ],
     },
-  ];
+  ].map(group => ({
+    ...group,
+    items: group.items.flatMap(item => {
+      if (item.href === '/admin/operations') {
+        return hasPermission(PERM.system.write) ? [item] : [];
+      }
+      const name = menuNames.get(item.href);
+      return name ? [{ ...item, title: name }] : [];
+    }),
+  })).filter(group => group.items.length > 0);
+
+  if (actionGroups.length === 0) return null;
 
   const ActionCard = ({
     item,

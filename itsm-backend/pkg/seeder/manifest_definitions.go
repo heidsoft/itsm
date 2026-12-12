@@ -65,10 +65,10 @@ type workflowTemplateSeed struct {
 func workflowTemplateDefinitions() []workflowTemplateSeed {
 	return []workflowTemplateSeed{
 		{key: "generic_request", name: "通用申请流程", desc: "适用于各类行政、IT、设施等通用申请场景", domain: "it", bpmnFile: "templates/generic_request.bpmn"},
-		{key: "change_request", name: "变更申请流程", desc: "ITIL 标准变更管理流程，包含风险评估与评审组审批", domain: "change", bpmnFile: "templates/change_request.bpmn"},
+		{key: "change_request", name: "变更申请流程", desc: "变更申请、影响分析、IT 负责人审批、实施和验证", domain: "change", bpmnFile: "templates/change_request.bpmn"},
 		{key: "incident_response", name: "事件响应流程", desc: "ITIL 事件管理流程，包含分级、分派、解决与回顾", domain: "incident", bpmnFile: "templates/incident_response.bpmn"},
-		{key: "service_request", name: "服务请求流程", desc: "标准服务请求履行流程，支持审批与自动履行", domain: "service_request", bpmnFile: "templates/service_request.bpmn"},
-		{key: "leave_request", name: "请假审批流程", desc: "员工请假申请与多级审批流程", domain: "hr", bpmnFile: "templates/leave_request.bpmn"},
+		{key: "service_request", name: "服务请求流程", desc: "服务请求审核、按需审批和履约办理", domain: "service_request", bpmnFile: "templates/service_request.bpmn"},
+		{key: "leave_request", name: "请假审批流程", desc: "员工请假申请与部门经理审批", domain: "hr", bpmnFile: "templates/leave_request.bpmn"},
 		{key: "expense_approval", name: "费用报销流程", desc: "员工费用报销申请与财务审批流程", domain: "expense", bpmnFile: "templates/expense_approval.bpmn"},
 	}
 }
