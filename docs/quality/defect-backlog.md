@@ -45,6 +45,18 @@
   `SetStatus("active")` → active 断言精确红；`cp`+`cmp` 逐字恢复后复绿（四文件字节一致）。
   `go build ./...`、`go vet`、pinned gofumpt v0.7.0 全绿；其余门禁结果见 `test-coverage-matrix.md` §7。
 
+> r57 更新：本轮基于 `origin/main@7bdcd16aa`（CI 绿），新增 QA-0317（重开再接单重置首次响应时间）。
+
+## QA-0317 — 重开后再次接单重置首次响应时间（P1，SLA 报表失真）
+
+- **影响范围**：P0-01 工单闭环 + 4.3 SLA；`AcceptTicket`（接单入口）无条件写 `ticket.first_response_at`。工单解决后重开回到 `open`，再次接单把原「首次响应」时间戳覆盖成第二次接单时间。SLA 首次响应耗时（`ticket_sla_service.go:116` `FirstResponseAt-CreatedAt`）、仪表盘平均响应时长（`dashboard_service.go`）、分析报表（`analytics_service.go`）全部读到被污染的时间——API 200 但数据库状态错误，报表对同一工单给出失真数字。
+- **复现步骤**：① 造一条 `status=open` 且 `first_response_at=2026-12-01T09:30:00Z` 的工单（模拟已接单后重开）；② 调 `AcceptTicket` 成功；③ 读回工单 → `status=in_progress` 但 `first_response_at` 变成当前接单时间，原值丢失。
+- **根因**：`AcceptTicket`（`ticket_workflow_service.go:158-164`）的 CAS 更新链无条件 `SetFirstResponseAt(now)`。首次响应是「一次性事实」，与 `sla_states.first_response_at` 的落戳语义（只在首次记录）不一致；重开路径只清 `resolved_at`/`closed_at`（r44），不重置首次响应，于是再接单再次写入造成分叉。
+- **涉及代码**：`itsm-backend/internal/services/ticket_workflow_service.go`（`AcceptTicket`）。
+- **修复**：仅在 `tk.FirstResponseAt.IsZero()` 时写入 `SetFirstResponseAt(now)`；首次接单照常落戳，重开后再接单保留原值。零 schema / 迁移 / 路由 / 权限码 / API 契约变更。
+- **回归用例**：并入 `internal/services/ticket_workflow_accept_owner_test.go`——`TestAcceptTicketPreservesFirstResponseAtOnReopen`（重开保留原值）、`TestAcceptTicketSetsFirstResponseAtOnFirstAccept`（首次仍落戳，防「只保留不写」假修复）。
+- **验收证据**：修复前保留用例精确红（期望 2026-12-01T09:30:00Z，实际 2026-12-11 接单时间），对照用例绿；反向注入无条件覆盖（`MATCH_COUNT=1`，仍可编译）再次精确红；`cp`+`cmp` 逐字恢复后两例全绿；`internal/services` 全包 95.54s、`handlers/ticket` 包、vet、pinned gofumpt v0.7.0 全绿。详见 `test-coverage-matrix.md` §7、`release-gates.md` r57 增补。
+
 ## QA-0312 — 技能发布可覆盖并发拒绝结果（P1，审批门禁被绕过）
 
 - **影响范围**：`POST /api/v1/learning/candidates/:id/publish`。审批人 A 在详情页看到候选 `accepted` 后、点击发布前后，审批人 B 通过 `/reject` 把候选置 `rejected`；A 的发布仍返回成功，候选被改回 `published`，并凭空生成一条 `skill_versions` 已发布版本，`published_version_id` 指向该版本。双人审批与时间顺序失效——「接口 200 但数据库状态被污染」，是 Phase 6 HITL 治理门禁的可绕过缺陷。

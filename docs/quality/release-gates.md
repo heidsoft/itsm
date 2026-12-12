@@ -95,6 +95,16 @@
 本轮新增的 AST 守卫是 Gate 1 的附加判据，不是 Gate 4 的替代品。
 `[Unreleased]` 段必须永久保留（`docs-gate` C.5），压缩条目 ≠ 发版。
 
+## V4.0 r57 增补（QA-0317，隔离树 `fix/v4-r57-accept-first-response`）
+
+| 门禁 | 本轮增量 | 状态 |
+|:---|:---|:---|
+| Gate 1 代码质量 | `go vet ./internal/services/`、pinned gofumpt v0.7.0（两文件）、`go test ./internal/services/ ./handlers/ticket/` | **PASS**：VET_EXIT=0 / GOFUMPT 零输出 / 两包 EXIT=0（services 95.54s） |
+| Gate 2 领域逻辑 | 首次响应保留用例 + 首次落戳对照用例；修复前精确红、反向注入精确红、`cmp` 逐字恢复后两例全绿 | **PASS** |
+| Gate 3/4/5/6 | 场景 A–G、Playwright E2E、真实 PG 并发、空卷首装、升级预检、备份恢复、两租户 IDOR 矩阵 | **本轮未执行**，不因上述 PASS 转绿 |
+
+本轮只改 `internal/services` 接单路径与其已有测试文件；**不**把「相关用例全绿」写成「商业可交付」。
+
 ## V4.0 r42 增补（QA-0309，隔离树 `fix/v4-r42-instance-detail-error-honesty`）
 
 | 门禁 | 本轮增量 | 状态 |
