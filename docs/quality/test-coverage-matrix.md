@@ -270,3 +270,25 @@ fix(incident): keep business recovery confirmation retryable)
 **新增用例**：
 - `promoter_test.go::TestPromoteMarkProcessedFailureKeepsDedup`：记账失败如实上抛，但去重登记不释放（`forgotten==0`），事件/工单 ID 仍回传排障。
 - `dedup_integration_test.go::TestPromoteWithRealDedupMarkFailureKeepsDedupOnRedelivery`：真实 `connector.InboundDedup` + `MarkProcessed` 一次性失败，第二次原样重投判 `Duplicate`，事件/工单各只建 1。
+## 7. V4.0 r54 — 列表页重开恢复 SLA 计时（QA-0316）
+
+> 隔离树 `fix/v4-r54-status-reopen-sla`，基线 `origin/main@7bdcd16aa`（未合并、未部署）。
+> 本轮只跑 Go 层；场景 A–G / Playwright E2E / 真实 PG / 空卷首装 / 升级预检 / 备份恢复**未执行**，Gate 3/4/5/6 不变。
+
+| 命令 | 环境 | 结果 | 备注 |
+|:---|:---|:---|:---|
+| `go test ./handlers/ticket/ -run '^TestStatusEndpointReopenReactsSLA$' -count=1` | 修复前隔离树 | **FAIL**，EXIT=1 | `resolved_at` 未清（断言 82 行），精确命中 SLA 权威状态未回写 |
+| 反向注入 1：`isTicketReopen` 改恒 false（`MATCH_COUNT=1`） | 修复后代码 | **FAIL（预期）**，EXIT=1 | 两例同时精确红：清戳断言 + hook 失败仍返回 200 |
+| 反向注入 2：移除 `ReopenInTx` 的 `SetStatus("active")`（`MATCH_COUNT=1`） | 修复后代码 | **FAIL（预期）**，EXIT=1 | 仅 `active` 断言红（expected active / actual met） |
+| `cp` + `cmp` 逐字恢复 4 个 Go 文件 | 修复后 | **BYTE_IDENTICAL=YES** | 无 NEUTRALIZED 残留 |
+| `go test ./handlers/ticket/ -run '^TestStatusEndpointReopen' -count=1` | 修复后 | **PASS**，2/2 | 含重开成功 + hook 失败回滚 |
+| `go build ./...` | 修复后 | **PASS**，EXIT=0（3m57s） | 全后端编译 |
+| `go vet ./handlers/ticket/ ./internal/services/ ./service/sla/` | 修复后 | **PASS**，EXIT=0 | |
+| `go run mvdan.cc/gofumpt@v0.7.0 -l`（5 个改动文件） | 修复后 | **PASS**，零输出 | pinned 版本 |
+
+**新增用例**（`itsm-backend/handlers/ticket/status_reopen_sla_test.go`）：
+- `TestStatusEndpointReopenReactsSLA`：`PUT /tickets/:id/status {"status":"open"}` 后 SLA 清 `resolved_at`、
+  回 `active`、已越截止工单重新进入 `FindOverdueAggregateIDs`。
+- `TestStatusEndpointReopenHookFailureRollsBack`：注入 `ReopenTx` 失败，请求非 200 且工单/SLA 保持原状（无半截事实）。
+
+**待补**：独立 PostgreSQL 上的两入口并发重开 + CAS 复核本轮未跑；未声称通过。

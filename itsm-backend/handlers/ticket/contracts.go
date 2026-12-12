@@ -58,6 +58,23 @@ type TxTicketResolver interface {
 // 权威 ResolvedAt（而非 handler 的本地 now），确保 SLA 与工单使用同一时间戳。
 type TxTicketResolutionHook func(ctx context.Context, tx *ent.Tx, updated *Ticket) error
 
+// TicketSLAReopenRecorder 在工单重开事务内重新激活 sla_states。
+// 与 TicketSLAResolutionRecorder 对称：解决时收口，重开时复原计时。
+// 独立窄接口让测试替身无需实现整个监控服务；生产装配由 SLAMonitorService 满足。
+type TicketSLAReopenRecorder interface {
+	ReopenTx(ctx context.Context, tx *ent.Tx, tenantID, ticketID int) error
+}
+
+// TxTicketReopener 把工单写成重开态（清 resolved_at/closed_at）并在同一事务内执行 hook。
+// 与 TxTicketResolver 对称：只有仓储持有事务边界，SLA 重新激活必须与工单状态写入
+// 同生共死——先提交状态再补写 SLA 会留下「工单已重开但 SLA 仍 met」的半截事实。
+type TxTicketReopener interface {
+	ReopenTicketWithTxHook(ctx context.Context, ticketID int, version int, tenantID int, status string, hook TxTicketReopenHook) (*Ticket, error)
+}
+
+// TxTicketReopenHook 在重开事务内、状态写入之后、提交之前执行。
+type TxTicketReopenHook func(ctx context.Context, tx *ent.Tx, updated *Ticket) error
+
 // TicketWorkflowTerminator 在「工单进入终态」时终止关联的 BPMN 流程实例。
 //
 // 存在的理由是一条实测出来的分叉：工单有两个可达的关闭入口——详情页走

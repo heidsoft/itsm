@@ -64,6 +64,16 @@ func (s *SLAMonitorService) RecordResolutionTx(ctx context.Context, tx *ent.Tx, 
 	return s.slaStore.RecordResolutionInTx(ctx, tx, tenantID, "ticket", ticketID, at)
 }
 
+// ReopenTx 在调用方事务内重新激活 ticket 的 SLA 权威状态，供 handlers/ticket
+// 把「工单状态置回 open/in_progress」与「SLA 恢复计时」放进同一事务。
+// 与 RecordResolutionTx 对称，共用 sla.Store.ReopenInTx 的幂等与 CAS 语义。
+func (s *SLAMonitorService) ReopenTx(ctx context.Context, tx *ent.Tx, tenantID, ticketID int) error {
+	if err := s.requireSLAStore(); err != nil {
+		return err
+	}
+	return s.slaStore.ReopenInTx(ctx, tx, tenantID, "ticket", ticketID)
+}
+
 // requireSLAStore 校验 sla_states 读依赖已注入。
 // slaStore 是 NewSLAMonitorService 之后由 internal/bootstrap/app.go 通过 SetSLAStore 注入的依赖，
 // 漏注入会让 *sla.Store 方法在 nil receiver 上解引用 client 并 panic，直接终止 SLA watcher goroutine。

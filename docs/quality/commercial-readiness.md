@@ -47,6 +47,7 @@ fix(incident): keep business recovery confirmation retryable)
 | QA-0313 | P1 | **r47 修复 + 判别性回归** | 技能审批并发发布被拒绝覆盖，接口成功但 DB 状态与已发布版本不一致 |
 
 | QA-0314 | P1 | **r48 修复 + 判别性回归** | #248 新增业务恢复确认：生命周期写失败后落正式确认标记，重试被 409 永久拒绝，事件无法关闭 |
+| QA-0316 | P1 | **r54 修复 + 判别性回归** | 列表页 `PUT /tickets/:id/status` 重开时未回写 SLA 权威表，重开工单永久退出逾期扫描 |
 fix(incident): keep business recovery confirmation retryable)
 fix(incident): keep business recovery confirmation retryable)
 
@@ -151,3 +152,14 @@ claim-once 去重用例仍绿。
 - 修复 QA-0315（P1，场景 B 告警去重）：`MarkProcessed` 在事件+工单均已建成后瞬时失败时，`defer` 无条件 `Forget` 释放去重，监控平台重投会重复建出第二套事件与工单。修复以 `businessRecordsCreated` 区分「建单失败」与「建单成功但记账失败」，仅后者保留去重登记。
 - 验证：两例新例修复前精确红（重投建 2 事件+2 工单）；两路反向注入各精确红且可编译；`cp`+`cmp` 逐字恢复后 9/9 绿。零 schema / 迁移 / 路由 / 权限码 / API 契约变更。
 - **本轮未执行**：场景 A–G、Playwright E2E、真实 PG 并发、空卷首装、升级预检、备份恢复；Gate 3/4/5/6 状态不变。
+### 4.4 r54（列表页重开恢复 SLA 计时）
+
+- 本轮分支：`fix/v4-r54-status-reopen-sla`（隔离 worktree，基于 `origin/main@7bdcd16aa`，未合并/未部署）。
+- 修复 QA-0316（P1）：`PUT /tickets/:id/status` 的 `resolved -> open|in_progress` 重开只清工单时间戳，
+  未在权威 `sla_states` 清 `resolved_at`/回 `active`，与 r45 已修的 `/tickets/workflow/reopen` 分叉；
+  重开后已超期工单永久退出逾期列表。现经窄接口事务钩子在同事务调用 `ReopenInTx`，hook 失败整笔回滚。
+- 验证：两例新例修复前精确红；两路反向注入（`isTicketReopen` 恒 false、移除 `SetStatus("active")`）各精确红；
+  `cp`+`cmp` 逐字恢复后复绿；`handlers/ticket` / `service/sla` / `internal/services` 三包全绿；
+  `go build ./...`、`go vet`、pinned gofumpt v0.7.0、docs-gate `--strict` 8/8。详见 `test-coverage-matrix.md` §7。
+- **本轮未执行**：场景 A–G、Playwright E2E、真实 PG 并发、空卷首装、升级预检、备份恢复、两租户 IDOR 矩阵；
+  Gate 3/4/5/6 状态不变。
