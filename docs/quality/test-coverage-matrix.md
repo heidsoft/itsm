@@ -447,3 +447,19 @@ fix(incident): keep business recovery confirmation retryable)
 | 包级结果 | `go test ./handlers/ticket/ ./repository/ticket/ ./internal/services/ -count=1`：3 包 ok / 0 FAIL（1.505s / 2.892s / 109.939s） |
 | 静态门禁 | `go build -p 1 -ldflags='-s -w' ./...` EXIT=0；`go vet` 两包 EXIT=0；pinned gofumpt v0.7.0 五文件零输出；`DOCS_GATE_ARGS=--strict make docs-gate` 8/8 |
 | 未执行 | 真实浏览器 E2E / 场景 A–G / 真实 PG 并发 / 空卷首装复跑 / 升级预检 / 备份恢复：本轮未执行，不标记 Passed |
+
+## 9. V4.0 r73 — 系统配置批量保存诚实性（QA-0323）
+
+| 项 | 内容 |
+|:---|:---|
+| 隔离树 / 基线 | `fix/v4-r73-scoped-hardening` / `origin/main@bd4365515`（未合并、未部署） |
+| 新增用例 | `itsm-backend/handlers/systemconfig/batch_update_honesty_test.go`（3 例） |
+| 用例 1 | `TestBatchUpdateSystemConfigs_FailsClosedOnItemError`：ent hook 令第二条 `Create` 失败 → 必须返回该 sentinel error、结果 nil、第一条回滚、第二条未落库 |
+| 用例 2 | `TestBatchUpdateSystemConfigs_AllItemsApplied`：两条均成功 → 结果 2 项且库内值正确（正控制） |
+| 用例 3 | `TestBatchUpdateSystemConfigs_DoesNotTouchForeignTenantRow`：同名 key 两租户 → 只更新本租户（写谓词守卫） |
+| 修复前 | 用例 1 FAIL（`Expected error with "injected config write failure" in chain but got nil`）；用例 2/3 PASS——精确红 |
+| 反向注入 1 | 创建失败分支恢复 `logger.Errorf` + `continue`（`MATCH_COUNT=1`，可编译）→ 用例 1 精确红，另两例绿 |
+| 反向注入 2 | 错误返回前插入 `_ = tx.Commit()`（`MATCH_COUNT=1`，可编译）→ 用例 1 回滚断言精确红（期望 `30` 实得 `60`），另两例绿 |
+| 恢复 | 两次均 `cp` + `cmp`，`BYTE_IDENTICAL`（EXIT=0） |
+| 包级结果 | `go test ./handlers/systemconfig -run TestBatchUpdateSystemConfigs -count=1 -v`：修复前 EXIT=1（1 FAIL / 2 PASS），修复后 EXIT=0（3 PASS），反向注入各 EXIT=1 |
+| 未执行 | 全仓 `go test ./...`、真实浏览器 E2E / 场景 A–G / 真实 PG 并发 / 空卷首装复跑 / 升级预检 / 备份恢复：本轮未执行，不标记 Passed |
