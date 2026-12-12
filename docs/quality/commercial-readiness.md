@@ -247,3 +247,7 @@ claim-once 去重用例仍绿。
 ## 4.9 r66（批量删除假成功，QA-0322）
 
 基于 `origin/main@8e4b98fe4` 隔离树实测：`POST /api/v1/tickets/batch-delete` 曾把请求条数当作删除条数返回，`super_admin` 夹带跨租户/不存在 ID 可得到 200 + 假 `deletedCount`。已改为由仓储返回真实受影响行数，请求数 ≠ 落库数即 409 并要求刷新核对；三例判别性回归 + 两路反向注入 + 三包全绿 + 全门禁 PASS。此项属「API 成功但数据库状态错误」类缺陷，修复后批量删除反馈与落库一致。Gate 3/5/6 不变；Gate 4 仅补该单点证据，完整两租户 IDOR 矩阵仍未执行。
+
+## 4.10 r74（CMDB 批量删除回滚计数诚实性，QA-0324）
+
+基于 `origin/main@bd4365515` 隔离树实测：`DELETE /api/v1/cmdb/cis/batch` 曾在一批里只要有一条 retire 失败就整笔回滚、一条未删，却仍把回滚前已 retire 的条数计入 `successCount` 返回 200（API 成功但数据库状态错误）。已改为回滚成功后将 `successCount` 归零，与同文件 `BatchCreateCI`/`BatchUpdateCI` 的回滚语义一致。判别性用例修复前精确红、反向注入再次精确红、逐字恢复后两例全绿；`internal/services` 整包 105.345s 全绿、build/vet/pinned gofumpt 通过。零 schema/迁移/路由/权限码/API 契约/前端变更。Gate 3/5/6 不变，Gate 4 不因本单点转绿。

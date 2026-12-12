@@ -1617,11 +1617,14 @@ func (s *ConfigurationItemService) BatchDeleteCI(ctx context.Context, req *dto.B
 	}
 
 	if len(failedIDs) > 0 {
-		// 有失败的，回滚事务
+		// 有失败的，回滚事务。整批回滚意味着前面 retireCIInTx 成功过的 CI 也没有真正删除，
+		// 必须把 successCount 归零——否则 API 返回 200 + successCount>0，而库里一条都没删
+		// （与 BatchCreateCI / BatchUpdateCI 的回滚语义一致）。
 		if err := tx.Rollback(); err != nil {
 			s.logger.Errorw("Failed to rollback transaction for batch delete", "error", err)
 			return nil, fmt.Errorf("failed to rollback: %w", err)
 		}
+		successCount = 0
 	} else {
 		// 全部成功，提交事务
 		if err := tx.Commit(); err != nil {

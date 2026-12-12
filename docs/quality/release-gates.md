@@ -187,3 +187,16 @@
 | Gate 4 安全 | 部分增量：批量删除跨租户夹带不再伪造成功，对端行零副作用（Repository/Service 级证据）；两租户 IDOR 全矩阵仍未执行 |
 | Gate 5 交付 | 不变：首装 r31 PASS；升级预检 / 备份恢复未执行 |
 | Gate 6 客户验收 | 不变：证据包不完整，无签字材料 |
+
+## V4.0 r74 增补（QA-0324，隔离树 `fix/v4-r74-cmdb-batch-delete-honesty`）
+
+| Gate | 增量结论 |
+|:---|:---|
+| Gate 1 代码质量 | PASS：`go build -p 1 -ldflags='-s -w' ./...` EXIT=0、`go vet ./internal/services` EXIT=0、pinned gofumpt v0.7.0 两文件零输出（docs-gate 结果见提交时补记） |
+| Gate 2 领域逻辑 | PASS：`internal/services` 整包 `go test` 105.345s 全绿；部分失败回滚计数用例修复前精确红、反向注入再次精确红、`cmp` 逐字恢复后复绿，正控制保绿 |
+| Gate 3 业务闭环 | 不变：场景 A–G 未执行 |
+| Gate 4 安全 | 不变：本轮为计数诚实性，非鉴权边界；两租户 IDOR 全矩阵仍未执行 |
+| Gate 5 交付 | 不变：首装 r31 PASS；升级预检 / 备份恢复未执行 |
+| Gate 6 客户验收 | 不变：证据包不完整，无签字材料 |
+
+交付状态：CMDB 批量删除的「API 200 ≠ 业务成功」单点已修，总体仍**未达商业可交付**。
