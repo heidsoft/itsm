@@ -1,6 +1,7 @@
 ## [Unreleased]
 
 - **Fix（工单创建 / 双击重复建单，V4.0 r71）**：新建工单页连续双击「创建工单」会以同一个表单提交两笔请求，后端无幂等去重，产生两张内容相同、编号不同的工单（P0 数据污染）。根因是提交态只有 `actionLoading` 这一个异步 React state，按钮 `loading` 生效前第二次 `click` 已进入 handler。修法加 `submittingRef` 同步闸门：在 `await validateFields()` **之前**置位，双击的第二次进入立即被拒；校验失败/创建失败复位（不把用户锁死），成功保持直到路由跳转卸载。零 API/schema/权限码变更。回归走真实整页渲染 + 慢速 `createTicket` mock + 两次真实点击，断言仅调用一次；反向验证移除同步闸门后该用例精确红在「调用 2 次」，逐字恢复全绿；create 页三套件 8 用例全通过。服务端 `requestId` 幂等去重（跨会话/网络重试）为独立后续项。
+- **Docs（QA-0303 / 值班人员确认回执三态契约入库，V4.0 r72）**：唯一开放 P0（商业验收阻断项）的停滞根因是「需先定契约再实现」——该契约此前只存在于并行会话隔离树的未跟踪文件，随 /tmp 清理风险丢失。本轮将定稿契约接管入库（`docs/engineering/qa-0303-oncall-ack-contract.md`，对 `origin/main@4cf55b2ea` 代码核验后定稿）：pending/acknowledged/declined/escalated 四态闭集状态机、幂等键 `(tenant_id, target_type, target_id)`、version CAS、审计字段清单、SLA 起算点方案 A/B（默认推荐 A：零报表口径变更）、四切片实施计划（领域内核→API+隔离→派单接线+超时升级→前端）。同轮产出第一轮产品审计报告（`docs/audits/product-audit-2026-12-12.md`：逐项排除已修项，唯一开放 P0 = QA-0303，P1/P2 清单与依赖关系）。QA-0303 保持 P0 未闭合直至四切片验收通过；实现待产品对 SLA 起算点拍板后启动。
 
 - 服务申请审批提交期间锁定通过和拒绝操作，提交后重新读取审批资格。CMDB 影响分析失败时提示重试，并隐藏失效的影响范围。
 
