@@ -350,9 +350,21 @@ func (s *Service) Delete(ctx context.Context, id int, tenantID int, actorID int,
 	return s.repo.Delete(ctx, id, tenantID)
 }
 
+// batchDeleteAffectedCounter 是可选窄接口：只有真正暴露受影响行数的仓储才能
+// 支撑「批量删除成功」这一反馈。单测 mock / 旧装配不支持时保持旧语义，避免
+// 为了可观测性给所有仓储实现强加签名变更。
+type batchDeleteAffectedCounter interface {
+	BatchDeleteWithCount(ctx context.Context, ids []int, tenantID int) (int, error)
+}
+
 // BatchDelete deletes multiple tickets.
 // 逐单行级校验，任一单据无权限则整体拒绝（全有或全无），
 // 避免批量接口被用来越权删除他人工单。
+//
+// QA-0322：仓储 UPDATE 带租户/软删谓词会静默跳过不属于本租户、不存在或
+// 已删除的 ID。若只丢弃 affected rows，handler 会把 len(ids) 当作
+// deletedCount 报给客户端——API 200 但数据库只删了一部分。这里以真实
+// 落库行数为准：少于请求行数即 409，文案直接告诉管理员刷新并核对归属。
 func (s *Service) BatchDelete(ctx context.Context, ids []int, tenantID int, actorID int, actorRole string) error {
 	if !datascope.IsDataScopeAllRole(actorRole) {
 		for _, id := range ids {
@@ -364,6 +376,19 @@ func (s *Service) BatchDelete(ctx context.Context, ids []int, tenantID int, acto
 				return common.NewForbiddenError(fmt.Sprintf("无权限删除工单 %d：仅创建人、受理人或管理员可操作", id))
 			}
 		}
+	}
+	if counter, ok := s.repo.(batchDeleteAffectedCounter); ok {
+		deleted, err := counter.BatchDeleteWithCount(ctx, ids, tenantID)
+		if err != nil {
+			return err
+		}
+		if deleted != len(ids) {
+			return common.NewStateConflictError(
+				fmt.Sprintf("批量删除未完成：请求 %d 条，实际删除 %d 条；请刷新后核对工单是否属于当前租户或已被删除", len(ids), deleted),
+				"",
+			)
+		}
+		return nil
 	}
 	return s.repo.BatchDelete(ctx, ids, tenantID)
 }

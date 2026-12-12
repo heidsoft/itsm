@@ -177,3 +177,13 @@
 
 交付状态：PR #268 从 `CONFLICTING` 变为 `MERGEABLE`（OPEN，未合并/未部署）；`mergeStateStatus=BLOCKED`
 是分支保护等待用户 review，按本项目口径不计 P0 技术阻断。总体仍**未达商业可交付**。
+## V4.0 r66 增补（QA-0322，隔离树 `fix/v4-r66-batch-delete-honesty`）
+
+| Gate | 增量结论 |
+|:---|:---|
+| Gate 1 代码质量 | PASS：build / vet / pinned gofumpt / docs-gate --strict 8/8 全绿（新基线 `8e4b98fe4` 实测） |
+| Gate 2 领域逻辑 | PASS：三包 go test 全绿 + 两路反向注入精确红 + 正控制保绿；批量删除「请求数=落库数」不变量有判别性守卫 |
+| Gate 3 业务闭环 | 不变：场景 A–G 未执行 |
+| Gate 4 安全 | 部分增量：批量删除跨租户夹带不再伪造成功，对端行零副作用（Repository/Service 级证据）；两租户 IDOR 全矩阵仍未执行 |
+| Gate 5 交付 | 不变：首装 r31 PASS；升级预检 / 备份恢复未执行 |
+| Gate 6 客户验收 | 不变：证据包不完整，无签字材料 |

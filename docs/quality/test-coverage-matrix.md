@@ -430,3 +430,20 @@ fix(incident): keep business recovery confirmation retryable)
 - `TestStatusEndpointReopenHookFailureRollsBack`：注入 `ReopenTx` 失败，请求非 200 且工单/SLA 保持原状（无半截事实）。
 
 **待补**：独立 PostgreSQL 上的两入口并发重开 + CAS 复核本轮未跑；未声称通过。
+
+## 8. V4.0 r66 — 批量删除影响行数诚实性（QA-0322）
+
+| 项 | 内容 |
+|:---|:---|
+| 隔离树 / 基线 | `fix/v4-r66-batch-delete-honesty` / `origin/main@8e4b98fe4` |
+| 新增用例 | `itsm-backend/handlers/ticket/batch_delete_honesty_test.go`（3 例） |
+| 用例 1 | `TestBatchDelete_RejectsSilentCrossTenantNoop`：super_admin 夹带他租户 + 不存在 ID → 必须 409，且对端行 `DeletedAt=nil`、本租户两行 `DeletedAt!=nil` |
+| 用例 2 | `TestBatchDelete_AllOwnedIdsStillSucceed`：全部本租户 ID → 成功且行真被软删（正控制，防「一律报错」假绿） |
+| 用例 3 | `TestRepository_BatchDeleteWithCount_OnlyCountsRowsItDeleted`：计数=2（请求 4），与落库一致 |
+| 修复前 | 用例 1 FAIL（期望 error 实得 nil）；用例 2 PASS；用例 3 FAIL（窄接口不存在）——精确红 |
+| 反向注入 1 | 服务层 `if false && deleted != len(ids)`（MATCH_COUNT=1，可编译）→ 用例 1 精确红，另两例绿 |
+| 反向注入 2 | 仓储层 `_ = n; return len(ids), nil`（MATCH_COUNT=1，可编译）→ 用例 1 与 3 精确红，用例 2 绿 |
+| 恢复 | 两次均 `cp` + `cmp`，BYTE_IDENTICAL |
+| 包级结果 | `go test ./handlers/ticket/ ./repository/ticket/ ./internal/services/ -count=1`：3 包 ok / 0 FAIL（1.505s / 2.892s / 109.939s） |
+| 静态门禁 | `go build -p 1 -ldflags='-s -w' ./...` EXIT=0；`go vet` 两包 EXIT=0；pinned gofumpt v0.7.0 五文件零输出；`DOCS_GATE_ARGS=--strict make docs-gate` 8/8 |
+| 未执行 | 真实浏览器 E2E / 场景 A–G / 真实 PG 并发 / 空卷首装复跑 / 升级预检 / 备份恢复：本轮未执行，不标记 Passed |
