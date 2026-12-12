@@ -27,7 +27,21 @@
   该守卫会建表写入，故补库名 fail-closed 护栏：DSN 指向的库名必须以
   `itsm_init_test_bpmn_task_auth` 开头，否则拒绝连接。反向验证：移除租户收窄后 sqlite
   与真实 PG 均精确红在「跨租户 task:admin 放行」与「缺租户上下文放行」两条。详见
-  `docs/engineering/bpmn-task-object-auth-tenant-scope-design.md`。
+   `docs/engineering/bpmn-task-object-auth-tenant-scope-design.md`。
+
+- **Fix（学习控制面 / 候选拒绝原因写链补租户谓词）**：`CompleteJob` 在门禁未通过时用
+  `cand.Update()` 按主键直改拒绝原因，链上没有租户条件——静态审计
+  （`make tenant-write-audit-strict`）因此报出基线外新增。现改为同事务内
+  `UpdateOneID(cand.ID).Where(TenantIDEQ)`，命中不到即报错回滚。
+  同时补两租户隔离契约：读、列表、Worker 抢占/心跳/完成/失败/取消、候选拒绝/发布，
+  断言跨租户一律以 404 结束且属主状态不变；同一份契约在 sqlite 与真实 PostgreSQL
+  上各跑一遍（PG 版由 `LEARNING_PG_DSN` 注入，已接进 `pg-integration-guard.yml`）。
+  断言落在**错误类别**而非「不是 200」——去掉 Heartbeat 预读的租户谓词后，跨租户心跳
+  会返回 409「训练任务超出预算，已终止」，把属主任务的存在性与预算状态泄漏出去，
+  只比对状态码会漏掉这类泄漏。该守卫会 `DROP TABLE` 重建夹具，故补库名 fail-closed
+  护栏：DSN 指向的库名必须以 `itsm_init_test_learning` 开头，否则拒绝连接。
+  反向验证：去掉租户谓词后 `tenant-write-audit -strict` 精确报出
+  `learning/service.go:669` 新增违规（exit 1）；   `cp`+`cmp` 逐字恢复后 no new findings。
 
 - **Fix（AI 控制面「最近拒绝」读面路由级回归守卫，V4.0 r43）**：补上 `GET /api/v1/agent/control-plane`
   的**路由级**回归测试——打在真实 `SetupRoutes` 上，走 JWT → `RBACMiddleware` → `RequirePermission(ai,read)`
