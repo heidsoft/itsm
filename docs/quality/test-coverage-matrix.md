@@ -20,6 +20,30 @@
 **未覆盖/未证实**：100/500/1000 并发与 10 万/100 万数据的容量结论；场景 A–G 完整证据链；
 AI 准确率/命中率/Token 成本度量。
 
+## 8. r61 执行记录（告警提升回写事件-工单关联 QA-0321）
+
+> 隔离树 `fix/v4-r61-scoped-hardening`，基线 `origin/main@6223c8cf5`（未合并、未部署）。
+
+| 命令 / 注入 | 环境 | 结果 | 备注 |
+|:---|:---|:---|:---|
+| `go test ./internal/alertpromotion/ -run 'TestPromoteRelinksTicketAfterIncidentVersionConflict\|TestPromoteFailsClosedWhenIncidentTicketLinkCannotBeWritten' -count=1 -v` | 修复前 | **FAIL / EXIT=1** | 用例1 写回仅 1 次（未重试）；用例2 期望 error 得到 nil |
+| 反向注入 1：`if !errors.As(err, &conflict) \|\| reader == nil \|\| true {`（`MATCH_COUNT=1`，可编译） | 修复后 | **FAIL / EXIT=1** | 用例1 精确红：冲突未重试直接上抛 |
+| 反向注入 2：`return result, err` → `_ = err`（`MATCH_COUNT=1`，可编译） | 修复后 | **FAIL / EXIT=1** | 用例2 精确红：关联失败被吞成成功 |
+| `cp` + `cmp` 逐字恢复 `promoter.go` | 修复后 | **BYTE_IDENTICAL** | 两路注入后均逐字还原 |
+| `go test ./internal/alertpromotion/ ./handlers/incident/ ./internal/services/ -count=1` | 修复后 | **PASS / EXIT=0** | 0.276s / 4.690s / 106.867s |
+| `go build -p 1 -ldflags='-s -w' ./...` | 修复后 | **PASS / EXIT=0**（3m26s） | 串行去调试符号，规避本机 temp 卷 DWARF 空间尖峰 |
+| `go vet ./internal/alertpromotion/ ./internal/services/`、pinned gofumpt v0.7.0 -l（3 文件） | 修复后 | **PASS / EXIT=0**、零输出 | |
+| `DOCS_GATE_ARGS=--strict make docs-gate` | 复审治理文档后 | **PASS / 8 gates 0 failed** | 修复前 C.5 因 `documentation-governance.md` 91 天未复审（既有基线红）失败；复核内容后更新审查日期至 2026-12-12 |
+| `bash scripts/parallel/gate-at-head.sh` | 修复后 | **判定行一致 / EXIT=0** | 当前门禁状态与 HEAD 基线一致，无本轮新引入红 |
+
+**新增用例**（`internal/alertpromotion/promoter_test.go`）：
+- `TestPromoteRelinksTicketAfterIncidentVersionConflict`：version=1 写回冲突后按服务端 version=2 重试，
+  保留并发写入的 `workflowInstanceId` 与原有 `alertId`，落 `ticketId=77`，去重登记不释放。
+- `TestPromoteFailsClosedWhenIncidentTicketLinkCannotBeWritten`：关联写永久失败时上抛错误，
+  事件/工单 ID 仍回传排障，`forgotten==0`、`marked==0`。
+
+未执行：场景 A–G、Playwright E2E、真实 PG 并发、空卷首装、升级预检、备份恢复、两租户 IDOR 矩阵；Gate 3/4/5/6 不变。
+
 ## 7. r55 执行记录（业务恢复确认白名单漂移 B-r54-1）
 
 > 隔离 worktree `fix/v4-r55-confirm-recovery-status-source`，基线 `origin/main@7bdcd16aa`（未合并、未部署）。

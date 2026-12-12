@@ -54,6 +54,19 @@
 **新增反例**：`confirm-recovery` 的 6 个存量单测全部通过，仍漏掉「生命周期写失败后重试被 409 拒绝」——
 单测覆盖成功路径与权限/租户路径，不等于覆盖失败后的状态可恢复性（QA-0314）。
 
+## 7. r61 复核：告警提升 ↔ 业务恢复确认的关联链（2026-12-12）
+
+> 基线 `origin/main@6223c8cf5`。本节补 §5 静态审计未覆盖的「失败后状态可恢复性」一项；其余能力未重跑，不计通过。
+
+| 能力 | 代码证据 | 本轮结论 |
+|:---|:---|:---|
+| 事件 ↔ 跟进工单双向关联 | `internal/alertpromotion/promoter.go`（`linkIncidentToTicket`）、`handlers/incident/service.go`（`linkedTicketID`、`ConfirmRecovery`） | 修复前：版本冲突后静默丢弃 `ticketId`，`Promote` 仍 `Applied=true`（QA-0321）；本轮判别性复现 + 重试/上抛修复 + 回归，新例 2/2 绿 |
+| 告警去重与重复建单防护 | `promoter.go` 的 `businessRecordsCreated` + `defer Forget` 条件 | 修复保留 QA-0315 语义：关联写失败时不释放去重，重投判 `Duplicate`，事件/工单各只建 1 |
+
+**新增反例**：既有 9 例告警提升测试覆盖成功、重复、建单失败、CI 查询失败、记账失败，
+仍漏掉「事件建成后版本被并发推进 → metadata 回写 CAS 失败」窗口；
+**成功路径全绿不等于失败路径不丢关联**，商业验收必须专门测回写冲突后的闭环可用性。
+
 ## 4. 复用入口（避免重复建框架）
 
 - 场景/API 测试：`tests/api/`、`tests/fixtures/`、`itsm_api_runner.py`

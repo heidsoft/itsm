@@ -70,6 +70,7 @@ fix(incident): keep business recovery confirmation retryable)
 | QA-0320 | P1 | **r60 修复 + 判别性回归** | 问题单 `PUT /problems/:id` 从 resolved 改回 investigating 时未回写 SLA 权威表，重开问题永久退出逾期扫描 |
 
 | B-r54-1 | P2 | **r55 修复 + 判别性回归** | 业务恢复确认白名单手写 `assigned`，与状态机漂移：先落 pending 意图再被生命周期拒绝，同类拒绝两种文案 |
+| QA-0321 | P1 | **r61 修复 + 判别性回归** | 告警提升回写事件-工单关联用旧快照 CAS，冲突后静默丢弃；事件永久无法业务恢复确认，API 却报成功 |
 
 详见 `defect-backlog.md`。
 
@@ -81,6 +82,18 @@ fix(incident): keep business recovery confirmation retryable)
 - 修复 QA-0320（P1）：`handlers/problem.Service.Update` 的 `resolved→investigating` 重开只清业务时间戳，`sla_states` 仍 `met|breached + resolved_at` → 逾期扫描漏单、下次解决早退。原子路径同事务调 `ReopenInTx`（失败整笔回滚），非原子仓储路径降级补写并告警。
 - 验证：修复前三项精确红（active≠breached / resolved_at 未清 / 逾期列表空），未绑定对照绿；反向注入移除 hook（`MATCH_COUNT=1`）再精确红；`cp`+`cmp` 逐字恢复后两例全绿。相关包 `go test` 全绿。
 - **本轮未执行**：场景 A–G、Playwright E2E、真实 PG、空卷首装、升级预检、备份恢复；Gate 3/5/6 状态不变。
+
+### 4.7 r61（告警提升事件-工单关联可靠性 QA-0321）
+
+- 本轮分支：`fix/v4-r61-scoped-hardening`（独立 worktree，基于 `origin/main@6223c8cf5`，未合并/未部署）。
+- 复核对象：#248 告警提升新域的事件↔工单双向关联。关联写失败旧实现只告警并返回成功，
+  事件缺 `ticketId` 后 `ConfirmRecovery` 永久 422；去重已标记 processed，重投不能修复。
+- 修复：可选窄读面 + 版本冲突重读重试（≤3 次、基于最新 metadata）；永久失败上抛且保留去重，
+  不重复建单。零 schema/迁移/路由/权限码/API 契约/前端变更。
+- 验证：两例判别用例修复前精确红；两路反向注入各精确红；逐字恢复后三包全绿
+  （`internal/alertpromotion` 0.276s、`handlers/incident` 4.690s、`internal/services` 106.867s）。
+- **本轮未执行**：场景 A–G、Playwright E2E、真实 PG 并发、空卷首装、升级预检、备份恢复、两租户 IDOR 矩阵；
+  Gate 3/4/5/6 状态不变。
 
 ### 4.5 r46（技能发布 CAS 门禁）
 
