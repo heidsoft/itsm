@@ -36,6 +36,56 @@ pass() {
   echo "PASS: $1"
 }
 
+# ---------- 跨平台日期解析 ----------
+#
+# 2026-12-12 实测的 CI 死代码：下面两处新鲜度检查都写成
+# `date -j -f '%Y-%m-%d' "$d" +%s`（BSD/macOS 专有）。GitHub Actions 的
+# ubuntu-latest 用 GNU coreutils，`date -j` 直接报「invalid option -- 'j'」
+# 并返回空 → 旧代码用 `if [ -n "$ts" ]` 包裹判定 → 整段被**静默跳过**：
+# 既不 PASS 也不 FAIL。结果是治理文档可以无限期不复审、ROADMAP 可以无限期
+# 脱节，而 CI 上 C.5 依然全绿（CI 日志里找不到任何「新鲜度」输出行）。
+#
+# 修法两条同时成立：
+#   1. 解析用跨平台写法（GNU `date -d` 优先，BSD `date -j -f` 兜底）；
+#   2. **解析失败必须 fail-closed 显式 FAIL**，禁止再出现「跳过即通过」。
+#      守卫自己失效时必须让守卫红，而不是安静地不检查。
+#
+# 结果通过全局变量 DATE_EPOCH 回传，**不能用命令替换**：
+# 命令替换在子 shell 里执行，`fail()` 的 FAILS+= 和输出都传不回父进程，
+# 那样 fail-closed 就成了空话。
+DATE_EPOCH=""
+
+# 把 'YYYY-MM-DD' 解析为 epoch。成功写 DATE_EPOCH 返回 0；
+# 失败显式 FAIL 并返回 1（fail-closed）。
+parse_date_epoch() {
+  local d="$1"
+  local label="$2"
+  local ts
+  DATE_EPOCH=""
+
+  # 只接受严格的 YYYY-MM-DD。GNU `date -d` 会把任意字符串解释成相对日期
+  # （例如 'tomorrow'），若不校验格式，格式写错的声明会被静默当成合法日期。
+  if ! [[ "$d" =~ ^[0-9]{4}-[0-9]{2}-[0-9]{2}$ ]]; then
+    fail "$label 的日期（${d}）不是 YYYY-MM-DD 格式，无法解析"
+    return 1
+  fi
+
+  # GNU coreutils：date -d 'YYYY-MM-DD' +%s
+  ts=$(date -d "$d" +%s 2>/dev/null)
+  if [ -z "$ts" ]; then
+    # BSD / macOS：date -j -f '%Y-%m-%d' 'YYYY-MM-DD' +%s
+    ts=$(date -j -f '%Y-%m-%d' "$d" +%s 2>/dev/null)
+  fi
+
+  if [ -z "$ts" ]; then
+    fail "$label 的日期（${d}）无法解析为时间戳：当前 date 实现既不支持 GNU 'date -d' 也不支持 BSD 'date -j -f'，新鲜度判定无法执行"
+    return 1
+  fi
+
+  DATE_EPOCH="$ts"
+  return 0
+}
+
 # ---------- 1. README 引用的 make 目标必须存在 ----------
 check_make_targets() {
   local file="$1"
@@ -65,14 +115,16 @@ if [ -f ROADMAP.md ]; then
   else
     last_commit_date=$(git log -1 --format=%cd --date=format:%Y-%m-%d 2>/dev/null)
     if [ -n "$last_commit_date" ]; then
-      synced_ts=$(date -j -f '%Y-%m-%d' "$synced" +%s 2>/dev/null)
-      commit_ts=$(date -j -f '%Y-%m-%d' "$last_commit_date" +%s 2>/dev/null)
-      if [ -n "$synced_ts" ] && [ -n "$commit_ts" ]; then
-        age_days=$(( (commit_ts - synced_ts) / 86400 ))
-        if [ "$age_days" -gt 14 ]; then
-          fail "ROADMAP Last synced (${synced}) 落后最近提交 (${last_commit_date}) ${age_days} 天，超过 14 天阈值"
-        else
-          pass "ROADMAP Last synced (${synced}) 与最近提交 (${last_commit_date}) 同步（落后 ${age_days} 天）"
+      if parse_date_epoch "$synced" "ROADMAP.md Last synced"; then
+        synced_ts="$DATE_EPOCH"
+        if parse_date_epoch "$last_commit_date" "最近提交日期"; then
+          commit_ts="$DATE_EPOCH"
+          age_days=$(( (commit_ts - synced_ts) / 86400 ))
+          if [ "$age_days" -gt 14 ]; then
+            fail "ROADMAP Last synced (${synced}) 落后最近提交 (${last_commit_date}) ${age_days} 天，超过 14 天阈值"
+          else
+            pass "ROADMAP Last synced (${synced}) 与最近提交 (${last_commit_date}) 同步（落后 ${age_days} 天）"
+          fi
         fi
       fi
     fi
@@ -99,10 +151,9 @@ if [ -f "$GOV" ]; then
   if [ -z "$reviewed" ]; then
     fail "$GOV 缺少 '最后审查：YYYY-MM-DD' 声明"
   else
-    now_ts=$(date +%s)
-    reviewed_ts=$(date -j -f '%Y-%m-%d' "$reviewed" +%s 2>/dev/null)
-    if [ -n "$reviewed_ts" ]; then
-      age_days=$(( (now_ts - reviewed_ts) / 86400 ))
+    if parse_date_epoch "$reviewed" "$GOV 最后审查日期"; then
+      now_ts=$(date +%s)
+      age_days=$(( (now_ts - DATE_EPOCH) / 86400 ))
       if [ "$age_days" -gt 90 ]; then
         fail "$GOV 最后审查（${reviewed}）已 ${age_days} 天未复审，超过 90 天阈值"
       else
