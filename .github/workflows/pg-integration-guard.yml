@@ -186,7 +186,7 @@ jobs:
           go test ./handlers/service_request/ -count=1 -timeout 10m -v \
             -run 'TestPostgres_IdempotencyUniqueConstraint'
           go test ./handlers/learning/ -count=1 -timeout 10m -v \
-            -run 'TestPGIntegration'
+            -run 'TestPGIntegration|TestTwoTenantWorkerActions_Postgres|TestTwoTenantApprovalActions_Postgres|TestTwoTenantReadsAndLists_Postgres'
           go test ./internal/services/ -count=1 -timeout 10m -v \
             -run 'TestCITicketLinkTenantPostgres|TestTicketWorkflowResolve|TestTaskActorUsernameCollision_Postgres|TestTaskObjectAuth_TenantScope_Postgres'
           go test ./service/bpmn/ -count=1 -timeout 10m -v \
@@ -241,7 +241,7 @@ jobs:
             "./handlers/skill/ ./handlers/incident/ ./handlers/service_request/" \
             "./handlers/learning/ ./internal/services/ ./service/bpmn/"; do
             go test $batch -count=1 -timeout 20m -v \
-              -run 'TestDuplicateIndexPairs|TestEnsureIndexConvergence|TestApplyMigration_EmbeddedTxControl|TestInitializationTestDatabaseGuard|TestPostgresSQLStore|TestPostgresEngine|TestUpsertDefinition_PostgreSQLDialect|TestPostgres_Pool1_IncidentCreateBindsSLAWithoutDeadlock|TestPostgres_PoolSaturation_ConcurrentIncidentCreatesDoNotExhaustPool|TestPostgres_IdempotencyUniqueConstraint|TestPGIntegration|TestCITicketLinkTenantPostgres|TestTicketWorkflowResolve|TestPostgresBPMNSRCreateReplayIdempotent|TestTaskActorUsernameCollision_Postgres|TestTaskObjectAuth_TenantScope_Postgres' \
+              -run 'TestDuplicateIndexPairs|TestEnsureIndexConvergence|TestApplyMigration_EmbeddedTxControl|TestInitializationTestDatabaseGuard|TestPostgresSQLStore|TestPostgresEngine|TestUpsertDefinition_PostgreSQLDialect|TestPostgres_Pool1_IncidentCreateBindsSLAWithoutDeadlock|TestPostgres_PoolSaturation_ConcurrentIncidentCreatesDoNotExhaustPool|TestPostgres_IdempotencyUniqueConstraint|TestPGIntegration|TestTwoTenantWorkerActions_Postgres|TestTwoTenantApprovalActions_Postgres|TestTwoTenantReadsAndLists_Postgres|TestCITicketLinkTenantPostgres|TestTicketWorkflowResolve|TestPostgresBPMNSRCreateReplayIdempotent|TestTaskActorUsernameCollision_Postgres|TestTaskObjectAuth_TenantScope_Postgres' \
               2>&1 | tee -a "$output_file" || true
           done
           grep -E '^(--- (PASS|FAIL|SKIP)|ok|FAIL|PASS)' "$output_file" | head -80
