@@ -131,6 +131,65 @@ func TestCMDBAuditHistoryFailureRollsBack(t *testing.T) {
 	}
 }
 
+// QA-0323: BatchDeleteCI 曾在整批回滚后仍把「事务内已 retire 但因同伴失败被回滚」
+// 的 CI 计进 SuccessCount，API 返回 200 + successCount>0，而库里一条都没删——
+// 典型的「API 成功但数据库状态错误」。与 BatchCreateCI / BatchUpdateCI 的回滚
+// 语义对齐：只要整批回滚，SuccessCount 必须归零。
+func TestCMDBAuditBatchDeleteRollbackReportsZeroSuccess(t *testing.T) {
+	f := newCIHistoryFixture(t)
+	s := NewConfigurationItemService(f.client, zaptest.NewLogger(t).Sugar(), f.history, nil)
+	ci1 := f.createCI(t, "batch-del-ok", "batch-del-ok-tag")
+	ci2 := f.createCI(t, "batch-del-fail", "batch-del-fail-tag")
+
+	// 只对 ci2 的历史写入注入非约束错误：ci1 在事务内 retire 成功（successCount 变 1），
+	// ci2 失败进入 failedIDs → 触发整批回滚。修复前 SuccessCount 仍为 1（假成功）。
+	f.client.ConfigurationItemHistory.Use(func(next ent.Mutator) ent.Mutator {
+		return ent.MutateFunc(func(ctx context.Context, m ent.Mutation) (ent.Value, error) {
+			if mut, ok := m.(*ent.ConfigurationItemHistoryMutation); ok && mut.Op().Is(ent.OpCreate) {
+				if id, exists := mut.CiID(); exists && id == ci2.ID {
+					return nil, errors.New("injected history failure for ci2")
+				}
+			}
+			return next.Mutate(ctx, m)
+		})
+	})
+
+	beforeCount := f.client.ConfigurationItemHistory.Query().CountX(f.ctx)
+	result, err := s.BatchDeleteCI(f.ctx, &dto.BatchDeleteCIRequest{IDs: []int{ci1.ID, ci2.ID}}, f.tenantID)
+	require.NoError(t, err)
+	require.NotNil(t, result)
+
+	// 核心判别断言：整批回滚 → 对外 successCount 必须为 0（修复前为 1）。
+	require.Zero(t, result.SuccessCount, "整批已回滚，successCount 不得把回滚掉的删除算作成功")
+	require.Equal(t, 1, result.FailedCount)
+	require.Equal(t, []int{ci2.ID}, result.FailedIDs)
+
+	// DB 证据：回滚后两条 CI 都没有被删（仍是 in_use 生命周期），历史一行未增。
+	for _, id := range []int{ci1.ID, ci2.ID} {
+		current := f.client.ConfigurationItem.GetX(f.ctx, id)
+		require.NotEqual(t, common.CILifecycleStatusScrapped, current.LifecycleStatus,
+			"CI %d 不应在回滚后变为已退役", id)
+	}
+	require.Equal(t, beforeCount, f.client.ConfigurationItemHistory.Query().CountX(f.ctx))
+}
+
+// 正控制：全部成功时 successCount 必须如实反映已落库的删除数，避免「只保留不写」的假修复。
+func TestCMDBAuditBatchDeleteCommitsAllOnSuccess(t *testing.T) {
+	f := newCIHistoryFixture(t)
+	s := NewConfigurationItemService(f.client, zaptest.NewLogger(t).Sugar(), f.history, nil)
+	ci1 := f.createCI(t, "batch-del-all-1", "batch-del-all-1-tag")
+	ci2 := f.createCI(t, "batch-del-all-2", "batch-del-all-2-tag")
+
+	result, err := s.BatchDeleteCI(f.ctx, &dto.BatchDeleteCIRequest{IDs: []int{ci1.ID, ci2.ID}}, f.tenantID)
+	require.NoError(t, err)
+	require.NotNil(t, result)
+	require.Equal(t, 2, result.SuccessCount)
+	require.Zero(t, result.FailedCount)
+	for _, id := range []int{ci1.ID, ci2.ID} {
+		require.Equal(t, common.CILifecycleStatusScrapped, f.client.ConfigurationItem.GetX(f.ctx, id).LifecycleStatus)
+	}
+}
+
 func TestCMDBAuditRevertInvalidAttributes(t *testing.T) {
 	f := newCIHistoryFixture(t)
 	ci := f.createCI(t, "old", "audit-revert")

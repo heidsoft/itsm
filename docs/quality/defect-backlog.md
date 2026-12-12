@@ -6,6 +6,17 @@
 > r51 更新：本轮基于 `origin/main@7bdcd16aa`（CI 绿），新增 QA-0315（告警提升去重记账失败后重投重复建单）。
 > r60 更新：本轮基于 `origin/main@0439958cd2`，新增 QA-0320（问题重开未回写 SLA 权威状态）。
 > r66 更新：本轮基于 `origin/main@8e4b98fe4`，新增 QA-0322（批量删除假成功 / 跨租户 ID 静默跳过）。
+> r74 更新：本轮基于 `origin/main@bd4365515`（CI 绿），新增 QA-0324（CMDB 批量删除整批回滚后 successCount 仍 >0）。
+
+## QA-0324 — CMDB 批量删除整批回滚后仍报 successCount>0（P1，API 成功但数据库状态错误）
+
+- **影响范围**：`DELETE /api/v1/cmdb/cis/batch`（路由带 `cmdb:delete`，`ConfigurationItemService.BatchDeleteCI`）。批量里只要有一条 CI 在事务内 retire 失败（历史写入失败 / 版本冲突 / DB 抖动），整笔事务回滚、一条都没删，但响应仍把回滚前 `retireCIInTx` 成功过的条数计入 `successCount` 并以 HTTP 200 返回。运维/前端据此认为部分 CI 已删除，实际全部仍在；重试时又因状态未变产生重复判断，属于「API 200 ≠ 业务成功」。
+- **复现步骤**：① 同租户建两条 active CI（ci1、ci2）；② 用 ent hook 仅对 ci2 的 `ConfigurationItemHistory.Create` 注入非约束错误（ci1 的 retire 照常成功）；③ 调 `BatchDeleteCI({ids:[ci1,ci2]})` → 修复前返回 `successCount=1, failedCount=1`；④ 查库：ci1、ci2 均仍为原生命周期，历史一行未增——1 条「成功」是被回滚掉的假象。
+- **根因**：`BatchDeleteCI` 的 `len(failedIDs)>0` 回滚分支只 `tx.Rollback()`，未像同文件的 `BatchCreateCI` / `BatchUpdateCI` 那样把 `successCount` 归零。回滚抹掉了事务内所有 retire，`successCount` 却保留了回滚前的累加值。
+- **涉及代码**：`itsm-backend/internal/services/configuration_item_service.go`（`BatchDeleteCI` 回滚分支，新增 `successCount = 0`）。零 schema / 迁移 / 路由 / 权限码 / API 契约 / 前端变更。
+- **修复**：回滚分支在 `tx.Rollback()` 成功后置 `successCount = 0`，与 `BatchCreateCI`/`BatchUpdateCI` 语义一致；全部成功的提交路径不变。
+- **回归用例**：并入既有 `internal/services/cmdb_audit_regression_test.go` 两例——`TestCMDBAuditBatchDeleteRollbackReportsZeroSuccess`（部分失败回滚后 successCount=0 + 两条 CI 均未退役 + 历史未增）、`TestCMDBAuditBatchDeleteCommitsAllOnSuccess`（正控制：全成功时 successCount=2 且两条 CI 确已退役）。并入既有文件而非新建，避免 C.6.4 产物面棘轮（`internal/services` 仍 388）。
+- **验收证据**：修复前判别用例精确红（successCount=1 期望 0），正控制绿；反向注入（把 `successCount = 0` 改为 `_ = successCount`，`MATCH_COUNT=1` 且可编译）判别用例再次精确红、正控制仍绿；`cp`+`cmp` 逐字恢复后两例全绿。`internal/services` 整包 `go test` 105.345s 全绿，`go build -p 1 -ldflags='-s -w' ./...`、vet、pinned gofumpt v0.7.0 通过。详见 `test-coverage-matrix.md` §12 与 `release-gates.md` r74 增补。
 
 ## QA-0322 — 工单批量删除伪造 deletedCount、跨租户 ID 静默跳过（P1，API 成功但数据库状态错误）
 

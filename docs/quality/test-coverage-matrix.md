@@ -447,3 +447,18 @@ fix(incident): keep business recovery confirmation retryable)
 | 包级结果 | `go test ./handlers/ticket/ ./repository/ticket/ ./internal/services/ -count=1`：3 包 ok / 0 FAIL（1.505s / 2.892s / 109.939s） |
 | 静态门禁 | `go build -p 1 -ldflags='-s -w' ./...` EXIT=0；`go vet` 两包 EXIT=0；pinned gofumpt v0.7.0 五文件零输出；`DOCS_GATE_ARGS=--strict make docs-gate` 8/8 |
 | 未执行 | 真实浏览器 E2E / 场景 A–G / 真实 PG 并发 / 空卷首装复跑 / 升级预检 / 备份恢复：本轮未执行，不标记 Passed |
+
+## 12. V4.0 r74 — CMDB 批量删除回滚计数诚实性（QA-0324）
+
+| 项 | 内容 |
+|:---|:---|
+| 隔离树 / 基线 | `fix/v4-r74-cmdb-batch-delete-honesty` / `origin/main@bd4365515` |
+| 新增用例 | 并入既有 `itsm-backend/internal/services/cmdb_audit_regression_test.go`（2 例；未新建文件，C.6.4 产物面仍 388） |
+| 用例 1 | `TestCMDBAuditBatchDeleteRollbackReportsZeroSuccess`：ent hook 仅令 ci2 的 `ConfigurationItemHistory.Create` 失败 → ci1 事务内 retire 成功、ci2 失败触发整批回滚 → `successCount` 必须 0，两条 CI 生命周期均未变、历史一行未增 |
+| 用例 2 | `TestCMDBAuditBatchDeleteCommitsAllOnSuccess`：正控制——全成功时 `successCount=2` 且两条 CI 确已 scrapped（防「一律报 0」假修复） |
+| 修复前 | 用例 1 FAIL（`successCount=1`，期望 0，日志 `{"success":1,"failed":1}`）；用例 2 PASS——精确红 |
+| 反向注入 | 把回滚分支 `successCount = 0` 改为 `_ = successCount`（`MATCH_COUNT=1`，保持可编译）→ 用例 1 再次精确红（successCount=1）、用例 2 仍绿 |
+| 恢复 | `cp` + `cmp`，BYTE_IDENTICAL；恢复后两例全绿 |
+| 包级结果 | `go test ./internal/services -count=1`：ok 105.345s（0 FAIL） |
+| 静态门禁 | `go build -p 1 -ldflags='-s -w' ./...` EXIT=0；`go vet ./internal/services` EXIT=0；pinned gofumpt v0.7.0 两文件零输出 |
+| 未执行 | 真实浏览器 E2E / 场景 A–G / 真实 PG 并发 / 空卷首装复跑 / 升级预检 / 备份恢复 / 两租户 IDOR 全矩阵：本轮未执行，不标记 Passed |

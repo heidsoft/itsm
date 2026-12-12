@@ -1,5 +1,7 @@
 ## [Unreleased]
 
+- **Fix（CMDB 批量删除 / 回滚假成功，V4.0 r74）**：`DELETE /api/v1/cmdb/cis/batch` 曾在一批里只要有一条 CI retire 失败就整笔事务回滚、实际一条都没删，却把回滚前 `retireCIInTx` 成功过的条数计入 `successCount` 以 200 返回（API 成功但数据库状态错误）；运维据此误判部分已删。修法：回滚成功后将 `successCount` 归零，与同文件 `BatchCreateCI`/`BatchUpdateCI` 的回滚语义一致。零 schema/迁移/路由/权限码/API 契约/前端变更。回归并入既有 `cmdb_audit_regression_test.go` 两例（部分失败回滚报 0 + 全成功真提交正控制）：修复前精确红、反向注入再次精确红、`cmp` 逐字恢复后全绿；`internal/services` 整包 105.345s、build/vet/pinned gofumpt v0.7.0 通过。
+
 - **Fix（工单创建 / 双击重复建单，V4.0 r71）**：新建工单页连续双击「创建工单」会以同一个表单提交两笔请求，后端无幂等去重，产生两张内容相同、编号不同的工单（P0 数据污染）。根因是提交态只有 `actionLoading` 这一个异步 React state，按钮 `loading` 生效前第二次 `click` 已进入 handler。修法加 `submittingRef` 同步闸门：在 `await validateFields()` **之前**置位，双击的第二次进入立即被拒；校验失败/创建失败复位（不把用户锁死），成功保持直到路由跳转卸载。零 API/schema/权限码变更。回归走真实整页渲染 + 慢速 `createTicket` mock + 两次真实点击，断言仅调用一次；反向验证移除同步闸门后该用例精确红在「调用 2 次」，逐字恢复全绿；create 页三套件 8 用例全通过。服务端 `requestId` 幂等去重（跨会话/网络重试）为独立后续项。
 
 - 服务申请审批提交期间锁定通过和拒绝操作，提交后重新读取审批资格。CMDB 影响分析失败时提示重试，并隐藏失效的影响范围。
