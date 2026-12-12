@@ -10,6 +10,7 @@
   该守卫会建表写入，故补库名 fail-closed 护栏：DSN 指向的库名必须以 `itsm_init_test_actor_username`
   开头，否则拒绝连接（防误连生产库）。反向验证：中和用户名判定后 sqlite 与真实 PG 均精确红在
   三个「跨租户同名」子例。详见 `docs/engineering/bpmn-task-actor-username-collision-design.md`。
+- 修复工单批量删除的假成功：跨租户、不存在或已删除的工单 ID 不再被静默跳过并计入「删除成功」，实际删除行数与请求不一致时明确报错并提示刷新核对（V4.0 r66）。
 
 - **Fix（AI 控制面「最近拒绝」读面路由级回归守卫，V4.0 r43）**：补上 `GET /api/v1/agent/control-plane`
   的**路由级**回归测试——打在真实 `SetupRoutes` 上，走 JWT → `RBACMiddleware` → `RequirePermission(ai,read)`

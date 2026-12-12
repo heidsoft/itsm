@@ -243,3 +243,7 @@ claim-once 去重用例仍绿。
 - **本轮未执行**：场景 A–G、Playwright E2E、真实 PG、空卷首装、升级预检、备份恢复、两租户 IDOR 矩阵；
   Gate 3/4/5/6 状态不变。默认 `go build ./...` 在本机因 DWARF 链接阶段 temp 空间耗尽失败（环境红），
   `go build -p 1 -ldflags='-s -w' ./...` EXIT=0 证明源码可编译；详见 `test-coverage-matrix.md` r55 记录。
+
+## 4.9 r66（批量删除假成功，QA-0322）
+
+基于 `origin/main@8e4b98fe4` 隔离树实测：`POST /api/v1/tickets/batch-delete` 曾把请求条数当作删除条数返回，`super_admin` 夹带跨租户/不存在 ID 可得到 200 + 假 `deletedCount`。已改为由仓储返回真实受影响行数，请求数 ≠ 落库数即 409 并要求刷新核对；三例判别性回归 + 两路反向注入 + 三包全绿 + 全门禁 PASS。此项属「API 成功但数据库状态错误」类缺陷，修复后批量删除反馈与落库一致。Gate 3/5/6 不变；Gate 4 仅补该单点证据，完整两租户 IDOR 矩阵仍未执行。

@@ -5,6 +5,17 @@
 > r46 更新：本轮基于 `origin/main@9195502ec`（CI 绿），新增 QA-0312（Agent Learning Plane 发布门禁 TOCTOU）。
 > r51 更新：本轮基于 `origin/main@7bdcd16aa`（CI 绿），新增 QA-0315（告警提升去重记账失败后重投重复建单）。
 > r60 更新：本轮基于 `origin/main@0439958cd2`，新增 QA-0320（问题重开未回写 SLA 权威状态）。
+> r66 更新：本轮基于 `origin/main@8e4b98fe4`，新增 QA-0322（批量删除假成功 / 跨租户 ID 静默跳过）。
+
+## QA-0322 — 工单批量删除伪造 deletedCount、跨租户 ID 静默跳过（P1，API 成功但数据库状态错误）
+
+- **影响范围**：`POST /api/v1/tickets/batch-delete`（路由带 `ticket:delete`，`super_admin` 走 DataScopeAll 跳过逐单归属校验）。管理员在批量删除中夹带他租户工单 ID、不存在 ID 或已软删 ID 时，仓储 UPDATE 的 `TenantID` / `DeletedAtIsNil` 谓词会跳过这些行，但 `Save()` 返回的 affected rows 被丢弃，handler 直接把 `len(req.TicketIDs)` 作为 `deletedCount` 返回 200 +「批量删除成功」。用户看到删除成功，库里部分或全部工单仍在，复发时无从追溯。
+- **复现步骤**：① 租户 A 建两张工单、租户 B 建一张；② 以租户 A `super_admin` 调 `POST /api/v1/tickets/batch-delete` 请求体 `{ticketIds:[A1,A2,B1,99999999]}`；③ 修复前返回 200、`deletedCount=4`、`message=批量删除成功`；④ 查库：仅 A1/A2 被软删，B1 与不存在 ID 从未被触及。
+- **根因**：`repository/ticket/repository_impl.go::BatchDelete` 丢弃 `Save()` 的影响行数；`handlers/ticket/service.go::BatchDelete` 与 handler 均无法得知真实删除行数，遂以请求条数代替落库事实。这是「API 200 ≠ 业务成功」的典型形态。
+- **涉及代码**：`repository/ticket/repository.go`、`repository/ticket/repository_impl.go`、`handlers/ticket/repository_impl.go`、`handlers/ticket/service.go`、`handlers/ticket/handler.go`（handler 未改，因成功响应现在由 Service 的 fail-closed 守卫保证诚实）。
+- **修复**：仓储新增 `BatchDeleteWithCount`，返回真正被 UPDATE 命中的行数（原 `BatchDelete` 委托给它，签名与既有调用方兼容）；`handlers/ticket.Service.BatchDelete` 经可选窄接口消费该计数，请求条数 ≠ 实际删除条数即返回 `StateConflictError`（409），文案提示刷新并核对工单归属/是否已删除。零 schema / 零迁移 / 零路由 / 零权限码 / 零 API 契约 / 零前端变更。
+- **回归用例**：`handlers/ticket/batch_delete_honesty_test.go` 三例——① 夹带他租户+不存在 ID 必须报错且对端数据零副作用；② 全部本租户 ID 照常成功（正控制）；③ 仓储计数只算真正命中的行且与软删标记一致。
+- **验收证据**：修复前 2 例精确红（「期望报错实得 nil」/ 窄接口不存在）、正控制绿；两路反向注入（服务层中和计数守卫 `if false &&`，仓储层伪造 `return len(ids)` 并 `_ = n` 保编译）各精确红；`cp`+`cmp` 逐字恢复后 3/3 绿。三包 `go test`（handlers/ticket / repository/ticket / internal/services）EXIT=0；build(`-p 1 -s -w`)/vet/pinned gofumpt v0.7.0/docs-gate --strict 8/8 全绿。详见 `test-coverage-matrix.md` 与 `release-gates.md` 的 r66 记录。
 
 ## QA-0320 — 问题重开后 sla_states 停留 met/breached（P1，逾期扫描漏单）
 
