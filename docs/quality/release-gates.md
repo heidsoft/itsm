@@ -105,6 +105,18 @@
 
 本轮只改 `internal/services` 接单路径与其已有测试文件；**不**把「相关用例全绿」写成「商业可交付」。
 
+## V4.0 r59 增补（QA-0319，隔离树 `fix/v4-r58-email-correction-atomicity`）
+
+> 由 `origin/main@7bdcd16aa` 开发，最终 rebase 到 `1dd23e7f1a`；rebase 只并入他人的告警去重与定时器确定性修复，本轮代码未变。
+
+| 门禁 | 本轮增量 | 状态 |
+|:---|:---|:---|
+| Gate 1 代码质量 | `go vet ./handlers/email_intake`、`go build -p 1 -ldflags='-s -w' ./...`、pinned gofumpt v0.7.0（两文件）、`docs-gate/run-all.sh --strict` | **PASS**：EXIT=0 / 零输出；文档复审标记更新后 8/8（复审前 C.5 日期阈值 FAIL） |
+| Gate 2 领域逻辑 | 失败注入用例 + 成功路径用例；修复前精确红、两路反向注入精确红、`cmp` 逐字恢复后全绿 | **PASS**；`handlers/email_intake` 整包与全 handler 包 EXIT=0 |
+| Gate 3/4/5/6 | 场景 A–G、Playwright E2E、真实 PG 并发、空卷首装复跑、升级预检、备份恢复、两租户 IDOR 矩阵 | **本轮未执行**，不因上述 PASS 转绿 |
+
+本轮只改邮件报修人工修正的事务边界与其新增测试；**不**把「相关用例全绿」写成「商业可交付」。
+
 ## V4.0 r42 增补（QA-0309，隔离树 `fix/v4-r42-instance-detail-error-honesty`）
 
 | 门禁 | 本轮增量 | 状态 |

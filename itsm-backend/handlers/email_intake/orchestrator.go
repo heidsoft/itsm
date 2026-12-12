@@ -434,7 +434,17 @@ func (o *EmailIntakeOrchestrator) ApplyCorrections(ctx context.Context, tenantID
 	if err != nil {
 		return nil, err
 	}
-	updated, err := o.updateConversation(ctx, conversation, resolution.Status, fields, resolution)
+	// 人工修正的会话状态、字段来源与 AI 分析修订属于同一业务事实：
+	// 三处写入必须同生共死。此前会话先单独提交，后续任一写入失败都会让
+	// 操作员拿旧版本重试时得到「已被他人修改」，分析记录也永远停在 pending。
+	tx, err := o.client.Tx(ctx)
+	if err != nil {
+		return nil, fmt.Errorf("begin correction transaction: %w", err)
+	}
+	defer tx.Rollback()
+	txClient := tx.Client()
+
+	updated, err := o.updateConversationWithClient(ctx, txClient, conversation, resolution.Status, fields, resolution)
 	if err != nil {
 		return nil, err
 	}
@@ -443,14 +453,17 @@ func (o *EmailIntakeOrchestrator) ApplyCorrections(ctx context.Context, tenantID
 	for _, key := range []string{"intent", "sourceOrganizationName", "customerName", "branchName", "reportedContractNumber", "title", "description", "occurredAt", "impact", "urgency"} {
 		fieldSources[key] = "human"
 	}
-	if _, err := o.client.EmailConversation.UpdateOneID(updated.ID).Where(emailconversation.TenantIDEQ(tenantID)).SetFieldSources(fieldSources).Save(ctx); err != nil {
+	if _, err := txClient.EmailConversation.UpdateOneID(updated.ID).Where(emailconversation.TenantIDEQ(tenantID)).SetFieldSources(fieldSources).Save(ctx); err != nil {
 		return nil, fmt.Errorf("persist correction field sources: %w", err)
 	}
 	if len(conversation.Edges.Analyses) > 0 {
 		latest := conversation.Edges.Analyses[len(conversation.Edges.Analyses)-1]
-		if _, err := o.client.EmailIntakeAnalysis.UpdateOneID(latest.ID).Where(emailintakeanalysis.TenantIDEQ(tenantID)).SetStatus("corrected").SetCorrections(corrections).SetReviewedBy(reviewerID).Save(ctx); err != nil {
+		if _, err := txClient.EmailIntakeAnalysis.UpdateOneID(latest.ID).Where(emailintakeanalysis.TenantIDEQ(tenantID)).SetStatus("corrected").SetCorrections(corrections).SetReviewedBy(reviewerID).Save(ctx); err != nil {
 			return nil, fmt.Errorf("persist corrected analysis: %w", err)
 		}
+	}
+	if err := tx.Commit(); err != nil {
+		return nil, fmt.Errorf("commit correction transaction: %w", err)
 	}
 	return updated, nil
 }
@@ -505,8 +518,14 @@ func (o *EmailIntakeOrchestrator) Override(ctx context.Context, tenantID, conver
 }
 
 func (o *EmailIntakeOrchestrator) updateConversation(ctx context.Context, conversation *ent.EmailConversation, status string, fields IntakeFields, resolution Resolution) (*ent.EmailConversation, error) {
+	return o.updateConversationWithClient(ctx, o.client, conversation, status, fields, resolution)
+}
+
+// updateConversationWithClient 允许调用方把会话写入纳入自己的事务。
+// 连接归属由调用方决定：事务内必须传 tx.Client()，不能回落到根池上的 o.client。
+func (o *EmailIntakeOrchestrator) updateConversationWithClient(ctx context.Context, client *ent.Client, conversation *ent.EmailConversation, status string, fields IntakeFields, resolution Resolution) (*ent.EmailConversation, error) {
 	data, _ := fieldsToMap(fields)
-	update := o.client.EmailConversation.UpdateOneID(conversation.ID).Where(emailconversation.TenantIDEQ(conversation.TenantID), emailconversation.VersionEQ(conversation.Version)).SetStatus(status).SetCanonicalData(data).SetMissingFields(resolution.MissingFields).SetConfidence(fields.Confidence).SetLastMessageAt(time.Now()).AddVersion(1)
+	update := client.EmailConversation.UpdateOneID(conversation.ID).Where(emailconversation.TenantIDEQ(conversation.TenantID), emailconversation.VersionEQ(conversation.Version)).SetStatus(status).SetCanonicalData(data).SetMissingFields(resolution.MissingFields).SetConfidence(fields.Confidence).SetLastMessageAt(time.Now()).AddVersion(1)
 	if resolution.CustomerID != 0 {
 		update.SetCustomerID(resolution.CustomerID)
 	}
