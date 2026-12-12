@@ -170,50 +170,61 @@ func (s *SystemConfigService) UpdateSystemConfig(ctx context.Context, id int, re
 	return updated, nil
 }
 
-// BatchUpdateSystemConfigs 批量更新系统配置
+// BatchUpdateSystemConfigs 批量更新系统配置。
+// 整批共用一个事务：任一条写入失败即整笔回滚并向上报错。
+// 旧实现吞掉单条错误后继续，HTTP 仍返回 200 + 部分结果数组，
+// 管理员以为配置已保存，库里却缺少失败的条目，且无法从响应得知哪条失败。
 func (s *SystemConfigService) BatchUpdateSystemConfigs(ctx context.Context, configs []dto.UpdateSystemConfigRequest, tenantID int) ([]*ent.SystemConfig, error) {
-	results := make([]*ent.SystemConfig, 0, len(configs))
+	tx, err := s.client.Tx(ctx)
+	if err != nil {
+		return nil, fmt.Errorf("开启批量配置事务失败: %w", err)
+	}
+	defer func() { _ = tx.Rollback() }() // Commit 后再 Rollback 是 no-op
 
+	results := make([]*ent.SystemConfig, 0, len(configs))
 	for _, cfg := range configs {
-		// 尝试查找现有配置
-		existing, err := s.client.SystemConfig.Query().
+		existing, err := tx.SystemConfig.Query().
 			Where(systemconfig.KeyEQ(cfg.Key), systemconfig.DeletedAtIsNil()).
 			Where(systemconfig.TenantIDEQ(tenantID)).
 			First(ctx)
+		if err != nil && !ent.IsNotFound(err) {
+			return nil, fmt.Errorf("查询配置 %q 失败: %w", cfg.Key, err)
+		}
 
-		if err == nil && existing != nil {
-			// 更新现有配置
-			updated, err := s.client.SystemConfig.UpdateOneID(existing.ID).
+		if existing != nil {
+			updated, err := tx.SystemConfig.UpdateOneID(existing.ID).
+				Where(systemconfig.TenantIDEQ(tenantID), systemconfig.DeletedAtIsNil()).
 				SetValue(cfg.Value).
 				SetValueType(cfg.ValueType).
 				SetDescription(cfg.Description).
 				SetUpdatedAt(time.Now()).
 				Save(ctx)
 			if err != nil {
-				s.logger.Errorf("更新配置失败: %v", err)
-				continue
+				return nil, fmt.Errorf("更新配置 %q 失败: %w", cfg.Key, err)
 			}
 			results = append(results, updated)
-		} else {
-			// 创建新配置
-			created, err := s.client.SystemConfig.Create().
-				SetKey(cfg.Key).
-				SetValue(cfg.Value).
-				SetValueType(cfg.ValueType).
-				SetDescription(cfg.Description).
-				SetCategory("general").
-				SetTenantID(tenantID).
-				SetCreatedAt(time.Now()).
-				SetUpdatedAt(time.Now()).
-				Save(ctx)
-			if err != nil {
-				s.logger.Errorf("创建配置失败: %v", err)
-				continue
-			}
-			results = append(results, created)
+			continue
 		}
+
+		created, err := tx.SystemConfig.Create().
+			SetKey(cfg.Key).
+			SetValue(cfg.Value).
+			SetValueType(cfg.ValueType).
+			SetDescription(cfg.Description).
+			SetCategory("general").
+			SetTenantID(tenantID).
+			SetCreatedAt(time.Now()).
+			SetUpdatedAt(time.Now()).
+			Save(ctx)
+		if err != nil {
+			return nil, fmt.Errorf("创建配置 %q 失败: %w", cfg.Key, err)
+		}
+		results = append(results, created)
 	}
 
+	if err := tx.Commit(); err != nil {
+		return nil, fmt.Errorf("提交批量配置失败: %w", err)
+	}
 	return results, nil
 }
 
