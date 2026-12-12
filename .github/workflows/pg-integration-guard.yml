@@ -102,6 +102,8 @@ jobs:
       ITSM_CI_LINK_TEST_DSN: 'postgres://postgres:postgres@127.0.0.1:5432/itsm_ci_link_test_link?sslmode=disable'
       ITSM_TICKET_WF_SLA_DSN: 'postgres://postgres:postgres@127.0.0.1:5432/itsm_init_test_ticket_wf_sla?sslmode=disable'
       ITSM_BPMN_SR_IDEM_DSN: 'postgres://postgres:postgres@127.0.0.1:5432/itsm_init_test_bpmn_sr_idem?sslmode=disable'
+      ITSM_BPMN_ACTOR_USERNAME_DSN: 'postgres://postgres:postgres@127.0.0.1:5432/itsm_init_test_actor_username?sslmode=disable'
+      ITSM_BPMN_TASK_AUTH_DSN: 'postgres://postgres:postgres@127.0.0.1:5432/itsm_init_test_bpmn_task_auth?sslmode=disable'
     steps:
       - name: Checkout
         uses: actions/checkout@v7
@@ -151,7 +153,9 @@ jobs:
             itsm_init_test_sr_idem \
             itsm_ci_link_test_link \
             itsm_init_test_ticket_wf_sla \
-            itsm_init_test_bpmn_sr_idem; do
+            itsm_init_test_bpmn_sr_idem \
+            itsm_init_test_actor_username \
+            itsm_init_test_bpmn_task_auth; do
             docker exec pg-integration-guard-pg psql -U postgres -d postgres \
               -c "CREATE DATABASE ${db};" >/dev/null
             docker exec pg-integration-guard-pg psql -U postgres -d "${db}" -Atc "SELECT 1;" >/dev/null
@@ -184,7 +188,7 @@ jobs:
           go test ./handlers/learning/ -count=1 -timeout 10m -v \
             -run 'TestPGIntegration'
           go test ./internal/services/ -count=1 -timeout 10m -v \
-            -run 'TestCITicketLinkTenantPostgres|TestTicketWorkflowResolve'
+            -run 'TestCITicketLinkTenantPostgres|TestTicketWorkflowResolve|TestTaskActorUsernameCollision_Postgres|TestTaskObjectAuth_TenantScope_Postgres'
           go test ./service/bpmn/ -count=1 -timeout 10m -v \
             -run 'TestPostgresBPMNSRCreateReplayIdempotent'
 
@@ -237,7 +241,7 @@ jobs:
             "./handlers/skill/ ./handlers/incident/ ./handlers/service_request/" \
             "./handlers/learning/ ./internal/services/ ./service/bpmn/"; do
             go test $batch -count=1 -timeout 20m -v \
-              -run 'TestDuplicateIndexPairs|TestEnsureIndexConvergence|TestApplyMigration_EmbeddedTxControl|TestInitializationTestDatabaseGuard|TestPostgresSQLStore|TestPostgresEngine|TestUpsertDefinition_PostgreSQLDialect|TestPostgres_Pool1_IncidentCreateBindsSLAWithoutDeadlock|TestPostgres_PoolSaturation_ConcurrentIncidentCreatesDoNotExhaustPool|TestPostgres_IdempotencyUniqueConstraint|TestPGIntegration|TestCITicketLinkTenantPostgres|TestTicketWorkflowResolve|TestPostgresBPMNSRCreateReplayIdempotent' \
+              -run 'TestDuplicateIndexPairs|TestEnsureIndexConvergence|TestApplyMigration_EmbeddedTxControl|TestInitializationTestDatabaseGuard|TestPostgresSQLStore|TestPostgresEngine|TestUpsertDefinition_PostgreSQLDialect|TestPostgres_Pool1_IncidentCreateBindsSLAWithoutDeadlock|TestPostgres_PoolSaturation_ConcurrentIncidentCreatesDoNotExhaustPool|TestPostgres_IdempotencyUniqueConstraint|TestPGIntegration|TestCITicketLinkTenantPostgres|TestTicketWorkflowResolve|TestPostgresBPMNSRCreateReplayIdempotent|TestTaskActorUsernameCollision_Postgres|TestTaskObjectAuth_TenantScope_Postgres' \
               2>&1 | tee -a "$output_file" || true
           done
           grep -E '^(--- (PASS|FAIL|SKIP)|ok|FAIL|PASS)' "$output_file" | head -80
