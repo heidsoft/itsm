@@ -16,6 +16,38 @@
 - **回归**：`handlers/problem/sla_reopen_test.go` 两例——重开后状态回 active / resolved_at 清零 / 重新进入逾期扫描；未绑定 SLA 重开不失败。
 - **验收证据**：修复前精确红三项（active≠breached、resolved_at 未清、逾期列表空），未绑定对照绿；反向注入移除事务内 hook（`MATCH_COUNT=1`）再精确红；`cp`+`cmp` 逐字恢复后两例全绿。详见 `test-coverage-matrix.md` §7。
 
+> r61 更新：本轮基于 `origin/main@6223c8cf5`（CI 绿），新增 QA-0321（告警提升回写事件-工单关联静默丢失）。
+
+## QA-0321 — 告警提升回写事件-工单关联静默丢失，业务恢复确认永久不可用（P1，场景 B 闭环阻断）
+
+- **影响范围**：场景 B「告警 → 事件 + 跟进工单 → 业务恢复确认」。`Promote` 在事件、工单建成后把
+  `ticketId` 写回事件 metadata；这一步用的是**建单时返回的旧版本与旧 metadata 快照**做 CAS。
+  事件创建后规则/工作流/SLA 同步推进版本是常态，CAS 必然 0 行命中；旧实现只 `Warnw` 后继续，
+  并对调用方返回 `Applied=true`。事件永久缺少 `ticketId`，`ConfirmRecovery` 以 422
+  「该事件未关联跟进工单，无法执行业务恢复确认」拒绝，而去重登记已置 processed，重投判重复，
+  没有自动修复路径。属于「API 成功但数据库状态错误」且直接卡死业务闭环。
+- **复现步骤**：① 造 `CreateAutomatedIncident` 返回 version=1 的事件；② 令 metadata 回写第一次
+  抛 `VersionConflictError`（服务端已到 version=2，且新增了 `workflowInstanceId`）；③ 调 `Promote`
+  → 旧实现返回 nil error、`Applied=true`；④ 读回事件 metadata 无 `ticketId`；⑤ 调 `ConfirmRecovery`
+  → 422，事件无法关闭。
+- **根因**：① 关联写用陈旧快照 CAS，冲突后没有重读；② 写失败被降级为告警，业务事实与 API 响应分叉。
+- **涉及代码**：`itsm-backend/internal/alertpromotion/promoter.go`（`linkIncidentToTicket`、`Promote`）；
+  `itsm-backend/internal/services/incident_service.go`（新增窄读面 `GetIncidentMetadata`）。
+  零 schema / 迁移 / 路由 / 权限码 / API 契约 / 前端变更；生产装配无需改（IncidentService 天然满足可选读面）。
+- **修复**：写回遇版本冲突时，经可选窄接口重读最新 metadata + version，按最新版本重试（上限 3 次），
+  且始终基于最新 metadata 追加 `ticketId`，不覆盖并发写入字段；非冲突错误或重试耗尽如实上抛，
+  保留去重登记（业务单据已落地，重投判重复、不重复建单），不伪装成 `Applied=true`。
+- **回归**：`promoter_test.go` 新增 `TestPromoteRelinksTicketAfterIncidentVersionConflict`（冲突后第二次写
+  Version=2、保留 `workflowInstanceId` 与 `alertId`、`ticketId=77`、去重不释放）与
+  `TestPromoteFailsClosedWhenIncidentTicketLinkCannotBeWritten`（永久失败上抛、`forgotten==0`、`marked==0`）。
+- **验收证据**：两例修复前精确红（用例1 写回仅 1 次；用例2 期望 error 得到 nil）；两路反向注入
+  （关闭重试 / 吞掉关联错误，各 `MATCH_COUNT=1` 且可编译）各精确红；`cp` + `cmp` 逐字恢复后
+  `internal/alertpromotion`、`handlers/incident`、`internal/services` 三包全绿。详见 `test-coverage-matrix.md` §8。
+- **r65 复核（2026-12-12）**：上游 #266 合并后 PR #268 变 `CONFLICTING`；本轮 rebase 到
+  `origin/main@8e4b98fe4`，四处文档冲突均保留双方内容，零冲突标记；修复语义与代码未改。
+  新基线三包 `go test` EXIT=0，关闭重试反向注入精确红且逐字恢复，build/vet/pinned gofumpt/docs-gate 8/8 通过。
+  推送后 PR `mergeable=MERGEABLE`，技术性 merge 阻断已解除（仍 OPEN，未合并/未部署）。
+
 ## QA-0315 — 告警提升记账失败后释放去重，重投重复建事件+工单（P1，场景 B 告警去重失效）
 
 - **影响范围**：`Promote` 收尾步骤 `MarkProcessed` 把去重结果状态写回 `connector_inbound_dedups`。事件与跟进工单**均已建成**后，若该写回瞬时失败（DB 抖动/约束/超时），`defer` 里的 `Forget` 会删除去重登记；监控平台收到 422 后原样重投（Webhook 重试是常态），第二投再次走完整条提升链，**重复创建第二个事件与跟进工单**。每条告警在 SLA/审计/看板里裂成两条，与场景 B「告警去重 + 事件唯一」要求直接冲突。这是「API 报错但数据库状态错误」的形态：失败路径污染了幂等语义所需的状态。
