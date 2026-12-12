@@ -286,6 +286,11 @@ fix(incident): keep business recovery confirmation retryable)
 - **修复方案**：作为独立业务闭环切片实施，需先定审批语义与幂等/审计契约，不并入本轮。
 - **回归**：待实现时补「确认→SLA 启动 / 拒绝→退回 / 超时→升级」三态判别用例。
 - **验收证据**：本轮**未通过**；`SELECTED_LOOP.md`（工作区未跟踪文件）仅说明已选该闭环，非实现证据。
+- **r72 更新（2026-12-12）**：三态回执契约已定稿入库（[docs/engineering/qa-0303-oncall-ack-contract.md](../engineering/qa-0303-oncall-ack-contract.md)）：
+  pending/acknowledged/declined/escalated 四态闭集、幂等键 `(tenant_id, target_type, target_id)`、
+  version CAS、审计字段、SLA 起算点方案 A/B（**待产品拍板，默认推荐 A**）、四切片实施计划。
+  「需先定契约」的停滞根因已解除；实现（Slice A 领域内核起步）待 §5 拍板后启动。
+  QA-0303 保持 P0 未闭合直至 Slice A–D 全部验收通过。
 
 ## QA-0304 — 主工作树并行 WIP 污染提交快照（P1，流程）
 
