@@ -262,3 +262,51 @@ func TestConfirmRecoveryStatusWhitelistDerivesFromStateMachine(t *testing.T) {
 		})
 	}
 }
+
+// TestConfirmRecoveryClosedWithPendingIntentRemainsReplayable 锁住 r48（QA-0314）
+// 引入的「两阶段确认」重放语义：生命周期在 closed 之后写失败时，事件会带着
+// recoveryPending* 待确认意图停在 closed；后续重放必须能补写正式确认事实，
+// 而不是被状态门禁永久拒绝。
+//
+// 这条契约此前没有任何测试守护：把 ConfirmRecovery 的 closed 分支改成恒拒绝
+// （模拟白名单推导时误伤重放路径），既有 8 例恢复确认契约测试仍然全绿。
+// 本例是该语义的唯一判别性守卫。
+func TestConfirmRecoveryClosedWithPendingIntentRemainsReplayable(t *testing.T) {
+	// closed + 已登记待确认意图 → 允许重放补写确认事实。
+	f := newRecoveryFixture(t, "closed", map[string]interface{}{
+		"ticketId":            float64(77),
+		"recoveryPendingBy":   float64(1),
+		"recoveryPendingAt":   "2026-12-11T00:00:00Z",
+		"recoveryPendingNote": "出库任务已恢复",
+	})
+
+	status, response := f.post(t, f.tenantID, f.userID, `{"note":"出库任务已恢复"}`)
+	require.Equal(t, http.StatusOK, status, response)
+	require.Equal(t, float64(0), response["code"])
+
+	ctx := context.Background()
+	saved := f.client.Incident.GetX(ctx, f.incident.ID)
+	require.Equal(t, "closed", saved.Status)
+	require.Equal(t, true, saved.Metadata["recoveryConfirmed"], "重放必须补写正式确认事实")
+	require.Equal(t, "出库任务已恢复", saved.Metadata["recoveryNote"])
+	require.NotContains(t, saved.Metadata, recoveryPendingByKey, "重放成功后待确认意图必须清理")
+	require.NotContains(t, saved.Metadata, recoveryPendingNoteKey, "重放成功后待确认意图必须清理")
+}
+
+// TestConfirmRecoveryClosedWithoutPendingIntentIsNotReplayable 是上一例的对照：
+// closed 但没有待确认意图（普通手工关闭）不得被事后追认为业务恢复确认。
+//
+// 注意：与放行例拆成独立测试函数——recoveryFixture 用
+// `file:recovery-<测试名>?mode=memory&cache=shared` 建库，同一测试函数内建第二个
+// fixture 会复用同一 DSN，第二次建租户撞唯一约束 panic。
+func TestConfirmRecoveryClosedWithoutPendingIntentIsNotReplayable(t *testing.T) {
+	f := newRecoveryFixture(t, "closed", map[string]interface{}{"ticketId": float64(78)})
+
+	status, response := f.post(t, f.tenantID, f.userID, `{"note":"出库任务已恢复"}`)
+	require.Equal(t, http.StatusConflict, status, response)
+	require.Equal(t, float64(4090), response["code"])
+
+	saved := f.client.Incident.GetX(context.Background(), f.incident.ID)
+	require.Equal(t, "closed", saved.Status)
+	require.NotEqual(t, true, saved.Metadata["recoveryConfirmed"], "普通手工关闭不得被追认为业务恢复确认")
+}
