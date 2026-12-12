@@ -252,6 +252,25 @@ fix(incident): keep business recovery confirmation retryable)
 
 **未执行**：浏览器 E2E（无 Screenshot/Trace/Network Log）、场景 A–G、真实 PG 集成、首装/升级/备份恢复；Gate 3/4/5/6 不因本轮转绿。
 
+## 5. r59 执行记录（QA-0318，隔离树 `fix/v4-r59-incident-reopen-sla`）
+
+> 基线 `origin/main@7bdcd16aa`（未合并、未部署）。只跑 Go 层；场景 A–G / Playwright E2E /
+> 真实 PG 集成 / 空卷首装 / 升级预检 / 备份恢复**本轮未执行**，Gate 3/4/5/6 状态不变。
+
+| 命令 | 环境 | 结果 | 备注 |
+|:---|:---|:---|:---|
+| `go test ./internal/services/ -run 'TestIncidentService_ReopenIncident_(ReactivatesSLAState\|WithoutSLABinding)' -count=1` | 修复前隔离树 | **FAIL**，EXIT=1 | 三项精确红：SLA 状态 `met≠active`、`resolved_at` 非空、逾期扫描返回 `[]int{}`；未绑定用例绿作对照 |
+| 反向注入：脚本移除重开事务内的 SLA 回写调用（`MATCH_COUNT=1`，仍可编译） | 修复后代码 | **FAIL（预期）**，EXIT=1 | 同三项精确红，证明事务内回写是判别点 |
+| `cp` + `cmp` 逐字恢复 | 生产文件 | **RESTORE_BYTE_IDENTICAL=YES** | `NEUTRALIZED` 哨兵 0 命中 |
+| `go test ./internal/services/ -run 'TestIncidentService_ReopenIncident' -count=1` | 修复后 | **PASS**，EXIT=0 | 2/2 绿 |
+| `go test ./internal/services/ -count=1`（整包） | 修复后 | **PASS**，EXIT=0，137.567s | 领域全包回归 |
+| `go build ./...`、`go vet ./internal/services/`、pinned gofumpt v0.7.0（改动文件） | 修复后 | 见下 | — |
+| `bash scripts/docs-gate/run-all.sh --strict` | 修复后 | 见下 | — |
+
+**新增用例**（并入 `itsm-backend/internal/services/incident_service_test.go`，避免新增 `internal/services/` 顶层文件触发 C.6.4 产物面棘轮）：
+- `TestIncidentService_ReopenIncident_ReactivatesSLAState`：重开后权威状态回 `active`、`resolved_at` 清空、已超期事件重新进入 `FindOverdueAggregateIDs`。
+- `TestIncidentService_ReopenIncident_WithoutSLABinding`：未绑定 SLA 的事件重开不失败（降级语义对照）。
+
 ## 5. r45 执行记录（QA-0311，隔离树 `fix/v4-r45-scoped-hardening`）
 
 > 基线 `origin/main@68090d869`（未合并、未部署）。只跑 Go 层；场景 A–G / Playwright E2E / 空卷首装 / 升级预检 / 备份恢复**本轮未执行**，Gate 3/4/5/6 状态不变。
