@@ -12,6 +12,8 @@ import {
   Search,
 } from 'lucide-react';
 
+import { usePermissions } from '@/lib/hooks/use-permissions';
+import { PERM } from '@/lib/permissions';
 import React, { useState, useEffect, useCallback, useRef } from 'react';
 import { useDebounce } from '@/lib/component-utils';
 import {
@@ -121,7 +123,10 @@ export function derivePermissionModules(
 
 export default function RoleManagement() {
   const { t } = useI18n();
-  const { message } = App.useApp();
+  const { message, modal } = App.useApp();
+  const { hasPermission } = usePermissions();
+  const canWrite = hasPermission(PERM.role.write);
+  const canDelete = hasPermission(PERM.role.delete);
   const [roles, setRoles] = useState<Role[]>([]);
   // 列表初值必须为 true：mount 必定发起首次拉取，初值 false 会让首帧先渲染
   // 「角色总数 0」的假统计卡与空表格，再被真实数据覆盖。
@@ -237,60 +242,53 @@ export default function RoleManagement() {
 
   // 处理保存角色
   const handleSaveRole = async () => {
+    if (!canWrite || actionLoading) return;
+    try {
+      await form.validateFields();
+    } catch {
+      return;
+    }
+    // 被搜索或折叠隐藏的字段仍保存在 Form store，validateFields 只返回已挂载字段。
+    const values = form.getFieldsValue(true);
+    const previous = new Set(selectedRole?.permissions ?? []);
+    const desired = new Set(previous);
+    for (const { resource, actions } of permissionModules) {
+      for (const action of actions) {
+        const field = values[`${resource}_${action}`];
+        const code = `${resource}:${action}`;
+        if (field === true) desired.add(code);
+        if (field === false) desired.delete(code);
+      }
+    }
+    const added = [...desired].filter(code => !previous.has(code));
+    const removed = [...previous].filter(code => !desired.has(code));
+    const changed = added.length + removed.length > 0;
+    if (changed && (permissionsLoading || permissionsError || !permissionCatalog.length)) return;
+    if (changed) {
+      const ok = await modal.confirm({
+        title: `确认修改「${values.name}」的权限？`,
+        content: `新增 ${added.length} 项，移除 ${removed.length} 项。${desired.size ? '将影响持有此角色的用户。' : '将清空此角色的全部直接权限。'}`,
+        okText: '确认保存',
+        cancelText: '返回编辑',
+        okButtonProps: { danger: !desired.size },
+      });
+      if (!ok) return;
+    }
     setActionLoading(true);
     try {
-      const values = await form.validateFields();
-
-      // 构建权限编码列表（遍历后端返回的权限矩阵，而非硬编码）
-      const permissionCodes: string[] = [];
-      permissionModules.forEach(({ resource, actions }) => {
-        actions.forEach(action => {
-          const fieldName = `${resource}_${action}`;
-          if (values[fieldName]) {
-            permissionCodes.push(`${resource}:${action}`);
-          }
-        });
-      });
-
-      // 更新角色基本信息（不含权限）
       const roleData = {
         name: values.name,
         code: values.code,
         description: values.description,
         status: (values.status ? 'active' : 'inactive') as 'active' | 'inactive',
+        ...(changed ? { permissions: [...desired] } : {}),
       };
-
-      let roleId: number;
       if (selectedRole) {
-        const updated = await RoleAPI.updateRole(selectedRole.id, roleData);
-        roleId = updated.id;
+        await RoleAPI.updateRole(selectedRole.id, roleData);
         message.success(t('roles.updateSuccess'));
       } else {
-        const created = await RoleAPI.createRole({ ...roleData, permissions: permissionCodes });
-        roleId = created.id;
+        await RoleAPI.createRole({ ...roleData, permissions: [...desired] });
         message.success(t('roles.createSuccess'));
-      }
-
-      // 分配权限（使用专用接口）
-      if (permissionCodes.length > 0) {
-        try {
-          // 优先使用已加载的 catalog，避免重复请求
-          const catalog =
-            permissionCatalog.length > 0
-              ? permissionCatalog
-              : await RoleAPI.getPermissionCatalog();
-          const codeToId = new Map(catalog.map(p => [p.code, p.id]));
-          const permissionIds = permissionCodes
-            .map(code => codeToId.get(code))
-            .filter((id): id is number => id !== undefined && id !== 0);
-
-          if (permissionIds.length > 0) {
-            await RoleAPI.assignPermissions(roleId, permissionIds);
-          }
-        } catch (permError) {
-          console.error('Failed to assign permissions:', permError);
-          message.warning(t('roles.permissionAssignFailed'));
-        }
       }
 
       setShowModal(false);
@@ -298,13 +296,19 @@ export default function RoleManagement() {
       setSelectedRole(null);
       loadRoles(); // 重新加载数据
     } catch (error) {
-      message.error(t('roles.saveFailed'));
+      message.error(error instanceof Error ? error.message : t('roles.saveFailed'));
     } finally {
       setActionLoading(false);
     }
   };
 
   const handleInitPermissions = async () => {
+    if (!canWrite || actionLoading) return;
+    if (!await modal.confirm({
+      title: '初始化当前租户的默认权限？',
+      content: '将写入默认权限目录，初始化后请核对各角色授权。',
+      okText: '初始化', cancelText: '取消',
+    })) return;
     setActionLoading(true);
     try {
       await RoleAPI.initDefaultPermissions();
@@ -393,10 +397,12 @@ export default function RoleManagement() {
         <Space size="small">
           <Tooltip title={t('roles.editTooltip')}>
             <Button
+              disabled={!canWrite}
               aria-label={t('roles.editTooltip')}
               type="text"
               icon={<Edit className="w-4 h-4" />}
               onClick={() => {
+                setPermissionFilter('');
                 setSelectedRole(record);
                 const formValues: Record<string, unknown> = {
                   name: record.name,
@@ -418,14 +424,15 @@ export default function RoleManagement() {
             />
           </Tooltip>
           <Popconfirm
-            title={t('roles.deleteConfirmTitle')}
+            disabled={!canDelete}
+            title={`${t('roles.deleteConfirmTitle')} · ${record.name}（${record.code}）`}
             description={t('roles.deleteConfirmDescription')}
             onConfirm={() => handleDeleteRole(record.id)}
             okText={t('roles.confirm')}
             cancelText={t('roles.cancel')}
           >
             <Tooltip title={t('roles.deleteTooltip')}>
-              <Button aria-label={t('roles.deleteTooltip')} type="text" danger icon={<Trash2 className="w-4 h-4" />} />
+              <Button disabled={!canDelete} aria-label={t('roles.deleteTooltip')} type="text" danger icon={<Trash2 className="w-4 h-4" />} />
             </Tooltip>
           </Popconfirm>
         </Space>
@@ -449,8 +456,8 @@ export default function RoleManagement() {
           type="warning"
           showIcon
           action={
-            <Button size="small" type="link" onClick={handleInitPermissions} loading={actionLoading}>
-              {t('roles.initDefaultPermissions')}
+            <Button size="small" type="link" onClick={loadPermissions} loading={permissionsLoading}>
+              重新加载权限目录
             </Button>
           }
         />
@@ -600,7 +607,7 @@ export default function RoleManagement() {
     {
       key: 'permissions',
       label: t('roles.permissionsTab'),
-      children: <PermissionConfigTab />,
+      children: PermissionConfigTab(),
     },
   ];
 
@@ -693,15 +700,18 @@ export default function RoleManagement() {
           </Col>
           <Col xs={24} md={4} lg={10} className="text-right">
             <Space>
-              <Button onClick={handleInitPermissions} loading={actionLoading}>
+              <Button disabled={!canWrite} onClick={handleInitPermissions} loading={actionLoading}>
                 {t('roles.initPermissions')}
               </Button>
               <Button
                 type="primary"
+                disabled={!canWrite}
                 icon={<Plus className="w-4 h-4" />}
                 onClick={() => {
+                  setPermissionFilter('');
                   setSelectedRole(null);
                   form.resetFields();
+                  form.setFieldsValue({ status: true });
                   setShowModal(true);
                 }}
               >
@@ -747,6 +757,7 @@ export default function RoleManagement() {
         open={showModal}
         onOk={handleSaveRole}
         onCancel={() => {
+          if (actionLoading) return;
           setShowModal(false);
           setSelectedRole(null);
           form.resetFields();
@@ -756,7 +767,7 @@ export default function RoleManagement() {
         okText={t('roles.save')}
         cancelText={t('roles.cancel')}
       >
-        <Form form={form} layout="vertical" className="mt-4">
+        <Form disabled={actionLoading} form={form} layout="vertical" className="mt-4">
           <Tabs items={tabItems} type="card" />
         </Form>
       </Modal>

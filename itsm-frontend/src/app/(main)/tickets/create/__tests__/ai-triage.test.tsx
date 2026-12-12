@@ -105,6 +105,19 @@ describe('CreateTicketPage AI 辅助分类', () => {
     } as never);
   });
 
+  it('键盘选择类型后，清除类型前允许保留已填写的专属字段', async () => {
+    renderPage();
+    const card = await screen.findByRole('button', { name: '选择账号申请' });
+    card.focus();
+    await userEvent.keyboard('{Enter}');
+    const target = await screen.findByLabelText('目标系统');
+    await userEvent.type(target, 'VPN');
+    await userEvent.click(screen.getByRole('button', { name: '清除工单类型' }));
+    await userEvent.click(await screen.findByText('继续填写'));
+    expect(target).toHaveValue('VPN');
+    expect(card).toHaveAttribute('aria-pressed', 'true');
+  });
+
   it('必填动态字段为空时仍应发出请求，而不是谎报服务不可用', async () => {
     mockedHttp.post.mockResolvedValue({
       suggestions: { category: 'network', priority: 'high', confidence: 0.98 },

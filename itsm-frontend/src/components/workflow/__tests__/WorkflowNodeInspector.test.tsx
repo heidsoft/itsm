@@ -12,7 +12,7 @@
  * the value persists into the BPMN XML.
  */
 import React from 'react';
-import { fireEvent, render, screen, waitFor, within } from '@testing-library/react';
+import { act, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
 
 import type { BpmnNodeSelection } from '@/components/workflow/BPMNDesigner';
@@ -33,7 +33,7 @@ jest.mock('@/lib/api/group-api', () => ({
 
 jest.mock('@/lib/api/role-api', () => ({
   RoleAPI: {
-    getRoles: jest.fn().mockResolvedValue({ roles: [] }),
+    getRoles: jest.fn().mockResolvedValue({ items: [] }),
   },
 }));
 
@@ -82,6 +82,28 @@ describe('WorkflowNodeInspector — 审批语义 panel', () => {
     (UserApi.getUsers as jest.Mock).mockResolvedValue({ items: [] });
   });
 
+  it('同一节点回传撤销结果后，旧输入不会延迟覆盖画布', () => {
+    jest.useFakeTimers();
+    try {
+      const update = jest.fn().mockReturnValue(true);
+      const inspector = (name: string) => (
+        <WorkflowNodeInspector selection={buildUserTaskSelection({ name })} onUpdateProperties={update} />
+      );
+      const { rerender } = render(inspector('部门审核'));
+      const input = screen.getByPlaceholderText('输入节点显示名称');
+      fireEvent.change(input, { target: { value: '未提交的名称' } });
+      rerender(inspector('原名称'));
+      act(() => { jest.advanceTimersByTime(350); });
+      expect(input).toHaveValue('原名称');
+      expect(update).not.toHaveBeenCalled();
+      fireEvent.change(input, { target: { value: '复核' } });
+      fireEvent.blur(input);
+      expect(update).toHaveBeenCalledWith('Task_Approve', { name: '复核' });
+    } finally {
+      jest.useRealTimers();
+    }
+  });
+
   it('renders the 审批语义 panel for UserTask nodes with default taskPurpose=work', async () => {
     const onUpdateProperties = jest.fn().mockReturnValue(true);
     render(
@@ -93,6 +115,8 @@ describe('WorkflowNodeInspector — 审批语义 panel', () => {
 
     // 审批语义 panel header is always visible for UserTask.
     expect(screen.getByText('审批语义')).toBeInTheDocument();
+    expect(screen.queryByText('设为管理员')).toBeNull();
+    expect(screen.getByRole('combobox', { name: '指定处理人' })).toBeInTheDocument();
 
     // Default taskPurpose is "work" → 普通人工任务 is rendered as the select label.
     await waitFor(() => {

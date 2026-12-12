@@ -1,8 +1,17 @@
-import { render, screen, waitFor } from '@testing-library/react';
+jest.mock('@/lib/hooks/use-permissions', () => ({
+  usePermissions: () => ({ hasPermission: () => true }),
+}));
+import { fireEvent, render, screen, waitFor } from '@testing-library/react';
 import { App } from 'antd';
 import { UserApi } from '@/lib/api/user-api';
 import { RoleAPI } from '@/lib/api/role-api';
 import UserManagementPage from '../page';
+
+jest.mock('@/lib/services/department-service', () => ({
+  departmentService: { getDepartmentTree: jest.fn().mockResolvedValue([
+    { name: '研发中心', children: [{ name: '质量工程部' }] },
+  ]) },
+}));
 
 jest.mock('@/lib/api/user-api', () => ({
   UserApi: {
@@ -63,6 +72,28 @@ describe('UserManagement 首帧加载语义', () => {
       totalPages: 0,
     });
     mockedUserApi.getUserStats.mockResolvedValue({ total: 0, active: 0, inactive: 0 });
+  });
+
+  it('停用用户前展示账号且允许取消', async () => {
+    mockedUserApi.getUsers.mockResolvedValue({
+      items: [{ id: 2, username: 'lin', name: '林工', active: true }], total: 1,
+    } as never);
+    renderPage();
+    fireEvent.click(await screen.findByLabelText('切换用户 林工 的启用状态'));
+    expect(await screen.findByText(/停用「林工」（lin）/, { selector: ".ant-modal-confirm-title" })).toBeInTheDocument();
+    fireEvent.click(screen.getByText(/^取\s*消$/));
+    expect(mockedUserApi.changeUserStatus).not.toHaveBeenCalled();
+  });
+
+  it('用户列表为空时仍可从组织树筛选下级部门', async () => {
+    mockedUserApi.getUsers.mockResolvedValue({ items: [], total: 0 } as never);
+    renderPage();
+    const picker = await screen.findByRole('combobox', { name: '按部门筛选' });
+    fireEvent.mouseDown(picker);
+    fireEvent.click(await screen.findByTitle('质量工程部'));
+    await waitFor(() => expect(mockedUserApi.getUsers).toHaveBeenCalledWith(
+      expect.objectContaining({ department: '质量工程部', page: 1 })
+    ));
   });
 
   // 修复前：listLoading 初值 false，首帧把「还没拉取」画成「暂无用户数据」Empty 块。

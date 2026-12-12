@@ -24,7 +24,7 @@ export const useServiceCatalogData = () => {
   const [truncated, setTruncated] = useState(false);
   const [searchText, setSearchText] = useState('');
   const [debouncedSearch, setDebouncedSearch] = useState('');
-  const [categoryFilter, setCategoryFilter] = useState('');
+  const [initialized, setInitialized] = useState(false);
   const [ciTypeFilter, setCiTypeFilter] = useState<number | undefined>(undefined);
   const [cloudServiceFilter, setCloudServiceFilter] = useState<number | undefined>(undefined);
   const [stats, setStats] = useState({
@@ -65,7 +65,10 @@ export const useServiceCatalogData = () => {
       setTruncated(false);
       setError(err instanceof Error ? err.message : '服务目录加载失败，请稍后重试');
     } finally {
-      if (seq === requestSeqRef.current) setLoading(false);
+      if (seq === requestSeqRef.current) {
+        setInitialized(true);
+        setLoading(false);
+      }
     }
   }, [debouncedSearch]);
 
@@ -98,8 +101,7 @@ export const useServiceCatalogData = () => {
     stats,
     searchText,
     setSearchText,
-    categoryFilter,
-    setCategoryFilter,
+    initialized,
     ciTypeFilter,
     setCiTypeFilter,
     cloudServiceFilter,

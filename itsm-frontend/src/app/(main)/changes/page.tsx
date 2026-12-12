@@ -1,20 +1,16 @@
 'use client';
 
 import React, { useState, useEffect, useCallback, useMemo, useRef, Suspense } from 'react';
-import { Button, Calendar as AntCalendar, App, Pagination, Select, Card, Empty, Tag, Spin, Skeleton } from 'antd';
+import { Calendar as AntCalendar, App, Pagination, Select, Card, Empty, Tag, Spin, Skeleton } from 'antd';
 import type { Dayjs } from 'dayjs';
 import dayjs from 'dayjs';
 import {
-  Calendar,
   CheckCircle2,
   ClipboardList,
   Clock,
   Download,
-  LayoutGrid,
   Plus,
   RefreshCw,
-  RotateCcw,
-  Search,
 } from 'lucide-react';
 import { useRouter, useSearchParams } from 'next/navigation';
 import {
@@ -197,7 +193,6 @@ function ChangesPageContent() {
       page: parsePositiveInt(searchParams.get('page'), 1),
       pageSize: parsePositiveInt(searchParams.get('pageSize'), DEFAULT_PAGE_SIZE),
     }),
-    // eslint-disable-next-line react-hooks/exhaustive-deps
     []
   );
 
@@ -418,11 +413,13 @@ function ChangesPageContent() {
   }, [activeView, fetchCalendarData, fetchChanges, fetchChangesForKanban, fetchStats]);
 
   const handleResetFilters = useCallback(() => {
-    setSearchKeyword('');
     setStatusFilter(undefined);
-    setRiskFilter(undefined);
+    if (activeView !== 'calendar') {
+      setSearchKeyword('');
+      setRiskFilter(undefined);
+    }
     setPage(1);
-  }, []);
+  }, [activeView]);
 
   const handlePageChange = useCallback((newPage: number, newPageSize: number) => {
     setPage(newPage);
@@ -442,18 +439,19 @@ function ChangesPageContent() {
         options={statusOptions}
         style={{ width: 150 }}
       />
-      <Select
-        placeholder={t('changes.riskPlaceholder')}
-        value={riskFilter}
-        onChange={(val) => {
-          setRiskFilter(val);
-          setPage(1);
-        }}
-        allowClear
-        options={riskOptions}
-        style={{ width: 150 }}
-      />
-      <Button onClick={handleResetFilters}>{t('changes.reset')}</Button>
+      {activeView !== 'calendar' && (
+        <Select
+          placeholder={t('changes.riskPlaceholder')}
+          value={riskFilter}
+          onChange={(val) => {
+            setRiskFilter(val);
+            setPage(1);
+          }}
+          allowClear
+          options={riskOptions}
+          style={{ width: 150 }}
+        />
+      )}
     </div>
   );
 
@@ -630,32 +628,32 @@ function ChangesPageContent() {
       stats={pageStats}
       statsLoading={statsLoading}
       searchPlaceholder={t('changes.searchPlaceholder')}
+      hideSearch={activeView === 'calendar'}
       searchValue={searchKeyword}
       onSearch={handleSearch}
       searchLoading={listLoading}
-      onRefresh={() => {
-        void fetchChanges();
-        void fetchStats();
-      }}
-      refreshing={listLoading || statsLoading}
+      onRefresh={handleRefresh}
+      refreshing={(activeView === 'calendar' ? calendarLoading : listLoading) || statsLoading}
       filters={{
+        activeCount: [statusFilter, activeView !== 'calendar' && riskFilter].filter(Boolean).length,
+        onReset: handleResetFilters,
         visible: showFilters,
         onToggle: () => setShowFilters(!showFilters),
         content: renderFilters(),
       }}
-      showViewSwitch={false}
+      tabs={[
+        { key: 'list', label: t('changes.listView') },
+        { key: 'kanban', label: t('changes.kanbanView') },
+        { key: 'calendar', label: t('changes.calendarView') },
+      ]}
+      activeTab={activeView}
+      onTabChange={key => setActiveView(parseView(key))}
       primaryAction={canCreateChange ? {
         label: t('changes.create'),
         onClick: handleCreate,
         icon: <Plus className="w-4 h-4" />,
       } : undefined}
       extraActions={[
-        {
-          key: 'refresh',
-          label: t('changes.refresh'),
-          icon: <RotateCcw className="w-4 h-4" />,
-          onClick: handleRefresh,
-        },
         {
           key: 'export',
           label: t('changes.export'),
@@ -674,30 +672,6 @@ function ChangesPageContent() {
         onClick: handleCreate,
       } : undefined}
     >
-      <div className="flex gap-2 mb-4">
-        <Button
-          type={activeView === 'list' ? 'primary' : 'default'}
-          icon={<Search className="w-4 h-4" />}
-          onClick={() => setActiveView('list')}
-        >
-          {t('changes.listView')}
-        </Button>
-        <Button
-          type={activeView === 'kanban' ? 'primary' : 'default'}
-          icon={<LayoutGrid className="w-4 h-4" />}
-          onClick={() => setActiveView('kanban')}
-        >
-          {t('changes.kanbanView')}
-        </Button>
-        <Button
-          type={activeView === 'calendar' ? 'primary' : 'default'}
-          icon={<Calendar className="w-4 h-4" />}
-          onClick={() => setActiveView('calendar')}
-        >
-          {t('changes.calendarView')}
-        </Button>
-      </div>
-
       {renderContent()}
 
       {activeView === 'list' && changes.length > 0 && (

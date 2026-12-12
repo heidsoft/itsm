@@ -3,7 +3,7 @@
 import React, { useCallback, useMemo } from 'react';
 import { Button, Modal, Pagination, Form, App } from 'antd';
 import AppSelect from '@/components/ui/AppSelect';
-import { Plus, RotateCcw, Download } from 'lucide-react';
+import { Plus, Download } from 'lucide-react';
 import { useRouter } from 'next/navigation';
 
 import { BusinessPageTemplate } from '@/components/layout/BusinessPageTemplate';
@@ -143,6 +143,11 @@ export default function IncidentsPage() {
     [filters, query]
   );
 
+  const handleResetFilters = () => {
+    filters.reset();
+    query.setPage(1);
+  };
+
   const handleFilterChange = useCallback(
     (status?: string, priority?: string, source?: string) => {
       filters.setFilter({ status, priority, source });
@@ -248,16 +253,16 @@ export default function IncidentsPage() {
       onRefresh={handleRefresh}
       refreshing={query.loading}
       filters={{
+        activeCount: [filters.values.status, filters.values.priority, filters.values.source].filter(Boolean).length,
+        onReset: handleResetFilters,
         visible: filters.visible,
         onToggle: filters.toggleVisible,
         content: (
           <IncidentFilters
-            loading={query.loading}
             status={filters.values.status}
             priority={filters.values.priority}
             source={filters.values.source}
             onFilterChange={handleFilterChange}
-            onRefresh={handleRefresh}
           />
         ),
       }}
@@ -275,12 +280,6 @@ export default function IncidentsPage() {
       }
       extraActions={[
         {
-          key: 'refresh',
-          label: t('incidents.refresh'),
-          icon: <RotateCcw className='w-4 h-4' />,
-          onClick: handleRefresh,
-        },
-        {
           key: 'export',
           label: t('incidents.export'),
           icon: <Download className='w-4 h-4' />,
@@ -293,10 +292,10 @@ export default function IncidentsPage() {
       onRetry={handleRefresh}
       empty={query.incidents.length === 0 && !query.loading}
       emptyDescription={t('incidents.emptyText')}
-      emptyAction={{
+      emptyAction={canCreateIncident ? {
         label: t('incidents.createFirst'),
         onClick: handleCreate,
-      }}
+      } : undefined}
     >
       {activeView === 'list' ? renderListContent() : renderKanbanContent()}
 

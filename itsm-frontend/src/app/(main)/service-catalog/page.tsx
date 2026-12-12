@@ -1,5 +1,6 @@
 'use client';
 
+import { useRouter } from 'next/navigation';
 import React, { useEffect, useState } from 'react';
 import { Row, Col, Empty, Form, App, Tabs, Card, Typography, Button, Tag, Alert } from 'antd';
 import { Cloud, UserCog, ShieldCheck, Server, Database, Lock, Flame } from 'lucide-react';
@@ -42,6 +43,7 @@ const CATEGORY_ICONS = [Cloud, UserCog, ShieldCheck, Database, Lock, Server];
 
 export default function ServiceCatalogPage() {
   const { message } = App.useApp();
+  const router = useRouter();
   const { t } = useI18n();
   const { hasPermission } = usePermissions();
   const canManageCatalog = hasPermission(PERM.service_catalog.write);
@@ -56,11 +58,11 @@ export default function ServiceCatalogPage() {
     truncated,
     limit,
     stats,
-    categoryFilter,
+    initialized,
+    searchText,
     ciTypeFilter,
     cloudServiceFilter,
     setSearchText,
-    setCategoryFilter,
     setCiTypeFilter,
     setCloudServiceFilter,
     loadServiceCatalogs,
@@ -79,8 +81,10 @@ export default function ServiceCatalogPage() {
       const cat = String(c.category || '').trim();
       if (cat) set.add(cat);
     });
+    // 搜索无匹配项时保留已选分类，让用户仍能看到当前筛选范围。
+    if (activeCategory !== 'all') set.add(activeCategory);
     return Array.from(set).sort();
-  }, [catalogs]);
+  }, [catalogs, activeCategory]);
 
   const categoryConfig = React.useMemo(() => {
     const items = [{ key: 'all', label: t('serviceCatalog.categories.all'), icon: <Server /> }];
@@ -95,13 +99,12 @@ export default function ServiceCatalogPage() {
   const filteredCatalogs = React.useMemo(() => {
     let result = catalogs;
     if (activeCategory !== 'all') {
-      result = result.filter(catalog => String(catalog.category) === activeCategory);
+      result = result.filter(catalog => String(catalog.category).trim() === activeCategory);
     }
-    if (categoryFilter) result = result.filter(catalog => String(catalog.category).includes(categoryFilter));
     if (ciTypeFilter) result = result.filter(catalog => catalog.ciTypeId === ciTypeFilter);
     if (cloudServiceFilter) result = result.filter(catalog => catalog.cloudServiceId === cloudServiceFilter);
     return result;
-  }, [catalogs, activeCategory, categoryFilter, ciTypeFilter, cloudServiceFilter]);
+  }, [catalogs, activeCategory, ciTypeFilter, cloudServiceFilter]);
 
   // 后端服务目录 DTO 目前没有请求量投影，requestCount 全为空时这张卡就是不成立的：
   // 只排真正有计数的目录，否则整屏「0 个请求」的“热门服务”比不显示更误导。
@@ -134,13 +137,12 @@ export default function ServiceCatalogPage() {
     loadOptions();
   }, [message, t]);
 
-  // 处理分类标签切换
-  const handleCategoryChange = (category: string) => {
-    setActiveCategory(category);
-    // categoryFilter is for text-based sub-filtering from the filters bar
-    if (category === 'all') {
-      setCategoryFilter('');
-    }
+  const hasFilters = !!(searchText || activeCategory !== 'all' || ciTypeFilter || cloudServiceFilter);
+  const resetFilters = () => {
+    setActiveCategory('all');
+    setSearchText('');
+    setCiTypeFilter(undefined);
+    setCloudServiceFilter(undefined);
   };
 
   const handleCreateService = () => {
@@ -172,7 +174,7 @@ export default function ServiceCatalogPage() {
     }
   };
 
-  if (loading && catalogs.length === 0) {
+  if (loading && !initialized) {
     return <ServiceCatalogSkeleton />;
   }
 
@@ -189,7 +191,7 @@ export default function ServiceCatalogPage() {
       </div>
 
       {/* 统计卡片 */}
-      <ServiceCatalogStats stats={stats} />
+      {!error && <ServiceCatalogStats stats={stats} />}
 
       {popularCatalogs.length > 0 && (
         <Card
@@ -203,7 +205,7 @@ export default function ServiceCatalogPage() {
                 <button
                   type="button"
                   className="flex w-full items-center justify-between rounded-lg border border-gray-200 bg-white p-4 text-left transition-colors hover:border-blue-400 hover:bg-blue-50"
-                  onClick={() => window.location.assign(`/service-catalog/request/${catalog.id}`)}
+                  onClick={() => router.push(`/service-catalog/request/${catalog.id}`)}
                 >
                   <span><span className="block font-medium">{catalog.name}</span><span className="text-xs text-gray-500">{catalog.category}</span></span>
                   <Tag color={index === 0 ? 'volcano' : 'blue'}>{catalog.requestCount ?? 0} {t('serviceCatalog.requestsCount')}</Tag>
@@ -216,24 +218,16 @@ export default function ServiceCatalogPage() {
 
       {/* 分类标签页 */}
       <Card className="mb-6">
-        <div className="mb-3 flex flex-wrap items-center gap-2">
-          <Text strong>{t('serviceCatalog.quickSelect')}</Text>
-          {categoryConfig.slice(1).map(category => (
-            <Button key={category.key} size="small" type={activeCategory === category.key ? 'primary' : 'default'} onClick={() => handleCategoryChange(category.key)}>
-              {category.label}
-            </Button>
-          ))}
-        </div>
         <Tabs
           activeKey={activeCategory}
-          onChange={handleCategoryChange}
+          onChange={setActiveCategory}
           type="card"
           size="large"
           items={categoryConfig.map(cat => {
             const count =
               cat.key === 'all'
                 ? catalogs.length
-                : catalogs.filter(c => String(c.category) === cat.key).length;
+                : catalogs.filter(c => String(c.category).trim() === cat.key).length;
             return {
               key: cat.key,
               label: (
@@ -263,8 +257,12 @@ export default function ServiceCatalogPage() {
         />
       )}
       <ServiceCatalogFilters
+        searchText={searchText}
         onSearch={setSearchText}
-        onCategoryFilterChange={setCategoryFilter}
+        refreshing={loading}
+        ciTypeFilter={ciTypeFilter}
+        cloudServiceFilter={cloudServiceFilter}
+        onReset={hasFilters ? resetFilters : undefined}
         onCITypeFilterChange={setCiTypeFilter}
         onCloudServiceFilterChange={setCloudServiceFilter}
         ciTypes={ciTypes}
@@ -275,13 +273,13 @@ export default function ServiceCatalogPage() {
       />
 
       {/* 服务列表 */}
-      {filteredCatalogs.length === 0 ? (
+      {error ? null : loading ? <Card loading /> : filteredCatalogs.length === 0 ? (
         <Card className="rounded-lg">
           <Empty
             description={
               <div>
                 <p className="text-gray-500 mb-4">{t('serviceCatalog.noMatchingServices')}</p>
-                {canManageCatalog ? <Button type="primary" onClick={handleCreateService}>
+                {hasFilters ? <Button onClick={resetFilters}>查看全部服务</Button> : canManageCatalog ? <Button type="primary" onClick={handleCreateService}>
                   {t('serviceCatalog.createFirst')}
                 </Button> : <p className="text-sm text-gray-500">暂时没有可申请的服务，请联系服务目录管理员。</p>}
               </div>

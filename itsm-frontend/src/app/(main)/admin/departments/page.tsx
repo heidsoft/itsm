@@ -19,6 +19,7 @@ import {
   Col,
   Statistic,
   Empty,
+  Alert,
 } from 'antd';
 import {
   Plus,
@@ -41,10 +42,13 @@ export default function DepartmentManagement() {
   const { message } = App.useApp();
   const { t } = useI18n();
   const [departments, setDepartments] = useState<Department[]>([]);
-  const [treeData, setTreeData] = useState<Department[]>([]);
+  const [failed, setFailed] = useState(false);
+  const [managerError, setManagerError] = useState(false);
+  const [managerLoading, setManagerLoading] = useState(true);
+  const request = React.useRef(0);
   // 保存动作态（列表加载由 fetching 负责）
   const [actionLoading, setActionLoading] = useState(false);
-  const [fetching, setFetching] = useState(false);
+  const [fetching, setFetching] = useState(true);
   const [showModal, setShowModal] = useState(false);
   const [selectedDepartment, setSelectedDepartment] = useState<Department | null>(null);
   const [form] = Form.useForm();
@@ -54,9 +58,12 @@ export default function DepartmentManagement() {
 
   // 加载部门数据
   const loadDepartments = useCallback(async () => {
+    const seq = ++request.current;
     setFetching(true);
     try {
       const data = await departmentService.getDepartmentTree();
+      if (seq !== request.current) return;
+      setFailed(false);
       const addKeys = (depts: Department[]): Department[] =>
         depts.map(dept => ({
           ...dept,
@@ -66,26 +73,27 @@ export default function DepartmentManagement() {
       const keyedData = addKeys(data);
       setDepartments(keyedData);
       setExpandedRowKeys(keyedData.map(d => d.id));
-      // 构建树形数据用于TreeSelect
-      const buildTreeData = (depts: Department[]): Department[] => {
-        return depts.map(dept => ({
-          ...dept,
-          value: dept.id,
-          title: dept.name,
-          children: dept.children ? buildTreeData(dept.children) : undefined,
-        }));
-      };
-      setTreeData(buildTreeData(keyedData));
-    } catch (error) {
-      console.error('Failed to load departments:', error);
-      message.error(t('departments.loadFailed'));
+    } catch {
+      if (seq === request.current) setFailed(true);
     } finally {
-      setFetching(false);
+      if (seq === request.current) setFetching(false);
     }
   }, []);
 
+  const treeData = useMemo(() => {
+    const options = (nodes: Department[]): Department[] => nodes
+      .filter(node => node.id !== selectedDepartment?.id)
+      .map(node => ({
+        ...node, title: node.name, value: node.id,
+        children: node.children ? options(node.children) : undefined,
+      }));
+    return options(departments);
+  }, [departments, selectedDepartment?.id]);
+
   // 加载用户列表（用于选择部门经理）
   const loadUsers = useCallback(async () => {
+    setManagerLoading(true);
+    setManagerError(false);
     try {
       const response = await UserApi.getUsers({ page: 1, pageSize: 100 });
       setUsers(
@@ -94,8 +102,10 @@ export default function DepartmentManagement() {
           value: user.id,
         }))
       );
-    } catch (error) {
-      console.error('Failed to load users:', error);
+    } catch {
+      setManagerError(true);
+    } finally {
+      setManagerLoading(false);
     }
   }, []);
 
@@ -142,14 +152,15 @@ export default function DepartmentManagement() {
     depts.reduce((sum, d) => sum + 1 + (d.children ? countDepartments(d.children) : 0), 0);
 
   const stats = {
-    totalDepartments: countDepartments(tableDataSource),
+    totalDepartments: countDepartments(departments),
   };
 
   // 处理保存
   const handleSave = async () => {
+    if (actionLoading) return;
+    setActionLoading(true);
     try {
       const values = await form.validateFields();
-      setActionLoading(true);
 
       if (selectedDepartment) {
         // 更新
@@ -166,8 +177,8 @@ export default function DepartmentManagement() {
       setSelectedDepartment(null);
       loadDepartments();
     } catch (error) {
-      console.error('Failed to save department:', error);
-      message.error(t('departments.saveFailed'));
+      if (error && typeof error === 'object' && 'errorFields' in error) return;
+      message.error(error instanceof Error ? error.message : t('departments.saveFailed'));
     } finally {
       setActionLoading(false);
     }
@@ -192,8 +203,8 @@ export default function DepartmentManagement() {
       name: record.name,
       code: record.code,
       description: record.description,
-      managerId: record.managerId,
-      parentId: record.parentId,
+      managerId: record.managerId || undefined,
+      parentId: record.parentId || undefined,
     });
     setShowModal(true);
   };
@@ -278,7 +289,7 @@ export default function DepartmentManagement() {
           <Card className="enterprise-card">
             <Statistic
               title={t('departments.totalDepartments')}
-              value={stats.totalDepartments}
+              value={failed || fetching ? '—' : stats.totalDepartments}
               prefix={<Users />}
             />
           </Card>
@@ -319,7 +330,8 @@ export default function DepartmentManagement() {
 
       {/* 部门列表 */}
       <Card className="enterprise-card">
-        <Table
+        {failed ? <Alert type="error" showIcon title={t('departments.loadFailed')}
+          action={<Button loading={fetching} onClick={loadDepartments}>重试</Button>} /> : <Table
           columns={columns}
           dataSource={tableDataSource}
           rowKey="id"
@@ -335,14 +347,18 @@ export default function DepartmentManagement() {
           locale={{
             emptyText: (
               <Empty description={searchTerm ? t('departments.emptySearch') : t('departments.empty')}>
-                <Button type="primary" onClick={() => setShowModal(true)}>
+                <Button type="primary" onClick={() => {
+                  setSelectedDepartment(null);
+                  form.resetFields();
+                  setShowModal(true);
+                }}>
                   {t('departments.create')}
                 </Button>
               </Empty>
             ),
           }}
           className="enterprise-table"
-        />
+        />}
       </Card>
 
       {/* 编辑模态框 */}
@@ -383,23 +399,30 @@ export default function DepartmentManagement() {
           <Form.Item
             label={t('departments.parentDepartment')}
             name="parentId"
+            extra={selectedDepartment?.parentId ? '可更换上级部门，不能选择本部门及下级部门。' : undefined}
           >
             <TreeSelect
               placeholder={t('departments.form.parentPlaceholder')}
-              treeData={treeData.filter(dept => dept.id !== selectedDepartment?.id)}
+              treeData={treeData}
+              aria-label="上级部门"
+              showSearch
               treeNodeFilterProp="title"
-              allowClear
+              allowClear={!selectedDepartment?.parentId}
               style={{ width: '100%' }}
             />
           </Form.Item>
           <Form.Item
             label={t('departments.manager')}
             name="managerId"
+            extra={managerError && <Button type="link" onClick={loadUsers}>负责人加载失败，点击重试</Button>}
           >
             <Select
               placeholder={t('departments.form.managerPlaceholder')}
               options={users}
-              allowClear
+              loading={managerLoading}
+              disabled={managerLoading || managerError}
+              showSearch={{ optionFilterProp: 'label' }}
+              allowClear={!selectedDepartment?.managerId}
               style={{ width: '100%' }}
             />
           </Form.Item>

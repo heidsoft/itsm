@@ -1,6 +1,6 @@
 'use client';
 
-import React, { useCallback, useEffect, useMemo, useState } from 'react';
+import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { useRouter } from 'next/navigation';
 import { Alert, Button, Card, Col, Empty, Row, Space, Spin, Statistic, Tag, Tooltip } from 'antd';
 import { AlertTriangle, Download, RefreshCw } from 'lucide-react';
@@ -53,15 +53,10 @@ export default function SLAPage() {
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState('');
   const [refreshedAt, setRefreshedAt] = useState<Date>();
-  const [stats, setStats] = useState<SLAStats>({
-    totalDefinitions: 0,
-    activeDefinitions: 0,
-    totalViolations: 0,
-    openViolations: 0,
-    overallComplianceRate: 0,
-  });
+  const requestId = useRef(0);
+  const [stats, setStats] = useState<SLAStats>();
   const [report, setReport] = useState<SLAComplianceReport>();
-  const [alerts, setAlerts] = useState<Awaited<ReturnType<typeof SLAApi.getSLAAlerts>>>([]);
+  const [alerts, setAlerts] = useState<Awaited<ReturnType<typeof SLAApi.getSLAAlerts>>>();
 
   const priorityConfig = useMemo<Record<string, { label: string; color: string }>>(() => {
     const map: Record<string, { label: string; color: string }> = {
@@ -86,40 +81,40 @@ export default function SLAPage() {
   }), []);
 
   const loadData = useCallback(async () => {
+    const id = ++requestId.current;
     setLoading(true);
-    setError('');
-    try {
-      const [statsRes, reportRes, alertsRes] = await Promise.allSettled([
-        SLAApi.getSLAStats(),
-        SLAApi.getSLAComplianceReport(dateRange),
-        SLAApi.getSLAAlerts(),
-      ]);
-      if (statsRes.status === 'fulfilled') setStats(statsRes.value);
-      if (reportRes.status === 'fulfilled') setReport(reportRes.value);
-      if (alertsRes.status === 'fulfilled') setAlerts(alertsRes.value);
-      if (statsRes.status === 'rejected' && reportRes.status === 'rejected' && alertsRes.status === 'rejected') {
-        throw new Error('SLA data load failed');
-      }
-      setRefreshedAt(new Date());
-    } catch (loadError) {
-      console.error('Failed to load SLA dashboard:', loadError);
-      setError(t('sla.loadFailed'));
-    } finally {
-      setLoading(false);
-    }
+    const [statsRes, reportRes, alertsRes] = await Promise.allSettled([
+      SLAApi.getSLAStats(),
+      SLAApi.getSLAComplianceReport(dateRange),
+      SLAApi.getSLAAlerts(),
+    ]);
+    if (id !== requestId.current) return;
+    setStats(statsRes.status === 'fulfilled' ? statsRes.value : undefined);
+    setReport(reportRes.status === 'fulfilled' ? reportRes.value : undefined);
+    setAlerts(alertsRes.status === 'fulfilled' ? alertsRes.value : undefined);
+    const missing = [
+      statsRes.status === 'rejected' && t('sla.summaryData'),
+      reportRes.status === 'rejected' && t('sla.complianceRate'),
+      alertsRes.status === 'rejected' && t('sla.realTimeAlerts'),
+    ].filter(Boolean);
+    setError(missing.length === 3 ? t('sla.loadFailed') : missing.length
+      ? t('sla.partialError', { sections: missing.join(' / ') }) : '');
+    setRefreshedAt(missing.length === 3 ? undefined : new Date());
+    setLoading(false);
   }, [dateRange, t]);
 
   useEffect(() => { void loadData(); }, [loadData]);
 
   const exportReport = () => {
+    if (!stats || !report || loading) return;
     const rows = [
       [t('sla.exportMetric'), t('sla.exportValue')],
       [t('sla.exportPeriod'), `${dayjs(dateRange.startDate).format('YYYY-MM-DD')} ~ ${dayjs(dateRange.endDate).format('YYYY-MM-DD')}`],
       [t('sla.exportTotalTickets'), report?.totalTickets ?? 0],
       [t('sla.exportMetSla'), report?.metSla ?? 0],
-      [t('sla.exportViolatedSla'), report?.violatedSla ?? stats.totalViolations],
+      [t('sla.exportViolatedSla'), report.violatedSla],
       [t('sla.exportOpenViolations'), stats.openViolations],
-      [t('sla.exportComplianceRate'), `${(report?.complianceRate ?? stats.overallComplianceRate).toFixed(1)}%`],
+      [t('sla.exportComplianceRate'), `${(report.complianceRate).toFixed(1)}%`],
       [t('sla.exportAvgResponse'), report?.avgResponseTime ?? 0],
       [t('sla.exportAvgResolution'), report?.avgResolutionTime ?? 0],
     ];
@@ -135,7 +130,7 @@ export default function SLAPage() {
   if (loading && !refreshedAt) {
     return (
       <div className="flex min-h-[400px] items-center justify-center">
-        <Spin size="large" tip={t('sla.loading')} />
+        <Spin size="large" description={t('sla.loading')} />
       </div>
     );
   }
@@ -156,7 +151,7 @@ export default function SLAPage() {
           <Button icon={<RefreshCw size={16} />} loading={loading} onClick={() => void loadData()}>
             {t('sla.refresh')}
           </Button>
-          <Button type="primary" danger icon={<Download size={16} />} onClick={exportReport}>
+          <Button type="primary" disabled={loading || !report || !stats} icon={<Download size={16} />} onClick={exportReport}>
             {t('sla.exportReport')}
           </Button>
         </Space>
@@ -169,13 +164,13 @@ export default function SLAPage() {
           showIcon
           title={error}
           action={
-            <Button size="small" onClick={() => void loadData()}>
+            <Button size="small" loading={loading} onClick={() => void loadData()}>
               {t('sla.retry')}
             </Button>
           }
         />
       )}
-      {stats.openViolations > 0 && (
+      {stats && stats.openViolations > 0 && (
         <Alert
           className="mb-4"
           type="error"
@@ -196,12 +191,12 @@ export default function SLAPage() {
           <Card>
             <Statistic
               title={t('sla.complianceRate')}
-              value={report?.complianceRate ?? stats.overallComplianceRate}
+              value={report?.complianceRate ?? '—'}
               precision={1}
-              suffix="%"
+              suffix={report ? "%" : undefined}
               styles={{ content: {
                 color:
-                  (report?.complianceRate ?? stats.overallComplianceRate) >= 95 ? '#389e0d' : '#d46b08',
+                  !report ? undefined : report.complianceRate >= 95 ? '#389e0d' : '#d46b08',
               } }}
             />
           </Card>
@@ -212,9 +207,9 @@ export default function SLAPage() {
               title={t('sla.avgResponseTime')}
               // 后端返回的是浮点分钟数；不设 precision 时 Statistic 会原样打印
               // 7.862243183333334 这种全精度值，直接把卡片撑爆（2026-10-25 实测）。
-              value={Number.isFinite(report?.avgResponseTime) ? report!.avgResponseTime : 0}
+              value={report?.avgResponseTime ?? '—'}
               precision={1}
-              suffix={t('sla.minutes')}
+              suffix={report ? t('sla.minutes') : undefined}
             />
           </Card>
         </Col>
@@ -222,9 +217,9 @@ export default function SLAPage() {
           <Card>
             <Statistic
               title={t('sla.mttr')}
-              value={Number.isFinite(report?.avgResolutionTime) ? report!.avgResolutionTime : 0}
+              value={report?.avgResolutionTime ?? '—'}
               precision={1}
-              suffix={t('sla.minutes')}
+              suffix={report ? t('sla.minutes') : undefined}
             />
           </Card>
         </Col>
@@ -253,7 +248,7 @@ export default function SLAPage() {
               </Button>
             }
           >
-            {alerts.length === 0 ? (
+            {!alerts ? <span>{t('sla.alertsUnavailable')}</span> : alerts.length === 0 ? (
               <Empty image={Empty.PRESENTED_IMAGE_SIMPLE} description={t('sla.noAlerts')} />
             ) : (
               <div className="space-y-3">
@@ -313,10 +308,10 @@ export default function SLAPage() {
             </Space>
             <div className="mt-6 grid grid-cols-2 gap-3">
               <Card size="small">
-                <Statistic title={t('sla.activeSlas')} value={stats.activeDefinitions} />
+                <Statistic title={t('sla.activeSlas')} value={stats?.activeDefinitions ?? '—'} />
               </Card>
               <Card size="small">
-                <Statistic title={t('sla.totalViolations')} value={stats.totalViolations} />
+                <Statistic title={t('sla.totalViolations')} value={stats?.totalViolations ?? '—'} />
               </Card>
             </div>
           </Card>

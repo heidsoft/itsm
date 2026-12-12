@@ -140,4 +140,41 @@ describe('BusinessPageTemplate 搜索防抖', () => {
       jest.advanceTimersByTime(300);
     });
   });
+  it('中文输入法选词期间不查询，确认后只查询最终文本', () => {
+    const onSearch = jest.fn();
+    render(<BusinessPageTemplate title="事件" searchPlaceholder="关键词" onSearch={onSearch} />);
+    const input = screen.getByPlaceholderText('关键词');
+    fireEvent.compositionStart(input);
+    type(input, 'wang');
+    act(() => { jest.advanceTimersByTime(500); });
+    expect(onSearch).not.toHaveBeenCalled();
+    type(input, '网');
+    fireEvent.compositionEnd(input);
+    act(() => { jest.advanceTimersByTime(300); });
+    expect(onSearch.mock.calls).toEqual([['网']]);
+  });
+
+  it('外部重置同步输入框，并取消待提交的旧词', () => {
+    const onSearch = jest.fn();
+    const page = (value: string) => (
+      <BusinessPageTemplate title="问题" searchPlaceholder="关键词" searchValue={value} onSearch={onSearch} />
+    );
+    const { rerender } = render(page('网络'));
+    const input = screen.getByPlaceholderText('关键词');
+    type(input, '网络中断');
+    rerender(page(''));
+    expect(input).toHaveValue('');
+    act(() => { jest.advanceTimersByTime(500); });
+    expect(onSearch).not.toHaveBeenCalled();
+  });
+
+  it('点击清空立即提交空词，避免重复搜索旧词', () => {
+    const onSearch = jest.fn();
+    const { container } = render(
+      <BusinessPageTemplate title="变更" searchValue="网络" onSearch={onSearch} />
+    );
+    fireEvent.click(container.querySelector('.ant-input-clear-icon')!);
+    act(() => { jest.advanceTimersByTime(500); });
+    expect(onSearch.mock.calls).toEqual([['']]);
+  });
 });

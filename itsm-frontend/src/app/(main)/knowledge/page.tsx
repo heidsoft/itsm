@@ -174,6 +174,8 @@ export default function KnowledgePage() {
     }
 
     aiSearchInFlightRef.current = true;
+    setShowAiSearch(false);
+    setAiSearchResults([]);
     setAiSearchLoading(true);
     setAiSearchError(null);
 
@@ -181,20 +183,17 @@ export default function KnowledgePage() {
       const response = await httpClient.post<{ results: Array<Record<string, unknown>>; degraded?: boolean }>(
         '/api/v1/ai/rag/search',
         {
-          query: aiSearchQuery,
+          query: aiSearchQuery.trim(),
           limit: 10,
           type: 'kb',
         }
       );
 
-      const answers = (response as { results?: Array<Record<string, unknown>> })?.results ?? [];
-      setAiSearchResults(Array.isArray(answers) ? answers : []);
+      if (!Array.isArray(response.results)) throw new Error('Invalid search response');
+      setAiSearchResults(response.results);
       setShowAiSearch(true);
-      if (Array.isArray(answers) && answers.length === 0) {
-        message.info(t('knowledgeBase.aiSearchNoResults'));
-      }
-    } catch (err) {
-      console.error('AI search error:', err);
+      if (response.degraded) setAiSearchError(t('knowledgeBase.aiSearchDegraded'));
+    } catch {
       setAiSearchError(t('knowledgeBase.aiSearchError'));
       setShowAiSearch(true);
     } finally {
@@ -361,24 +360,29 @@ export default function KnowledgePage() {
 
   return (
     <div className="p-6 min-h-screen bg-gray-50">
-      <div className="mb-6 flex justify-between items-center">
+      <div className="mb-6 flex flex-wrap justify-between items-center gap-3">
         <div>
           <Title level={2} style={{ marginBottom: 4 }}>
             {t('knowledgeBase.title')}
           </Title>
           <Text type="secondary">{t('knowledgeBase.pageDescription')}</Text>
         </div>
-        <div className="flex items-center gap-2">
+        <div className="flex flex-wrap items-center gap-2">
           <Input.Search
             placeholder={t('knowledgeBase.aiSearchPlaceholder')}
             value={aiSearchQuery}
-            onChange={e => setAiSearchQuery(e.target.value)}
+            onChange={e => {
+              setAiSearchQuery(e.target.value);
+              setShowAiSearch(false);
+            }}
+            disabled={aiSearchLoading}
+            aria-label={t('knowledgeBase.aiSearchPlaceholder')}
             onSearch={handleAISearch}
             loading={aiSearchLoading}
             enterButton={
-              <Button type="text" aria-label="AI 搜索" icon={<Sparkles className="w-4 h-4 text-yellow-500" />} />
+              <Button type="text" aria-label="AI 搜索" loading={aiSearchLoading} icon={<Sparkles className="w-4 h-4 text-yellow-500" />} />
             }
-            style={{ width: 300 }}
+            style={{ width: 'min(300px, 75vw)' }}
           />
           {canCreateArticle && (
             <Button
@@ -404,7 +408,8 @@ export default function KnowledgePage() {
           }
         >
           {aiSearchError && (
-            <Alert title={aiSearchError} type="warning" showIcon className="mb-4" />
+            <Alert title={aiSearchError} type="warning" showIcon className="mb-4"
+              action={<Button onClick={handleAISearch}>{t('common.retry')}</Button>} />
           )}
           {aiSearchResults.length > 0 ? (
             <div className="space-y-3">
@@ -421,12 +426,18 @@ export default function KnowledgePage() {
                 <Card
                   key={index}
                   size="small"
-                  hoverable
-                  onClick={() => router.push(`/knowledge/articles/${resultId}`)}
+                  hoverable={!!resultId}
+                  onClick={resultId ? () => router.push(`/knowledge/articles/${resultId}`) : undefined}
                 >
                   <div className="flex justify-between items-start">
                     <div>
-                      <Text strong>{resultTitle}</Text>
+                      {resultId ? (
+                        <button type="button" className="text-left font-semibold hover:underline"
+                          onClick={event => {
+                            event.stopPropagation();
+                            router.push(`/knowledge/articles/${resultId}`);
+                          }}>{resultTitle}</button>
+                      ) : <Text strong>{resultTitle}</Text>}
                       {resultCategory && <Tag className="ml-2">{resultCategory}</Tag>}
                       {/* 可信 RAG：权威等级标签 */}
                       {authorityLevel !== undefined && authorityLevel > 0 && (
@@ -466,7 +477,7 @@ export default function KnowledgePage() {
                 );
               })}
             </div>
-          ) : (
+          ) : !aiSearchError && (
             <Empty description={t('knowledgeBase.aiSearchEmpty')} />
           )}
           <Button type="link" onClick={() => setShowAiSearch(false)} className="mt-2">

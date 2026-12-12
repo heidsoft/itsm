@@ -59,6 +59,7 @@ export interface UseCIDetailReturn {
   loading: boolean;
   impactAnalysis: ImpactAnalysisData | null;
   impactLoading: boolean;
+  impactError?: boolean;
   changeHistory: ChangeHistoryData | null;
   historyLoading: boolean;
   historyError: boolean;

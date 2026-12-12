@@ -1,5 +1,5 @@
 import React from 'react';
-import { render, screen, waitFor } from '@testing-library/react';
+import { render, screen, waitFor, fireEvent } from '@/lib/test-utils';
 import userEvent from '@testing-library/user-event';
 import { App } from 'antd';
 import '@testing-library/jest-dom';
@@ -39,14 +39,15 @@ jest.mock('@/lib/api/http-client', () => ({
   },
 }));
 
+const mockUsers = jest.fn();
 jest.mock('@/lib/api/user-api', () => ({
   UserApi: {
-    getUsers: () => Promise.resolve({ items: [] }),
+    getUsers: (...args: unknown[]) => mockUsers(...args),
   },
 }));
 
 jest.mock('@/lib/store/auth-store', () => ({
-  useAuthStore: () => ({ user: { id: 1, username: 'alice', name: 'Alice' } }),
+  useAuthStore: () => ({ user: { id: 1, tenantId: 7, username: 'alice', name: 'Alice' } }),
 }));
 
 // jest.setup 全局 mock 的 dayjs 没有 fromNow/extend，「创建时间」列命中断点后会渲染崩溃；
@@ -109,6 +110,49 @@ describe('审批中心文案', () => {
     jest.clearAllMocks();
     language = 'zh-CN';
     mockSubmitTaskDecision.mockResolvedValue(undefined);
+  });
+
+  it('批量完成展示任务身份，混选审批和工作任务时阻止误提交', async () => {
+    mockListMyApprovalTasks.mockResolvedValue({
+      items: [task({ taskPurpose: 'work', id: 101 }), task({ taskPurpose: 'approval', id: 102 })],
+      total: 2, page: 1, size: 100,
+    });
+    const { container } = await renderPage();
+    await screen.findByText('批量批准');
+    const boxes = container.querySelectorAll<HTMLInputElement>('tr[data-row-key] input[type=checkbox]');
+    expect(boxes.length).toBe(2);
+    fireEvent.click(boxes[0]);
+    expect(boxes[0]).toBeChecked();
+    await userEvent.click(screen.getByText('批量完成'));
+    await waitFor(() => expect(screen.getByText(/#101 · Technical Review/)).toBeVisible());
+    await userEvent.click(screen.getByText(/取\s*消/));
+    fireEvent.click(boxes[1]);
+    expect(screen.getByText(/请分开处理/)).toBeVisible();
+    expect(screen.getByText('批量批准').closest('button')).toBeDisabled();
+    expect(mockSubmitTaskDecision).not.toHaveBeenCalled();
+  });
+
+  it('转办按姓名检索在职人员，排除自己，加载失败时清空候选', async () => {
+    mockListMyApprovalTasks.mockResolvedValue({
+      items: [task({ taskPurpose: 'approval', taskVariables: { allowDelegate: true } })],
+      total: 1, page: 1, size: 100,
+    });
+    mockUsers.mockResolvedValueOnce({ items: [
+      { id: 1, name: '本人', username: 'alice', active: true },
+      { id: 2, name: '张敏', username: 'zhang', active: true },
+    ] }).mockRejectedValue(new Error('offline'));
+    await renderPage();
+    await userEvent.click(await screen.findByRole('button', { name: /转办/ }));
+    const picker = await screen.findByRole('combobox', { name: '选择转办对象' });
+    fireEvent.mouseDown(picker);
+    expect(await screen.findByText(/张敏/)).toBeInTheDocument();
+    expect(screen.queryByText(/本人（alice）/)).toBeNull();
+    fireEvent.change(picker, { target: { value: '李明' } });
+    await waitFor(() => expect(mockUsers).toHaveBeenCalledWith(
+      expect.objectContaining({ search: '李明', status: 'active' })
+    ));
+    expect(await screen.findByText('加载用户列表失败')).toBeInTheDocument();
+    expect(screen.queryByText(/张敏/)).toBeNull();
   });
 
   it('English 模式下表头与操作使用英文，页面主体不残留中文', async () => {

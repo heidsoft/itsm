@@ -27,6 +27,7 @@ export const CIDetail: React.FC = () => {
     loading,
     impactAnalysis,
     impactLoading,
+    impactError,
     changeHistory,
     historyLoading,
     historyError,
@@ -116,6 +117,7 @@ export const CIDetail: React.FC = () => {
         <CIImpactAnalysisTab
           impactAnalysis={impactAnalysis}
           impactLoading={impactLoading}
+          impactError={impactError}
           onAnalyze={loadImpactAnalysis}
         />
       ),

@@ -125,3 +125,19 @@ describe('知识库 AI 搜索 — 双发与防重入', () => {
     expect(notices).toHaveLength(1);
   });
 });
+
+it('更换搜索词后不再展示旧答案，失败时单独显示重试入口', async () => {
+  const input = await renderPageAndGetInput();
+  mockPost.mockResolvedValueOnce({ results: [{ id: 42, title: '原有答案' }] });
+  fireEvent.change(input, { target: { value: '网络' } });
+  pressEnter(input);
+  expect(await screen.findByText('原有答案')).toBeInTheDocument();
+  fireEvent.change(input, { target: { value: '存储' } });
+  expect(screen.queryByText('原有答案')).toBeNull();
+  mockPost.mockRejectedValueOnce(new Error('offline'));
+  pressEnter(input);
+  expect(await screen.findByText('knowledgeBase.aiSearchError')).toBeInTheDocument();
+  expect(screen.queryByText('knowledgeBase.aiSearchEmpty')).toBeNull();
+  fireEvent.click(screen.getByText('common.retry'));
+  await waitFor(() => expect(mockPost).toHaveBeenCalledTimes(3));
+});

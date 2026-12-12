@@ -53,6 +53,7 @@ import {
   Spin,
   Modal,
 } from 'antd';
+import { loadRoleOptions } from '../lib/roleOptions';
 import { RoleAPI } from '@/lib/api/role-api';
 import type { PermissionCatalogItem, Role, PermissionCatalogMeta, PermissionPolicyPayload } from '@/lib/api/api-config';
 import { usePermissions } from '@/lib/hooks/use-permissions';
@@ -247,7 +248,12 @@ const ACTION_COLOR: Record<string, string> = {
 
 const PermissionConfiguration = () => {
   const { t } = useI18n();
-  const { message } = App.useApp();
+  const { message, modal } = App.useApp();
+  const requestId = React.useRef(0);
+  const [loadedRole, setLoadedRole] = useState<number | null>(null);
+  const [failedRole, setFailedRole] = useState(false);
+  const [catalogFailed, setCatalogFailed] = useState(false);
+  const [original, setOriginal] = useState<string[]>([]);
   // 策略编辑与后端 PUT /permissions/:id 的 role:write 同码；无权限只隐藏入口。
   const { hasPermission } = usePermissions();
   const canEditPolicy = hasPermission(PERM.role.write);
@@ -290,7 +296,11 @@ const PermissionConfiguration = () => {
   );
 
   const openPolicyModal = (item: PermissionCatalogItem) => {
-    if (!canEditPolicy) return;
+    if (!canEditPolicy || saving) return;
+    if (hasChanges) {
+      message.warning('请先保存或重置角色权限，再编辑运行策略');
+      return;
+    }
     setPolicyEditing(item);
     setPolicyDraft({
       riskLevel: item.riskLevel ?? 'medium',
@@ -316,8 +326,12 @@ const PermissionConfiguration = () => {
       setPolicyEditing(null);
       setPolicyDraft(null);
       // 策略改完立即回源目录，让风险/AI/审批徽标反映最新值
-      const catalog = await RoleAPI.getPermissionCatalog();
-      setPermissionCatalog(catalog);
+      try {
+        const catalog = await RoleAPI.getPermissionCatalog();
+        setPermissionCatalog(catalog);
+      } catch {
+        setCatalogFailed(true);
+      }
     } catch (error) {
       // 后端 ValidatePolicy 会拒绝非法组合（如 AI 执行高风险却关审批）
       message.error(`策略保存失败：${(error as Error).message}`);
@@ -453,18 +467,19 @@ const PermissionConfiguration = () => {
   // 加载角色列表与权限目录。目录是权限矩阵的唯一数据源。
   const loadRoles = useCallback(async () => {
     setRolesLoading(true);
+    setCatalogFailed(false);
     try {
       const [response, catalog] = await Promise.all([
-        RoleAPI.getRoles({ page: 1, pageSize: 100 }),
+        loadRoleOptions(),
         RoleAPI.getPermissionCatalog(),
       ]);
-      setRoles(response.items);
+      setRoles(response);
       setPermissionCatalog(catalog);
       setPermissionCatalogCount(catalog.filter(item => item.id > 0).length);
       // 元数据（minApprovalsMax 等）失败不阻断主流程：编辑弹层里再兜底取一次
       RoleAPI.getPermissionCatalogMeta().then(setCatalogMeta).catch(() => undefined);
     } catch (error) {
-      console.error('Failed to load roles:', error);
+      setCatalogFailed(true);
       message.error(t('permissions.messages.loadRolesFailed'));
     } finally {
       setRolesLoading(false);
@@ -476,40 +491,60 @@ const PermissionConfiguration = () => {
   }, [loadRoles]);
 
   const loadRolePermissions = useCallback(async (roleId: number, modules: CatalogModule[]) => {
+    const request = ++requestId.current;
     setLoading(true);
+    setLoadedRole(null);
+    setFailedRole(false);
+    setHasChanges(false);
+    setPermissionState({});
     try {
       const role = await RoleAPI.getRole(roleId);
+      if (request !== requestId.current) return;
       setPermissionState(buildPermissionStateFromStrings(role.permissions || [], modules));
-      setHasChanges(false);
-    } catch (error) {
-      console.error('Failed to load role permissions:', error);
-      message.error(t('permissions.messages.loadPermissionsFailed'));
+      setOriginal(role.permissions || []);
+      setLoadedRole(roleId);
+    } catch {
+      if (request === requestId.current) setFailedRole(true);
     } finally {
-      setLoading(false);
+      if (request === requestId.current) setLoading(false);
     }
-  }, [message, t]);
+  }, []);
 
-  // 选中角色或目录刷新时统一重建矩阵快照，避免「先渲染旧矩阵再被覆盖」的竞态。
   useEffect(() => {
-    if (!selectedRoleId) {
-      setPermissionState(createPermissionState(catalogModules, false));
-      setHasChanges(false);
-      return;
-    }
-    void loadRolePermissions(selectedRoleId, catalogModules);
+    if (selectedRoleId) void loadRolePermissions(selectedRoleId, catalogModules);
+    return () => { requestId.current += 1; };
   }, [selectedRoleId, catalogModules, loadRolePermissions]);
 
-  const handleSelectRole = (roleId: number) => {
+  const selectedName = roles.find(role => role.id === selectedRoleId)?.name;
+  const canChange = canEditPolicy && !!selectedRoleId && loadedRole === selectedRoleId &&
+    !loading && !saving && !rolesLoading && !catalogFailed && !failedRole;
+  const confirmDiscard = () => modal.confirm({
+    title: `放弃「${selectedName}」未保存的权限修改？`,
+    content: '继续后将恢复上次保存的权限。',
+    okText: '放弃修改', cancelText: '继续编辑', okButtonProps: { danger: true },
+  });
+
+  const handleSelectRole = async (roleId: number) => {
+    if (saving || roleId === selectedRoleId || (hasChanges && !await confirmDiscard())) return;
+    setLoadedRole(null);
+    setFailedRole(false);
+    setHasChanges(false);
     setSelectedRoleId(roleId);
   };
 
   const handleInitPermissions = async () => {
+    if (!canEditPolicy || saving || hasChanges) return;
+    if (!await modal.confirm({
+      title: '初始化当前租户的默认权限？',
+      content: '将写入默认权限目录，初始化后请核对各角色授权。',
+      okText: '初始化', cancelText: '取消',
+    })) return;
     setSaving(true);
     try {
       await RoleAPI.initDefaultPermissions();
       await loadRoles();
       message.success(t('permissions.messages.initSuccess'));
-    } catch (error) {
+    } catch {
       message.error(t('permissions.messages.initFailed'));
     } finally {
       setSaving(false);
@@ -578,7 +613,7 @@ const PermissionConfiguration = () => {
   const handleBatchToggle = (category: string, enabled: boolean) => {
     setPermissionState(prev => {
       const newState = { ...prev };
-      for (const moduleKey of Object.keys(moduleConfig)) {
+      for (const moduleKey of filteredModuleKeys) {
         if (moduleConfig[moduleKey].categoryKey === category) {
           newState[moduleKey] = {
             isEnabled: enabled,
@@ -597,7 +632,7 @@ const PermissionConfiguration = () => {
   // 不再用 PUT /roles/:id 提交权限码字符串——后端会逐个校验码是否存在于
   // 本租户目录，任一不存在即整体失败，且角色基本信息已经先写库造成部分更新。
   const handleSave = async () => {
-    if (!selectedRoleId) {
+    if (!canChange || !hasChanges || !selectedRoleId) {
       message.warning(t('permissions.messages.selectRoleFirst'));
       return;
     }
@@ -616,7 +651,29 @@ const PermissionConfiguration = () => {
         message.error(t('permissions.messages.saveFailed'));
         return;
       }
+      if (original.some(code => !codeToId.has(code))) {
+        message.error('当前角色含目录外权限，已停止保存，请先核对权限目录');
+        return;
+      }
+      const added = codes.filter(code => !original.includes(code));
+      const removed = original.filter(code => !codes.includes(code));
+      if (!added.length && !removed.length) {
+        setHasChanges(false);
+        message.info('权限未发生变化');
+        return;
+      }
+      if (!await modal.confirm({
+        title: `保存「${selectedName}」的权限变更？`,
+        content: <div className="max-h-60 overflow-y-auto break-words">
+          <p>将影响持有此角色的用户，包含筛选范围外已修改的权限。</p>
+          <p>新增 {added.length} 项　{added.join('、')}</p>
+          <p>移除 {removed.length} 项　{removed.join('、')}</p>
+          {!codes.length && <strong>将清空此角色的全部直接权限。</strong>}
+        </div>,
+        okText: '确认保存', cancelText: '返回编辑', okButtonProps: { danger: !codes.length },
+      })) return;
       await RoleAPI.assignPermissions(selectedRoleId, permissionIds);
+      setOriginal(codes);
       setHasChanges(false);
       message.success(t('permissions.messages.saveSuccess'));
     } catch (error) {
@@ -629,12 +686,9 @@ const PermissionConfiguration = () => {
 
   // 重置为角色原始权限
   const handleReset = async () => {
-    if (selectedRoleId) {
-      await loadRolePermissions(selectedRoleId, catalogModules);
-    } else {
-      setPermissionState(createPermissionState(catalogModules, false));
-      setHasChanges(false);
-    }
+    if (!canChange || !hasChanges || !await confirmDiscard()) return;
+    setPermissionState(buildPermissionStateFromStrings(original, catalogModules));
+    setHasChanges(false);
     message.info(t('permissions.messages.reset'));
   };
 
@@ -657,10 +711,10 @@ const PermissionConfiguration = () => {
             <Text strong>{category.id}</Text>
           </span>
           <div className="flex gap-2">
-            <Button size="small" type="link" onClick={() => handleBatchToggle(category.key, true)}>
+            <Button size="small" type="link" disabled={!canChange} onClick={() => handleBatchToggle(category.key, true)}>
               {t('permissions.buttons.enableAll')}
             </Button>
-            <Button size="small" type="link" onClick={() => handleBatchToggle(category.key, false)}>
+            <Button size="small" type="link" disabled={!canChange} onClick={() => handleBatchToggle(category.key, false)}>
               {t('permissions.buttons.disableAll')}
             </Button>
           </div>
@@ -679,7 +733,8 @@ const PermissionConfiguration = () => {
                   <span>{modConf.label}</span>
                   <Switch
                     size="small"
-                    aria-label={`启用模块 ${modConf.label}`}
+                    disabled={!canChange}
+                            aria-label={`启用模块 ${modConf.label}`}
                     checked={moduleState?.isEnabled || false}
                     onChange={() => handleToggleModule(moduleKey)}
                   />
@@ -701,6 +756,7 @@ const PermissionConfiguration = () => {
                     <Switch
                       size="small"
                       aria-label={`${modConf.label} ${actionConf.label} 权限`}
+                      disabled={!canChange || !moduleState?.isEnabled}
                       checked={moduleState?.actions[actionKey] || false}
                       onChange={() => handleToggleAction(moduleKey, actionKey)}
                     />
@@ -732,10 +788,10 @@ const PermissionConfiguration = () => {
                   <Badge count={categoryModuleKeys.length} color="blue" />
                 </div>
                 <Space>
-                  <Button size="small" type="link" onClick={() => handleBatchToggle(category.key, true)}>
+                  <Button size="small" type="link" disabled={!canChange} onClick={() => handleBatchToggle(category.key, true)}>
                     {t('permissions.buttons.enableAll')}
                   </Button>
-                  <Button size="small" type="link" onClick={() => handleBatchToggle(category.key, false)}>
+                  <Button size="small" type="link" disabled={!canChange} onClick={() => handleBatchToggle(category.key, false)}>
                     {t('permissions.buttons.disableAll')}
                   </Button>
                 </Space>
@@ -760,6 +816,7 @@ const PermissionConfiguration = () => {
                           </div>
                           <Switch
                             size="small"
+                            disabled={!canChange}
                             aria-label={`启用模块 ${modConf.label}`}
                             checked={moduleState?.isEnabled || false}
                             onChange={() => handleToggleModule(moduleKey)}
@@ -791,7 +848,7 @@ const PermissionConfiguration = () => {
                                 aria-label={`${modConf.label} ${actionConf.label} 权限`}
                                 checked={moduleState?.actions[actionKey] || false}
                                 onChange={() => handleToggleAction(moduleKey, actionKey)}
-                                disabled={!moduleState?.isEnabled}
+                                disabled={!canChange || !moduleState?.isEnabled}
                               />
                             </div>
                           );
@@ -867,7 +924,9 @@ const PermissionConfiguration = () => {
                 loading={rolesLoading}
                 style={{ flex: 1, minWidth: 0 }}
                 showSearch
-                optionFilterProp="children"
+                disabled={saving}
+                aria-label="选择权限角色"
+                optionFilterProp="label"
                 options={roles.map(role => ({ value: role.id, label: role.name }))}
               />
             </div>
@@ -907,10 +966,10 @@ const PermissionConfiguration = () => {
           </Col>
           <Col xs={24} className="text-right">
             <Space wrap>
-              <Button onClick={handleInitPermissions} loading={saving}>
+              <Button disabled={!canEditPolicy || hasChanges || rolesLoading} onClick={handleInitPermissions} loading={saving}>
                 {t('permissions.buttons.init')}
               </Button>
-              <Button icon={<RefreshCw className="w-4 h-4" />} onClick={handleReset}>
+              <Button icon={<RefreshCw className="w-4 h-4" />} disabled={!canChange || !hasChanges} onClick={handleReset}>
                 {t('permissions.buttons.reset')}
               </Button>
               <Button
@@ -918,7 +977,7 @@ const PermissionConfiguration = () => {
                 icon={<Save className="w-4 h-4" />}
                 loading={saving}
                 onClick={handleSave}
-                disabled={!hasChanges || !selectedRoleId || permissionCatalog.length === 0}
+                disabled={!canChange || !hasChanges || !selectedRoleId || permissionCatalog.length === 0}
               >
                 {saving ? t('permissions.buttons.saving') : t('permissions.buttons.save')}
               </Button>
@@ -1007,7 +1066,15 @@ const PermissionConfiguration = () => {
 
       {/* 权限配置内容 */}
       <Card className="enterprise-card">
-        {loading ? (
+        {catalogFailed ? (
+          <Alert type="error" showIcon title="角色或权限目录加载失败"
+            action={<Button onClick={loadRoles}>重新加载</Button>} />
+        ) : failedRole && selectedRoleId ? (
+          <Alert type="error" showIcon title={`无法加载「${selectedName}」的权限`}
+            action={<Button onClick={() => loadRolePermissions(selectedRoleId, catalogModules)}>重试</Button>} />
+        ) : !selectedRoleId ? (
+          <Alert type="info" showIcon title="请先选择角色，再查看和配置权限" />
+        ) : loading || loadedRole !== selectedRoleId ? (
           <div className="flex flex-col gap-3 justify-center items-center py-20">
             {/* antd v6：Spin 的 tip 仅在嵌套模式下生效，改为独立文本提示 */}
             <Spin size="large" />

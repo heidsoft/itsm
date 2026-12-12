@@ -51,3 +51,13 @@ it.each(['/api/v1/tickets', '/api/v1/changes', '/api/v1/service-requests'])('任
   fireEvent.click(retry);
   await waitFor(() => expect(screen.queryByRole('button', { name: /重\s*试/ })).not.toBeInTheDocument());
 });
+
+it('流程待办加载失败时保留原地重试入口', async () => {
+  mockGet.mockResolvedValue({ items: [] });
+  mockListTasks.mockRejectedValueOnce(new Error('offline')).mockResolvedValue({ items: [] });
+  renderPage();
+  const retry = await screen.findByRole('button', { name: /重\s*试/ });
+  expect(screen.queryByRole('table')).toBeNull();
+  fireEvent.click(retry);
+  await waitFor(() => expect(screen.queryByRole('button', { name: /重\s*试/ })).toBeNull());
+});

@@ -171,6 +171,17 @@ describe('CIImpactAnalysisTab', () => {
     expect(analyzeButton).toBeInTheDocument();
   });
 
+  it('请求失败时隐藏旧分析结果并支持重新执行', async () => {
+    const onAnalyze = jest.fn();
+    render(<CIImpactAnalysisTab {...defaultProps} impactError onAnalyze={onAnalyze} />);
+
+    expect(screen.getByText('影响分析加载失败')).toBeInTheDocument();
+    expect(screen.queryByText('风险等级')).not.toBeInTheDocument();
+    expect(screen.queryByText('点击上方按钮执行影响分析')).not.toBeInTheDocument();
+    await userEvent.click(screen.getByRole('button', { name: '执行影响分析' }));
+    expect(onAnalyze).toHaveBeenCalledTimes(1);
+  });
+
   it('没有影响分析数据应显示空状态', () => {
     render(<CIImpactAnalysisTab {...defaultProps} impactAnalysis={null} />);
 

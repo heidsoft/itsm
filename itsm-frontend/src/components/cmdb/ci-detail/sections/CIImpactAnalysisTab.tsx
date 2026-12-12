@@ -15,12 +15,14 @@ const { Text } = Typography;
 interface CIImpactAnalysisTabProps {
   impactAnalysis: ImpactAnalysisData | null;
   impactLoading: boolean;
+  impactError?: boolean;
   onAnalyze: () => void;
 }
 
 export const CIImpactAnalysisTab: React.FC<CIImpactAnalysisTabProps> = ({
   impactAnalysis,
   impactLoading,
+  impactError,
   onAnalyze,
 }) => {
   const { t } = useI18n();
@@ -145,7 +147,11 @@ export const CIImpactAnalysisTab: React.FC<CIImpactAnalysisTabProps> = ({
         执行影响分析
       </Button>
 
-      {impactAnalysis && (
+      {impactError && !impactLoading && (
+        <Alert type="error" showIcon title="影响分析加载失败" description="请重新执行分析，获取当前影响范围。" />
+      )}
+
+      {impactAnalysis && !impactError && (
         <>
           <Alert
             title="风险等级"
@@ -194,7 +200,7 @@ export const CIImpactAnalysisTab: React.FC<CIImpactAnalysisTabProps> = ({
         </>
       )}
 
-      {!impactAnalysis && !impactLoading && (
+      {!impactAnalysis && !impactLoading && !impactError && (
         <Empty description="点击上方按钮执行影响分析" />
       )}
     </Card>

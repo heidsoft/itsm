@@ -633,18 +633,17 @@ const BPMNDesigner: React.FC<BPMNDesignerProps> = ({
   );
 
   // 缩放
-  const handleZoom = useCallback((delta: number) => {
+  const handleZoom = useCallback((delta: number | 'original') => {
     if (!modelerRef.current) return;
     try {
       const canvas = modelerRef.current.get('canvas') as {
         zoom: (level: number) => void;
         viewbox: () => { scale: number };
       };
-      const currentScale = canvas.viewbox().scale;
-      const newZoom = Math.min(Math.max(currentScale + delta, 0.2), 4);
-      canvas.zoom(newZoom);
+      const scale = delta === 'original' ? 1 : Math.min(Math.max(canvas.viewbox().scale + delta, 0.2), 4);
+      canvas.zoom(scale);
     } catch (err) {
-      console.error('Zoom failed:', err);
+      messageRef.current.error(tRef.current('bpmnDesigner.buttons.zoomFailed'));
     }
   }, []);
 
@@ -655,7 +654,7 @@ const BPMNDesigner: React.FC<BPMNDesignerProps> = ({
       const canvas = modelerRef.current.get('canvas') as { zoom: (level: string) => void };
       canvas.zoom('fit-viewport');
     } catch (err) {
-      console.error('Fit viewport failed:', err);
+      messageRef.current.error(tRef.current('bpmnDesigner.buttons.zoomFailed'));
     }
   }, []);
 
@@ -1032,6 +1031,7 @@ const BPMNDesigner: React.FC<BPMNDesignerProps> = ({
   }, []);
 
   const handleSearchKeyDown = (event: React.KeyboardEvent<HTMLInputElement>) => {
+    if (event.nativeEvent.isComposing || event.keyCode === 229) return;
     if (event.key === 'Escape') {
       event.preventDefault();
       closeSearch();
@@ -1261,7 +1261,7 @@ const BPMNDesigner: React.FC<BPMNDesignerProps> = ({
       const canvas = modelerRef.current.get('canvas') as { zoom: (level: string) => void };
       canvas?.zoom('fit-viewport');
     } catch (err) {
-      console.error('Fit viewport failed:', err);
+      messageRef.current.error(tRef.current('bpmnDesigner.buttons.zoomFailed'));
     }
   }, []);
 
@@ -1371,6 +1371,7 @@ const BPMNDesigner: React.FC<BPMNDesignerProps> = ({
   // 键盘快捷键处理
   useEffect(() => {
     const handleKeyDown = (e: KeyboardEvent) => {
+      if (e.isComposing || e.keyCode === 229) return;
       const mod = e.ctrlKey || e.metaKey;
       const key = e.key.toLowerCase();
 
@@ -1715,6 +1716,7 @@ const BPMNDesigner: React.FC<BPMNDesignerProps> = ({
                 style={{ flex: 1, minWidth: 0 }}
               />
               <span
+                aria-live="polite"
                 style={{
                   minWidth: 52,
                   textAlign: 'center',
@@ -1841,18 +1843,28 @@ const BPMNDesigner: React.FC<BPMNDesignerProps> = ({
             type="text"
             size="small"
             icon={<ZoomOut size={16} />}
+            disabled={zoom <= 0.2}
             onClick={() => handleZoom(-0.1)}
           />
         </Tooltip>
-        <span style={{ minWidth: 50, textAlign: 'center', lineHeight: '28px', fontSize: '12px' }}>
-          {Math.round(zoom * 100)}%
-        </span>
+        <Tooltip title={t('bpmnDesigner.buttons.originalSize')}>
+          <Button
+            type="text"
+            size="small"
+            className="min-w-14 tabular-nums"
+            aria-label={t('bpmnDesigner.buttons.originalSize')}
+            onClick={() => handleZoom('original')}
+          >
+            {Math.round(zoom * 100)}%
+          </Button>
+        </Tooltip>
         <Tooltip title={t('bpmnDesigner.buttons.zoomIn')}>
           <Button
             aria-label={t('bpmnDesigner.buttons.zoomIn')}
             type="text"
             size="small"
             icon={<ZoomIn size={16} />}
+            disabled={zoom >= 4}
             onClick={() => handleZoom(0.1)}
           />
         </Tooltip>

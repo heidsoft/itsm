@@ -1,8 +1,17 @@
+jest.mock('@/lib/hooks/use-permissions', () => ({
+  usePermissions: () => ({ hasPermission: () => true }),
+}));
 import { fireEvent, render, screen, waitFor } from '@testing-library/react';
 import { App } from 'antd';
 import { UserApi } from '@/lib/api/user-api';
 import { RoleAPI } from '@/lib/api/role-api';
 import UserManagementPage from '../page';
+
+jest.mock('@/lib/services/department-service', () => ({
+  departmentService: { getDepartmentTree: jest.fn().mockResolvedValue([
+    { name: '研发中心', children: [{ name: '质量工程部' }] },
+  ]) },
+}));
 
 jest.mock('@/lib/api/user-api', () => ({
   UserApi: {

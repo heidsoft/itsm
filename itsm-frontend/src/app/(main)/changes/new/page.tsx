@@ -1,6 +1,8 @@
 'use client';
 
-import React, { useState } from 'react';
+import React, { useRef, useState } from 'react';
+import { serverErrorMessage } from '@/lib/api/http-client';
+import { useUnsavedChangesGuard } from '@/components/cmdb/useUnsavedChangesGuard';
 import { useRouter } from 'next/navigation';
 import {
   App,
@@ -17,13 +19,14 @@ import {
 } from 'antd';
 import { ArrowLeft } from 'lucide-react';
 import dayjs, { type Dayjs } from 'dayjs';
+import AffectedCISelect from '@/components/change/AffectedCISelect';
 import { ChangeApi, type ChangeRequest } from '@/lib/api/change-api';
 import { useI18n } from '@/lib/i18n';
 
 const { Title, Text } = Typography;
 const { TextArea } = Input;
 
-// 表单值类型：DatePicker 用 Dayjs，affectedCis 用字符串
+// 表单值类型：DatePicker 用 Dayjs，affectedCis 用配置项 ID 字符串数组
 interface ChangeFormValues {
   title: string;
   description: string;
@@ -33,7 +36,7 @@ interface ChangeFormValues {
   impactScope: ChangeRequest['impactScope'];
   riskLevel: ChangeRequest['riskLevel'];
   plannedRange?: [Dayjs, Dayjs];
-  affectedCisText?: string;
+  affectedCis?: string[];
   implementationPlan: string;
   rollbackPlan: string;
 }
@@ -70,17 +73,16 @@ const CreateChangePage: React.FC = () => {
   const [form] = Form.useForm<ChangeFormValues>();
   // 提交动作态（表单页首帧是空表单，无列表假空态问题）
   const [actionLoading, setActionLoading] = useState(false);
+  const submitting = useRef(false);
+  const { markDirty, clearDirty, confirmLeave } = useUnsavedChangesGuard(router);
+  const leave = () => confirmLeave(() => router.push('/changes'));
 
   const handleSubmit = async (values: ChangeFormValues) => {
+    if (submitting.current) return;
+    submitting.current = true;
     setActionLoading(true);
     try {
       const [start, end] = values.plannedRange ?? [];
-      const affectedCis =
-        values.affectedCisText
-          ?.split(/[,，\s]+/)
-          .map(s => s.trim())
-          .filter(Boolean) ?? [];
-
       const payload: ChangeRequest = {
         title: values.title.trim(),
         description: values.description.trim(),
@@ -93,36 +95,36 @@ const CreateChangePage: React.FC = () => {
         plannedEndDate: end ? end.toISOString() : undefined,
         implementationPlan: values.implementationPlan.trim(),
         rollbackPlan: values.rollbackPlan.trim(),
-        affectedCis,
+        affectedCis: values.affectedCis ?? [],
         relatedTickets: [],
       };
 
       await ChangeApi.createChange(payload);
+      clearDirty();
       message.success(t('changes.createSuccess'));
       router.push('/changes');
     } catch (err) {
-      console.error('提交变更失败:', err);
-      message.error(t('changes.createFailed'));
-    } finally {
+      message.error(serverErrorMessage(err, t('changes.createFailed')));
+      submitting.current = false;
       setActionLoading(false);
     }
   };
 
   const validateRange = (_: unknown, value?: [Dayjs, Dayjs]) => {
     if (!value || !value[0] || !value[1]) return Promise.resolve();
-    if (value[1].isBefore(value[0])) {
+    if (!value[1].isAfter(value[0], 'minute')) {
       return Promise.reject(new Error('结束时间必须晚于开始时间'));
     }
     return Promise.resolve();
   };
 
   return (
-    <div className="p-6 md:p-10 bg-gray-50 min-h-full">
+    <div className="mx-auto max-w-4xl p-4 md:p-6">
       <div className="mb-6">
         <Button
           type="link"
           icon={<ArrowLeft size={16} />}
-          onClick={() => router.back()}
+          onClick={leave}
           className="!px-0"
         >
           返回变更列表
@@ -130,7 +132,7 @@ const CreateChangePage: React.FC = () => {
         <Title level={2} className="!mb-1 !mt-2">
           新建变更请求
         </Title>
-        <Text type="secondary">提交新的 IT 基础设施或服务变更请求</Text>
+        <Text type="secondary">保存后为草稿。请在变更详情中核对实施计划和回滚方案，再提交审批。</Text>
       </div>
 
       <Card className="shadow-sm rounded-lg">
@@ -145,14 +147,15 @@ const CreateChangePage: React.FC = () => {
             riskLevel: 'medium',
           }}
           onFinish={handleSubmit}
+          onValuesChange={markDirty}
           disabled={actionLoading}
-          scrollToFirstError
+          scrollToFirstError={{ focus: true }}
         >
           <Form.Item
             label="变更标题"
             name="title"
             rules={[
-              { required: true, message: '请输入变更标题' },
+              { required: true, whitespace: true, message: '请输入变更标题' },
               { max: 200, message: '标题不超过 200 字' },
             ]}
           >
@@ -166,7 +169,7 @@ const CreateChangePage: React.FC = () => {
           <Form.Item
             label="详细描述"
             name="description"
-            rules={[{ required: true, message: '请填写详细描述' }]}
+            rules={[{ required: true, whitespace: true, message: '请填写详细描述' }]}
           >
             <TextArea
               data-testid="change-description-input"
@@ -181,7 +184,7 @@ const CreateChangePage: React.FC = () => {
             label="变更理由"
             name="justification"
             tooltip="解释为什么需要此变更，例如关联的问题或业务需求"
-            rules={[{ required: true, message: '请填写变更理由' }]}
+            rules={[{ required: true, whitespace: true, message: '请填写变更理由' }]}
           >
             <TextArea
               data-testid="change-justification-input"
@@ -251,10 +254,11 @@ const CreateChangePage: React.FC = () => {
           <Form.Item
             label="计划实施时间"
             name="plannedRange"
-            tooltip="计划开始与结束时间"
+            extra="按本地时间填写，结束时间须晚于开始时间。"
             rules={[{ validator: validateRange }]}
           >
             <DatePicker.RangePicker
+              allowEmpty={[actionLoading, actionLoading]}
               showTime={{ format: 'HH:mm' }}
               format="YYYY-MM-DD HH:mm"
               disabledDate={current => !!current && current.isBefore(dayjs().startOf('day'))}
@@ -265,21 +269,21 @@ const CreateChangePage: React.FC = () => {
 
           <Form.Item
             label="受影响的配置项"
-            name="affectedCisText"
-            tooltip="多个 CI 用逗号或空格分隔"
+            name="affectedCis"
+            extra="选择 CMDB 中的配置项，供变更影响分析使用。"
           >
-            <Input placeholder="例如：CI-ECS-001, CI-APP-CRM" allowClear />
+            <AffectedCISelect />
           </Form.Item>
 
           <Form.Item
             label="实施计划"
             name="implementationPlan"
-            rules={[{ required: true, message: '请填写实施计划' }]}
+            rules={[{ required: true, whitespace: true, message: '请填写实施计划' }]}
           >
             <TextArea
               data-testid="change-implementation-input"
               rows={5}
-              placeholder="详细描述变更的实施步骤..."
+              placeholder="按顺序列出准备工作、实施步骤和验证方法"
               showCount
               maxLength={3000}
             />
@@ -289,12 +293,12 @@ const CreateChangePage: React.FC = () => {
             label="回滚计划"
             name="rollbackPlan"
             tooltip="变更失败时如何回退"
-            rules={[{ required: true, message: '请填写回滚计划' }]}
+            rules={[{ required: true, whitespace: true, message: '请填写回滚计划' }]}
           >
             <TextArea
               data-testid="change-rollback-input"
               rows={5}
-              placeholder="详细描述如果变更失败如何回滚..."
+              placeholder="写明回滚触发条件、恢复步骤和验证方法"
               showCount
               maxLength={3000}
             />
@@ -302,7 +306,7 @@ const CreateChangePage: React.FC = () => {
 
           <Form.Item className="!mb-0 mt-4">
             <Space className="w-full justify-end">
-              <Button onClick={() => router.back()} disabled={actionLoading}>
+              <Button onClick={leave} disabled={actionLoading}>
                 取消
               </Button>
               <Button
@@ -311,7 +315,7 @@ const CreateChangePage: React.FC = () => {
                 loading={actionLoading}
                 data-testid="change-submit-button"
               >
-                提交变更请求
+                保存变更草稿
               </Button>
             </Space>
           </Form.Item>

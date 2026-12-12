@@ -48,7 +48,9 @@ import Link from 'next/link';
 import { httpClient } from '@/lib/api/http-client';
 import { WorkflowApi, type BpmnMyTask } from '@/lib/api/workflow-api';
 import { useBatchTaskDecision, type BatchDecisionResult } from '@/lib/hooks/useBatchTaskDecision';
-import { UserApi, type User } from '@/lib/api/user-api';
+import { useQuery } from '@tanstack/react-query';
+import { useDebounce } from '@/lib/component-utils';
+import { UserApi } from '@/lib/api/user-api';
 import { useAuthStore } from '@/lib/store/auth-store';
 import { usePermissions } from '@/lib/hooks/use-permissions';
 import { PERM } from '@/lib/permissions';
@@ -230,6 +232,52 @@ const legacyTypeMeta: Record<LegacyPendingItem['type'], { labelKey: string; icon
   service_request: { labelKey: 'bizServiceRequest', icon: <Headphones className="w-3 h-3 inline mr-1" /> },
 };
 
+function TaskRecipientSelect({ value, onChange, placeholder, disabled }: {
+  value?: number;
+  onChange: (id?: number) => void;
+  placeholder: string;
+  disabled: boolean;
+}) {
+  const { user, currentTenant } = useAuthStore();
+  const { t } = useI18n();
+  const tenantId = currentTenant?.id ?? user?.tenantId;
+  const [text, setText] = useState('');
+  const term = useDebounce(text.trim(), 300);
+  const ready = Boolean(tenantId && user?.id);
+  const directory = useQuery({
+    queryKey: ['approval-recipients', tenantId, user?.id, term],
+    queryFn: () => UserApi.getUsers({ page: 1, pageSize: 50, status: 'active', search: term || undefined }),
+    enabled: ready && text.trim() === term,
+    retry: false,
+  });
+  const loading = directory.isFetching || text.trim() !== term;
+  const failed = !ready || directory.isError;
+  const candidates = loading || failed ? [] : directory.data?.items.filter(u => u.active && u.id !== user?.id);
+  return (
+    <Select
+      className="mt-1 w-full"
+      aria-label={placeholder}
+      placeholder={placeholder}
+      disabled={disabled}
+      allowClear
+      loading={loading}
+      value={value}
+      onChange={id => { onChange(id); setText(''); }}
+      showSearch={{ onSearch: next => {
+        if (value && next) onChange(undefined);
+        setText(next);
+      }, filterOption: false }}
+      onOpenChange={open => { if (!open) setText(''); }}
+      options={candidates?.map(u => ({ value: u.id, label: u.name ? `${u.name}（${u.username}）` : u.username }))}
+      notFoundContent={loading ? t('approvalCenter.loading') : failed ? (
+        <span role="alert">{t('approvalCenter.usersLoadFailed')}
+          {ready && <Button type="link" onMouseDown={e => e.preventDefault()} onClick={() => void directory.refetch()}>{t('common.retry')}</Button>}
+        </span>
+      ) : t('approvalCenter.noUsers')}
+    />
+  );
+}
+
 export default function ApprovalsCenterPage() {
   const { message } = App.useApp();
   const { t } = useI18n();
@@ -273,7 +321,9 @@ export default function ApprovalsCenterPage() {
   );
 
   // BPMN 待办
-  const [taskLoading, setTaskLoading] = useState(false);
+  const [taskLoading, setTaskLoading] = useState(true);
+  const [taskFailed, setTaskFailed] = useState(false);
+  const taskRequest = React.useRef(0);
   const [tasks, setTasks] = useState<BpmnMyTask[]>([]);
   const [claiming, setClaiming] = useState<number | null>(null);
   const [decision, setDecision] = useState<{
@@ -285,6 +335,12 @@ export default function ApprovalsCenterPage() {
 
   // 批量审批
   const [selectedRowKeys, setSelectedRowKeys] = useState<number[]>([]);
+  const selectedTasks = tasks.filter(task => selectedRowKeys.includes(task.id));
+  const approvalCount = selectedTasks.filter(isApprovalTask).length;
+  const mixedSelection = approvalCount > 0 && approvalCount < selectedTasks.length;
+  const workOnly = selectedTasks.length > 0 && approvalCount === 0;
+  const batchBlocked = mixedSelection || !selectedTasks.length || taskLoading ||
+    selectedTasks.length !== selectedRowKeys.length;
   const [batchAction, setBatchAction] = useState<'approve' | 'reject' | null>(null);
   const [batchComment, setBatchComment] = useState('');
   const [batchResult, setBatchResult] = useState<BatchDecisionResult | null>(null);
@@ -295,14 +351,10 @@ export default function ApprovalsCenterPage() {
   // 委托
   const [delegation, setDelegation] = useState<{ task: BpmnMyTask } | null>(null);
   const [delegateToUserId, setDelegateToUserId] = useState<number | undefined>(undefined);
-  const [userOptions, setUserOptions] = useState<User[]>([]);
-  const [userLoading, setUserLoading] = useState(false);
 
   // 加签
   const [addApprover, setAddApprover] = useState<{ task: BpmnMyTask } | null>(null);
   const [addApproverUserId, setAddApproverUserId] = useState<number | undefined>(undefined);
-  const [addApproverUserOptions, setAddApproverUserOptions] = useState<User[]>([]);
-  const [addApproverUserLoading, setAddApproverUserLoading] = useState(false);
 
   // 旧业务参考视图
   const [legacyLoading, setLegacyLoading] = useState(false);
@@ -343,17 +395,25 @@ export default function ApprovalsCenterPage() {
   );
 
   const loadTasks = useCallback(async () => {
+    const request = ++taskRequest.current;
     setTaskLoading(true);
     try {
       const res = await WorkflowApi.listMyApprovalTasks({ page: 1, pageSize: 100 });
+      if (request !== taskRequest.current) return;
+      setTaskFailed(false);
       // 后端仅支持单状态过滤，这里客户端过滤出待处理任务
-      setTasks(res.items.filter((t) => PENDING_TASK_STATUSES.has((t.status || '').toLowerCase())));
+      const pending = res.items.filter(task => PENDING_TASK_STATUSES.has((task.status || '').toLowerCase()));
+      setTasks(pending);
+      setSelectedRowKeys(keys => keys.filter(id => pending.some(task => task.id === id)));
     } catch {
-      message.error(t('approvalCenter.loadTasksFailed'));
+      if (request !== taskRequest.current) return;
+      setTaskFailed(true);
+      setTasks([]);
+      setSelectedRowKeys([]);
     } finally {
-      setTaskLoading(false);
+      if (request === taskRequest.current) setTaskLoading(false);
     }
-  }, [message, t]);
+  }, [t]);
 
   const [legacyError, setLegacyError] = useState<string | null>(null);
 
@@ -479,7 +539,7 @@ export default function ApprovalsCenterPage() {
   };
 
   const submitBatch = async () => {
-    if (!batchAction || selectedRowKeys.length === 0) return;
+    if (!batchAction || batchBlocked || batchRunning) return;
     const comment = batchComment.trim();
     if (batchAction === 'reject' && !comment) {
       message.warning(t('approvalCenter.rejectCommentRequired'));
@@ -505,22 +565,13 @@ export default function ApprovalsCenterPage() {
     loadLegacy();
   };
 
-  const openDelegation = async (task: BpmnMyTask) => {
+  const openDelegation = (task: BpmnMyTask) => {
     setDelegation({ task });
     setDelegateToUserId(undefined);
-    setUserLoading(true);
-    try {
-      const res = await UserApi.getUsers({ page: 1, pageSize: 200 });
-      setUserOptions(res.items.filter((u) => u.id !== user?.id && u.active));
-    } catch {
-      message.error(t('approvalCenter.usersLoadFailed'));
-    } finally {
-      setUserLoading(false);
-    }
   };
 
   const submitDelegation = async () => {
-    if (!delegation || !delegateToUserId) return;
+    if (submitting || !delegation || !delegateToUserId) return;
     setSubmitting(true);
     try {
       await WorkflowApi.submitTaskDecision(delegation.task.id, {
@@ -537,22 +588,13 @@ export default function ApprovalsCenterPage() {
     }
   };
 
-  const openAddApprover = async (task: BpmnMyTask) => {
+  const openAddApprover = (task: BpmnMyTask) => {
     setAddApprover({ task });
     setAddApproverUserId(undefined);
-    setAddApproverUserLoading(true);
-    try {
-      const res = await UserApi.getUsers({ page: 1, pageSize: 200 });
-      setAddApproverUserOptions(res.items.filter((u) => u.id !== user?.id && u.active));
-    } catch {
-      message.error(t('approvalCenter.usersLoadFailed'));
-    } finally {
-      setAddApproverUserLoading(false);
-    }
   };
 
   const submitAddApprover = async () => {
-    if (!addApprover || !addApproverUserId) return;
+    if (submitting || !addApprover || !addApproverUserId) return;
     setSubmitting(true);
     try {
       await WorkflowApi.submitTaskDecision(addApprover.task.id, {
@@ -832,7 +874,7 @@ export default function ApprovalsCenterPage() {
           <div>
             <Title level={3} className="!mb-0 !text-xl md:!text-2xl">{t('approvalCenter.title')}</Title>
             <Text type="secondary" className="text-sm">
-              {user?.username
+              {taskLoading || taskFailed ? null : user?.username
                 ? t('approvalCenter.greetingWithName', { username: user.username, count: tasks.length })
                 : t('approvalCenter.greeting', { count: tasks.length })}
             </Text>
@@ -854,7 +896,7 @@ export default function ApprovalsCenterPage() {
             <div className="flex items-center justify-between">
               <div>
                 <div className="text-xs md:text-sm text-gray-500">{t('approvalCenter.statProcessTasks')}</div>
-                <div className="text-2xl md:text-3xl font-bold text-blue-600">{tasks.length}</div>
+                <div className="text-2xl md:text-3xl font-bold text-blue-600">{taskLoading || taskFailed ? '—' : tasks.length}</div>
               </div>
               <div className="w-10 h-10 md:w-12 md:h-12 rounded-lg bg-blue-50 flex items-center justify-center">
                 <GitBranch className="text-lg md:text-xl text-blue-500" />
@@ -868,7 +910,7 @@ export default function ApprovalsCenterPage() {
               <div>
                 <div className="text-xs md:text-sm text-gray-500">{t('approvalCenter.statClaimable')}</div>
                 <div className="text-2xl md:text-3xl font-bold text-amber-500">
-                  {tasks.filter((t) => !t.assignee).length}
+                  {taskLoading || taskFailed ? '—' : tasks.filter((t) => !t.assignee).length}
                 </div>
               </div>
               <div className="w-10 h-10 md:w-12 md:h-12 rounded-lg bg-amber-50 flex items-center justify-center">
@@ -882,7 +924,7 @@ export default function ApprovalsCenterPage() {
             <div className="flex items-center justify-between">
               <div>
                 <div className="text-xs md:text-sm text-gray-500">{t('approvalCenter.statLegacy')}</div>
-                <div className="text-2xl md:text-3xl font-bold text-purple-600">{legacyItems.length}</div>
+                <div className="text-2xl md:text-3xl font-bold text-purple-600">{legacyLoading || legacyError ? '—' : legacyItems.length}</div>
               </div>
               <div className="w-10 h-10 md:w-12 md:h-12 rounded-lg bg-purple-50 flex items-center justify-center">
                 <Clock className="text-lg md:text-xl text-purple-500" />
@@ -908,20 +950,23 @@ export default function ApprovalsCenterPage() {
               ),
               children: taskLoading ? (
                 <LoadingSkeleton />
+              ) : taskFailed ? (
+                <Alert type="error" showIcon title={t('approvalCenter.loadTasksFailed')}
+                  action={<Button onClick={() => void loadTasks()}>{t('common.retry')}</Button>} />
               ) : (
                 <div className="space-y-3">
                   <div className="flex flex-wrap items-center gap-2">
                     <Button
                       type="primary"
-                      disabled={selectedRowKeys.length === 0}
+                      disabled={batchBlocked || batchRunning}
                       loading={batchRunning}
                       onClick={() => openBatch('approve')}
                     >
-                      {t('approvalCenter.batchApprove')}
+                      {t(workOnly ? 'approvalCenter.batchComplete' : 'approvalCenter.batchApprove')}
                     </Button>
                     <Button
                       danger
-                      disabled={selectedRowKeys.length === 0}
+                      disabled={batchBlocked || batchRunning}
                       loading={batchRunning}
                       onClick={() => openBatch('reject')}
                     >
@@ -930,6 +975,7 @@ export default function ApprovalsCenterPage() {
                     <Text type="secondary" className="text-sm">
                       {t('approvalCenter.batchSelected', { count: selectedRowKeys.length })}
                     </Text>
+                    {mixedSelection && <Text type="warning">{t('approvalCenter.batchMixed')}</Text>}
                   </div>
                   {batchResult && batchResult.failedIds.length > 0 && (
                     <Alert
@@ -1140,17 +1186,18 @@ export default function ApprovalsCenterPage() {
         title={
           batchAction === 'reject'
             ? t('approvalCenter.batchRejectTitle')
-            : t('approvalCenter.batchApproveTitle')
+            : t(workOnly ? 'approvalCenter.batchComplete' : 'approvalCenter.batchApproveTitle')
         }
         open={!!batchAction}
         onOk={submitBatch}
-        onCancel={() => setBatchAction(null)}
+        onCancel={() => { if (!batchRunning) setBatchAction(null); }}
+        cancelButtonProps={{ disabled: batchRunning }}
         okText={
           batchAction === 'reject'
             ? t('approvalCenter.confirmReject')
-            : t('approvalCenter.confirmApprove')
+            : t(workOnly ? 'approvalCenter.confirmComplete' : 'approvalCenter.confirmApprove')
         }
-        okButtonProps={{ danger: batchAction === 'reject', loading: batchRunning }}
+        okButtonProps={{ danger: batchAction === 'reject', loading: batchRunning, disabled: batchBlocked }}
         cancelText={t('approvalCenter.cancel')}
         destroyOnHidden
       >
@@ -1158,9 +1205,14 @@ export default function ApprovalsCenterPage() {
           <Text type="secondary">
             {t('approvalCenter.batchSelected', { count: selectedRowKeys.length })}
           </Text>
+          <ul className="max-h-44 overflow-y-auto rounded border p-2 text-sm">
+            {selectedTasks.map(task => (
+              <li key={task.id}>#{task.id} · {task.taskName || task.taskDefinitionKey} · {task.processInstanceKey}</li>
+            ))}
+          </ul>
           <div>
             <Text type="secondary">
-              {t('approvalCenter.batchCommentLabel')}
+              {t(workOnly && batchAction !== 'reject' ? 'approvalCenter.lblWorkComment' : 'approvalCenter.batchCommentLabel')}
               {batchAction === 'reject'
                 ? t('approvalCenter.commentRequiredSuffix')
                 : t('approvalCenter.commentOptionalSuffix')}
@@ -1173,7 +1225,7 @@ export default function ApprovalsCenterPage() {
               placeholder={
                 batchAction === 'reject'
                   ? t('approvalCenter.placeholderReject')
-                  : t('approvalCenter.placeholderApprove')
+                  : t(workOnly ? 'approvalCenter.placeholderWork' : 'approvalCenter.placeholderApprove')
               }
               maxLength={500}
               showCount
@@ -1187,7 +1239,7 @@ export default function ApprovalsCenterPage() {
         title={t('approvalCenter.delegateTitle')}
         open={!!delegation}
         onOk={submitDelegation}
-        onCancel={() => setDelegation(null)}
+        onCancel={() => !submitting && setDelegation(null)}
         okText={t('approvalCenter.confirmDelegate')}
         okButtonProps={{ disabled: !delegateToUserId, loading: submitting }}
         cancelText={t('approvalCenter.cancel')}
@@ -1210,19 +1262,11 @@ export default function ApprovalsCenterPage() {
             })()}
             <div>
               <Text type="secondary">{t('approvalCenter.lblDelegateTo')}</Text>
-              <Select
-                className="mt-1 w-full"
+              <TaskRecipientSelect
                 placeholder={t('approvalCenter.placeholderSelectDelegate')}
-                loading={userLoading}
+                disabled={submitting}
                 value={delegateToUserId}
                 onChange={setDelegateToUserId}
-                showSearch
-                optionFilterProp="label"
-                options={userOptions.map((u) => ({
-                  value: u.id,
-                  label: `${u.name}（${u.username}）`,
-                }))}
-                notFoundContent={userLoading ? t('approvalCenter.loading') : t('approvalCenter.noUsers')}
               />
             </div>
             <div className="text-xs text-gray-400">
@@ -1237,7 +1281,7 @@ export default function ApprovalsCenterPage() {
         title={t('approvalCenter.addApproverTitle')}
         open={!!addApprover}
         onOk={submitAddApprover}
-        onCancel={() => setAddApprover(null)}
+        onCancel={() => !submitting && setAddApprover(null)}
         okText={t('approvalCenter.confirmAddApprover')}
         okButtonProps={{ disabled: !addApproverUserId, loading: submitting }}
         cancelText={t('approvalCenter.cancel')}
@@ -1260,19 +1304,11 @@ export default function ApprovalsCenterPage() {
             })()}
             <div>
               <Text type="secondary">{t('approvalCenter.lblAddApproverTo')}</Text>
-              <Select
-                className="mt-1 w-full"
+              <TaskRecipientSelect
                 placeholder={t('approvalCenter.placeholderSelectAddApprover')}
-                loading={addApproverUserLoading}
+                disabled={submitting}
                 value={addApproverUserId}
                 onChange={setAddApproverUserId}
-                showSearch
-                optionFilterProp="label"
-                options={addApproverUserOptions.map((u) => ({
-                  value: u.id,
-                  label: `${u.name}（${u.username}）`,
-                }))}
-                notFoundContent={addApproverUserLoading ? t('approvalCenter.loading') : t('approvalCenter.noUsers')}
               />
             </div>
             <div className="text-xs text-gray-400">

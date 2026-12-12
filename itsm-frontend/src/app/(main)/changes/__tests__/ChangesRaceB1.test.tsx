@@ -16,15 +16,20 @@ jest.mock('@/lib/api/change-api', () => ({
   ChangeApi: { getChanges: jest.fn(), getChangeStats: jest.fn(), getCalendar: jest.fn() },
 }));
 jest.mock('@/components/layout/BusinessPageTemplate', () => ({
-  BusinessPageTemplate: ({ children, stats, statsLoading, extraActions }: {
+  BusinessPageTemplate: ({ children, stats, statsLoading, onRefresh, tabs, onTabChange }: {
     children: React.ReactNode;
     stats: { value: number }[];
     statsLoading: boolean;
-    extraActions: { key: string; onClick: () => void }[];
+    onRefresh: () => void;
+    tabs: { key: string; label: string }[];
+    onTabChange: (key: string) => void;
   }) => <div>
     <div data-testid="stats">{stats[0].value}</div>
     <div data-testid="stats-loading">{String(statsLoading)}</div>
-    <button onClick={extraActions.find(action => action.key === 'refresh')?.onClick}>刷新数据</button>
+    <button onClick={onRefresh}>刷新数据</button>
+    {tabs.map(tab => (
+      <button key={tab.key} onClick={() => onTabChange(tab.key)}>{tab.label}</button>
+    ))}
     {children}
   </div>,
 }));

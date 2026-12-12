@@ -12,7 +12,7 @@ import {
   UserX,
 } from 'lucide-react';
 
-import React, { useState, useEffect } from 'react';
+import React, { useState, useEffect, useRef } from 'react';
 import {
   Card,
   Table,
@@ -40,7 +40,10 @@ import {
   MSP_ROLE_OPTIONS,
   resolveRoleTags,
 } from '@/lib/api/user-api';
-import { RoleAPI } from '@/lib/api/role-api';
+import { departmentService, type Department } from '@/lib/services/department-service';
+import { loadRoleOptions } from '../lib/roleOptions';
+import { usePermissions } from '@/lib/hooks/use-permissions';
+import { PERM } from '@/lib/permissions';
 import type { Role } from '@/lib/api/api-config';
 import { useAuthStore, useAuthStoreHydration } from '@/lib/store/auth-store';
 import { useI18n } from '@/lib/i18n/useI18n';
@@ -55,6 +58,9 @@ const UserManagement: React.FC = () => {
   const { message, modal } = App.useApp();
   const { t } = useI18n();
   const { currentTenant } = useAuthStore();
+  const { hasPermission } = usePermissions();
+  const canWrite = hasPermission(PERM.user.write);
+  const canDelete = hasPermission(PERM.user.delete);
   useAuthStoreHydration();
 
   // 状态管理
@@ -78,6 +84,46 @@ const UserManagement: React.FC = () => {
     search: '',
   });
   const [departments, setDepartments] = useState<string[]>([]);
+  const [departmentLoading, setDepartmentLoading] = useState(true);
+  const [departmentError, setDepartmentError] = useState(false);
+  const [departmentRetry, setDepartmentRetry] = useState(0);
+  useEffect(() => {
+    let active = true;
+    setDepartments([]);
+    setDepartmentError(false);
+    setDepartmentLoading(true);
+    departmentService.getDepartmentTree().then(tree => {
+      if (!active) return;
+      const names = new Set<string>();
+      const visit = (nodes: Department[]) => {
+        for (const node of nodes) {
+          if (node.name) names.add(node.name);
+          if (node.children) visit(node.children);
+        }
+      };
+      visit(tree);
+      setDepartments(Array.from(names).sort((a, b) => a.localeCompare(b, 'zh-CN')));
+    }).catch(() => {
+      if (active) setDepartmentError(true);
+    }).finally(() => {
+      if (active) setDepartmentLoading(false);
+    });
+    return () => { active = false; };
+  }, [currentTenant?.id, departmentRetry]);
+
+  const departmentProps = {
+    allowClear: true,
+    showSearch: { optionFilterProp: 'label' },
+    loading: departmentLoading,
+    options: departments.map(name => ({ value: name, label: name })),
+    notFoundContent: departmentLoading ? '正在加载部门…' : departmentError ? (
+      <span role="alert">部门目录加载失败
+        <Button type="link" onMouseDown={event => event.preventDefault()}
+          onClick={() => setDepartmentRetry(prev => prev + 1)}>重试</Button>
+      </span>
+    ) : departments.length ? '没有匹配的部门' : '暂无部门，请先在部门管理中创建',
+  };
+  const userRequest = useRef(0);
   // RBAC 角色（roles 表，供表单多选与列表展示）
   const [rbacRoles, setRbacRoles] = useState<Role[]>([]);
 
@@ -94,6 +140,7 @@ const UserManagement: React.FC = () => {
 
   // 加载用户列表
   const loadUsers = async () => {
+    const request = ++userRequest.current;
     setListLoading(true);
     try {
       const params = {
@@ -104,38 +151,62 @@ const UserManagement: React.FC = () => {
         search: filters.search || undefined,
       };
       const response = await UserApi.getUsers(params);
+      if (request !== userRequest.current) return;
       setUsers(response.items);
       setPagination(prev => ({ ...prev, total: response.total }));
 
-      // 从用户数据派生部门列表（去重+排序）
-      const depts = Array.from(new Set(response.items.map((u: User) => u.department).filter(Boolean) as string[])).sort();
-      setDepartments(depts);
-
       const userStats = await UserApi.getUserStats(currentTenant?.id);
+      if (request !== userRequest.current) return;
       setStats(userStats);
       setLoadError(null);
     } catch (error) {
+      if (request !== userRequest.current) return;
       setLoadError(t('users.messages.loadFailed'));
       message.error(t('users.messages.loadFailed'));
     } finally {
-      setListLoading(false);
+      if (request === userRequest.current) setListLoading(false);
     }
   };
 
   useEffect(() => {
     loadUsers();
-  }, [pagination.current, pagination.pageSize, filters]);
+    return () => { userRequest.current += 1; };
+  }, [pagination.current, pagination.pageSize, filters, currentTenant?.id]);
 
-  // 加载 RBAC 角色列表（表单下拉数据源）
+  const [roleLoading, setRoleLoading] = useState(true);
+  const [roleError, setRoleError] = useState(false);
+  const [roleRetry, setRoleRetry] = useState(0);
   useEffect(() => {
-    // 100 是平台接受的上限：200 会被后端静默回落成 20 条，下拉里的角色因此凭空少一批。
-    RoleAPI.getRoles({ page: 1, pageSize: 100 })
-      .then(res => setRbacRoles(res.items))
-      .catch(() => {
-        // 角色加载失败不阻断用户管理主流程
-        setRbacRoles([]);
-      });
-  }, []);
+    let cancelled = false;
+    setRoleLoading(true);
+    setRoleError(false);
+    setRbacRoles([]);
+    loadRoleOptions().then(items => {
+      if (!cancelled) setRbacRoles(items);
+    }).catch(() => {
+      if (!cancelled) setRoleError(true);
+    }).finally(() => {
+      if (!cancelled) setRoleLoading(false);
+    });
+    return () => { cancelled = true; };
+  }, [currentTenant?.id, roleRetry]);
+
+  const roleSelectProps = {
+    showSearch: { optionFilterProp: 'label' },
+    disabled: roleLoading || roleError,
+    loading: roleLoading,
+    placeholder: roleError ? '无法加载角色' : '请选择附加角色',
+    options: rbacRoles.map(r => ({
+      value: r.id, label: r.status === 'inactive' ? r.name + '（已停用）' : r.name,
+      disabled: r.status === 'inactive',
+    })),
+    notFoundContent: '暂无匹配角色',
+  };
+  const roleHelp = roleError && (
+    <span>角色目录加载失败，已有授权保持不变。
+      <Button type="link" size="small" onClick={() => setRoleRetry(n => n + 1)}>重试</Button>
+    </span>
+  );
 
   // 创建用户
   const handleCreateUser = async (values: {
@@ -198,8 +269,9 @@ const UserManagement: React.FC = () => {
         department: values.department,
         phone: values.phone,
         role: values.role,
-        // 显式传当前表单值：后端非 undefined 时整体替换 user_roles 边
-        roleIds: values.roleIds ?? [],
+        // 仅用户主动修改时替换附加角色，避免保存联系方式时覆盖并发授权。
+        ...(editForm.isFieldTouched('roleIds') && !roleError && !roleLoading
+          ? { roleIds: values.roleIds ?? [] } : {}),
         // MSP 员工身份：undefined=不动，''=清空。
         // 不传时后端保持原值；传空串表示显式解除 MSP 身份。
         ...(values.mspRole !== undefined ? { mspRole: values.mspRole } : {}),
@@ -347,7 +419,16 @@ const UserManagement: React.FC = () => {
           aria-label={`切换用户 ${record.name} 的启用状态`}
           checked={active}
           loading={actionLoading}
-          onChange={() => handleToggleUserStatus(record.id, active)}
+          disabled={!canWrite}
+          onChange={() => {
+            if (!active) return void handleToggleUserStatus(record.id, false);
+            modal.confirm({
+              title: `停用「${record.name}」（${record.username}）？`,
+              content: '该用户将无法再登录系统。请先核对其待办任务。',
+              okText: '确认停用', cancelText: '取消', okButtonProps: { danger: true },
+              onOk: () => handleToggleUserStatus(record.id, true),
+            });
+          }}
           checkedChildren={t('users.statusTag.active')}
           unCheckedChildren={t('users.statusTag.deactivated')}
         />
@@ -369,11 +450,12 @@ const UserManagement: React.FC = () => {
           menu={{
             items: [
               {
-                key: 'edit',
+                key: 'edit', disabled: !canWrite,
                 label: t('common.edit'),
                 icon: <Edit size={16} />,
                 onClick: () => {
                   setSelectedUser(record);
+                  editForm.resetFields();
                   editForm.setFieldsValue({
                     ...record,
                     role: record.role || undefined,
@@ -381,11 +463,12 @@ const UserManagement: React.FC = () => {
                     // MSP 员工身份：后端可能返回 undefined（未设置）。
                     mspRole: record.mspRole || undefined,
                   });
+                  editForm.setFields([{ name: 'roleIds', touched: false }]);
                   setIsEditModalVisible(true);
                 },
               },
               {
-                key: 'password',
+                key: 'password', disabled: !canWrite,
                 label: t('users.actions.resetPassword'),
                 icon: <Key size={16} />,
                 onClick: () => {
@@ -397,7 +480,7 @@ const UserManagement: React.FC = () => {
                 type: 'divider',
               },
               {
-                key: 'delete',
+                key: 'delete', disabled: !canDelete,
                 label: t('common.delete'),
                 icon: <Trash2 size={16} />,
                 danger: true,
@@ -490,11 +573,10 @@ const UserManagement: React.FC = () => {
               />
               <Select
                 placeholder={t('users.filter.department')}
-                style={{ width: 160 }}
-                allowClear
-                showSearch
+                style={{ width: 180 }}
+                aria-label="按部门筛选"
+                {...departmentProps}
                 onChange={value => handleFilterChange('department', value || '')}
-                options={departments.map(d => ({ value: d, label: d }))}
               />
             </Space>
           </Col>
@@ -503,7 +585,7 @@ const UserManagement: React.FC = () => {
               <Button
                 type="primary"
                 icon={<Plus size={16} />}
-                onClick={() => setIsCreateModalVisible(true)}
+                disabled={!canWrite} onClick={() => setIsCreateModalVisible(true)}
               >
 {t('users.createUser')}
               </Button>
@@ -553,7 +635,7 @@ const UserManagement: React.FC = () => {
           </div>
         ) : users.length === 0 && !listLoading ? (
           <Empty description={t('users.empty')} image={Empty.PRESENTED_IMAGE_SIMPLE}>
-            <Button type="primary" onClick={() => setIsCreateModalVisible(true)}>
+            <Button type="primary" disabled={!canWrite} onClick={() => setIsCreateModalVisible(true)}>
 {t('users.createFirst')}
             </Button>
           </Empty>
@@ -637,7 +719,7 @@ const UserManagement: React.FC = () => {
           <Row gutter={16}>
             <Col span={12}>
               <Form.Item name="department" label={t('users.columns.department')}>
-                <Select placeholder={t('users.form.departmentPlaceholder')} options={[{ value: 'IT部门', label: 'IT部门' }, { value: '财务部门', label: '财务部门' }, { value: '人事部门', label: '人事部门' }, { value: '市场部门', label: '市场部门' }]} />
+                <Select placeholder={t('users.form.departmentPlaceholder')} {...departmentProps} />
               </Form.Item>
             </Col>
             <Col span={12}>
@@ -668,13 +750,11 @@ const UserManagement: React.FC = () => {
               </Form.Item>
             </Col>
             <Col span={12}>
-              <Form.Item name="roleIds" label="附加角色（可多选）" tooltip="专职经理角色（变更/问题/知识/CMDB/服务目录）与 MSP 协作角色在此叠加授予，与主角色权限取并集。">
+              <Form.Item name="roleIds" extra={roleHelp} label="附加角色（可多选）" tooltip="专职经理角色（变更/问题/知识/CMDB/服务目录）与 MSP 协作角色在此叠加授予，与主角色权限取并集。">
                 <Select
                   mode="multiple"
                   allowClear
-                  placeholder="请选择附加角色"
-                  optionFilterProp="label"
-                  options={rbacRoles.map(r => ({ value: r.id, label: r.name }))}
+                  {...roleSelectProps}
                 />
               </Form.Item>
             </Col>
@@ -764,13 +844,11 @@ const UserManagement: React.FC = () => {
           </Row>
           <Row gutter={16}>
             <Col span={12}>
-              <Form.Item name="roleIds" label="附加角色（可多选）" tooltip="专职经理角色（变更/问题/知识/CMDB/服务目录）与 MSP 协作角色在此叠加授予，与主角色权限取并集。">
+              <Form.Item name="roleIds" extra={roleHelp} label="附加角色（可多选）" tooltip="专职经理角色（变更/问题/知识/CMDB/服务目录）与 MSP 协作角色在此叠加授予，与主角色权限取并集。">
                 <Select
                   mode="multiple"
                   allowClear
-                  placeholder="请选择附加角色"
-                  optionFilterProp="label"
-                  options={rbacRoles.map(r => ({ value: r.id, label: r.name }))}
+                  {...roleSelectProps}
                 />
               </Form.Item>
             </Col>
@@ -778,8 +856,7 @@ const UserManagement: React.FC = () => {
           <Form.Item name="department" label={t('users.department')}>
             <Select
               placeholder={t('users.form.departmentPlaceholder')}
-              allowClear
-              options={departments.map(dept => ({ value: dept, label: dept }))}
+              {...departmentProps}
             />
           </Form.Item>
           <Form.Item>

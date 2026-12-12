@@ -82,13 +82,13 @@ export default function EditServicePage() {
           <Form.Item
             label={t('service.deliveryTime')}
             name="deliveryTime"
-            extra="后端按自然日保存，范围 1–3650 天"
+            extra="按自然日计算，可填写 1 至 3650 天"
             rules={[{ type: 'integer', min: 1, max: 3650, message: '交付天数必须是 1 到 3650 之间的整数' }]}
           >
             <InputNumber min={1} max={3650} precision={0} className="w-full" suffix="天" />
           </Form.Item>
-          <Form.Item label={t('ticketDetail.labelStatus')} name="status" valuePropName="checked">
-            <Switch checkedChildren="enabled" unCheckedChildren="disabled" />
+          <Form.Item label="服务状态" extra="停用后，用户将无法提交新的服务申请。" name="status" valuePropName="checked">
+            <Switch checkedChildren="已启用" unCheckedChildren="已停用" />
           </Form.Item>
           <Form.Item>
             <div className="flex gap-4">

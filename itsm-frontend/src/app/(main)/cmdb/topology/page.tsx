@@ -1,7 +1,7 @@
 'use client';
 
 import React, { useState, useEffect, useMemo } from 'react';
-import { App, Card, Select, Button, Space, Tag, Spin, Drawer, Descriptions, Empty } from 'antd';
+import { Alert, Card, Select, Button, Space, Tag, Spin, Drawer, Descriptions, Empty } from 'antd';
 import { RotateCcw, ExternalLink } from 'lucide-react';
 import { useRouter } from 'next/navigation';
 import type { Node, Edge, NodeTypes} from 'reactflow';
@@ -95,10 +95,6 @@ const nodeTypes: NodeTypes = { ciNode: CINode };
 
 export default function TopologyPage() {
   const router = useRouter();
-  const { message: messageApi } = App.useApp();
-  // 把全局 message 代理到 messageApi（保持旧调用语义）
-  const message = { error: (msg: string) => messageApi.error(msg) };
-
   const [selectedCI, setSelectedCI] = useState<number | null>(null);
   const [searchInput, setSearchInput] = useState('');
   const [debouncedSearch, setDebouncedSearch] = useState('');
@@ -142,6 +138,13 @@ export default function TopologyPage() {
   // React Query：拓扑图（仅在选中 CI 时拉取，按 depth 缓存）
   const topologyQuery = useTopologyGraphQuery(selectedCI ?? 0, depth, !!selectedCI);
   const loading = topologyQuery.isFetching;
+  const searching = cisQuery.isFetching || searchInput !== debouncedSearch;
+
+  useEffect(() => {
+    setDrawerVisible(false);
+    setSelectedNodeData(null);
+    setHighlightNodeId(null);
+  }, [selectedCI, depth]);
 
   // 拓扑数据落入 react-flow 节点/边
   useEffect(() => {
@@ -180,11 +183,6 @@ export default function TopologyPage() {
     setEdges(flowEdges);
     setHighlightNodeId(null);
   }, [topologyQuery.data, setNodes, setEdges]);
-
-  // 错误反馈（失败弹一次）
-  useEffect(() => {
-    if (topologyQuery.isError) message.error('加载拓扑图失败');
-  }, [topologyQuery.isError, message]);
 
   const onNodeClick = React.useCallback((_: unknown, node: Node) => {
     setSelectedNodeData(node.data as TopologyNode);
@@ -244,26 +242,25 @@ export default function TopologyPage() {
   );
 
   return (
-    <PageContainer title="CMDB 拓扑图" description="查看一个配置项周围的依赖关系图，支持 1-4 层关系深度。">
+    <PageContainer title="CMDB 拓扑图" description="选择配置项和关系深度，点击节点查看详情并高亮直接上下游。拖动只调整当前布局，不修改配置关系。">
       <Card className="shadow-sm rounded-lg mb-4">
         <Space wrap>
           <Select
             placeholder="输入名称搜索配置项"
-            showSearch
-            style={{ width: 300 }}
+            aria-label="中心配置项"
+            showSearch={{ onSearch: setSearchInput, filterOption: false }}
+            style={{ width: 'min(300px, 70vw)' }}
             value={selectedCI}
-            onChange={setSelectedCI}
-            onSearch={setSearchInput}
-            filterOption={false}
-            loading={cisQuery.isFetching}
-            notFoundContent={cisQuery.isFetching ? '搜索中...' : '无匹配配置项'}
+            onChange={value => { setSelectedCI(value ?? null); setSearchInput(''); }}
+            loading={searching}
+            notFoundContent={searching ? '搜索中…' : cisQuery.isError ? '配置项加载失败，请重新搜索' : '无匹配配置项'}
             allowClear
-            options={ciOptions.map(ci => ({
+            options={searching || cisQuery.isError ? [] : ciOptions.map(ci => ({
               value: ci.id,
               label: (
                 <span>
                   {ci.name}
-                  <Tag style={{ marginLeft: 8 }}>{ci.type}</Tag>
+                  <Tag style={{ marginLeft: 8 }}>{ciTypeNameMap[ci.type.toLowerCase()] || ci.type}</Tag>
                   {ci.status && (CIStatusLabels as Record<string, string>)[ci.status] && (
                     <Tag>{(CIStatusLabels as Record<string, string>)[ci.status]}</Tag>
                   )}
@@ -271,7 +268,7 @@ export default function TopologyPage() {
               ),
             }))}
           />
-          <Select placeholder="关系深度" value={depth} onChange={setDepth} style={{ width: 120 }}
+          <Select aria-label="关系深度" placeholder="关系深度" value={depth} onChange={setDepth} style={{ width: 120 }}
             options={[{ value: 1, label: '1 层' }, { value: 2, label: '2 层' }, { value: 3, label: '3 层' }, { value: 4, label: '4 层' }]} />
           <Button icon={<RotateCcw />} onClick={handleRefresh} loading={loading} disabled={!selectedCI}>刷新</Button>
           {highlightNodeId && <Tag color="blue" closable onClose={() => setHighlightNodeId(null)}>已高亮直接上下游（点击空白处取消）</Tag>}
@@ -279,7 +276,7 @@ export default function TopologyPage() {
       </Card>
       <Card
         className="shadow-sm rounded-lg"
-        style={{ height: 'calc(100vh - 250px)' }}
+        style={{ height: 'max(360px, calc(100vh - 300px))' }}
         // antd v6 Card body 默认不继承父高，造成拓扑画布 0px 高度、图不可见；
         // 这里显式推下 body height，让内部 div height:100% 链生效。
         styles={{ body: { height: '100%', padding: 0, position: 'relative' } }}
@@ -287,14 +284,24 @@ export default function TopologyPage() {
         {/* 全局 SVG marker defs，避开 React Flow 11.11.4 getMarkerId() 拼接问题 */}
         <EdgeArrowDefs />
         {loading ? <div style={{ textAlign: 'center', padding: 100 }}><Spin size="large" /><div style={{ marginTop: 16 }}>加载拓扑图中...</div></div>
-        : selectedCI ? <div style={{ height: '100%' }}><ReactFlow nodes={displayNodes} edges={displayEdges} onNodesChange={onNodesChange} onEdgesChange={onEdgesChange} onNodeClick={onNodeClick} onPaneClick={onPaneClick}
-            nodeTypes={nodeTypes} fitView fitViewOptions={{ padding: 0.2 }} attributionPosition="bottom-left"><Controls /><Background variant={BackgroundVariant.Dots} gap={20} size={1} /></ReactFlow></div>
+        : selectedCI && topologyQuery.isError ? (
+          <Alert type="error" showIcon title="拓扑加载失败" description="保留了当前配置项和关系深度，请重试。"
+            action={<Button onClick={handleRefresh}>重新加载拓扑</Button>} />
+        ) : selectedCI && !topologyQuery.data?.nodes?.length ? (
+          <Empty description="没有可显示的配置项，请重新选择或刷新。" className="pt-20" />
+        ) : selectedCI ? <div style={{ height: '100%' }}>{!topologyQuery.data?.edges?.length && (
+            <div role="status" className="absolute inset-x-0 top-3 z-10 text-center pointer-events-none">
+              <Tag>当前深度内没有关联关系</Tag>
+            </div>
+          )}
+          <ReactFlow nodesConnectable={false} deleteKeyCode={null} nodes={displayNodes} edges={displayEdges} onNodesChange={onNodesChange} onEdgesChange={onEdgesChange} onNodeClick={onNodeClick} onPaneClick={onPaneClick}
+            nodeTypes={nodeTypes} fitView fitViewOptions={{ padding: 0.2 }} attributionPosition="bottom-left"><Controls showInteractive={false} /><Background variant={BackgroundVariant.Dots} gap={20} size={1} /></ReactFlow></div>
         : <Empty description="请选择一个配置项查看其拓扑关系" style={{ paddingTop: 100 }} />}
       </Card>
       <Drawer
         title="配置项详情"
         placement="right"
-        width={400}
+        size={400}
         open={drawerVisible}
         onClose={() => setDrawerVisible(false)}
         extra={selectedNodeData && (

@@ -5,13 +5,11 @@
 
 import React from 'react';
 import type { MenuProps } from 'antd';
-import { Button, Space, Tag, Breadcrumb, Typography, Dropdown, Tooltip } from 'antd';
+import { Button, Space, Tag, Breadcrumb, Popconfirm, Dropdown, Tooltip } from 'antd';
 import { Save, Download, Settings, History, Bug, Rocket, PlayCircle, CloudUpload, Bot } from 'lucide-react';
 import Link from 'next/link';
 import { useI18n } from '@/lib/i18n/useI18n';
 import type { WorkflowDefinition } from './WorkflowTypes';
-
-const { Text } = Typography;
 
 interface WorkflowToolbarProps {
   workflow: WorkflowDefinition | null;
@@ -47,6 +45,12 @@ export default function WorkflowToolbar({
 }: WorkflowToolbarProps) {
   const { t } = useI18n();
 
+  const saveBeforeDeploy = workflow?.status !== 'active' || hasChanges;
+  const blocked = !workflow || serializeBlocked || saving || deploying;
+  const deployLabel = t(saveBeforeDeploy
+    ? 'workflow.designer.toolbarSaveDeploy'
+    : 'workflow.designer.toolbarRedeploy');
+
   // 导出XML
   const handleExportXML = () => {
     if (!currentXML) return;
@@ -65,6 +69,7 @@ export default function WorkflowToolbar({
       key: 'export',
       icon: <Download />,
       label: t('workflow.designer.toolbarExportBpmn'),
+      disabled: !currentXML || serializeBlocked,
       onClick: handleExportXML
     },
     {
@@ -122,8 +127,8 @@ export default function WorkflowToolbar({
   ];
 
   return (
-    <div className="bg-white border-b border-gray-200 px-6 py-3 flex justify-between items-center">
-      <div className="flex items-center gap-4">
+    <div className="bg-white border-b border-gray-200 px-3 sm:px-6 py-3 flex flex-wrap gap-2 justify-between items-center">
+      <div className="flex flex-wrap items-center gap-2">
         <Breadcrumb
           items={[
             {
@@ -154,8 +159,8 @@ export default function WorkflowToolbar({
         )}
       </div>
 
-      <Space>
-        <Dropdown menu={{ items: aiMenuItems }} placement="bottomRight">
+      <Space wrap>
+        <Dropdown trigger={['click']} menu={{ items: aiMenuItems }} placement="bottomRight">
           <Tooltip title={t('workflow.designer.toolbarAITooltip')}>
             <Button icon={<Bot />}>
               {t('workflow.designer.toolbarAI')}
@@ -163,7 +168,7 @@ export default function WorkflowToolbar({
           </Tooltip>
         </Dropdown>
 
-        <Dropdown menu={{ items: moreMenuItems }} placement="bottomRight">
+        <Dropdown trigger={['click']} menu={{ items: moreMenuItems }} placement="bottomRight">
           <Button>
             {t('workflow.designer.toolbarMore')}
           </Button>
@@ -172,34 +177,36 @@ export default function WorkflowToolbar({
         <Button
           icon={<Save />}
           loading={saving}
-          disabled={serializeBlocked}
+          disabled={blocked}
           onClick={() => onSave()}
         >
           {t('workflow.designer.toolbarSave')}
         </Button>
 
-        {workflow?.status !== 'active' && (
+        <Popconfirm
+          title={t('workflow.designer.deployTitle', {
+            name: workflow?.name || t('workflow.designer.unnamedWorkflow'),
+          })}
+          description={t(saveBeforeDeploy
+            ? 'workflow.designer.deployChanges'
+            : 'workflow.designer.deploySaved', { version: workflow?.version || '' })}
+          okText={t('workflow.designer.confirmDeploy')}
+          cancelText={t('workflow.designer.keepEditing')}
+          disabled={blocked}
+          onConfirm={() => {
+            if (blocked) return;
+            return saveBeforeDeploy ? onSaveAndDeploy() : onDeploy();
+          }}
+        >
           <Button
             type="primary"
-            icon={<CloudUpload />}
+            icon={saveBeforeDeploy ? <CloudUpload /> : <PlayCircle />}
             loading={deploying}
-            disabled={serializeBlocked}
-            onClick={() => onSaveAndDeploy()}
+            disabled={blocked}
           >
-            {t('workflow.designer.toolbarSaveDeploy')}
+            {deployLabel}
           </Button>
-        )}
-
-        {workflow?.status === 'active' && (
-          <Button
-            type="primary"
-            icon={<PlayCircle />}
-            loading={deploying}
-            onClick={onDeploy}
-          >
-            {t('workflow.designer.toolbarRedeploy')}
-          </Button>
-        )}
+        </Popconfirm>
       </Space>
     </div>
   );

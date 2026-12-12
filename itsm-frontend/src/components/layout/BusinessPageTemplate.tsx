@@ -1,6 +1,6 @@
 'use client';
 
-import React, { useState, useCallback, useEffect, useRef } from 'react';
+import React, { useState, useEffect, useRef } from 'react';
 import {
   Card,
   Button,
@@ -29,7 +29,7 @@ import {
   Settings,
 } from 'lucide-react';
 import { useRouter } from 'next/navigation';
-import { useDebounce } from '@/lib/component-utils';
+
 
 const { Title, Text } = Typography;
 
@@ -48,12 +48,14 @@ export interface PageStats {
 export interface TabConfig {
   key: string;
   label: React.ReactNode;
-  content: React.ReactNode;
+  content?: React.ReactNode;
 }
 
 export interface FilterConfig {
   visible: boolean;
   onToggle: () => void;
+  activeCount?: number;
+  onReset?: () => void;
   content?: React.ReactNode;
 }
 
@@ -86,6 +88,7 @@ export interface BusinessPageTemplateProps {
   statsLoading?: boolean;
 
   // 搜索配置
+  hideSearch?: boolean;
   searchPlaceholder?: string;
   searchValue?: string;
   onSearch?: (value: string) => void;
@@ -208,6 +211,7 @@ export const BusinessPageTemplate: React.FC<BusinessPageTemplateProps> = ({
   statsLoading = false,
 
   // 搜索配置
+  hideSearch = false,
   searchPlaceholder = '搜索...',
   searchValue,
   onSearch,
@@ -256,35 +260,42 @@ export const BusinessPageTemplate: React.FC<BusinessPageTemplateProps> = ({
   const screens = Grid.useBreakpoint();
   const [localSearchValue, setLocalSearchValue] = useState(searchValue || '');
 
-  // 防抖搜索：连续输入收敛为一次 onSearch。此前 debouncedSearch 算了没用、onChange
-  // 每键直发，消费方（changes/problems/incidents 等）的 fetch effect 依赖该值时会每键一发请求。
-  const debouncedSearch = useDebounce(localSearchValue, 300);
-  // 最近一次已发出的搜索词：挂载初值视为已发出（挂载不触发搜索）；回车/搜索按钮
-  // 即时发出后写入同一槽位，防抖落地时值相同即跳过，避免同一词双发。
-  const lastSentSearchRef = useRef(localSearchValue);
-
-  // 回调身份随父组件渲染变化，使用最新引用避免回放尚未更新的旧防抖词。
+  const [composing, setComposing] = useState(false);
+  const lastSent = useRef(localSearchValue);
   const onSearchRef = useRef(onSearch);
-  onSearchRef.current = onSearch;
-
-  // 防抖值变化才向消费方发 onSearch；显式回车已发过的相同词不再重复发。
   useEffect(() => {
-    if (!onSearchRef.current || debouncedSearch === lastSentSearchRef.current) return;
-    lastSentSearchRef.current = debouncedSearch;
-    onSearchRef.current(debouncedSearch);
-  }, [debouncedSearch]);
+    onSearchRef.current = onSearch;
+  }, [onSearch]);
 
-  // 搜索变化处理：只更新本地输入态，触发统一交给上方防抖 effect。
-  const handleSearchChange = useCallback((e: React.ChangeEvent<HTMLInputElement>) => {
-    setLocalSearchValue(e.target.value);
-  }, []);
+  useEffect(() => {
+    if (searchValue === undefined || searchValue === lastSent.current) return;
+    lastSent.current = searchValue;
+    setLocalSearchValue(searchValue);
+  }, [searchValue]);
 
-  // 回车 / 搜索按钮：立即搜索当前输入（不等防抖），并占住已发词位防防抖重复触发。
-  const handleSearch = useCallback(() => {
-    if (!onSearch) return;
-    lastSentSearchRef.current = localSearchValue;
-    onSearch(localSearchValue);
-  }, [localSearchValue, onSearch]);
+  useEffect(() => {
+    if (hideSearch || composing || localSearchValue === lastSent.current) return;
+    const timer = setTimeout(() => {
+      if (localSearchValue === lastSent.current) return;
+      lastSent.current = localSearchValue;
+      onSearchRef.current?.(localSearchValue);
+    }, 300);
+    return () => clearTimeout(timer);
+  }, [localSearchValue, composing, hideSearch]);
+
+  const handleSearch = (value: string) => {
+    if (composing) return;
+    lastSent.current = value;
+    setLocalSearchValue(value);
+    onSearch?.(value);
+  };
+
+  const resetFilters = () => {
+    lastSent.current = searchValue && hideSearch ? searchValue : '';
+    setLocalSearchValue(lastSent.current);
+    filters?.onReset?.();
+  };
+  const hasFilters = Boolean(filters?.onReset && ((!hideSearch && searchValue) || filters.activeCount));
 
   // Tab items 转换
   const tabItems = tabs?.map((tab) => ({
@@ -400,18 +411,23 @@ export const BusinessPageTemplate: React.FC<BusinessPageTemplateProps> = ({
         <div className="w-full px-3 py-3 sm:px-6">
           <div className="flex flex-col items-stretch gap-3 sm:flex-row sm:items-center sm:justify-between">
             {/* 搜索框 */}
-            <Input.Search
-              placeholder={searchPlaceholder}
-              allowClear
-              value={localSearchValue}
-              onChange={handleSearchChange}
-              onSearch={handleSearch}
-              loading={searchLoading}
-              className="w-full sm:w-72"
-              enterButton
-            />
+            {!hideSearch && (
+              <Input.Search
+                placeholder={searchPlaceholder}
+                allowClear
+                value={localSearchValue}
+                aria-label={searchPlaceholder}
+                onChange={event => setLocalSearchValue(event.target.value)}
+                onCompositionStart={() => setComposing(true)}
+                onCompositionEnd={() => setComposing(false)}
+                onSearch={handleSearch}
+                loading={searchLoading}
+                className="w-full sm:w-72"
+                enterButton
+              />
+            )}
 
-            <Space wrap={false} className="w-full sm:w-auto flex-nowrap">
+            <Space wrap className="w-full sm:w-auto">
               {/* 筛选按钮 */}
               {filters && (
                 <Button
@@ -419,8 +435,12 @@ export const BusinessPageTemplate: React.FC<BusinessPageTemplateProps> = ({
                   onClick={filters.onToggle}
                   type={filters.visible ? 'primary' : 'default'}
                 >
-                  筛选
+                  筛选{filters.activeCount ? ` (${filters.activeCount})` : ''}
                 </Button>
+              )}
+
+              {filters?.onReset && (hasFilters || (!hideSearch && localSearchValue)) && (
+                <Button onClick={resetFilters}>清空条件</Button>
               )}
 
               {/* 刷新按钮：只在调用方提供 onRefresh 时出现。
@@ -494,10 +514,12 @@ export const BusinessPageTemplate: React.FC<BusinessPageTemplateProps> = ({
             </div>
           ) : empty ? (
             <Empty
-              description={emptyDescription}
+              description={hasFilters ? '没有符合当前条件的记录' : emptyDescription}
               image={Empty.PRESENTED_IMAGE_SIMPLE}
             >
-              {emptyAction && (
+              {hasFilters ? (
+                <Button onClick={resetFilters}>查看全部</Button>
+              ) : emptyAction && (
                 <Button type="primary" onClick={emptyAction.onClick}>
                   {emptyAction.label}
                 </Button>

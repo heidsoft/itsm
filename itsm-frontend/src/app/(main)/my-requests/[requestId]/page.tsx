@@ -1,6 +1,6 @@
 'use client';
 
-import React, { useEffect, useMemo, useState } from 'react';
+import React, { useEffect, useMemo, useRef, useState } from 'react';
 import { useParams, useRouter } from 'next/navigation';
 import {
   App,
@@ -106,7 +106,10 @@ export default function MyRequestDetailPage() {
   const requestId = Number(params.requestId);
 
   const [loading, setLoading] = useState(true);
+  const [loadError, setLoadError] = useState<string | null>(null);
   const [detail, setDetail] = useState<ServiceRequestDetail | null>(null);
+  const decisionLock = useRef(false);
+  const [decision, setDecision] = useState<'approve' | 'reject' | null>(null);
   const [comment, setComment] = useState('');
   const [cancelOpen, setCancelOpen] = useState(false);
   const [cancelReason, setCancelReason] = useState('');
@@ -117,11 +120,12 @@ export default function MyRequestDetailPage() {
   const load = async () => {
     try {
       setLoading(true);
+      setLoadError(null);
       const data = await ServiceCatalogApi.getServiceRequest(requestId);
       setDetail(data);
     } catch (e) {
-      console.error(e);
-      message.error(e instanceof Error ? e.message : '加载失败');
+      setDetail(null);
+      setLoadError(e instanceof Error ? e.message : '请稍后重试');
     } finally {
       setLoading(false);
     }
@@ -133,31 +137,31 @@ export default function MyRequestDetailPage() {
     }
   }, [requestId]);
 
-  const doApprove = async () => {
-    try {
-      await ServiceCatalogApi.approveServiceRequest(requestId, comment || undefined);
-      message.success('已提交审批动作（通过）');
-      setComment('');
-      await load();
-    } catch (e) {
-      console.error(e);
-      message.error(e instanceof Error ? e.message : '操作失败');
+  const submitDecision = async (action: 'approve' | 'reject') => {
+    if (decisionLock.current) return;
+    const reason = comment.trim();
+    if (action === 'reject' && !reason) {
+      message.warning('请输入拒绝原因/审批意见');
+      return;
     }
-  };
 
-  const doReject = async () => {
+    decisionLock.current = true;
+    setDecision(action);
     try {
-      if (!comment.trim()) {
-        message.warning('请输入拒绝原因/审批意见');
-        return;
+      if (action === 'approve') {
+        await ServiceCatalogApi.approveServiceRequest(requestId, reason || undefined);
+      } else {
+        await ServiceCatalogApi.rejectServiceRequest(requestId, reason);
       }
-      await ServiceCatalogApi.rejectServiceRequest(requestId, comment.trim());
-      message.success('已提交审批动作（拒绝）');
+      message.success(action === 'approve' ? '已提交审批动作（通过）' : '已提交审批动作（拒绝）');
       setComment('');
+      setDetail(null);
       await load();
-    } catch (e) {
-      console.error(e);
-      message.error(e instanceof Error ? e.message : '操作失败');
+    } catch (error) {
+      message.error(error instanceof Error ? error.message : '审批提交失败');
+    } finally {
+      decisionLock.current = false;
+      setDecision(null);
     }
   };
 
@@ -219,7 +223,15 @@ export default function MyRequestDetailPage() {
           </div>
         </Card>
 
-        <Card loading={loading}>
+        {loadError ? (
+          <Alert
+            type='error'
+            showIcon
+            title='请求详情加载失败'
+            description={loadError}
+            action={<Button onClick={load}>重试</Button>}
+          />
+        ) : <Card loading={loading}>
           <Descriptions bordered column={2} size='middle'>
             <Descriptions.Item label='状态'>
               {statusTag(String(detail?.status || ''))}
@@ -307,16 +319,17 @@ export default function MyRequestDetailPage() {
               <Title level={4}>审批操作</Title>
               <Space orientation='vertical' style={{ width: '100%' }}>
                 <Input.TextArea
+                  disabled={decision !== null}
                   value={comment}
                   onChange={e => setComment(e.target.value)}
                   rows={3}
                   placeholder='审批意见（拒绝时必填）'
                 />
                 <Space>
-                  <Button type='primary' onClick={doApprove}>
+                  <Button type='primary' loading={decision === 'approve'} disabled={decision !== null} onClick={() => submitDecision('approve')}>
                     通过
                   </Button>
-                  <Button danger onClick={doReject}>
+                  <Button danger loading={decision === 'reject'} disabled={decision !== null} onClick={() => submitDecision('reject')}>
                     拒绝
                   </Button>
                 </Space>
@@ -339,7 +352,7 @@ export default function MyRequestDetailPage() {
                 />
               </>
             )}
-        </Card>
+        </Card>}
 
         <Modal
           open={cancelOpen}

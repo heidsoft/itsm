@@ -125,7 +125,7 @@ const inferTicketType = (selectedType: RuntimeTicketType | null): TicketCreateTy
 function CreateTicketPageContent() {
   const router = useRouter();
   const searchParams = useSearchParams();
-  const { message } = App.useApp();
+  const { message, modal } = App.useApp();
   const { t } = useI18n();
   const { hasPermission } = usePermissions();
   const canReadUsers = hasPermission(PERM.user.read);
@@ -288,8 +288,10 @@ function CreateTicketPageContent() {
     }
   }, [selectedType, form]);
 
-  // 处理提交
+  const submitting = useRef(false);
   const handleSubmit = async () => {
+    if (submitting.current) return;
+    submitting.current = true;
     try {
       const values = await form.validateFields();
       setActionLoading(true);
@@ -316,6 +318,11 @@ function CreateTicketPageContent() {
         }
       }
 
+      if (Array.from(description).length > 5000) {
+        message.warning('详细描述和补充信息合计超过 5000 字，请精简后提交');
+        form.scrollToField('description', { focus: true });
+        return;
+      }
       // 检查描述长度
       if (description.length < 10) {
         message.warning('描述至少需要10个字符，请详细描述问题');
@@ -376,12 +383,17 @@ function CreateTicketPageContent() {
         message.error('导航失败，请稍后重试');
       }
     } catch (e: unknown) {
-      console.error('Create ticket error:', e);
+      if (e && typeof e === 'object' && 'errorFields' in e && Array.isArray(e.errorFields)) {
+        const first = e.errorFields[0];
+        if (first) form.scrollToField(first.name, { focus: true });
+        return;
+      }
       const errorObj = e as { message?: string; error?: { message?: string } };
       const errorMsg =
         errorObj?.message || errorObj?.error?.message || '创建工单失败，请检查输入或重新登录';
       message.error(errorMsg);
     } finally {
+      submitting.current = false;
       setActionLoading(false);
     }
   };
@@ -469,6 +481,24 @@ function CreateTicketPageContent() {
     }
   };
 
+  const changeType = (next: RuntimeTicketType | null) => {
+    if (selectedType?.id === next?.id || actionLoading) return;
+    const apply = () => {
+      setSelectedType(next);
+      markDirty();
+    };
+    const edited = selectedType?.fields.some(field => form.isFieldTouched(field.name));
+    if (!edited) return apply();
+    modal.confirm({
+      title: next ? `切换为「${next.name}」？` : '清除工单类型？',
+      content: `「${selectedType?.name}」的补充信息将被清空，标题和详细描述会保留。`,
+      okText: next ? '确认切换' : '确认清除',
+      okButtonProps: { danger: true },
+      cancelText: '继续填写',
+      onOk: apply,
+    });
+  };
+
   // 渲染类型选择卡片
   const renderTypeCard = (type: RuntimeTicketType) => {
     const isSelected = selectedType?.id === type.id;
@@ -478,13 +508,23 @@ function CreateTicketPageContent() {
         key={type.id}
         size='small'
         hoverable
-        onClick={() => setSelectedType(type)}
+        role='button'
+        tabIndex={0}
+        aria-label={`选择${type.name}`}
+        aria-pressed={isSelected}
+        onClick={() => changeType(type)}
+        onKeyDown={event => {
+          if (event.key === 'Enter' || event.key === ' ') {
+            event.preventDefault();
+            changeType(type);
+          }
+        }}
         style={{
           borderColor: isSelected ? type.color : '#d9d9d9',
           backgroundColor: isSelected ? `${type.color}10` : '#fff',
           cursor: 'pointer',
         }}
-        className='transition-all'
+        className='transition-colors focus-visible:outline-2 focus-visible:outline-blue-600'
       >
         <div className='flex items-center gap-3'>
           <div
@@ -526,7 +566,7 @@ function CreateTicketPageContent() {
               <Title level={4} style={{ marginBottom: 4 }}>
                 新建工单
               </Title>
-              <Text type='secondary'>选择工单类型，填写详细信息后提交</Text>
+              <Text type='secondary'>可直接填写通用工单。选择工单类型后，请补充该类型所需的信息。</Text>
             </div>
           </Space>
         </Card>
@@ -550,7 +590,7 @@ function CreateTicketPageContent() {
                   maxHeight: 500,
                   overflowY: 'auto',
                 }}
-                role='list'
+                role='group'
                 aria-label='可用工单类型列表'
               >
                 <Space
@@ -605,10 +645,10 @@ function CreateTicketPageContent() {
                       <Button
                         type='link'
                         size='small'
-                        onClick={() => setSelectedType(null)}
-                        aria-label='更换工单类型'
+                        onClick={() => changeType(null)}
+                        aria-label='清除工单类型'
                       >
-                        更换
+                        清除类型
                       </Button>
                     </Space>
                     {/* 关联的工作流信息 */}
@@ -657,14 +697,15 @@ function CreateTicketPageContent() {
                   name='title'
                   label='标题'
                   rules={[
-                    { required: true, message: '请输入标题' },
+                    { required: true, whitespace: true, message: '请输入标题' },
                     { min: 2, message: '标题至少需要2个字符' },
                   ]}
                 >
                   <Input
-                    placeholder={selectedType ? `${selectedType.name}相关` : '例如：VPN 无法连接'}
+                    placeholder={selectedType ? `简述${selectedType.name}的具体需求` : '例如：VPN 无法连接'}
+                    maxLength={200}
+                    showCount
                     aria-required='true'
-                    aria-describedby='title-help'
                     data-testid='ticket-title-input'
                   />
                 </Form.Item>
@@ -673,14 +714,16 @@ function CreateTicketPageContent() {
                   name='description'
                   label='详细描述'
                   rules={[
-                    { required: true, message: '请输入描述（至少10个字符）' },
+                    { required: true, whitespace: true, message: '请输入描述（至少10个字符）' },
                     { min: 10, message: '描述至少需要10个字符' },
                   ]}
-                  extra='建议写清现象、影响范围和期望结果。'
+                  extra='至少 10 个字。请写清现象、影响范围和期望结果，避免填写密码或密钥。'
                 >
                   <TextArea
                     rows={6}
-                    placeholder='请详细描述问题/需求与影响范围...'
+                    maxLength={5000}
+                    showCount
+                    placeholder='例如：今天上午开始，销售部无法连接 VPN，重启客户端后仍报错。'
                     aria-required='true'
                     data-testid='ticket-description-input'
                   />
@@ -735,6 +778,8 @@ function CreateTicketPageContent() {
                     >
                       <AppSelect
                         allowClear
+                        disabled={categoryLoading || Boolean(categoryError)}
+                        notFoundContent={categoryOptions.length ? '没有匹配的分类' : '暂无可选分类'}
                         loading={categoryLoading}
                         options={categoryOptions}
                         placeholder={

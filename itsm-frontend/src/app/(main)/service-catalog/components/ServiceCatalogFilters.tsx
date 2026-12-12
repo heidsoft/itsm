@@ -10,7 +10,11 @@ const { Search: SearchInput } = Input;
 
 interface ServiceCatalogFiltersProps {
   onSearch: (value: string) => void;
-  onCategoryFilterChange: (value: string) => void;
+  searchText?: string;
+  ciTypeFilter?: number;
+  cloudServiceFilter?: number;
+  refreshing?: boolean;
+  onReset?: () => void;
   onCITypeFilterChange: (value: number) => void;
   onCloudServiceFilterChange: (value: number) => void;
   ciTypes: CIType[];
@@ -22,7 +26,7 @@ interface ServiceCatalogFiltersProps {
 
 export const ServiceCatalogFilters: React.FC<ServiceCatalogFiltersProps> = ({
   onSearch,
-  onCategoryFilterChange,
+  searchText, ciTypeFilter, cloudServiceFilter, refreshing, onReset,
   onCITypeFilterChange,
   onCloudServiceFilterChange,
   ciTypes,
@@ -39,29 +43,20 @@ export const ServiceCatalogFilters: React.FC<ServiceCatalogFiltersProps> = ({
           <SearchInput
             placeholder={t('serviceCatalog.searchPlaceholder')}
             allowClear
+            value={searchText}
+            onChange={event => onSearch(event.target.value)}
             onSearch={onSearch}
             size="large"
             enterButton
             aria-label="搜索服务目录"
           />
         </Col>
-        <Col xs={24} sm={12} md={4}>
+        <Col xs={24} sm={12} md={5}>
           <Select
-            placeholder={t('serviceCatalog.categoryFilter')}
-            size="large"
-            allowClear
-            onChange={onCategoryFilterChange}
-            style={{ width: '100%' }}
-            options={[
-              { value: '云计算', label: t('serviceCatalog.cloudResources') },
-              { value: '支持', label: t('serviceCatalog.accountPermissions') },
-              { value: '安全', label: t('serviceCatalog.securityServices') },
-            ]}
-          />
-        </Col>
-        <Col xs={24} sm={12} md={3}>
-          <Select
-            placeholder="CI类型"
+            placeholder="配置项类型"
+            aria-label="配置项类型"
+            value={ciTypeFilter}
+            showSearch={{ optionFilterProp: 'label' }}
             size="large"
             allowClear
             loading={optionsLoading}
@@ -70,14 +65,15 @@ export const ServiceCatalogFilters: React.FC<ServiceCatalogFiltersProps> = ({
             options={ciTypes.map(type => ({ value: type.id, label: type.name }))}
           />
         </Col>
-        <Col xs={24} sm={12} md={4}>
+        <Col xs={24} sm={12} md={5}>
           <Select
             placeholder="云服务"
             size="large"
             allowClear
             loading={optionsLoading}
-            showSearch
-            optionFilterProp="label"
+            value={cloudServiceFilter}
+            aria-label="云服务"
+            showSearch={{ optionFilterProp: 'label' }}
             onChange={onCloudServiceFilterChange}
             style={{ width: '100%' }}
             options={cloudServices.map(service => ({
@@ -86,29 +82,19 @@ export const ServiceCatalogFilters: React.FC<ServiceCatalogFiltersProps> = ({
             }))}
           />
         </Col>
-        {onCreateService && <Col xs={24} sm={12} md={2}>
-          <Tooltip title="刷新列表">
-            <Button
-              icon={<RefreshCw size={20} />}
-              onClick={onRefresh}
-              aria-label="刷新服务目录"
-              size="large"
-              style={{ width: '100%' }}
-            >
-              {t('serviceCatalog.refresh')}
-            </Button>
-          </Tooltip>
-        </Col>}
-        <Col xs={24} sm={12} md={2}>
-          <Button
-            type="primary"
-            icon={<PlusCircle size={20} />}
-            size="large"
-            style={{ width: '100%' }}
-            onClick={onCreateService}
-          >
-            {t('serviceCatalog.newService')}
-          </Button>
+        <Col flex="auto">
+          <div className="flex flex-wrap items-center gap-2">
+            <Tooltip title="重新加载服务目录">
+              <Button icon={<RefreshCw size={16} />} onClick={onRefresh} loading={refreshing}
+                aria-label="刷新服务目录" size="large">{t('serviceCatalog.refresh')}</Button>
+            </Tooltip>
+            {onReset && <Button size="large" onClick={onReset}>清空条件</Button>}
+            {onCreateService && (
+              <Button type="primary" icon={<PlusCircle size={16} />} size="large" onClick={onCreateService}>
+                {t('serviceCatalog.newService')}
+              </Button>
+            )}
+          </div>
         </Col>
       </Row>
     </Card>

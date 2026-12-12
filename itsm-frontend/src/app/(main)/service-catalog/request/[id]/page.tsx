@@ -10,6 +10,7 @@ import {
   Card,
   Form,
   Input,
+  InputNumber,
   Button,
   Space,
   App,
@@ -27,26 +28,27 @@ import { ArrowLeft, Clock, Send } from 'lucide-react';
 import type { Dayjs } from 'dayjs';
 import dayjs from 'dayjs';
 import { ServiceCatalogApi } from '@/lib/api/service-catalog-api';
-import { httpClient } from '@/lib/api/http-client';
+import type { ServiceItem } from '@/types/service-catalog';
 import { useAuthStore } from '@/lib/store/auth-store';
 import type { CreateServiceRequestRequest } from '@/types/service-catalog';
 
 const { Title, Text, Paragraph } = Typography;
 const { TextArea } = Input;
 
-interface CatalogInfo {
-  id: number;
-  name: string;
-  category?: string;
-  description?: string;
-  deliveryTime?: number;
+function parseWhitelist(value?: string) {
+  return value?.split(/[,，\n]/).map(item => item.trim()).filter(Boolean) ?? [];
 }
 
 export default function ServiceCatalogRequestPage() {
-  const params = useParams();
+  const id = Number(useParams()?.id);
+  return <RequestForm key={id} id={id} />;
+}
+
+function RequestForm({ id }: { id: number }) {
   const router = useRouter();
   const { message } = App.useApp();
-  const id = Number(params?.id);
+  const [attempt, setAttempt] = useState(0);
+  const locked = useRef(false);
   const [form] = Form.useForm();
   // 提交幂等键：一次提交会话内保持稳定。双击/网络重试携带同一个 requestId，
   // 服务端按 (租户, 申请人, requestId) 去重，避免重复提交导致重复开机器/重复计费。
@@ -60,44 +62,37 @@ export default function ServiceCatalogRequestPage() {
   }
   // 提交动作态（数据加载由 fetching 负责）。
   const [actionLoading, setActionLoading] = useState(false);
-  const [catalog, setCatalog] = useState<CatalogInfo | null>(null);
+  const [catalog, setCatalog] = useState<ServiceItem | null>(null);
   const [fetching, setFetching] = useState(true);
   const [fetchError, setFetchError] = useState<string | null>(null);
   const user = useAuthStore(state => state.user);
 
   useEffect(() => {
-    if (!id) {
+    if (!Number.isSafeInteger(id) || id <= 0) {
       setFetching(false);
       setFetchError('服务标识无效，请返回服务目录重新选择');
       return;
     }
     setFetching(true);
     setFetchError(null);
-    // 拉取服务目录详情
-    httpClient
-      .get<unknown>(`/api/v1/service-catalogs/${id}`)
-      .then((data: unknown) => {
-        const raw = data as Record<string, unknown>;
-        setCatalog((raw?.data ?? raw) as CatalogInfo);
+    let cancelled = false;
+    ServiceCatalogApi.getService(String(id))
+      .then(item => {
+        if (cancelled) return;
+        if (item.status !== 'published' || item.id !== String(id)) {
+          setFetchError('所选服务当前不可申请，请返回目录选择其他服务');
+          return;
+        }
+        setCatalog(item);
       })
       .catch(() => {
-        // 兜底：列表接口
-        return httpClient
-          .get<unknown>('/api/v1/service-catalogs', { page: 1, size: 100 })
-          .then((list: unknown) => {
-            const raw = list as Record<string, unknown>;
-            const items = (raw?.data as Record<string, unknown>)?.items ?? raw?.items ?? [];
-            const found = (items as CatalogInfo[]).find((it) => it.id === id);
-            if (found) {
-              setCatalog(found);
-            } else {
-              setFetchError('未找到所选服务，该服务可能已下架');
-            }
-          });
+        if (!cancelled) setFetchError('无法加载服务详情，请检查访问权限或重试');
       })
-      .catch(() => setFetchError('服务信息加载失败，请稍后重试'))
-      .finally(() => setFetching(false));
-  }, [id]);
+      .finally(() => {
+        if (!cancelled) setFetching(false);
+      });
+    return () => { cancelled = true; };
+  }, [id, attempt]);
 
   useEffect(() => {
     if (user) {
@@ -106,6 +101,8 @@ export default function ServiceCatalogRequestPage() {
   }, [form, user]);
 
   const onFinish = async (values: Record<string, unknown>) => {
+    if (locked.current || !catalog || fetchError) return;
+    locked.current = true;
     setActionLoading(true);
     try {
       const expireAt: Dayjs | undefined = values.expireAt as Dayjs | undefined;
@@ -117,16 +114,13 @@ export default function ServiceCatalogRequestPage() {
           requesterEmail: values.requesterEmail as string,
           title: values.title as string,
           reason: values.reason as string,
-          quantity: (values.quantity as number) || 1,
+          quantity: values.quantity as number,
           expectedAt: values.expectedAt ? (values.expectedAt as Dayjs).toISOString() : undefined,
           costCenter: values.costCenter as string,
           dataClassification: (values.dataClassification as string) || 'internal',
           needsPublicIp: (values.needsPublicIp as boolean) || false,
-          sourceIpWhitelist: values.sourceIpWhitelist
-            ? (values.sourceIpWhitelist as string)
-                .split(',')
-                .map((s: string) => s.trim())
-                .filter(Boolean)
+          sourceIpWhitelist: values.needsPublicIp
+            ? parseWhitelist(values.sourceIpWhitelist as string)
             : undefined,
           complianceAck: !!values.complianceAck,
           expireAt: expireAt ? expireAt.toISOString() : undefined,
@@ -134,18 +128,14 @@ export default function ServiceCatalogRequestPage() {
       };
 
       await ServiceCatalogApi.createServiceRequest(payload);
-      message.success('申请已提交，等待审批');
-      try {
-        router.push('/my-requests');
-      } catch (navErr) {
-        console.error('[nav]', navErr);
-        message.error('导航失败，请稍后重试');
-      }
     } catch (e: unknown) {
-      message.error('提交失败：' + (e instanceof Error ? e.message : '未知错误'));
-    } finally {
+      locked.current = false;
       setActionLoading(false);
+      message.error(e instanceof Error ? e.message : '提交失败，请检查申请内容后重试');
+      return;
     }
+    message.success('申请已提交，可在“我的请求”查看进度');
+    router.push('/my-requests');
   };
 
   if (fetching) {
@@ -188,20 +178,9 @@ export default function ServiceCatalogRequestPage() {
             showIcon
             className='mb-4'
             title={fetchError}
-            action={
-              <Button
-                onClick={() => {
-                  try {
-                    router.push('/service-catalog');
-                  } catch (navErr) {
-                    console.error('[nav]', navErr);
-                    message.error('导航失败，请稍后重试');
-                  }
-                }}
-              >
-                返回服务目录
-              </Button>
-            }
+            action={Number.isSafeInteger(id) && id > 0 && (
+              <Button onClick={() => setAttempt(n => n + 1)}>重新加载</Button>
+            )}
           />
         )}
 
@@ -216,18 +195,19 @@ export default function ServiceCatalogRequestPage() {
                   {catalog.name}
                 </Text>
                 <Space size={4} wrap>
-                  {catalog.deliveryTime != null && catalog.deliveryTime > 0 && (
+                  {catalog.deliveryDays != null && catalog.deliveryDays > 0 && (
                     <Tag icon={<Clock />} color='blue'>
-                      交付时长 {catalog.deliveryTime} 天
+                      交付时长 {catalog.deliveryDays} 天
                     </Tag>
                   )}
+                  <Tag>{catalog.requiresApproval ? '提交后需审批' : '无需审批'}</Tag>
                   {catalog.category && <Tag>{catalog.category}</Tag>}
                 </Space>
               </div>
             }
             description={
-              catalog.description ? (
-                <div className='text-gray-600 leading-relaxed'>{catalog.description}</div>
+              catalog.fullDescription ? (
+                <div className='text-gray-600 leading-relaxed'>{catalog.fullDescription}</div>
               ) : null
             }
           />
@@ -235,8 +215,9 @@ export default function ServiceCatalogRequestPage() {
 
         <Divider />
 
-        <Form form={form} layout='vertical' onFinish={onFinish}>
-          <div className='grid grid-cols-2 gap-4'>
+        <Form form={form} layout='vertical' onFinish={onFinish} scrollToFirstError
+          disabled={actionLoading || !catalog}>
+          <div className='grid grid-cols-1 sm:grid-cols-2 gap-4'>
             <Form.Item name='requesterName' label='申请人'>
               <Input disabled placeholder='当前登录用户' />
             </Form.Item>
@@ -247,7 +228,7 @@ export default function ServiceCatalogRequestPage() {
           <Form.Item
             name='title'
             label='申请标题'
-            rules={[{ required: true, message: '请输入申请标题' }]}
+            rules={[{ required: true, whitespace: true, message: '请输入申请标题' }]}
           >
             <Input placeholder='一句话说明申请目的' maxLength={200} />
           </Form.Item>
@@ -255,7 +236,7 @@ export default function ServiceCatalogRequestPage() {
           <Form.Item
             name='reason'
             label='申请理由'
-            rules={[{ required: true, message: '请输入申请理由' }]}
+            rules={[{ required: true, whitespace: true, message: '请输入申请理由' }]}
           >
             <TextArea
               rows={4}
@@ -264,16 +245,17 @@ export default function ServiceCatalogRequestPage() {
             />
           </Form.Item>
 
-          <div className='grid grid-cols-2 gap-4'>
-            <Form.Item name='quantity' label='数量' initialValue={1}>
-              <Input type='number' min={1} max={100} />
+          <div className='grid grid-cols-1 sm:grid-cols-2 gap-4'>
+            <Form.Item name='quantity' label='数量' initialValue={1}
+              rules={[{ required: true, type: 'integer', min: 1, max: 100, message: '请输入 1 到 100 之间的整数' }]}>
+              <InputNumber className="w-full" />
             </Form.Item>
             <Form.Item name='expectedAt' label='期望交付时间'>
               <DatePicker showTime style={{ width: '100%' }} />
             </Form.Item>
           </div>
 
-          <div className='grid grid-cols-2 gap-4'>
+          <div className='grid grid-cols-1 sm:grid-cols-2 gap-4'>
             <Form.Item name='costCenter' label='成本中心'>
               <Input placeholder='例如 CC-1001' />
             </Form.Item>
@@ -293,20 +275,26 @@ export default function ServiceCatalogRequestPage() {
             <Checkbox>需要公网 IP</Checkbox>
           </Form.Item>
 
-          <Form.Item
-            name='sourceIpWhitelist'
-            label='来源 IP 白名单（多个以英文逗号分隔）'
-            dependencies={['needsPublicIp']}
-          >
-            <Input placeholder='例如 1.2.3.4, 10.0.0.0/8' />
+          <Form.Item noStyle dependencies={['needsPublicIp']}>
+            {({ getFieldValue }) => getFieldValue('needsPublicIp') && (
+              <Form.Item name="sourceIpWhitelist" label="来源 IP 白名单" required
+                extra="多个地址或网段可用中文或英文逗号分隔"
+                rules={[{ validator: (_, value) => parseWhitelist(value).length
+                  ? Promise.resolve() : Promise.reject(new Error('请填写至少一个来源 IP 或网段')) }]}>
+                <Input placeholder="例如 192.0.2.1，198.51.100.0/24" />
+              </Form.Item>
+            )}
           </Form.Item>
 
-          <Divider />
-
           <Form.Item
-            name='expireAt'
-            label='资源过期时间（到期自动回收）'
-            extra='若不填写，则按服务目录默认策略'
+            name="expireAt"
+            label="资源过期时间"
+            extra="请选择晚于当前时间的日期和时间"
+            rules={[
+              { required: true, message: '请选择资源过期时间' },
+              { validator: (_, value?: Dayjs) => !value || value.isAfter(dayjs())
+                ? Promise.resolve() : Promise.reject(new Error('过期时间必须晚于当前时间')) },
+            ]}
           >
             <DatePicker
               showTime
@@ -339,7 +327,7 @@ export default function ServiceCatalogRequestPage() {
                 htmlType='submit'
                 icon={<Send />}
                 loading={actionLoading}
-                disabled={!catalog || !!fetchError}
+                disabled={actionLoading || !catalog || !!fetchError}
               >
                 提交申请
               </Button>

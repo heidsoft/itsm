@@ -1,6 +1,8 @@
 'use client';
 
-import React, { useState, useEffect } from 'react';
+import React, { useRef, useState, useEffect } from 'react';
+import { serverErrorMessage } from '@/lib/api/http-client';
+import { useUnsavedChangesGuard } from '@/components/cmdb/useUnsavedChangesGuard';
 import { useRouter, useParams } from 'next/navigation';
 import {
   Alert,
@@ -18,6 +20,7 @@ import {
 import { ArrowLeft, Lock, Save } from 'lucide-react';
 import dayjs, { type Dayjs } from 'dayjs';
 import { AppDateRangePicker } from '@/components/ui/AppDatePicker';
+import AffectedCISelect from '@/components/change/AffectedCISelect';
 import { ChangeApi, type ChangeRequest, type Change } from '@/lib/api/change-api';
 import { useI18n } from '@/lib/i18n';
 
@@ -33,7 +36,7 @@ interface ChangeFormValues {
   impactScope: ChangeRequest['impactScope'];
   riskLevel: ChangeRequest['riskLevel'];
   plannedRange?: [Dayjs, Dayjs];
-  affectedCisText?: string;
+  affectedCis?: string[];
   implementationPlan: string;
   rollbackPlan: string;
 }
@@ -77,32 +80,30 @@ const EditChangePage: React.FC = () => {
   const [form] = Form.useForm<ChangeFormValues>();
   // 提交动作态（数据加载由 fetching 负责）
   const [actionLoading, setActionLoading] = useState(false);
+  const submitting = useRef(false);
+  const { markDirty, clearDirty, confirmLeave } = useUnsavedChangesGuard(router);
+  const leave = () => confirmLeave(() => router.push(`/changes/${id}`));
   const [fetching, setFetching] = useState(false);
   const [changeData, setChangeData] = useState<Change | null>(null);
   const [isReadonly, setIsReadonly] = useState(false);
+
+  const locked = changeData?.status !== 'draft';
 
   // Fetch change data
   useEffect(() => {
     if (!id) return;
 
+    let active = true;
     const fetchChange = async () => {
       setFetching(true);
       try {
         const resp = await ChangeApi.getChange(Number(id));
+        if (!active) return;
         const data = resp;
         setChangeData(data);
 
         // 状态守卫：已审批/实施中/已完成的变更不允许编辑
-        if (READONLY_STATUSES.includes(data.status)) {
-          setIsReadonly(true);
-          message.warning('该变更已进入不可编辑状态，仅可查看');
-          return;
-        }
-
-        // 解析 affectedCis
-        const cisText = Array.isArray(data.affectedCis)
-          ? data.affectedCis.join(', ')
-          : data.affectedCis || '';
+        setIsReadonly(READONLY_STATUSES.includes(data.status));
 
         // 解析计划时间
         const plannedRange: [Dayjs, Dayjs] | undefined =
@@ -119,75 +120,74 @@ const EditChangePage: React.FC = () => {
           impactScope: data.impactScope,
           riskLevel: data.riskLevel,
           plannedRange,
-          affectedCisText: cisText,
+          affectedCis: data.affectedCis ?? [],
           implementationPlan: data.implementationPlan,
           rollbackPlan: data.rollbackPlan,
         });
       } catch (error) {
+        if (!active) return;
         message.error(t('changes.getFailed') || '加载变更详情失败');
         router.push('/changes');
       } finally {
-        setFetching(false);
+        if (active) setFetching(false);
       }
     };
 
-    fetchChange();
+    void fetchChange();
+    return () => { active = false; };
   }, [id, form, router, message, t]);
 
   const handleSubmit = async (values: ChangeFormValues) => {
-    if (!id) return;
+    if (!id || isReadonly || fetching || !changeData) return;
 
+    if (submitting.current) return;
+    submitting.current = true;
     setActionLoading(true);
     try {
       const [start, end] = values.plannedRange ?? [];
-      const affectedCis =
-        values.affectedCisText
-          ?.split(/[,，\s]+/)
-          .map(s => s.trim())
-          .filter(Boolean) ?? [];
-
-      const payload: ChangeRequest = {
+      const payload: Partial<ChangeRequest> = {
         title: values.title.trim(),
         description: values.description.trim(),
-        justification: values.justification.trim(),
-        type: values.type,
-        priority: values.priority,
-        impactScope: values.impactScope,
-        riskLevel: values.riskLevel,
-        plannedStartDate: start ? start.toISOString() : undefined,
-        plannedEndDate: end ? end.toISOString() : undefined,
-        implementationPlan: values.implementationPlan.trim(),
-        rollbackPlan: values.rollbackPlan.trim(),
-        affectedCis,
-        relatedTickets: changeData?.relatedTickets || [],
+        plannedStartDate: start?.toISOString(),
+        plannedEndDate: end?.toISOString(),
       };
+      if (!locked) {
+        payload.justification = values.justification.trim();
+        payload.type = values.type;
+        payload.priority = values.priority;
+        payload.impactScope = values.impactScope;
+        payload.riskLevel = values.riskLevel;
+        payload.implementationPlan = values.implementationPlan.trim();
+        payload.rollbackPlan = values.rollbackPlan.trim();
+        payload.affectedCis = values.affectedCis ?? [];
+      }
 
       await ChangeApi.updateChange(Number(id), payload);
+      clearDirty();
       message.success(t('common.operationSuccess') || '变更更新成功');
       router.push(`/changes/${id}`);
     } catch (err) {
-      console.error('更新变更失败:', err);
-      message.error(t('changes.createFailed') || '变更更新失败');
-    } finally {
+      message.error(serverErrorMessage(err, '变更更新失败，已保留填写内容，请重试'));
+      submitting.current = false;
       setActionLoading(false);
     }
   };
 
   const validateRange = (_: unknown, value?: [Dayjs, Dayjs]) => {
     if (!value || !value[0] || !value[1]) return Promise.resolve();
-    if (value[1].isBefore(value[0])) {
+    if (!value[1].isAfter(value[0], 'minute')) {
       return Promise.reject(new Error('结束时间必须晚于开始时间'));
     }
     return Promise.resolve();
   };
 
   return (
-    <div className="p-6 md:p-10 bg-gray-50 min-h-full">
+    <div className="mx-auto max-w-4xl p-4 md:p-6">
       <div className="mb-6">
         <Button
           type="link"
           icon={<ArrowLeft size={16} />}
-          onClick={() => router.back()}
+          onClick={leave}
           className="!px-0"
         >
           返回变更详情
@@ -198,6 +198,10 @@ const EditChangePage: React.FC = () => {
         <Text type="secondary">修改 IT 基础设施或服务变更请求</Text>
       </div>
 
+      {locked && changeData && !isReadonly && (
+        <Alert type="info" showIcon className="mb-4"
+          title="当前可修改标题、描述和计划时间。调整风险、配置项或实施方案前，请先退回草稿。" />
+      )}
       {/* 状态守卫提示 */}
       {isReadonly && (
         <Alert
@@ -220,14 +224,15 @@ const EditChangePage: React.FC = () => {
           form={form}
           layout="vertical"
           onFinish={handleSubmit}
-          disabled={actionLoading || isReadonly}
-          scrollToFirstError
+          onValuesChange={markDirty}
+          disabled={actionLoading || isReadonly || !changeData}
+          scrollToFirstError={{ focus: true }}
         >
           <Form.Item
             label="变更标题"
             name="title"
             rules={[
-              { required: true, message: '请输入变更标题' },
+              { required: true, whitespace: true, message: '请输入变更标题' },
               { max: 200, message: '标题不超过 200 字' },
             ]}
           >
@@ -237,7 +242,7 @@ const EditChangePage: React.FC = () => {
           <Form.Item
             label="详细描述"
             name="description"
-            rules={[{ required: true, message: '请填写详细描述' }]}
+            rules={[{ required: true, whitespace: true, message: '请填写详细描述' }]}
           >
             <TextArea
               rows={4}
@@ -251,9 +256,10 @@ const EditChangePage: React.FC = () => {
             label="变更理由"
             name="justification"
             tooltip="解释为什么需要此变更，例如关联的问题或业务需求"
-            rules={[{ required: true, message: '请填写变更理由' }]}
+            rules={locked ? [] : [{ required: true, whitespace: true, message: '请填写变更理由' }]}
           >
             <TextArea
+              disabled={locked || actionLoading}
               rows={3}
               placeholder="例如：解决问题 PRB-XXXXX，满足新业务需求等"
               showCount
@@ -266,9 +272,10 @@ const EditChangePage: React.FC = () => {
               <Form.Item
                 label="变更类型"
                 name="type"
-                rules={[{ required: true, message: '请选择变更类型' }]}
+                rules={locked ? [] : [{ required: true, message: '请选择变更类型' }]}
               >
                 <Select
+                  disabled={locked || actionLoading}
                   options={TYPE_OPTIONS.map(o => ({
                     value: o.value,
                     label: (
@@ -289,9 +296,9 @@ const EditChangePage: React.FC = () => {
               <Form.Item
                 label="优先级"
                 name="priority"
-                rules={[{ required: true, message: '请选择优先级' }]}
+                rules={locked ? [] : [{ required: true, message: '请选择优先级' }]}
               >
-                <Select options={PRIORITY_OPTIONS} />
+                <Select disabled={locked || actionLoading} options={PRIORITY_OPTIONS} />
               </Form.Item>
             </Col>
           </Row>
@@ -301,18 +308,18 @@ const EditChangePage: React.FC = () => {
               <Form.Item
                 label="影响范围"
                 name="impactScope"
-                rules={[{ required: true, message: '请选择影响范围' }]}
+                rules={locked ? [] : [{ required: true, message: '请选择影响范围' }]}
               >
-                <Select options={IMPACT_OPTIONS} />
+                <Select disabled={locked || actionLoading} options={IMPACT_OPTIONS} />
               </Form.Item>
             </Col>
             <Col xs={24} md={12}>
               <Form.Item
                 label="风险等级"
                 name="riskLevel"
-                rules={[{ required: true, message: '请选择风险等级' }]}
+                rules={locked ? [] : [{ required: true, message: '请选择风险等级' }]}
               >
-                <Select options={RISK_OPTIONS} />
+                <Select disabled={locked || actionLoading} options={RISK_OPTIONS} />
               </Form.Item>
             </Col>
           </Row>
@@ -320,10 +327,13 @@ const EditChangePage: React.FC = () => {
           <Form.Item
             label="计划实施时间"
             name="plannedRange"
-            tooltip="计划开始与结束时间"
+            extra="按本地时间填写，结束时间须晚于开始时间。"
             rules={[{ validator: validateRange }]}
           >
             <AppDateRangePicker
+              presets={[]}
+              allowClear={!changeData?.plannedStartDate && !changeData?.plannedEndDate}
+              allowEmpty={isReadonly || actionLoading || !changeData ? [true, true] : [false, false]}
               showTime={{ format: 'HH:mm' }}
               disabledDate={(current: Dayjs) => !!current && current.isBefore(dayjs().startOf('day'))}
               placeholder={['开始时间', '结束时间']}
@@ -332,20 +342,21 @@ const EditChangePage: React.FC = () => {
 
           <Form.Item
             label="受影响的配置项"
-            name="affectedCisText"
-            tooltip="多个 CI 用逗号或空格分隔"
+            name="affectedCis"
+            extra="选择 CMDB 中的配置项，供变更影响分析使用。"
           >
-            <Input placeholder="例如：CI-ECS-001, CI-APP-CRM" allowClear />
+            <AffectedCISelect disabled={locked || actionLoading} />
           </Form.Item>
 
           <Form.Item
             label="实施计划"
             name="implementationPlan"
-            rules={[{ required: true, message: '请填写实施计划' }]}
+            rules={locked ? [] : [{ required: true, whitespace: true, message: '请填写实施计划' }]}
           >
             <TextArea
+              disabled={locked || actionLoading}
               rows={5}
-              placeholder="详细描述变更的实施步骤..."
+              placeholder="按顺序列出准备工作、实施步骤和验证方法"
               showCount
               maxLength={3000}
             />
@@ -355,11 +366,12 @@ const EditChangePage: React.FC = () => {
             label="回滚计划"
             name="rollbackPlan"
             tooltip="变更失败时如何回退"
-            rules={[{ required: true, message: '请填写回滚计划' }]}
+            rules={locked ? [] : [{ required: true, whitespace: true, message: '请填写回滚计划' }]}
           >
             <TextArea
+              disabled={locked || actionLoading}
               rows={5}
-              placeholder="详细描述如果变更失败如何回滚..."
+              placeholder="写明回滚触发条件、恢复步骤和验证方法"
               showCount
               maxLength={3000}
             />
@@ -367,8 +379,8 @@ const EditChangePage: React.FC = () => {
 
           <Form.Item className="!mb-0 mt-4">
             <Space className="w-full justify-end">
-              <Button onClick={() => router.back()} disabled={actionLoading}>
-                取消
+              <Button onClick={leave} disabled={actionLoading}>
+                {isReadonly ? '返回详情' : '取消'}
               </Button>
               {!isReadonly && (
                 <Button type="primary" htmlType="submit" loading={actionLoading} icon={<Save size={16} />}>

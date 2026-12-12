@@ -342,6 +342,14 @@ describe('BPMNDesigner', () => {
       return result;
     };
 
+    it('点击缩放比例按画布中心恢复原始大小，不改变流程内容', () => {
+      mountReadyDesigner();
+      mockZoom.mockClear();
+      fireEvent.click(screen.getByRole('button', { name: '恢复到 100%' }));
+      expect(mockZoom).toHaveBeenCalledWith(1);
+      expect(mockOnSave).not.toHaveBeenCalled();
+    });
+
     const openPanel = () => {
       fireEvent.click(screen.getByRole('button', { name: SEARCH_LABEL }));
     };

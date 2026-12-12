@@ -80,6 +80,9 @@ function useDebouncedCommit(
 
   useEffect(() => {
     if (externalValue !== lastCommittedRef.current) {
+      // 同一节点撤销或重做后，旧输入的定时提交不能覆盖画布回传值。
+      if (timerRef.current) clearTimeout(timerRef.current);
+      timerRef.current = null;
       lastCommittedRef.current = externalValue;
       setLocalValue(externalValue);
     }
@@ -130,17 +133,15 @@ interface DebouncedInputProps
   onCommit: (value: string) => void;
   delay?: number;
   size?: 'small' | 'middle' | 'large';
-  addonBefore?: React.ReactNode;
   allowClear?: boolean;
 }
 
-function DebouncedInput({ value, onCommit, delay, size, addonBefore, allowClear, ...rest }: DebouncedInputProps) {
+function DebouncedInput({ value, onCommit, delay, size, allowClear, ...rest }: DebouncedInputProps) {
   const { value: localValue, onChange, onBlur } = useDebouncedCommit(value, onCommit, delay);
   return (
     <Input
       {...rest}
       size={size}
-      addonBefore={addonBefore}
       allowClear={allowClear}
       value={localValue}
       onChange={e => onChange(e.target.value)}
@@ -189,66 +190,68 @@ export default function WorkflowNodeInspector({
   const [loadingUsers, setLoadingUsers] = useState(false);
   const [loadingGroups, setLoadingGroups] = useState(false);
   const [loadingRoles, setLoadingRoles] = useState(false);
-  // 搜索防抖状态
-  const [userSearchText, setUserSearchText] = useState('');
-  const [groupSearchText, setGroupSearchText] = useState('');
-  // 搜索防抖计时器
-  const userSearchTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
-  const groupSearchTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
-  // 共享取消标记（跨 useEffect）
-  const cancelledRef = useRef(false);
+  const [userSearch, setUserSearch] = useState('');
+  const [groupSearch, setGroupSearch] = useState('');
+  const [userError, setUserError] = useState(false);
+  const [groupError, setGroupError] = useState(false);
 
-  // 搜索防抖加载用户（300ms）
-  const loadUsers = useCallback(async (search = '') => {
+  useEffect(() => {
+    let active = true;
     setLoadingUsers(true);
-    try {
-      const resp = await UserApi.getUsers({ page: 1, pageSize: BACKEND_MAX_PAGE_SIZE, search });
-      if (!cancelledRef.current) {
-        setUsers(prev => {
-          const existingIds = new Set(prev.map(u => u.id));
-          const incoming = (resp.items as ApiUser[]).filter(u => !existingIds.has(u.id));
-          return [...prev, ...incoming];
+    setUserError(false);
+    const timer = setTimeout(async () => {
+      try {
+        const result = await UserApi.getUsers({
+          page: 1, pageSize: BACKEND_MAX_PAGE_SIZE, search: userSearch.trim(), status: 'active',
         });
+        if (active) setUsers(result.items ?? []);
+      } catch {
+        if (active) {
+          setUsers([]);
+          setUserError(true);
+        }
+      } finally {
+        if (active) setLoadingUsers(false);
       }
-    } catch (err) {
-      console.error('加载用户列表失败:', err);
-    } finally {
-      if (!cancelledRef.current) setLoadingUsers(false);
-    }
-  }, []);
+    }, userSearch ? 300 : 0);
+    return () => { active = false; clearTimeout(timer); };
+  }, [userSearch]);
 
-  // 搜索防抖加载组（300ms）
-  const loadGroups = useCallback(async (search = '') => {
+  useEffect(() => {
+    let active = true;
     setLoadingGroups(true);
-    try {
-      const tenantId = httpClient.getTenantId();
-      if (!tenantId) throw new Error('缺少有效租户上下文');
-      const resp = await GroupAPI.getGroups({ page: 1, pageSize: 100, tenantId, search });
-      if (!cancelledRef.current) {
-        setGroups(prev => {
-          const existingIds = new Set(prev.map(g => g.id));
-          const incoming = (resp.items || []).filter(g => !existingIds.has(g.id));
-          return [...prev, ...incoming];
-        });
+    setGroupError(false);
+    const timer = setTimeout(async () => {
+      try {
+        const tenantId = httpClient.getTenantId();
+        if (!tenantId) throw new Error('缺少有效租户上下文');
+        const result = await GroupAPI.getGroups({ page: 1, pageSize: 100, tenantId, search: groupSearch.trim() });
+        if (active) setGroups(result.items ?? []);
+      } catch {
+        if (active) {
+          setGroups([]);
+          setGroupError(true);
+        }
+      } finally {
+        if (active) setLoadingGroups(false);
       }
-    } catch (err) {
-      console.error('加载组列表失败:', err);
-    } finally {
-      if (!cancelledRef.current) setLoadingGroups(false);
-    }
-  }, []);
+    }, groupSearch ? 300 : 0);
+    return () => { active = false; clearTimeout(timer); };
+  }, [groupSearch]);
 
-  // 加载角色（仅一次）
+  const [roleError, setRoleError] = useState(false);
+  const [roleAttempt, setRoleAttempt] = useState(0);
   useEffect(() => {
     let cancelled = false;
     const loadRoles = async () => {
       setLoadingRoles(true);
+      setRoleError(false);
       try {
         const resp = await RoleAPI.getRoles({ page: 1, pageSize: 100 });
         const list = resp.items.map(({ id, name, code }) => ({ id, name, code: code ?? '' }));
         if (!cancelled) setRoles(list);
-      } catch (err) {
-        console.error('加载角色列表失败:', err);
+      } catch {
+        if (!cancelled) setRoleError(true);
       } finally {
         if (!cancelled) setLoadingRoles(false);
       }
@@ -257,39 +260,7 @@ export default function WorkflowNodeInspector({
     return () => {
       cancelled = true;
     };
-  }, []);
-
-  // 初始加载用户和组（仅一次）
-  useEffect(() => {
-    let cancelled = false;
-    const doLoad = async () => {
-      setLoadingUsers(true);
-      setLoadingGroups(true);
-      try {
-        const tenantId = httpClient.getTenantId();
-        if (!tenantId) throw new Error('缺少有效租户上下文');
-        const [userResp, groupResp] = await Promise.all([
-          UserApi.getUsers({ page: 1, pageSize: BACKEND_MAX_PAGE_SIZE, search: '' }),
-          GroupAPI.getGroups({ page: 1, pageSize: 100, tenantId, search: '' }),
-        ]);
-        if (!cancelled) {
-          setUsers((userResp.items as ApiUser[]) || []);
-          setGroups(groupResp.items || []);
-        }
-      } catch (err) {
-        console.error('加载用户/组列表失败:', err);
-      } finally {
-        if (!cancelled) {
-          setLoadingUsers(false);
-          setLoadingGroups(false);
-        }
-      }
-    };
-    doLoad();
-    return () => {
-      cancelled = true;
-    };
-  }, []);
+  }, [roleAttempt]);
 
   // 未选中时
   if (!selection) {
@@ -502,8 +473,13 @@ export default function WorkflowNodeInspector({
   ];
 
   // 用户选项（BPMN 引擎 assignee / candidateUsers 期望用户 ID 的字符串形式）
-  const userOptions = users.map(u => ({
-    label: u.name || u.username || `User#${u.id}`,
+  const userSearchProps = {
+    showSearch: { filterOption: false as const, onSearch: setUserSearch },
+    onOpenChange: (open: boolean) => { if (!open) setUserSearch(''); },
+    notFoundContent: loadingUsers ? '正在查找人员…' : userError ? '人员目录加载失败，请重新搜索' : '没有匹配的在职人员',
+  };
+  const userOptions = (loadingUsers ? [] : users).map(u => ({
+    label: u.name && u.username ? `${u.name}（${u.username}）` : u.name || u.username || `用户 #${u.id}`,
     value: String(u.id),
   }));
 
@@ -620,6 +596,10 @@ export default function WorkflowNodeInspector({
           </div>
           
           <div className="mt-2">
+            {roleError && isUserTask && (
+              <Alert type="warning" showIcon title="角色列表加载失败"
+                action={<Button size="small" onClick={() => setRoleAttempt(n => n + 1)}>重试</Button>} />
+            )}
             <Text type="secondary" className="text-xs">
               节点名称
             </Text>
@@ -676,9 +656,12 @@ export default function WorkflowNodeInspector({
                     className="w-full" size="small"
                   />
                   {currentApprovalMode === 'threshold' && (
-                    <DebouncedInput type="number" min={1} value={String(currentApprovalThreshold)}
-                      onCommit={value => apply({ approvalThreshold: Number(value || 1) })}
-                      addonBefore="通过人数" size="small" />
+                    <label className="flex items-center gap-2">
+                      <span className="shrink-0">通过人数</span>
+                      <DebouncedInput type="number" min={1} value={String(currentApprovalThreshold)}
+                        onCommit={value => apply({ approvalThreshold: Number(value || 1) })}
+                        size="small" />
+                    </label>
                   )}
                   <Select value={currentRejectStrategy} onChange={value => apply({ rejectStrategy: value })}
                     options={[
@@ -701,33 +684,8 @@ export default function WorkflowNodeInspector({
               )}
             </div>
 
-            {/* 快捷操作栏 */}
-            <div className="mb-3 p-2 bg-blue-50 rounded-lg">
-              <Space wrap>
-                <Text strong className="text-xs text-blue-700">⚡ 常用配置：</Text>
-                <Button
-                  size="small"
-                  type="text"
-                  onClick={() => apply({ assignee: currentAssignee || 'admin' })}
-                >
-                  设为管理员
-                </Button>
-                <Button
-                  size="small"
-                  type="text"
-                  disabled
-                >
-                  普通优先级（未就绪）
-                </Button>
-                <Button
-                  size="small"
-                  type="text"
-                  disabled
-                >
-                  24小时超时（未就绪）
-                </Button>
-              </Space>
-            </div>
+            <Alert type="info" showIcon className="mb-3"
+              title="明确由一人处理时选「指定处理人」。需要多人候选时，请选择可选处理人或审批组。" />
 
             {/* Assignee */}
             <div>
@@ -738,15 +696,13 @@ export default function WorkflowNodeInspector({
               </Text>
               <Select
                 allowClear
-                showSearch
-                placeholder="选择处理人（单选）"
+                {...userSearchProps}
+                aria-label="指定处理人"
+                placeholder="按姓名或账号搜索（单选）"
                 value={currentAssignee || undefined}
                 onChange={value => apply({ assignee: value || '' })}
                 className="w-full"
                 loading={loadingUsers}
-                filterOption={(input, option) =>
-                  (option?.label ?? '').toLowerCase().includes(input.toLowerCase())
-                }
                 options={userOptions}
                 size="small"
               />
@@ -766,15 +722,8 @@ export default function WorkflowNodeInspector({
                 placeholder="选择可选处理人（多选）"
                 value={currentCandidateUsers}
                 onChange={values => apply({ candidateUsers: toCsv(values) })}
-                onSearch={value => {
-                  const trimmed = value.trim();
-                  setUserSearchText(trimmed);
-                  if (userSearchTimerRef.current) clearTimeout(userSearchTimerRef.current);
-                  userSearchTimerRef.current = setTimeout(() => {
-                    if (trimmed) loadUsers(trimmed);
-                  }, 300);
-                }}
-                filterOption={false}
+                aria-label="可选处理人"
+                {...userSearchProps}
                 className="w-full"
                 loading={loadingUsers}
                 maxTagCount="responsive"
@@ -804,20 +753,14 @@ export default function WorkflowNodeInspector({
                 placeholder="选择审批组（多选）"
                 value={currentCandidateGroups}
                 onChange={values => apply({ candidateGroups: toCsv(values) })}
-                onSearch={value => {
-                  const trimmed = value.trim();
-                  setGroupSearchText(trimmed);
-                  if (groupSearchTimerRef.current) clearTimeout(groupSearchTimerRef.current);
-                  groupSearchTimerRef.current = setTimeout(() => {
-                    if (trimmed) loadGroups(trimmed);
-                  }, 300);
-                }}
-                filterOption={false}
+                aria-label="审批组"
+                showSearch={{ onSearch: setGroupSearch, filterOption: false }}
+                onOpenChange={open => { if (!open) setGroupSearch(''); }}
                 className="w-full mt-2"
                 loading={loadingGroups}
                 maxTagCount="responsive"
                 notFoundContent={
-                  loadingGroups ? (
+                  groupError ? '审批组加载失败，请重新搜索' : loadingGroups ? (
                     <span className="text-gray-400">加载中...</span>
                   ) : (
                     <Empty
@@ -834,7 +777,9 @@ export default function WorkflowNodeInspector({
                     />
                   )
                 }
-                options={groupOptions}
+                options={loadingGroups ? [] : groupOptions.filter(option =>
+                  option.label.toLowerCase().includes(groupSearch.trim().toLowerCase())
+                )}
                 size="small"
               />
               <Alert
@@ -1018,9 +963,8 @@ export default function WorkflowNodeInspector({
                   className="w-full"
                   size="small"
                   loading={loadingUsers}
-                  options={ccUserOptions}
-                  showSearch
-                  optionFilterProp="label"
+                  options={loadingUsers ? [] : ccUserOptions}
+                  {...userSearchProps}
                 />
               </div>
             )}

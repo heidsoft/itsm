@@ -1196,7 +1196,7 @@ const TicketDetail: React.FC<{ id?: string }> = ({ id: propId }) => {
         >
           <Form form={assignForm} layout="vertical" onFinish={handleAssignSubmit}>
             {usersUnavailable && (
-              <Alert type="warning" showIcon className="mb-4" message={t('ticketDetail.usersUnavailable')} />
+              <Alert type="warning" showIcon className="mb-4" title={t('ticketDetail.usersUnavailable')} />
             )}
             <Form.Item
               label={t('ticketDetail.assignTo')}
@@ -1457,7 +1457,7 @@ const TicketDetail: React.FC<{ id?: string }> = ({ id: propId }) => {
             onFinish={handleCCSubmit}
           >
             {usersUnavailable && (
-              <Alert type="warning" showIcon className="mb-4" message={t('ticketDetail.usersUnavailable')} />
+              <Alert type="warning" showIcon className="mb-4" title={t('ticketDetail.usersUnavailable')} />
             )}
             <Form.Item
               label={t('ticketDetail.ccTo')}

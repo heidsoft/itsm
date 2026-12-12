@@ -1,10 +1,9 @@
 'use client';
 
 import React, { useState, useEffect, useCallback, useMemo, useRef } from 'react';
-import { Button, App, Pagination, Select } from 'antd';
+import { App, Pagination, Select } from 'antd';
 import {
   Plus,
-  RotateCcw,
   Download,
   Bug,
   CircleAlert,
@@ -304,7 +303,6 @@ export default function ProblemListPage() {
         options={priorityOptions}
         style={{ width: 150 }}
       />
-      <Button onClick={handleResetFilters}>{t('problems.reset')}</Button>
     </div>
   );
 
@@ -367,12 +365,11 @@ export default function ProblemListPage() {
       searchValue={searchKeyword}
       onSearch={handleSearch}
       searchLoading={listLoading}
-      onRefresh={() => {
-        void fetchProblems();
-        void fetchStats();
-      }}
+      onRefresh={handleRefresh}
       refreshing={listLoading || statsLoading}
       filters={{
+        activeCount: [statusFilter, priorityFilter].filter(Boolean).length,
+        onReset: handleResetFilters,
         visible: showFilters,
         onToggle: () => setShowFilters(!showFilters),
         content: renderFilters(),
@@ -391,12 +388,6 @@ export default function ProblemListPage() {
       }
       extraActions={[
         {
-          key: 'refresh',
-          label: t('problems.refresh'),
-          icon: <RotateCcw className="w-4 h-4" />,
-          onClick: handleRefresh,
-        },
-        {
           key: 'export',
           label: t('problems.export'),
           icon: <Download className="w-4 h-4" />,
@@ -409,10 +400,10 @@ export default function ProblemListPage() {
       onRetry={handleRefresh}
       empty={problems.length === 0 && !listLoading}
       emptyDescription={t('problems.emptyText')}
-      emptyAction={{
+      emptyAction={canCreateProblem ? {
         label: t('problems.createFirst'),
         onClick: handleCreate,
-      }}
+      } : undefined}
     >
       {activeView === 'list' ? renderListContent() : renderKanbanContent()}
 
