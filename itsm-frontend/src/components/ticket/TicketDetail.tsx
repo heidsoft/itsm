@@ -288,6 +288,9 @@ const TicketDetail: React.FC<{ id?: string }> = ({ id: propId }) => {
   // 审批优先走 BPMN 桥（ticket:approve），无审批链时兜底 PUT /tickets/:id/status
   // （ticket:update），因此两个码任一命中即为可操作。
   const canApproveTicket = hasPermission(PERM.ticket.approve) || canUpdateTicket;
+  // 审批链面板读取 /tickets/approval/records（后端 approval:read）；
+  // 只持 ticket:approve 的一线角色能审批但读不了审批链，展示该页签只会得到 403。
+  const canViewApprovals = hasPermission(PERM.approval.read);
   const canCcTicket = canAssignTicket;
   // /tickets/workflow/accept|resolve|close 各自的 RequirePermission 权限码；
   // 与后端路由闸门保持一致，避免出现「看得到、点下去必然 403」的按钮。
@@ -349,6 +352,7 @@ const TicketDetail: React.FC<{ id?: string }> = ({ id: propId }) => {
   });
   const users = (usersQuery.data?.items ?? []) as User[];
   const loadingUsers = usersQuery.isLoading;
+  const usersUnavailable = usersQuery.isError;
 
   // Get ticket SLA info
   const fetchSLAInfo = useCallback(async () => {
@@ -1191,6 +1195,9 @@ const TicketDetail: React.FC<{ id?: string }> = ({ id: propId }) => {
           width={500}
         >
           <Form form={assignForm} layout="vertical" onFinish={handleAssignSubmit}>
+            {usersUnavailable && (
+              <Alert type="warning" showIcon className="mb-4" message={t('ticketDetail.usersUnavailable')} />
+            )}
             <Form.Item
               label={t('ticketDetail.assignTo')}
               name="assigneeId"
@@ -1419,8 +1426,8 @@ const TicketDetail: React.FC<{ id?: string }> = ({ id: propId }) => {
                   loading={approvalAction === 'approve' ? approving : rejecting}
                 >
                   {approvalAction === 'approve'
-                    ? t('ticketDetail.confirmAssign') || '确认通过'
-                    : t('ticketDetail.confirmDelete') || '确认驳回'}
+                    ? t('ticketDetail.confirmApprove')
+                    : t('ticketDetail.confirmReject')}
                 </Button>
               </Space>
             </Form.Item>
@@ -1449,6 +1456,9 @@ const TicketDetail: React.FC<{ id?: string }> = ({ id: propId }) => {
             initialValues={{ notifyChannels: ['in_app'] }}
             onFinish={handleCCSubmit}
           >
+            {usersUnavailable && (
+              <Alert type="warning" showIcon className="mb-4" message={t('ticketDetail.usersUnavailable')} />
+            )}
             <Form.Item
               label={t('ticketDetail.ccTo')}
               name="ccUsers"
@@ -1631,6 +1641,7 @@ const TicketDetail: React.FC<{ id?: string }> = ({ id: propId }) => {
           ticketPriority={ticket.priority as string | undefined}
           currentUserId={currentUser?.id}
           isTicketFinal={isTicketFinal}
+          canViewApprovals={canViewApprovals}
           onRefresh={fetchTicket}
           t={t}
         />
@@ -1648,6 +1659,7 @@ interface TicketDetailTabsProps {
   ticketPriority?: string;
   currentUserId?: number;
   isTicketFinal: boolean;
+  canViewApprovals: boolean;
   onRefresh: () => void;
   t: (key: string) => string;
 }
@@ -1659,6 +1671,7 @@ const TicketDetailTabs: React.FC<TicketDetailTabsProps> = ({
   ticketPriority,
   currentUserId,
   isTicketFinal,
+  canViewApprovals,
   onRefresh,
   t,
 }) => {
@@ -1699,26 +1712,30 @@ const TicketDetailTabs: React.FC<TicketDetailTabsProps> = ({
         />
       ),
     },
-    {
-      key: 'approvals',
-      label: (
-        <span>
-          <GitBranch size={14} className="inline mr-1" />
-          {t('ticketDetail.tabApprovals')}
-        </span>
-      ),
-      children: (
-        <ApprovalWorkflowPanel
-          ticketId={ticketId}
-          ticketType={ticketType}
-          priority={ticketPriority}
-          currentUserId={currentUserId}
-          isTicketFinal={isTicketFinal}
-          onRefresh={onRefresh}
-          formatDateTime={formatDateTime}
-        />
-      ),
-    },
+    ...(canViewApprovals
+      ? [
+          {
+            key: 'approvals',
+            label: (
+              <span>
+                <GitBranch size={14} className="inline mr-1" />
+                {t('ticketDetail.tabApprovals')}
+              </span>
+            ),
+            children: (
+              <ApprovalWorkflowPanel
+                ticketId={ticketId}
+                ticketType={ticketType}
+                priority={ticketPriority}
+                currentUserId={currentUserId}
+                isTicketFinal={isTicketFinal}
+                onRefresh={onRefresh}
+                formatDateTime={formatDateTime}
+              />
+            ),
+          },
+        ]
+      : []),
     {
       key: 'history',
       label: (

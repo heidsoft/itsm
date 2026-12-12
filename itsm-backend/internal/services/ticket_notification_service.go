@@ -9,6 +9,7 @@ import (
 	"time"
 
 	"itsm-backend/common"
+	domainrole "itsm-backend/domain/role"
 	"itsm-backend/dto"
 	"itsm-backend/ent"
 	"itsm-backend/ent/notificationpreference"
@@ -384,52 +385,9 @@ func enqueueTicketNotificationCommandImpl(ctx context.Context, client *ent.Clien
 // 通知目标:
 //  1. 工单处理人(AssigneeID),如果有
 //  2. 工单创建人(ReporterID),如果是普通用户
-//  3. 所有租户内管理员(如果没有处理人)
+//  3. 可处置工单的角色（如果没有处理人）
 func (s *TicketNotificationService) NotifyTicketCreated(ctx context.Context, ticket *ent.Ticket) error {
-	userIDs := []int{}
-
-	// 1. 处理人
-	if ticket.AssigneeID > 0 {
-		userIDs = append(userIDs, ticket.AssigneeID)
-	}
-
-	// 2. 创建人(去重)
-	if ticket.RequesterID > 0 {
-		dup := false
-		for _, id := range userIDs {
-			if id == ticket.RequesterID {
-				dup = true
-				break
-			}
-		}
-		if !dup {
-			userIDs = append(userIDs, ticket.RequesterID)
-		}
-	}
-
-	// 3. 如果只有创建人(没有处理人),广播给同租户其他活跃用户
-	// （ActiveEQ 过滤：停用用户不收通知，否则投递端 user not found 进 dead_letter）
-	if len(userIDs) <= 1 && ticket.RequesterID > 0 {
-		admins, err := s.client.User.Query().
-			Where(user.TenantID(ticket.TenantID)).
-			Where(user.IDNEQ(ticket.RequesterID)).
-			Where(user.ActiveEQ(true)).
-			All(ctx)
-		if err == nil {
-			for _, admin := range admins {
-				dup := false
-				for _, id := range userIDs {
-					if id == admin.ID {
-						dup = true
-						break
-					}
-				}
-				if !dup {
-					userIDs = append(userIDs, admin.ID)
-				}
-			}
-		}
-	}
+	userIDs := collectCreatedRecipients(ctx, s.client.User, ticket)
 
 	if len(userIDs) == 0 {
 		return nil
@@ -675,7 +633,7 @@ func (s *TicketNotificationService) NotifyTicketCreatedTx(ctx context.Context, t
 	if tx == nil || ticket == nil {
 		return fmt.Errorf("NotifyTicketCreatedTx requires non-nil tx and ticket")
 	}
-	userIDs := collectCreatedRecipients(ctx, tx, ticket)
+	userIDs := collectCreatedRecipients(ctx, tx.Client().User, ticket)
 	if len(userIDs) == 0 {
 		return nil
 	}
@@ -848,13 +806,21 @@ func (s *TicketNotificationService) NotifyChangeApprovalDecidedTx(
 	return nil
 }
 
+// ticketBroadcastRoles 是无受理人新工单的广播对象：能分派或处置工单的角色。
+// 广播到「同租户全部活跃用户」会把终端用户、审计员一并塞进收件箱，
+// 单号与标题对所有普通账号可见。
+// 广播候选角色：词表仍是 domain/role 单一真源，这里只是转成 ent 的枚举类型。
+var ticketBroadcastRoles = []user.Role{
+	user.Role(domainrole.SuperAdmin), user.Role(domainrole.Admin), user.Role(domainrole.SysAdmin),
+	user.Role(domainrole.ITAdmin), user.Role(domainrole.Manager), user.Role(domainrole.Agent),
+	user.Role(domainrole.Technician),
+}
+
 // collectCreatedRecipients 与 NotifyTicketCreated 同步计算收件人：
-//  1. AssigneeID；2. RequesterID（去重）；3. 若仍只 1 人，广播同租户其他活跃用户。
+//  1. AssigneeID；2. RequesterID（去重）；3. 若仍只 1 人，广播同租户可处置工单的角色。
 //
-// tx 入参确保租户隔离与 ticket 一致，避免跨 tenant 误发。
-// 广播分支必须过滤 ActiveEQ(true)：停用用户入箱后投递端报 user not found 进 dead_letter
-// 。
-func collectCreatedRecipients(ctx context.Context, tx *ent.Tx, ticket *ent.Ticket) []int {
+// 查询条件带 tenant 与 ActiveEQ(true)：停用用户入箱后投递端报 user not found 进 dead_letter。
+func collectCreatedRecipients(ctx context.Context, userClient *ent.UserClient, ticket *ent.Ticket) []int {
 	userIDs := []int{}
 	if ticket.AssigneeID > 0 {
 		userIDs = append(userIDs, ticket.AssigneeID)
@@ -872,10 +838,11 @@ func collectCreatedRecipients(ctx context.Context, tx *ent.Tx, ticket *ent.Ticke
 		}
 	}
 	if len(userIDs) <= 1 && ticket.RequesterID > 0 {
-		admins, err := tx.User.Query().
+		admins, err := userClient.Query().
 			Where(user.TenantID(ticket.TenantID)).
 			Where(user.IDNEQ(ticket.RequesterID)).
 			Where(user.ActiveEQ(true)).
+			Where(user.RoleIn(ticketBroadcastRoles...)).
 			All(ctx)
 		if err == nil {
 			for _, admin := range admins {

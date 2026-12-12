@@ -336,6 +336,11 @@ func (s *TicketWorkflowService) WithdrawTicket(ctx context.Context, req *dto.Wit
 		return common.NewBusinessError(common.ForbiddenCode, "只有工单创建者可以撤回工单", "")
 	}
 
+	// 已撤回的工单不可再次撤回（幂等判断会让 cancelled→cancelled 通过）。
+	if tk.Status == "cancelled" {
+		return common.NewBusinessError(common.ConflictCode, "工单已撤回，请勿重复操作", "")
+	}
+
 	if !common.IsValidTicketStatusTransition(tk.Status, "cancelled") {
 		return common.NewBusinessError(common.ConflictCode, "工单当前状态不允许撤回", fmt.Sprintf("from '%s' to 'cancelled'", tk.Status))
 	}
@@ -1023,6 +1028,12 @@ func (s *TicketWorkflowService) ResolveTicket(ctx context.Context, req *dto.Reso
 		return err
 	}
 
+	// 重复解决必须拒绝：状态机对 current==target 返回 true（PATCH 幂等回写需要），
+	// 但解决带流转记录、BPMN 待办推进和 SLA 收口等副作用，重复执行会写脏历史。
+	if tk.Status == "resolved" {
+		return common.NewBusinessError(common.ConflictCode, "工单已解决，请勿重复操作", "")
+	}
+
 	// 状态机校验：仅白名单允许的来源状态可迁入 resolved
 	if !common.IsValidTicketStatusTransition(tk.Status, "resolved") {
 		return common.NewBusinessError(common.ConflictCode, "工单当前状态不允许解决", fmt.Sprintf("from '%s' to 'resolved'", tk.Status))
@@ -1106,6 +1117,11 @@ func (s *TicketWorkflowService) CloseTicket(ctx context.Context, req *dto.CloseT
 	tk, err := s.getTicket(ctx, req.TicketID, tenantID)
 	if err != nil {
 		return err
+	}
+
+	// closed 是终态：重复关闭会重复写流转记录并再次触发流程终止。
+	if tk.Status == "closed" {
+		return common.NewBusinessError(common.ConflictCode, "工单已关闭，请勿重复操作", "")
 	}
 
 	if !common.IsValidTicketStatusTransition(tk.Status, "closed") {

@@ -418,6 +418,9 @@ func (s *Service) ResolveTicket(ctx context.Context, ticketID int, resolution st
 	if err != nil {
 		return nil, err
 	}
+	if current.Status == common.TicketStatusResolved {
+		return nil, common.NewBusinessError(common.ConflictCode, "工单已解决，请勿重复操作", "")
+	}
 	if !common.IsValidTicketStatusTransition(current.Status, "resolved") {
 		return nil, lifecycleError(fmt.Errorf("%w: from '%s' to 'resolved'", ErrTicketInvalidTransition, current.Status))
 	}
@@ -465,6 +468,9 @@ func (s *Service) CloseTicket(ctx context.Context, ticketID int, tenantID int, a
 	current, err := s.lifecycleGuard(ctx, ticketID, actorID, actorRole, tenantID, "关闭")
 	if err != nil {
 		return nil, err
+	}
+	if current.Status == common.TicketStatusClosed {
+		return nil, common.NewBusinessError(common.ConflictCode, "工单已关闭，请勿重复操作", "")
 	}
 	if !common.IsValidTicketStatusTransition(current.Status, "closed") {
 		return nil, lifecycleError(fmt.Errorf("%w: from '%s' to 'closed'", ErrTicketInvalidTransition, current.Status))

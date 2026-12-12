@@ -834,6 +834,36 @@ func HasResourcePermission(ctx context.Context, client *ent.Client, role, resour
 	return hasResourcePermission(ctx, client, role, resource, action, tenantID)
 }
 
+// EffectivePermissionCodes 返回一组角色在指定租户内的权限码并集（resource:action）。
+// 与 AuthorizeResource 共用同一条加载路径（DBOnly 的 configured/unconfigured 兜底、
+// 停用角色 fail-closed），供 /auth/session 等会话投影使用，保证
+// 「前端展示面 = 后端授权面」，同时覆盖主角色 + 附加角色的并集语义。
+func EffectivePermissionCodes(ctx context.Context, client *ent.Client, roles []string, tenantID int) []string {
+	codes := make([]string, 0)
+	if len(roles) == 0 {
+		return codes
+	}
+	for _, r := range roles {
+		if r == "super_admin" {
+			return []string{"*"}
+		}
+	}
+	seen := make(map[string]bool)
+	for _, r := range roles {
+		if r == "" {
+			continue
+		}
+		for _, p := range loadPermissionsByMode(ctx, client, r, tenantID) {
+			key := p.Resource + ":" + p.Action
+			if !seen[key] {
+				seen[key] = true
+				codes = append(codes, key)
+			}
+		}
+	}
+	return codes
+}
+
 // hasResourcePermission 检查角色是否有指定资源的操作权限（支持多种配置模式）
 // 统一判定：委托 AuthorizeResourceForRole，单一真源。
 func hasResourcePermission(ctx context.Context, client *ent.Client, role, resource, action string, tenantID int) bool {

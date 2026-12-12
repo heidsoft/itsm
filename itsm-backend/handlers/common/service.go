@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 
+	domainrole "itsm-backend/domain/role"
 	"itsm-backend/ent"
 	enttenant "itsm-backend/ent/tenant"
 	entuser "itsm-backend/ent/user"
@@ -37,31 +38,34 @@ func NewService(repo Repository, jwtSecret string, logger *zap.SugaredLogger, cl
 
 // Auth
 
-// getUserPermissions 获取用户的权限列表
-func (s *Service) getUserPermissions(role string) []string {
-	permissions := make([]string, 0)
+// permissionCodes 返回会话权限码：主角色 + 附加角色，走与 RequirePermission
+// 完全相同的加载路径，避免「接口放行但前端隐藏入口」或反向的展示分叉。
+func (s *Service) permissionCodes(ctx context.Context, userID, tenantID int, primaryRole string) []string {
+	roles := s.effectiveRoles(ctx, userID, tenantID, primaryRole)
+	return middleware.EffectivePermissionCodes(ctx, s.client, roles, tenantID)
+}
 
-	// 超级管理员拥有所有权限
-	if role == "super_admin" {
-		return []string{"*"}
+// effectiveRoles 返回用户全部生效角色：主角色 + 附加角色。
+// 附加角色过滤规则与 RBACMiddleware 物化上下文时一致（启用、同租户、不可叠加超管），
+// 否则会话投影与真实授权面会出现分叉。
+func (s *Service) effectiveRoles(ctx context.Context, userID, tenantID int, primaryRole string) []string {
+	roles := []string{primaryRole}
+	if s.client == nil {
+		return roles
 	}
-
-	// 从 authz 单一真源默认权限获取角色权限
-	rolePerms := middleware.RoleDefaultPermissions(role)
-	if len(rolePerms) == 0 {
-		return permissions
+	u, err := s.client.User.Query().
+		Where(entuser.ID(userID), entuser.TenantID(tenantID)).
+		WithRoles().
+		Only(ctx)
+	if err != nil || u == nil {
+		return roles
 	}
-
-	seen := make(map[string]bool)
-	for _, p := range rolePerms {
-		key := p.Resource + ":" + p.Action
-		if !seen[key] {
-			seen[key] = true
-			permissions = append(permissions, key)
+	for _, r := range u.Edges.Roles {
+		if r != nil && r.IsActive && r.TenantID == tenantID && r.Code != domainrole.SuperAdmin {
+			roles = append(roles, r.Code)
 		}
 	}
-
-	return permissions
+	return roles
 }
 
 func (s *Service) Login(ctx context.Context, username, password string, tenantID int, tenantCode string) (*AuthResult, error) {
@@ -144,8 +148,8 @@ func (s *Service) Login(ctx context.Context, username, password string, tenantID
 		return nil, err
 	}
 
-	// 获取用户权限
-	u.Permissions = s.getUserPermissions(u.Role)
+	// 获取用户权限（主角色 + 附加角色并集，与 RequirePermission 判定口径一致）
+	u.Permissions = s.permissionCodes(ctx, entUser.ID, entUser.TenantID, u.Role)
 	middleware.RecordLoginAudit(ctx, s.client, entUser.ID, entUser.TenantID, username, "LOGIN_SUCCESS", "")
 
 	return &AuthResult{
@@ -233,14 +237,15 @@ func (s *Service) RefreshToken(ctx context.Context, refreshToken string) (*AuthR
 // GetUser 获取用户信息（/auth/me 数据源）。
 // 前端刷新页面后由 AuthGuard 重建 user，若此处不带 permissions，
 // hasPermission 会全部返回 false，导致 Sidebar 管理功能区等权限驱动 UI 消失。
-// 因此与 Login 相同，按角色填充权限列表（super_admin → ["*"]）。
+// 权限必须与 RequirePermission 同口径（主角色 + 附加角色并集），
+// 否则附加角色能把接口放行，但前端会把对应入口隐藏掉。
 func (s *Service) GetUser(ctx context.Context, id int, tenantID int) (*User, error) {
 	u, err := s.repo.GetUserByID(ctx, id, tenantID)
 	if err != nil {
 		return nil, err
 	}
 	if len(u.Permissions) == 0 {
-		u.Permissions = s.getUserPermissions(u.Role)
+		u.Permissions = s.permissionCodes(ctx, id, tenantID, u.Role)
 	}
 	return u, nil
 }

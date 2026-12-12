@@ -184,6 +184,9 @@ export const translations = {
       assignRemarkPlaceholder: '请输入分配备注（可选）',
       cancel: '取消',
       confirmAssign: '确认分配',
+      confirmApprove: '确认通过',
+      confirmReject: '确认驳回',
+      usersUnavailable: '无法读取人员列表（需要用户读取权限），暂时不能在此选择处理人',
       assignSuccess: '工单分配成功',
       assignFailed: '分配失败',
       // 编辑模态框
@@ -5565,6 +5568,9 @@ export const translations = {
       assignRemarkPlaceholder: 'Enter assignment remark (optional)',
       cancel: 'Cancel',
       confirmAssign: 'Confirm Assignment',
+      confirmApprove: 'Confirm Approval',
+      confirmReject: 'Confirm Rejection',
+      usersUnavailable: 'Unable to load users (requires user read permission); assignee selection is unavailable',
       assignSuccess: 'Ticket assigned successfully',
       assignFailed: 'Assignment failed',
       // Edit Modal

@@ -21,7 +21,56 @@ function menuContainsPath(nodes: MenuItem[] | undefined, pathname: string): bool
 // 值类型是生成的权限码：引用码空间不存在的码会编译失败（幽灵码零容忍）。
 const ADMIN_ROUTE_PERMISSIONS: Record<string, PermissionCode> = {
   '/admin/cmdb-types': PERM.cmdb.write,
+  // 运维命令台独有的后端路由要求 system:write；菜单分组取 system_config:read，
+  // 只持 system:write 的 sysadmin 会「菜单可见、页面 403」，直连 URL 也必须同口径放行。
+  '/admin/operations': PERM.system.write,
 };
+
+// 业务模块准入：这些页面不依赖菜单树兜底，直连 URL 时按后端路由同款读权限码
+// 拦截，否则无该码的角色会看到一个「页面在、数据全 403」的空壳
+// （如 end_user 直连 /changes、/incidents）。按最长前缀匹配，子页面沿用模块码；
+// 未列出的路径（/dashboard、/workbench 等全员页面）不做拦截。
+const MODULE_ROUTE_PERMISSIONS: Record<string, PermissionCode> = {
+  '/tickets': PERM.ticket.read,
+  '/my-requests': PERM.service_request.read,
+  '/incidents': PERM.incident.read,
+  '/noc': PERM.incident.read,
+  '/problems': PERM.problem.read,
+  '/improvements': PERM.problem.read,
+  '/changes': PERM.change.read,
+  '/standard-changes': PERM.change.read,
+  '/releases': PERM.release.read,
+  '/service-requests': PERM.service_request.read,
+  '/service-catalog': PERM.service_catalog.read,
+  '/cmdb': PERM.cmdb.read,
+  '/knowledge': PERM.knowledge.read,
+  '/assets': PERM.asset.read,
+  '/licenses': PERM.license.read,
+  '/sla': PERM.sla.read,
+  '/sla-monitor': PERM.sla.read,
+  '/sla-dashboard': PERM.sla.read,
+  '/workflow': PERM.bpmn.read,
+  '/workflows': PERM.bpmn.read,
+  '/approvals': PERM.task.read,
+  '/audit-logs': PERM.audit.read,
+  '/notifications': PERM.notification.read,
+  '/marketplace': PERM.marketplace.read,
+  '/installations': PERM.marketplace.read,
+  '/projects': PERM.project.read,
+  '/applications': PERM.application.read,
+  '/on-call': PERM.on_call.read,
+  '/msp': PERM.msp.read,
+};
+
+function modulePermissionFor(pathname: string): PermissionCode | undefined {
+  let matchedRoot = '';
+  for (const root of Object.keys(MODULE_ROUTE_PERMISSIONS)) {
+    if ((pathname === root || pathname.startsWith(`${root}/`)) && root.length > matchedRoot.length) {
+      matchedRoot = root;
+    }
+  }
+  return matchedRoot ? MODULE_ROUTE_PERMISSIONS[matchedRoot] : undefined;
+}
 
 // 菜单准入面：除 /admin 外，还有少数「纯管理/分析面」顶级页面。它们没有独立
 // 前端路由守卫，而菜单本身按权限码过滤（/reports → report:read）。直连 URL 时
@@ -63,6 +112,11 @@ export function AdminRouteGuard({ children }: { children: React.ReactNode }) {
       return <DeniedResult router={router} />;
     }
     return <>{children}</>;
+  }
+
+  const modulePermission = modulePermissionFor(pathname);
+  if (modulePermission && !hasPermission(modulePermission)) {
+    return <DeniedResult router={router} />;
   }
 
   const gatedRoot = Object.keys(MENU_GATED_ROOTS).find(

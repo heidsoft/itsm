@@ -344,10 +344,11 @@ export class TicketApi {
   }
 
   // Create ticket
+  // 写操作统一 silent：调用方（表单页 / 详情页）用本地化 handleError 展示一次即可。
+  // 非 silent 会先弹英文兜底再弹中文，且 errorMessage 会顶掉后端的业务错误原文。
   static async createTicket(data: CreateTicketRequest): Promise<Ticket> {
     return handleApiRequest(httpClient.post<Ticket>('/api/v1/tickets', data), {
-      errorMessage: 'Failed to create ticket',
-      showSuccess: true,
+      silent: true,
     });
   }
 
@@ -375,24 +376,21 @@ export class TicketApi {
   // Update ticket status
   static async updateTicketStatus(id: number, status: TicketStatus): Promise<Ticket> {
     return handleApiRequest(httpClient.put<Ticket>(`/api/v1/tickets/${id}/status`, { status }), {
-      errorMessage: 'Failed to update ticket status',
-      showSuccess: true,
+      silent: true,
     });
   }
 
   // Update ticket information
   static async updateTicket(id: number, data: UpdateTicketRequest): Promise<Ticket> {
     return handleApiRequest(httpClient.put<Ticket>(`/api/v1/tickets/${id}`, data), {
-      errorMessage: 'Failed to update ticket',
-      showSuccess: true,
+      silent: true,
     });
   }
 
   // Delete ticket
   static async deleteTicket(id: number): Promise<void> {
     return handleApiRequest(httpClient.delete(`/api/v1/tickets/${id}`), {
-      errorMessage: 'Failed to delete ticket',
-      showSuccess: true,
+      silent: true,
     });
   }
 

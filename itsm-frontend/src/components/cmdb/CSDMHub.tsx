@@ -126,9 +126,11 @@ export function CSDMHub() {
             <Button icon={<RefreshCw className="h-4 w-4" />} loading={overview.loading} onClick={load}>
               {t('cmdb.refresh')}
             </Button>
-            <Button type="primary" icon={<Plus className="h-4 w-4" />} onClick={() => router.push('/cmdb/cis/create')}>
-              {t('cmdb.newCI')}
-            </Button>
+            {canMaintainCITypes && (
+              <Button type="primary" icon={<Plus className="h-4 w-4" />} onClick={() => router.push('/cmdb/cis/create')}>
+                {t('cmdb.newCI')}
+              </Button>
+            )}
           </Space>
         }
       />
