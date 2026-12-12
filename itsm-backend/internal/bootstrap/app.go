@@ -1490,7 +1490,7 @@ func NewApplication() *Application {
 		VendorHandler: vendorHandler.NewHandler(vendorService, sugar),
 
 		// Additional controllers
-		ProvisioningHandler: provisioningHandler.NewHandler(provisioningService, sugar),
+		ProvisioningHandler: provisioningHandler.NewHandler(provisioningService, sugar, srService.AssertReadable),
 		UserHandler:         userHTTPHandler,
 		GroupHandler:        groupHTTPHandler,
 

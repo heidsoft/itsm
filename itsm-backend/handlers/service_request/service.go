@@ -502,6 +502,16 @@ func (s *Service) GetForActor(ctx context.Context, id, tenantID, actorID int, ac
 	return req, approvals, nil
 }
 
+// AssertReadable 只做行级可见性判定，不返回业务数据。
+// 供挂在服务申请详情下的聚合子读面（如交付任务列表）复用与详情完全相同的
+// 判据——详情用 GetForActor 收窄，子读面若只校验 tenant_id 就会出现「详情
+// 看不到、子读面却读得到」的越权。不可见/不存在统一返回 NotFound，不在响应
+// 层区分，避免泄漏同租户内他人资源的存在性。
+func (s *Service) AssertReadable(ctx context.Context, id, tenantID, actorID int, actorRole string) error {
+	_, _, err := s.GetForActor(ctx, id, tenantID, actorID, actorRole)
+	return err
+}
+
 // canReadServiceRequest 判定行级可见性：管理角色、发起人、经办人、
 // 以及审批链上出现过的审批人可见。
 func canReadServiceRequest(req *ServiceRequest, approvals []*ServiceRequestApproval, actorID int, actorRole string) bool {
