@@ -6,6 +6,17 @@
 > r51 更新：本轮基于 `origin/main@7bdcd16aa`（CI 绿），新增 QA-0315（告警提升去重记账失败后重投重复建单）。
 > r60 更新：本轮基于 `origin/main@0439958cd2`，新增 QA-0320（问题重开未回写 SLA 权威状态）。
 > r66 更新：本轮基于 `origin/main@8e4b98fe4`，新增 QA-0322（批量删除假成功 / 跨租户 ID 静默跳过）。
+> r73 更新：本轮基于 `origin/main@bd4365515`，新增 QA-0323（系统配置批量保存假成功 / 半提交）。
+
+## QA-0323 — 系统配置批量保存吞错、HTTP 200 假成功且半提交（P1）
+
+- **影响范围**：`PUT /api/v1/system-configs/batch`（生产路由 `router/system_config_routes.go:31,49`，权限 `system_config:write`，`/configs` 兼容别名同入口）。管理员一次性保存多项配置（如密码策略 + SMTP），其中一项写入失败时，服务层 `continue` 吞错，handler 仍 `common.Success` 返回 200 与只含成功项的结果数组。前端没有逐项失败信号，用户误以为全部保存；已成功项留在库中，失败项缺失，操作员按页面提示重试会造成重复的部分写入，安全相关配置（密码长度、2FA、登录锁定）可能停留在与界面显示不一致的旧值。
+- **复现步骤**：① 租户 7 已有 `sessionTimeout=30`；② 批量请求 `[{key:sessionTimeout,value:60},{key:smtpHost,value:mail.internal}]`；③ 令第二条 `Create` 抛错（DB 抖动/约束/超时）；④ 修复前调用返回 `err=nil`、结果数组仅 1 项，API 200；⑤ 读库 `sessionTimeout=60`、`smtpHost` 不存在。
+- **根因**：`handlers/systemconfig/service.go::BatchUpdateSystemConfigs` 对查询/创建/更新的每条错误都只 `logger.Errorf` 后 `continue`，且逐条用根客户端独立提交，既无失败上抛也无事务边界。
+- **涉及代码**：`itsm-backend/handlers/systemconfig/service.go`（仅该方法）；handler / 路由 / DTO 未改（成功响应现在由 Service 的 fail-closed 保证诚实）。零 schema / 迁移 / 路由 / 权限码 / API 契约 / 前端变更。
+- **修复**：整批一个 `s.client.Tx(ctx)`，查询/更新/创建全部走 `tx`；更新补 `TenantIDEQ + DeletedAtIsNil` 写谓词；任一错误带配置 key 上抛，整笔回滚；仅全部成功后 `Commit`。
+- **回归用例**：`handlers/systemconfig/batch_update_honesty_test.go` 三例——① 第二条写入失败必须返回错误、结果为空且第一条回滚、失败项未落库；② 两条全部成功返回完整结果并落库（防「一律报错」假绿）；③ 同名 key 跨租户更新不得改写他租户行。
+- **验收证据**：修复前用例①精确红（`Expected error ... but got nil`），另两例绿；两路反向注入（恢复 `continue` 吞错；错误返回前提前 `tx.Commit()`，各 `MATCH_COUNT=1` 且可编译）分别精确红在「期望 error 实得 nil」与「期望 30 实得 60」；`cp` + `cmp` 逐字恢复后 3/3 绿。详见 `test-coverage-matrix.md` §9。
 
 ## QA-0322 — 工单批量删除伪造 deletedCount、跨租户 ID 静默跳过（P1，API 成功但数据库状态错误）
 
