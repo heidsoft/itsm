@@ -80,6 +80,19 @@ AI 准确率/命中率/Token 成本度量。
 **关键数据库验证**：修复前失败注入后 `email_conversations.version` 已是 2、`field_sources.title` 仍为 `ai`、`email_intake_analyses.status` 仍为 `pending`；修复后三处写入同事务，失败整笔回滚，成功整笔落库。
 
 **未执行**：浏览器 E2E（无 Screenshot/Trace/Network Log）、场景 A–G、真实 PG 集成、首装/升级/备份恢复；Gate 3/4/5/6 不因本轮转绿。
+## 9. r60 执行记录（问题重开 SLA QA-0320）
+
+> 隔离 worktree `fix/v4-r60-problem-reopen-sla`，基线 `origin/main@0439958cd2`（未合并、未部署）。
+
+| 命令 / 注入 | 结果 | 备注 |
+|:---|:---|:---|
+| `go test ./handlers/problem/ -run 'TestProblemService_Reopen' -count=1 -v`（修复前） | **FAIL / EXIT=1** | 精确红三项：`active != breached`、`resolved_at` 未清、`FindOverdueAggregateIDs` 空；未绑定对照用例绿 |
+| 反向注入：移除原子路径 `recordReopenOnSLAInTx` 调用（`MATCH_COUNT=1`，仍可编译） | **FAIL / EXIT=1** | 同三项精确红，证明判别力来源 |
+| `cp` + `cmp` 逐字恢复 | `RESTORE=byte-identical` | 注入后源码与备份逐字一致 |
+| 修复后同命令（两例） | **PASS / EXIT=0** | 重开后 SLA 回 active、逾期扫描命中；未绑定重开不失败 |
+| `go test ./handlers/problem/ ./service/sla/ ./internal/services/ -count=1` | **PASS / EXIT=0**（2.268s / 1.733s / 124.788s） | 相关三包 |
+
+环境：SQLite 内存库（`enttest.Open`）+ 真实 `sla.Store`；未用真实 PG、未启浏览器、未部署。
 
 ## 5. r47 执行记录（技能审批竞态 QA-0313）
 
