@@ -1,5 +1,16 @@
 ## [Unreleased]
 
+- **Fix（工作流 / 任务处理人授权）**：跨租户操作人不再能凭同名用户名顶替任务租户内的认领人或候选人。
+  用户名唯一性是租户内组合唯一，MSP 员工或 super_admin 切换到客户租户后，只要与该租户内某个用户
+  同名，就能处理指派给对方用户名或列入对方候选人的审批任务。现改为：操作人租户与任务租户不同、
+  且任务租户内存在同名用户时按歧义拒绝（403）；任务租户内无同名用户时保留既有跨租户用户名指派；
+  按用户 ID 指派是显式指向，不受影响。任务完成、会签投票、工单驳回处理人校验、业务审批委派四条
+  共用这一判定。新增 `bpmn_task_actor_username_collision_test.go`（sqlite 与真实 PostgreSQL 同一套
+  7 子例，PostgreSQL 由 `ITSM_BPMN_ACTOR_USERNAME_DSN` 注入并已接进 `pg-integration-guard.yml`）。
+  该守卫会建表写入，故补库名 fail-closed 护栏：DSN 指向的库名必须以 `itsm_init_test_actor_username`
+  开头，否则拒绝连接（防误连生产库）。反向验证：中和用户名判定后 sqlite 与真实 PG 均精确红在
+  三个「跨租户同名」子例。详见 `docs/engineering/bpmn-task-actor-username-collision-design.md`。
+
 - **Fix（AI 控制面「最近拒绝」读面路由级回归守卫，V4.0 r43）**：补上 `GET /api/v1/agent/control-plane`
   的**路由级**回归测试——打在真实 `SetupRoutes` 上，走 JWT → `RBACMiddleware` → `RequirePermission(ai,read)`
   → handler → SQL 层 `user_id` 谓词整条链路。此前只有 handler 层用例（直接往 `gin.Context` 写身份），

@@ -6,6 +6,7 @@ import (
 	"errors"
 	"os"
 	"strconv"
+	"strings"
 	"sync/atomic"
 	"testing"
 	"time"
@@ -245,12 +246,42 @@ func TestTaskActorUsernameCollision_SQLite(t *testing.T) {
 	actorUsernameContract(t, client)
 }
 
+// actorUsernameTestDBPrefix 是本守卫的库名前缀护栏。
+//
+// 为什么必须校验库名：DSN 一旦拼错（例如误指向生产库），本守卫会
+// `client.Schema.Create(ctx)` **建表**并写入夹具数据——对生产库是破坏性操作。
+// 与 ci_ticket_link_tenant_postgres_test.go 的 ciLinkTestDBPrefix 同一约定：
+// 不满足前缀就 fail-closed 报错，而不是继续跑。
+const actorUsernameTestDBPrefix = "itsm_init_test_actor_username"
+
+// validateActorUsernameTestDatabase 校验 DSN 指向的库名满足护栏。
+//
+// 判据：库名必须以 itsm_init_test_actor_username 开头——前缀本身（恰好相等）
+// 也接受，因为 CI 与本地都用这一个库名；护栏拦的是「完全不同的库」
+// （生产库、其它守卫的库）。
+func validateActorUsernameTestDatabase(dsn string) error {
+	name := dsn
+	if idx := strings.LastIndex(name, "/"); idx >= 0 {
+		name = name[idx+1:]
+	}
+	if idx := strings.Index(name, "?"); idx >= 0 {
+		name = name[:idx]
+	}
+	if !strings.HasPrefix(name, actorUsernameTestDBPrefix) {
+		return errors.New("this regression requires a database named " + actorUsernameTestDBPrefix + "...")
+	}
+	return nil
+}
+
 func openActorUsernamePGClient(t *testing.T) *ent.Client {
 	t.Helper()
 	dsn := os.Getenv("ITSM_BPMN_ACTOR_USERNAME_DSN")
 	if dsn == "" {
 		t.Skip("ITSM_BPMN_ACTOR_USERNAME_DSN not set; skipping real PostgreSQL actor username test")
 	}
+	require.NoError(t, validateActorUsernameTestDatabase(dsn),
+		"DSN 指向的库不满足 %s 前缀护栏——拒绝连接（守卫会建表写入，配错会破坏目标库）",
+		actorUsernameTestDBPrefix)
 	ctx := context.Background()
 
 	db, err := sql.Open("postgres", dsn)
