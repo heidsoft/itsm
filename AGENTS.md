@@ -156,7 +156,7 @@ All APIs return `{ code: number, message: string, data: any }`:
 
 ### Key Services
 
-- **BPMN Workflow**: `service/bpmn_*`, uses `nitram509/lib-bpmn-engine`
+- **BPMN Workflow**: 自研引擎 `internal/services/bpmn_process_executor.go`（`CustomProcessEngine`，状态机 + outbox 调度，不依赖第三方 BPMN 引擎）；BPMN 解析、服务任务处理器与模板在 `service/bpmn/`、`internal/bpmntemplates/`
 - **RAG/Knowledge**: `service/rag_service.go`, `service/vector_store.go`
 - **AI Features**: `service/llm_gateway.go`, `service/triage_service.go`
 - **SLA**: `service/sla_monitor_service.go`, `service/escalation_service.go`
