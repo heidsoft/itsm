@@ -126,6 +126,10 @@ func BuiltinRolePermissionCodes() map[string][]string {
 			// 旧兜底表的 alerts:read 从未匹配过任何路由，不再授予。
 			"notification:write", "dashboard:read", "service_catalog:read",
 			"change:write", "alert:read", "group:read", "bpmn:read",
+			// QA-0303（值班确认回执）：坐席是排班里的值班人本人，
+			// 需要能确认派给自己的回执。只授 acknowledge（不含 on_call:write，
+			// 排班维护归 it_admin / 租户管理员）。
+			"on_call:read", "on_call:acknowledge",
 			// MCP 通道（2026-11-18）：Agent 是 MCP 的典型客户端（自动化代理
 			// 通过协议发现 ITSM 工具面）。只授 mcp:read（通道准入）；
 			// 调用面不另设通道码 —— 主体权限由执行链按工具自身
@@ -192,6 +196,9 @@ func BuiltinRolePermissionCodes() map[string][]string {
 			"ai:triage",
 			// Phase A（2026-11-17）：部门经理可审批 AI 工具调用（L1 审批角色语义）。
 			"ai:approve",
+			// QA-0303：经理是值班升级的兜底受理人，可查看并代为处理本组回执
+			//（对象级边隔离仍要求 assignee 匹配，经理代确认需走改派而非越权确认）。
+			"on_call:read", "on_call:acknowledge",
 		},
 		// IT管理员（users.role=it_admin 对齐；服务请求 L2 审批角色）：
 		// ITIL 流程运营所有者——工单类型、SLA、流程绑定与目录配置的落地者。

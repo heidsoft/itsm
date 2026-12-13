@@ -69,6 +69,43 @@ describe('AdminRouteGuard', () => {
     expect(screen.getByText('PAGE_CONTENT')).toBeInTheDocument();
   });
 
+  it('祖先菜单仅作分组时，不能直达其管理页面', () => {
+    mockUsePathname.mockReturnValue('/admin');
+    mockMenusQuery.data = {
+      main: [],
+      admin: [{ ...leaf('/admin'), isNavContainer: true, children: [leaf('/admin/users')] }],
+    };
+
+    render(<AdminRouteGuard><div>PAGE_CONTENT</div></AdminRouteGuard>);
+
+    expect(screen.getByText('403')).toBeInTheDocument();
+    expect(screen.queryByText('PAGE_CONTENT')).not.toBeInTheDocument();
+  });
+
+  it.each([
+    ['ticket_type:read', true],
+    ['ticket:read', false],
+  ])('工单类型直达按自身读权限判断，当前权限 %s', (permission, allowed) => {
+    mockUsePathname.mockReturnValue('/tickets/types');
+    mockPermissions.hasPermission.mockImplementation(code => code === permission);
+
+    render(<AdminRouteGuard><div>PAGE_CONTENT</div></AdminRouteGuard>);
+
+    expect(screen.getByText(allowed ? 'PAGE_CONTENT' : '403')).toBeInTheDocument();
+  });
+
+  it.each(['/workflow/automation', '/admin/tickets/automation-rules'])(
+    '自动化规则读权限可直接访问 %s',
+    path => {
+      mockUsePathname.mockReturnValue(path);
+      mockPermissions.hasPermission.mockImplementation(code => code === 'automation_rule:read');
+
+      render(<AdminRouteGuard><div>PAGE_CONTENT</div></AdminRouteGuard>);
+
+      expect(screen.getByText('PAGE_CONTENT')).toBeInTheDocument();
+    }
+  );
+
   it('cmdb-types 持 cmdb:write 时放行，菜单树无需包含该路径', () => {
     mockUsePathname.mockReturnValue('/admin/cmdb-types');
     mockPermissions.hasPermission = jest.fn().mockReturnValue(true);

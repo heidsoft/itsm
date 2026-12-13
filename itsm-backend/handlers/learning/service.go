@@ -666,7 +666,10 @@ func (s *Service) CompleteJob(ctx context.Context, actor Actor, jobID int, req C
 		return nil, fmt.Errorf("create skill candidate: %w", err)
 	}
 	if !req.GatePassed && strings.TrimSpace(req.GateReason) == "" {
-		if _, err := cand.Update().SetRejectionReason("未通过留出验证集门禁").Save(ctx); err != nil {
+		if _, err := tx.SkillCandidate.UpdateOneID(cand.ID).
+			Where(skillcandidate.TenantIDEQ(actor.TenantID)).
+			SetRejectionReason("未通过留出验证集门禁").
+			Save(ctx); err != nil {
 			return nil, err
 		}
 	}

@@ -187,3 +187,14 @@
 | Gate 4 安全 | 部分增量：批量删除跨租户夹带不再伪造成功，对端行零副作用（Repository/Service 级证据）；两租户 IDOR 全矩阵仍未执行 |
 | Gate 5 交付 | 不变：首装 r31 PASS；升级预检 / 备份恢复未执行 |
 | Gate 6 客户验收 | 不变：证据包不完整，无签字材料 |
+
+## V4.0 r73 增补（QA-0323，隔离树 `fix/v4-r73-scoped-hardening`）
+
+| Gate | 增量结论 |
+|:---|:---|
+| Gate 1 代码质量 | PASS：`go build -p 1 -ldflags='-s -w' ./...` EXIT=0（5m15s）、`go vet ./handlers/systemconfig` EXIT=0、pinned gofumpt v0.7.0 两文件零输出、`DOCS_GATE_ARGS=--strict make docs-gate` 8 total / 0 failed。全仓 `go test ./...` 本轮未执行 |
+| Gate 2 领域逻辑 | `handlers/systemconfig` 3 例判别性回归：修复前 1 红、两路反向注入各 1 红、`cp`+`cmp` 逐字恢复后 3/3 绿；批量配置「请求项=落库项或整批失败」不变量有守卫 |
+| Gate 3 业务闭环 | 不变：场景 A–G 未执行 |
+| Gate 4 安全 | 增量：批量配置更新写路径补租户谓词，跨租户同名配置不改写；完整两租户 IDOR 矩阵仍未执行 |
+| Gate 5 交付 | 不变：首装 r31 PASS；升级预检 / 备份恢复未执行 |
+| Gate 6 客户验收 | 不变：证据包不完整，无签字材料 |

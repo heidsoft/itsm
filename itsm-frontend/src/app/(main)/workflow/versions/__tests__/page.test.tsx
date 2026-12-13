@@ -5,6 +5,11 @@ import WorkflowVersionsPage from '../page';
 import { WorkflowAPI, WorkflowApi } from '@/lib/api/workflow-api';
 import type { BpmnProcessVersion, BpmnVersionComparison } from '@/lib/api/workflow-api';
 
+const mockHasPermission = jest.fn();
+jest.mock('@/lib/hooks/use-permissions', () => ({
+  usePermissions: () => ({ hasPermission: mockHasPermission }),
+}));
+
 jest.mock('next/navigation', () => ({
   useSearchParams: () => new URLSearchParams('workflowId=incident_flow'),
 }));
@@ -95,6 +100,7 @@ describe('工作流版本页', () => {
 
   beforeEach(() => {
     jest.clearAllMocks();
+    mockHasPermission.mockReturnValue(true);
     duplicateKeyErrors.length = 0;
     consoleErrorSpy = jest.spyOn(console, 'error').mockImplementation((...args: unknown[]) => {
       const text = args.map(String).join(' ');
@@ -135,6 +141,28 @@ describe('工作流版本页', () => {
 
     expect(firstRowCells[3]).toHaveTextContent('FMT(2024-01-01T10:00:00Z)');
     expect(firstRowCells[4]).toHaveTextContent('FMT(2024-01-02T10:00:00Z)');
+  });
+
+  it('只读角色可查看和比较版本，写权限单独控制激活与回滚', async () => {
+    mockHasPermission.mockImplementation(code => code === 'bpmn:read');
+    renderPage();
+
+    await screen.findByRole('table');
+    expect(screen.getByLabelText('查看版本 v1 详情')).toBeEnabled();
+    expect(screen.getByLabelText('比较版本 v1 与最新版本')).toBeEnabled();
+    expect(screen.queryByLabelText('激活版本 v1')).not.toBeInTheDocument();
+    expect(screen.queryByLabelText('回滚到版本 v1')).not.toBeInTheDocument();
+    expect(screen.queryByLabelText('删除版本 v1')).not.toBeInTheDocument();
+  });
+
+  it('有流程写权限而无删除权限时，只提供激活和回滚', async () => {
+    mockHasPermission.mockImplementation(code => code !== 'bpmn:delete');
+    renderPage();
+
+    await screen.findByRole('table');
+    expect(screen.getByLabelText('激活版本 v1')).toBeEnabled();
+    expect(screen.getByLabelText('回滚到版本 v1')).toBeEnabled();
+    expect(screen.queryByLabelText('删除版本 v1')).not.toBeInTheDocument();
   });
 
   it('已激活版本不允许再次激活或删除', async () => {

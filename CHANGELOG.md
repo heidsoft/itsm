@@ -1,6 +1,5 @@
 ## [Unreleased]
 
-
 - 流程实例页不再提供手工发起流程，改为观察与干预入口；设计阶段的验证挪到流程版本页的「试运行」，按所选版本启动真实实例，成功后可直接打开该实例详情。业务流仍由工单、变更和服务目录申请自动触发。
 - 运营页面可用性补强：能力矩阵的不可用原因改为中文、统计卡可点筛选；配置继承按部门/团队名称选择与展示作用域，支持编辑、逐行预览有效值与保存前 JSON 校验；流程瓶颈分析支持刷新和按任意流程 Key 分析，失败与无瓶颈分开提示，零瓶颈时等待/处理总时长为 0 而不是占位符；SLA 监控自动选中首个流程，违规列表按状态/严重级别服务端筛选分页、可直达工单，统计按租户全量计算，无 sla:read 时不再发起注定失败的请求。流程指标改为与所选时间窗同口径统计进行中实例，平均完成时间只统计当前流程。
 
@@ -26,6 +25,18 @@
 - 修复新工单通知范围过宽：未分配工单不再广播给只读角色（如报障人、审计员），只通知可处置角色。
 - 修复工单详情交互：审批弹窗按钮文案改为「确认通过/确认驳回」；人员列表无读取权限时在分配/抄送弹窗内提示原因；写操作失败只弹一次本地化错误提示（此前会先弹英文再弹中文，且覆盖后端的业务错误原文）。
 
+- **Fix（QA-0303 P0 交付收敛 / PR #282 CI 红，V4.0 r81）**：唯一开放 P0（值班确认回执）的实现已在 r79 交付，但 PR #282 的 CI 有 3 个真实 FAIL（时长正常、非并发取消），P0 代码写好了却合不进 main、商业交付仍被阻断。逐条回代码核验后确认三者均为 r79 自身引入：① `golangci-lint` U1000 —— `acknowledgement_handler.go:54` 的 `ackListQuery` 结构体定义后从未使用（列表查询实际读 `c.Query`），删除；② `permissions-i18n.test.ts` 2 失败 —— r79 新增 `on_call:acknowledge` 权限码的 action `acknowledge` 缺 zh-CN/en-US `roles.actionLabels` 映射，页面会暴露英文 code，补两处翻译（确认回执 / Acknowledge）；③ `test-coverage-guard` 报 `catalog.gen.ts` 与 `emailIntakeService.ts` 被改却无对应测试文件，补两个判别性契约测试（`catalog.gen.test.ts` 锁权限码生成不变量；`emailIntakeService.test.ts` 锁三个回执 API 的 URL/动词/请求体，尤其 ack/decline 必带 `expectedVersion`、decline 必带 `reason`）。零业务代码/schema/迁移/路由/权限码/API 契约变更——仅删除死代码、补翻译与测试，是让已交付的 P0 真正可合并的交付收敛。三处修复均做反向验证：中和 decline 的 reason / zh-CN acknowledge / catalog 权限码，对应测试精确红，`cmp` 逐字恢复全绿、无哨兵残留。
+
+- **Fix（值班确认回执 / QA-0303 P0，V4.0 r79）**：唯一开放 P0 商业阻断项闭环。此前值班通知只有投递侧、没有人员回执——值班人被派单后无任何「已知晓 / 拒绝 / 超时升级」入口，无法证明故障被正式受理，SLA 责任边界悬空（复现三重交叉：`handlers/on_call/` 仅 3 文件无 ack 入口、`ent/schema/` 与 `migrations/` 无回执表、`authz catalog` 无确认权限码）。按 `docs/engineering/qa-0303-oncall-ack-contract.md` **方案 A**（回执只做责任凭证，不改 SLA 起算点，零报表口径变更）实现：pending/acknowledged/declined/escalated 四态闭集状态机（唯一事实源）、`on_call_acknowledgements` 原生 SQL 迁移（唯一键 `(tenant_id,target_type,target_id)` + 状态 CHECK + 3 索引 + 回滚脚本，幂等可重跑）、version CAS 并发双确认只有一个成功、行级 `tenant_id` + 边级 `assignee_id` 双谓词、4 条路由与新增 `on_call:acknowledge`（已跑 authz-gen）、真实 ent 审计 sink（actor/role/版本/策略/trace 全字段）、邮件派单成功后幂等建 pending、超时 CAS 升级为 escalated 且迟到 ack 不得改写终态、值班工作台前端回执入口与明确错误态。未跑迁移的旧部署不注册回执路由（能力未启用不伪装成数据不存在）。新增 `AckDispatcher.RunEscalationWorker` 并在 `startBackgroundTasks` 逐租户 SystemContext 接线——修复审计发现的 `EscalateOverdue` 死代码（此前只有定义无调用点，超时升级名义完成实际不生效）；该接线配判别性测试，反向验证中和 worker 后精确红、逐字恢复全绿。PG 守卫新增 `ITSM_ON_CALL_ACK_DSN` 库与 6 个用例 `-run` 接线。第二轮产品审计报告见 `docs/audit/product-audit.md`。新发现 P1（回执审计失败时状态已升级、调用方却收到 500）登记下一轮，本批未修。
+
+- 工单自动化两个入口按规则权限开放。只读用户可查看规则，创建、修改、删除和试运行按写权限展示。刷新忽略较早的响应。工作流侧显示全部规则并保留试运行，统一在工单规则页配置，保存时按接口提交条件数组和动作参数并防止重复提交。
+- 对齐通知中心、角色权限、流程版本、流程操作日志和工单自动化与试运行的导航名称。管理快捷入口采用当前用户的菜单，流程版本按读、写、删除权限展示对应操作，工单类型直达采用独立读权限。修正种子流程模板对变更、服务请求和请假审批步骤的描述。
+
+- **Fix（系统配置 / 批量保存假成功，V4.0 r73）**：`PUT /api/v1/system-configs/batch` 曾吞掉单条写入错误后继续，接口返回 200 + 只含成功项的数组，管理员无从得知哪条配置未落库。现整批共用事务，任一条失败即整笔回滚并向上报错，更新写路径补租户谓词。零 schema / 迁移 / 路由 / 权限码 / API 契约变更。
+
+- **Fix（工单创建 / 双击重复建单，V4.0 r71）**：新建工单页连续双击「创建工单」会以同一个表单提交两笔请求，后端无幂等去重，产生两张内容相同、编号不同的工单（P0 数据污染）。根因是提交态只有 `actionLoading` 这一个异步 React state，按钮 `loading` 生效前第二次 `click` 已进入 handler。修法加 `submittingRef` 同步闸门：在 `await validateFields()` **之前**置位，双击的第二次进入立即被拒；校验失败/创建失败复位（不把用户锁死），成功保持直到路由跳转卸载。零 API/schema/权限码变更。回归走真实整页渲染 + 慢速 `createTicket` mock + 两次真实点击，断言仅调用一次；反向验证移除同步闸门后该用例精确红在「调用 2 次」，逐字恢复全绿；create 页三套件 8 用例全通过。服务端 `requestId` 幂等去重（跨会话/网络重试）为独立后续项。
+- **Docs（QA-0303 / 值班人员确认回执三态契约入库，V4.0 r72）**：唯一开放 P0（商业验收阻断项）的停滞根因是「需先定契约再实现」——该契约此前只存在于并行会话隔离树的未跟踪文件，随 /tmp 清理风险丢失。本轮将定稿契约接管入库（`docs/engineering/qa-0303-oncall-ack-contract.md`，对 `origin/main@4cf55b2ea` 代码核验后定稿）：pending/acknowledged/declined/escalated 四态闭集状态机、幂等键 `(tenant_id, target_type, target_id)`、version CAS、审计字段清单、SLA 起算点方案 A/B（默认推荐 A：零报表口径变更）、四切片实施计划（领域内核→API+隔离→派单接线+超时升级→前端）。同轮产出第一轮产品审计报告（`docs/audits/product-audit-2026-12-12.md`：逐项排除已修项，唯一开放 P0 = QA-0303，P1/P2 清单与依赖关系）。QA-0303 保持 P0 未闭合直至四切片验收通过；实现待产品对 SLA 起算点拍板后启动。
+
 - **Fix（服务申请 / 交付任务读面越权，V4.0 r68）**：`GET /api/v1/service-requests/:id/provisioning-tasks` 此前只挂 `service_request:read`（普通 end_user 持有）与 `tenant_id` 谓词，没有对象级授权——同租户任意登录用户只要猜到他人服务申请 ID，就能读走该申请下交付任务的 `payload`/`result`/`resolutionNote`（云资源规格、实例 ID、处理说明）。这与详情页的 `GetForActor` 行级收窄形成「详情看不到、子读面却读得到」的聚合读面越权。修法复用详情同源判据：`service_request.Service` 导出 `AssertReadable`（内部就是 `GetForActor`），由组合根注入 provisioning handler 的同签名回调；列表读面在查询任务前先判可见性，不可见/不存在统一 404/4004，不泄漏同租户内他人资源存在性。未装配判定器时 fail-closed 拒绝，不静默放行。零 schema/迁移/权限码/路由/API 契约变更（`AssertReadable` 为新增导出方法，签名不含跨包类型）。回归走真实 `SetupRoutes`+JWT+RBAC+ent：普通用户读他人任务 404 且响应无 payload/result、读本人与管理角色 200、跨租户 404、未装配判定器 fail-closed；反向验证中和授权检查后越权用例精确红在真实数据泄漏（`secret_note`/`i-private` 出现在响应），`cmp` 逐字恢复后全绿。设计见 `docs/engineering/provisioning-task-readscope-design.md`。
 
 - **Fix（工作流 / 任务处理人授权）**：跨租户操作人不再能凭同名用户名顶替任务租户内的认领人或候选人。
@@ -39,6 +50,33 @@
   开头，否则拒绝连接（防误连生产库）。反向验证：中和用户名判定后 sqlite 与真实 PG 均精确红在
   三个「跨租户同名」子例。详见 `docs/engineering/bpmn-task-actor-username-collision-design.md`。
 - 修复工单批量删除的假成功：跨租户、不存在或已删除的工单 ID 不再被静默跳过并计入「删除成功」，实际删除行数与请求不一致时明确报错并提示刷新核对（V4.0 r66）。
+
+- **Fix（工作流 / 任务对象级授权）**：BPMN 任务的对象级授权判定必须落在**请求租户**内。
+  `AuthorizeTaskAccess` 接收调用方传入的任务实体，而 `task:admin` 短路按 `task.TenantID`
+  取角色定义——传入非本租户任务时，当前用户会拿**对方租户的角色配置**换到授权；
+  请求缺租户上下文时同样走到这条短路。现改为：判定先落在请求租户内，跨租户任务按
+  「任务不存在」（404）处理（与 `resolveCounterSignTask` 口径一致，不向调用方确认归属），
+  缺租户上下文直接拒绝；取消任务的更新同时补上租户谓词。同租户内 admin / 处理人 /
+  非处理人的语义不变。新增 `bpmn_task_object_auth_tenant_scope_test.go`（sqlite 与真实
+  PostgreSQL 同一套 7 子例，PostgreSQL 由 `ITSM_BPMN_TASK_AUTH_DSN` 注入，CI 接线见 #271）。
+  该守卫会建表写入，故补库名 fail-closed 护栏：DSN 指向的库名必须以
+  `itsm_init_test_bpmn_task_auth` 开头，否则拒绝连接。反向验证：移除租户收窄后 sqlite
+  与真实 PG 均精确红在「跨租户 task:admin 放行」与「缺租户上下文放行」两条。详见
+   `docs/engineering/bpmn-task-object-auth-tenant-scope-design.md`。
+
+- **Fix（学习控制面 / 候选拒绝原因写链补租户谓词）**：`CompleteJob` 在门禁未通过时用
+  `cand.Update()` 按主键直改拒绝原因，链上没有租户条件——静态审计
+  （`make tenant-write-audit-strict`）因此报出基线外新增。现改为同事务内
+  `UpdateOneID(cand.ID).Where(TenantIDEQ)`，命中不到即报错回滚。
+  同时补两租户隔离契约：读、列表、Worker 抢占/心跳/完成/失败/取消、候选拒绝/发布，
+  断言跨租户一律以 404 结束且属主状态不变；同一份契约在 sqlite 与真实 PostgreSQL
+  上各跑一遍（PG 版由 `LEARNING_PG_DSN` 注入，已接进 `pg-integration-guard.yml`）。
+  断言落在**错误类别**而非「不是 200」——去掉 Heartbeat 预读的租户谓词后，跨租户心跳
+  会返回 409「训练任务超出预算，已终止」，把属主任务的存在性与预算状态泄漏出去，
+  只比对状态码会漏掉这类泄漏。该守卫会 `DROP TABLE` 重建夹具，故补库名 fail-closed
+  护栏：DSN 指向的库名必须以 `itsm_init_test_learning` 开头，否则拒绝连接。
+  反向验证：去掉租户谓词后 `tenant-write-audit -strict` 精确报出
+  `learning/service.go:669` 新增违规（exit 1）；   `cp`+`cmp` 逐字恢复后 no new findings。
 
 - **Fix（AI 控制面「最近拒绝」读面路由级回归守卫，V4.0 r43）**：补上 `GET /api/v1/agent/control-plane`
   的**路由级**回归测试——打在真实 `SetupRoutes` 上，走 JWT → `RBACMiddleware` → `RequirePermission(ai,read)`
@@ -83,6 +121,15 @@
   按用户 ID 指派是显式指向，不受影响。任务完成、会签投票、工单驳回处理人校验、业务审批委派四条
   共用这一判定。新增 `bpmn_task_actor_username_collision_test.go`（sqlite 与真实 PostgreSQL 同一套
   7 子例，PostgreSQL 由 `ITSM_BPMN_ACTOR_USERNAME_DSN` 注入）。
+- **Fix（工作流 / 任务对象级授权）**：任务对象级授权过去按任务自身的 `tenant_id` 取角色定义，
+  调用方一旦传入非本租户的任务，当前用户就能凭 `task:admin` 换到对方租户的授权；请求缺租户
+  上下文时同样会走到这条短路。现在判定先落在请求租户内：任务不属于请求租户按「任务不存在」
+  处理，缺租户上下文直接拒绝。现有生产调用方都先按请求租户收窄再判定，所以这是接口边界的
+  补齐，同租户内 admin / 处理人 / 非处理人的既有语义不变。取消任务的更新同时补上租户谓词。
+  新增 `internal/services/bpmn_task_object_auth_tenant_scope_test.go`（sqlite + 真实 PostgreSQL，
+  未设 `ITSM_BPMN_TASK_AUTH_DSN` 时跳过），覆盖跨租户、缺租户上下文、本租户 admin、处理人、
+  非处理人、跨租户取消、本租户取消七条。表面棘轮基线 `shared_services_go_files` 同 commit
+  登记 386→387，新增文件是测试，零新增生产文件。
 
 - **Fix（供应链 / Go 标准库漏洞，V4.0 r49）**：Go 1.26.11 的标准库带 5 个已披露漏洞
   （`GO-2026-7037` / `GO-2026-7039` 等，涉及 `net/http`、`mime/multipart`），
@@ -97,6 +144,10 @@
   `go build ./...` 全量编译通过；`handlers/learning`、`handlers/incident`、`handlers/rbac`、
   `middleware`、`internal/layering` 五个包测试全绿（layering 棘轮守卫未被突破）。
   未采用「加豁免让门禁变绿」的方式绕过——那会把真实的 std 库与 x/net 漏洞留在生产镜像里。
+- 修复学习控制面：候选被门禁拒绝时补写拒绝原因的那条更新，现在也带租户条件（原先按主键直改，
+  租户写审计门禁 `make tenant-audit-strict` 因此报出基线外新增）。同时补齐两租户隔离契约测试
+  （读、列表、Worker 抢占/心跳/完成/失败/取消、候选拒绝/发布），在 sqlite 与真实 PostgreSQL 上
+  各跑一遍，断言跨租户访问一律以 404 结束且属主状态不变。
 
 - 修复技能发布：审批期间若候选被另一位管理员拒绝，发布不再覆盖拒绝结果，也不会凭空生成一条已发布技能版本。
 

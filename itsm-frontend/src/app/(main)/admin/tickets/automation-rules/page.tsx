@@ -1,6 +1,6 @@
 'use client';
 
-import React, { useState, useEffect } from 'react';
+import React, { useRef, useState, useEffect } from 'react';
 import {
   Card,
   Table,
@@ -24,16 +24,22 @@ import { isPermissionDeniedError } from '@/lib/api/http-client';
 import type {
   AutomationRule,
   CreateAutomationRuleRequest,
-  UpdateAutomationRuleRequest} from '@/lib/api/ticket-automation-rule-api';
+} from '@/lib/api/ticket-automation-rule-api';
 import {
   TicketAutomationRuleApi
 } from '@/lib/api/ticket-automation-rule-api';
+
+import { usePermissions } from '@/lib/hooks/use-permissions';
+import { PERM } from '@/lib/permissions';
 
 const { Title, Text } = Typography;
 const { TextArea } = Input;
 
 const AutomationRulesPage: React.FC = () => {
   const { message } = App.useApp();
+  const { hasPermission } = usePermissions();
+  const canWrite = hasPermission(PERM.automation_rule.write);
+  const loadSequence = useRef(0);
   const [rules, setRules] = useState<AutomationRule[]>([]);
   // 列表初值必须为 true：mount 必定发起首次拉取，初值 false 会让首帧先渲染空表格。
   const [listLoading, setListLoading] = useState(true);
@@ -44,16 +50,19 @@ const AutomationRulesPage: React.FC = () => {
   // 行为，见 antd Modal.js 的 handleOk —— 它只调用 onOk 后立刻 onClose）。
   // 没有这个标记时连点两次会提交两次（建两条记录 / 发两次消息）。
   const [submitBusy, setSubmitBusy] = useState(false);
+  const submitLock = useRef(false);
   const [form] = Form.useForm();
 
   // 加载规则列表
   const loadRules = async () => {
+    const sequence = ++loadSequence.current;
     setListLoading(true);
     setLoadError(null);
     try {
       const response = await TicketAutomationRuleApi.listRules();
-      setRules(response.items);
+      if (sequence === loadSequence.current) setRules(response.items);
     } catch (error) {
+      if (sequence !== loadSequence.current) return;
       // 失败不能画成「暂无规则」：空表格会让用户以为系统里确实没有规则。
       setRules([]);
       setLoadError({
@@ -61,7 +70,7 @@ const AutomationRulesPage: React.FC = () => {
         detail: error instanceof Error ? error.message : '',
       });
     } finally {
-      setListLoading(false);
+      if (sequence === loadSequence.current) setListLoading(false);
     }
   };
 
@@ -79,7 +88,7 @@ const AutomationRulesPage: React.FC = () => {
       priority: 1,
       isActive: true,
       conditions: [{ field: 'status', operator: 'equals', value: '' }],
-      actions: [{ type: 'notify', config: '' }],
+      actions: [{ type: 'send_notification', config: '' }],
     });
     setModalVisible(true);
   };
@@ -92,14 +101,16 @@ const AutomationRulesPage: React.FC = () => {
       description: rule.description,
       priority: rule.priority,
       isActive: rule.isActive,
-      conditions: rule.conditions,
-      // 后端 config 是对象，表单 TextArea 需要字符串：回填时序列化，保存时 parse（见 handleSave）
-      actions: (rule.actions || []).map(action => ({
-        ...action,
-        config:
-          action.config && typeof action.config === 'object'
-            ? JSON.stringify(action.config)
-            : ((action.config as string | undefined) ?? ''),
+      conditions: rule.conditions.map(condition => ({
+        ...condition,
+        value: Array.isArray(condition.value) ? JSON.stringify(condition.value) : condition.value,
+      })),
+      actions: (rule.actions ?? []).map(({ type, config, ...parameters }) => ({
+        type,
+        config: JSON.stringify({
+          ...(config && typeof config === 'object' ? config : {}),
+          ...parameters,
+        }),
       })),
     });
     setModalVisible(true);
@@ -131,35 +142,48 @@ const AutomationRulesPage: React.FC = () => {
 
   // 保存规则
   const handleSave = async () => {
-    if (submitBusy) return;
+    if (!canWrite || submitLock.current) return;
+    submitLock.current = true;
     setSubmitBusy(true);
     try {
       const values = await form.validateFields();
 
-      // 动作 config 在表单里是 TextArea 字符串，后端契约是对象（[]map[string]interface{}），
-      // 此处统一 parse；空串按空对象处理，非法 JSON 给出可定位的字段错误。
-      const actions = ((values.actions || []) as Array<{ type: string; config?: string }>).map(
-        (action, index) => {
-          const raw = action.config?.trim();
-          let config: Record<string, unknown> = {};
-          if (raw) {
-            try {
-              config = JSON.parse(raw) as Record<string, unknown>;
-            } catch {
-              message.error(`第 ${index + 1} 个动作的 config 不是合法 JSON`);
-              throw new Error('invalid action config json');
-            }
+      const actions: CreateAutomationRuleRequest['actions'] = [];
+      for (const [index, action] of (values.actions ?? []).entries()) {
+        try {
+          const parameters: unknown = action.config?.trim() ? JSON.parse(action.config) : {};
+          if (!parameters || typeof parameters !== 'object' || Array.isArray(parameters)) {
+            throw new Error('动作参数必须是 JSON 对象');
           }
-          return { ...action, config };
+          actions.push({ ...parameters, type: action.type });
+        } catch {
+          message.error(`第 ${index + 1} 个动作的参数必须是 JSON 对象`);
+          return;
         }
-      );
+      }
 
-      const ruleData: CreateAutomationRuleRequest | UpdateAutomationRuleRequest = {
+      const conditions: CreateAutomationRuleRequest['conditions'] = [];
+      for (const [index, condition] of (values.conditions ?? []).entries()) {
+        if (condition.operator !== 'in' && condition.operator !== 'not_in') {
+          conditions.push(condition);
+          continue;
+        }
+        try {
+          const list: unknown = JSON.parse(condition.value);
+          if (!Array.isArray(list)) throw new Error('列表条件需要数组');
+          conditions.push({ ...condition, value: list });
+        } catch {
+          message.error(`第 ${index + 1} 个条件的值必须是 JSON 数组`);
+          return;
+        }
+      }
+
+      const ruleData: CreateAutomationRuleRequest = {
         name: values.name,
         description: values.description,
         priority: values.priority ?? 1,
         isActive: values.isActive,
-        conditions: values.conditions || [],
+        conditions,
         actions,
       };
 
@@ -167,7 +191,7 @@ const AutomationRulesPage: React.FC = () => {
         await TicketAutomationRuleApi.updateRule(editingRule.id, ruleData);
         message.success('规则更新成功');
       } else {
-        await TicketAutomationRuleApi.createRule(ruleData as CreateAutomationRuleRequest);
+        await TicketAutomationRuleApi.createRule(ruleData);
         message.success('规则创建成功');
       }
 
@@ -176,6 +200,7 @@ const AutomationRulesPage: React.FC = () => {
     } catch (error) {
       message.error('保存失败');
     } finally {
+      submitLock.current = false;
       setSubmitBusy(false);
     }
   };
@@ -220,6 +245,7 @@ const AutomationRulesPage: React.FC = () => {
         <Switch
           aria-label={`切换规则 ${record.name} 的启用状态`}
           checked={active}
+          disabled={!canWrite}
           checkedChildren="启用"
           unCheckedChildren="禁用"
           onChange={() => handleToggleActive(record)}
@@ -230,15 +256,16 @@ const AutomationRulesPage: React.FC = () => {
       title: '操作',
       key: 'actions',
       width: 150,
-      render: (_: unknown, record: AutomationRule) => (
+      render: (_: unknown, record: AutomationRule) => canWrite && (
         <Space>
           <Tooltip title="编辑">
             <Button aria-label="编辑" size="small" icon={<Edit size={14} />} onClick={() => handleEdit(record)} />
           </Tooltip>
           <Popconfirm
-            title="确定要删除这个规则吗？"
+            title={`删除「${record.name}」？`}
             onConfirm={() => handleDelete(record.id)}
-            okText="确定"
+            okText="删除"
+            okButtonProps={{ danger: true }}
             cancelText="取消"
           >
             <Tooltip title="删除">
@@ -260,9 +287,11 @@ const AutomationRulesPage: React.FC = () => {
             </Title>
             <Text type="secondary">配置自动化规则来简化工单处理流程</Text>
           </div>
-          <Button type="primary" icon={<Plus size={16} />} onClick={handleCreate}>
-            创建规则
-          </Button>
+          {canWrite && !loadError && (
+            <Button type="primary" icon={<Plus size={16} />} onClick={handleCreate}>
+              创建规则
+            </Button>
+          )}
         </div>
 
         <Alert
@@ -297,7 +326,7 @@ const AutomationRulesPage: React.FC = () => {
           <Alert
             type="info"
             showIcon
-            title="暂无自动化规则，点击上方按钮创建"
+            title={canWrite ? "暂无自动化规则，点击上方按钮创建" : "暂无自动化规则"}
           />
         ) : (
           <Table
@@ -317,15 +346,15 @@ const AutomationRulesPage: React.FC = () => {
       {/* 创建/编辑弹窗 */}
       <Modal
         title={editingRule ? '编辑自动化规则' : '创建自动化规则'}
-        open={modalVisible}
+        open={canWrite && modalVisible}
         confirmLoading={submitBusy}
         onOk={handleSave}
-        onCancel={() => setModalVisible(false)}
+        onCancel={() => { if (!submitLock.current) setModalVisible(false); }}
         okText="保存"
         cancelText="取消"
         width={600}
       >
-        <Form form={form} layout="vertical">
+        <Form form={form} layout="vertical" disabled={submitBusy}>
           <Form.Item
             name="name"
             label="规则名称"
@@ -363,8 +392,10 @@ const AutomationRulesPage: React.FC = () => {
                         <Select style={{ width: 120 }} placeholder="字段">
                           <Select.Option value="status">状态</Select.Option>
                           <Select.Option value="priority">优先级</Select.Option>
-                          <Select.Option value="type">类型</Select.Option>
-                          <Select.Option value="category">分类</Select.Option>
+                          <Select.Option value="category_id">分类 ID</Select.Option>
+                          <Select.Option value="department_id">部门 ID</Select.Option>
+                          <Select.Option value="requester_id">申请人 ID</Select.Option>
+                          <Select.Option value="assignee_id">处理人 ID</Select.Option>
                         </Select>
                       </Form.Item>
                       <Form.Item
@@ -377,6 +408,9 @@ const AutomationRulesPage: React.FC = () => {
                           <Select.Option value="not_equals">不等于</Select.Option>
                           <Select.Option value="contains">包含</Select.Option>
                           <Select.Option value="in">在列表中</Select.Option>
+                          <Select.Option value="not_in">不在列表中</Select.Option>
+                          <Select.Option value="greater_than">大于</Select.Option>
+                          <Select.Option value="less_than">小于</Select.Option>
                         </Select>
                       </Form.Item>
                       <Form.Item
@@ -400,7 +434,7 @@ const AutomationRulesPage: React.FC = () => {
           <Form.Item label="执行动作" required>
             <Form.List
               name="actions"
-              initialValue={[{ type: 'notify', config: {} }]}
+              initialValue={[{ type: 'send_notification', config: '' }]}
             >
               {(fields, { add, remove }) => (
                 <>
@@ -413,10 +447,11 @@ const AutomationRulesPage: React.FC = () => {
                       >
                         <Select style={{ width: 140 }} placeholder="动作类型">
                           <Select.Option value="assign">自动分配</Select.Option>
-                          <Select.Option value="notify">发送通知</Select.Option>
-                          <Select.Option value="update_field">更新字段</Select.Option>
+                          <Select.Option value="send_notification">发送通知</Select.Option>
+                          <Select.Option value="set_priority">设置优先级</Select.Option>
+                          <Select.Option value="set_category">设置分类</Select.Option>
                           <Select.Option value="escalate">升级</Select.Option>
-                          <Select.Option value="close">自动关闭</Select.Option>
+                          <Select.Option value="auto_assign">智能分配</Select.Option>
                         </Select>
                       </Form.Item>
                       <Form.Item
@@ -425,7 +460,7 @@ const AutomationRulesPage: React.FC = () => {
                         noStyle
                       >
                         <Input.TextArea
-                          placeholder='{"assignee_id": 1}'
+                          placeholder='{"user_id": 1}'
                           style={{ width: 200 }}
                           rows={1}
                         />

@@ -97,7 +97,7 @@ func MenuDefinitions() []MenuSpec {
 
 		// ===== 顶级独立业务条线菜单 =====
 		{Name: "审计日志", Path: "/audit-logs", Icon: "Shield", ParentPath: "", PermissionCode: "audit:read", SortOrder: 210, Description: "审计日志"},
-		{Name: "通知配置", Path: "/notifications", Icon: "Bell", ParentPath: "", PermissionCode: "notification:read", SortOrder: 212, Description: "通知配置"},
+		{Name: "通知中心", Path: "/notifications", Icon: "Bell", ParentPath: "", PermissionCode: "notification:read", SortOrder: 212, Description: "查看个人通知和管理通知偏好"},
 
 		// ===== 子菜单：工单管理 =====
 		// 这是工单类型**配置页**（新建/启停/归档），菜单闸必须是 manage：
@@ -206,19 +206,19 @@ func MenuDefinitions() []MenuSpec {
 		// 菜单可见但页面 403。同组「流程 SLA 监控」此前已用 bpmn:read。
 		{Name: "流程设计器", Path: "/workflow/designer", Icon: "Edit", ParentPath: "/workflow", PermissionCode: "bpmn:write", SortOrder: 102},
 		{Name: "流程实例", Path: "/workflow/instances", Icon: "Play", ParentPath: "/workflow", PermissionCode: "bpmn:read", SortOrder: 111},
-		{Name: "版本管理", Path: "/workflow/versions", Icon: "History", ParentPath: "/workflow", PermissionCode: "bpmn:write", SortOrder: 103},
+		{Name: "流程版本", Path: "/workflow/versions", Icon: "History", ParentPath: "/workflow", PermissionCode: "bpmn:read", SortOrder: 103},
 		{Name: "监控仪表盘", Path: "/workflow/dashboard", Icon: "Activity", ParentPath: "/workflow", PermissionCode: "bpmn:read", SortOrder: 110},
 		// 图标用 Gauge（瓶颈仪表语义），消除与工单统计的 BarChart3 撞车（审计报告 3.3-⑧）。
 		{Name: "节点瓶颈分析", Path: "/workflow/bottlenecks", Icon: "Gauge", ParentPath: "/workflow", PermissionCode: "bpmn:read", SortOrder: 112},
 		// 与 /admin/tickets/automation-rules 是同一个配置面的两个入口，按管理面取
 		// automation_rule:write：只读角色拿到菜单后每个写按钮都会 403。
-		{Name: "流程触发器", Path: "/workflow/automation", Icon: "Zap", ParentPath: "/workflow", PermissionCode: "automation_rule:write", SortOrder: 105},
+		{Name: "工单自动化与试运行", Path: "/workflow/automation", Icon: "Zap", ParentPath: "/workflow", PermissionCode: "automation_rule:write", SortOrder: 105, Description: "配置并测试工单分配、路由和升级规则"},
 		// 该页读的是 BPMN 实例 SLA 指标与违规（/bpmn/sla/*，bpmn:read），
 		// 不是 SLA 配置；挂在 SLA 菜单下曾让「SLA 配置」指向监控页（D34-3）。
 		{Name: "流程 SLA 监控", Path: "/workflow/sla", Icon: "Activity", ParentPath: "/workflow", PermissionCode: "bpmn:read", SortOrder: 113, Description: "BPMN 流程 SLA 指标与违规告警"},
 		// 审批中心菜单已删除：与顶级「我的待办」同一页面（/approvals），一个目的地两个菜单
 		// 会让用户在两处看到同一份待办（审计 3.3-③ 四入口问题的去重动作）。
-		{Name: "操作日志", Path: "/workflow/audit", Icon: "ClipboardList", ParentPath: "/workflow", PermissionCode: "bpmn:read", SortOrder: 114},
+		{Name: "流程操作日志", Path: "/workflow/audit", Icon: "ClipboardList", ParentPath: "/workflow", PermissionCode: "bpmn:read", SortOrder: 114},
 		// ===== 子菜单：工作流 · 配置面（2026-10-25 从系统管理归位）=====
 		{Name: "工作流配置", Path: "/admin/workflows", Icon: "GitBranch", ParentPath: "/workflow", PermissionCode: "bpmn:write", SortOrder: 101},
 		// 「审批链」易与顶级「我的待办」混淆；此页是审批链定义/节点的配置面，
@@ -265,7 +265,7 @@ func MenuDefinitions() []MenuSpec {
 		// 页面还会列 /api/v1/process-bindings（bpmn:read），与租管持码集重合。
 		{Name: "部门流程", Path: "/admin/department-processes", Icon: "Workflow", ParentPath: "/admin", PermissionCode: "department:read", SortOrder: 245, Description: "部门级流程配置"},
 		{Name: "团队管理", Path: "/admin/teams", Icon: "Users", ParentPath: "/admin", PermissionCode: "team:read", SortOrder: 250},
-		{Name: "权限管理", Path: "/admin/permissions", Icon: "Lock", ParentPath: "/admin", PermissionCode: "role:write", SortOrder: 280},
+		{Name: "角色权限", Path: "/admin/permissions", Icon: "Lock", ParentPath: "/admin", PermissionCode: "role:write", SortOrder: 280},
 		{Name: "向量存储配置", Path: "/admin/vector-store", Icon: "Database", ParentPath: "/admin", PermissionCode: "system_config:read", SortOrder: 290},
 		{Name: "系统配置", Path: "/admin/system-config", Icon: "Settings", ParentPath: "/admin", PermissionCode: "system_config:read", SortOrder: 295},
 		// 域配置继承视图：数据源 GET /api/v1/domain-configs 与 /effective（均为 bpmn:read）。

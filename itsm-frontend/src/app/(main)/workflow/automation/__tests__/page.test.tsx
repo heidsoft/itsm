@@ -1,10 +1,15 @@
-import { render, screen, waitFor } from '@testing-library/react';
+import { act, fireEvent, render, screen, waitFor } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
 import { App } from 'antd';
 import { ApiRequestError } from '@/lib/api/http-client';
 import { TicketAutomationRuleApi } from '@/lib/api/ticket-automation-rule-api';
 import type { AutomationRule } from '@/lib/api/ticket-automation-rule-api';
 import WorkflowAutomationPage from '../page';
+
+const mockHasPermission = jest.fn(() => true);
+jest.mock('@/lib/hooks/use-permissions', () => ({
+  usePermissions: () => ({ hasPermission: mockHasPermission }),
+}));
 
 jest.mock('@/lib/api/ticket-automation-rule-api', () => ({
   TicketAutomationRuleApi: {
@@ -30,7 +35,6 @@ const RULE: AutomationRule = {
   tenantId: 1,
   createdAt: '2026-10-01T00:00:00Z',
   updatedAt: '2026-10-01T00:00:00Z',
-  type: 'assignment',
 };
 
 function renderPage() {
@@ -54,6 +58,7 @@ function isSpinning(): boolean {
 describe('WorkflowAutomationPage 加载失败语义', () => {
   beforeEach(() => {
     jest.clearAllMocks();
+    mockHasPermission.mockReturnValue(true);
   });
 
   // 403 曾被渲染成四个 0 统计卡 + 表格「暂无数据」，用户以为系统里没有规则。
@@ -63,9 +68,32 @@ describe('WorkflowAutomationPage 加载失败语义', () => {
 
     expect(await screen.findByText('没有权限查看自动化规则')).toBeInTheDocument();
     expect(screen.getByText(/这里不是「系统里没有规则」/)).toBeInTheDocument();
-    expect(screen.queryByText('自动分配规则')).not.toBeInTheDocument();
+    expect(screen.queryByText('规则总数')).not.toBeInTheDocument();
     expect(hasEmptyTable()).toBe(false);
     expect(screen.queryByText('新建规则')).not.toBeInTheDocument();
+  });
+
+  it('只读角色仍能查阅规则，写操作不可用', async () => {
+    mockHasPermission.mockReturnValue(false);
+    mockedApi.listRules.mockResolvedValue({ items: [RULE], total: 1 });
+    renderPage();
+
+    expect(await screen.findByText(RULE.name)).toBeInTheDocument();
+    expect(screen.getByRole('switch')).toBeDisabled();
+    expect(screen.queryByRole('button', { name: /测试规则|新建规则|编辑|删除|复制/ })).not.toBeInTheDocument();
+  });
+
+  it('较早的刷新响应不会覆盖新规则列表', async () => {
+    let resolveOlder!: (result: { items: AutomationRule[]; total: number }) => void;
+    mockedApi.listRules
+      .mockImplementationOnce(() => new Promise(resolve => { resolveOlder = resolve; }))
+      .mockResolvedValueOnce({ items: [RULE], total: 1 });
+    renderPage();
+
+    fireEvent.click(screen.getByRole('button', { name: /刷\s*新/ }));
+    expect(await screen.findByText(RULE.name)).toBeInTheDocument();
+    await act(async () => { resolveOlder({ items: [], total: 0 }); });
+    expect(screen.getByText(RULE.name)).toBeInTheDocument();
   });
 
   it('服务端错误时给出原因并提供重试', async () => {
@@ -74,7 +102,7 @@ describe('WorkflowAutomationPage 加载失败语义', () => {
 
     expect(await screen.findByText('加载规则失败')).toBeInTheDocument();
     expect(screen.getByText('HTTP error! status: 500')).toBeInTheDocument();
-    expect(screen.queryByText('自动升级规则')).not.toBeInTheDocument();
+    expect(screen.queryByText('规则总数')).not.toBeInTheDocument();
 
     mockedApi.listRules.mockResolvedValue({ items: [RULE], total: 1 });
     await userEvent.click(screen.getByRole('button', { name: '重试' }));
@@ -89,7 +117,7 @@ describe('WorkflowAutomationPage 加载失败语义', () => {
     renderPage();
 
     await waitFor(() => expect(mockedApi.listRules).toHaveBeenCalledTimes(1));
-    expect(screen.getByText('自动分配规则')).toBeInTheDocument();
+    expect(screen.getByText('规则总数')).toBeInTheDocument();
     expect(hasEmptyTable()).toBe(true);
     expect(screen.queryByText(/权限/)).not.toBeInTheDocument();
   });
@@ -98,6 +126,7 @@ describe('WorkflowAutomationPage 加载失败语义', () => {
 describe('WorkflowAutomationPage 首帧加载语义', () => {
   beforeEach(() => {
     jest.clearAllMocks();
+    mockHasPermission.mockReturnValue(true);
   });
 
   // 修复前：listLoading 初值 false，首帧先渲染「0 条规则」统计卡与空表，再被真实数据覆盖。
@@ -112,9 +141,9 @@ describe('WorkflowAutomationPage 首帧加载语义', () => {
     renderPage();
 
     // 统计卡不在 Table 的 spin 容器内，是「假 0」的可靠信号
-    expect(screen.queryByText('自动分配规则')).not.toBeInTheDocument();
+    expect(screen.queryByText('规则总数')).not.toBeInTheDocument();
     expect(screen.queryByText('智能路由规则')).not.toBeInTheDocument();
-    expect(screen.queryByText('自动升级规则')).not.toBeInTheDocument();
+    expect(screen.queryByText('规则总数')).not.toBeInTheDocument();
     expect(screen.queryByText('活跃规则')).not.toBeInTheDocument();
   });
 

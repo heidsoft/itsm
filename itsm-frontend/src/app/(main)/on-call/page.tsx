@@ -3,6 +3,7 @@
 import React, { useEffect, useState } from 'react';
 import {
   App,
+  Alert,
   Badge,
   Button,
   Card,
@@ -28,6 +29,8 @@ import {
 import dayjs from 'dayjs';
 import {
   emailIntakeService,
+  type OnCallAcknowledgement,
+  type OnCallAckStatus,
   type OnCallSchedule,
   type OnCallShift,
 } from '@/lib/services/emailIntakeService';
@@ -46,6 +49,22 @@ interface User {
   name: string;
   email?: string;
 }
+
+// 回执状态文案与配色。四态闭集与后端唯一事实源一致
+// （itsm-backend/handlers/on_call/acknowledgement.go）。
+const ACK_STATUS_LABEL: Record<OnCallAckStatus, string> = {
+  pending: '待确认',
+  acknowledged: '已确认',
+  declined: '已拒绝',
+  escalated: '已升级',
+};
+
+const ACK_STATUS_COLOR: Record<OnCallAckStatus, string> = {
+  pending: 'gold',
+  acknowledged: 'green',
+  declined: 'red',
+  escalated: 'volcano',
+};
 
 export default function OnCallPage() {
   const { message } = App.useApp();
@@ -69,6 +88,74 @@ export default function OnCallPage() {
   const [scheduleForm] = Form.useForm();
   const [shiftForm] = Form.useForm();
   const [editShiftForm] = Form.useForm();
+
+  // ─── 值班确认回执（QA-0303）────────────────────────────────────
+  const [acknowledgements, setAcknowledgements] = useState<OnCallAcknowledgement[]>([]);
+  const [ackLoading, setAckLoading] = useState(true);
+  // 回执加载失败必须显式标记，不能把"请求失败"渲染成"没有待确认回执"的假绿。
+  const [ackError, setAckError] = useState<string | null>(null);
+  const [ackSubmitBusy, setAckSubmitBusy] = useState(false);
+  const [declineTarget, setDeclineTarget] = useState<OnCallAcknowledgement | null>(null);
+  const [declineForm] = Form.useForm();
+
+  const loadAcknowledgements = async () => {
+    setAckLoading(true);
+    setAckError(null);
+    try {
+      const res = await emailIntakeService.acknowledgements();
+      setAcknowledgements(res.items || []);
+    } catch (e) {
+      setAcknowledgements([]);
+      setAckError(e instanceof Error ? e.message : '加载值班确认回执失败');
+    } finally {
+      setAckLoading(false);
+    }
+  };
+  useEffect(() => {
+    loadAcknowledgements();
+  }, []);
+
+  const ackAction = async (
+    ack: OnCallAcknowledgement,
+    action: 'ack' | 'decline',
+    reason?: string
+  ) => {
+    if (ackSubmitBusy) return;
+    setAckSubmitBusy(true);
+    try {
+      if (action === 'ack') {
+        await emailIntakeService.acknowledgeAcknowledgement(ack.id, ack.version);
+        message.success('已确认受理');
+      } else {
+        await emailIntakeService.declineAcknowledgement(ack.id, ack.version, reason || '');
+        message.success('已拒绝');
+      }
+      await loadAcknowledgements();
+    } catch (e) {
+      message.error(e instanceof Error ? e.message : '操作失败');
+      // 失败后必须重新拉取：后端可能已改状态（版本冲突 / 终态），
+      // 本地留着旧 version 会让下一次操作继续用过期版本。
+      await loadAcknowledgements();
+    } finally {
+      setAckSubmitBusy(false);
+    }
+  };
+
+  const submitDecline = async () => {
+    if (!declineTarget) return;
+    // validateFields 在校验不通过时会 reject：必须 catch，否则会产生
+    // unhandled rejection（弹窗还开着，但控制台报错、且后续逻辑不执行）。
+    let values: { reason: string };
+    try {
+      values = await declineForm.validateFields();
+    } catch {
+      // 校验失败：AntD 已在字段下方渲染提示，这里只需保持弹窗打开。
+      return;
+    }
+    await ackAction(declineTarget, 'decline', values.reason);
+    setDeclineTarget(null);
+    declineForm.resetFields();
+  };
 
   const load = async () => {
     setListLoading(true);
@@ -283,6 +370,76 @@ export default function OnCallPage() {
     },
   ];
 
+  // ─── 值班确认回执列（QA-0303）──────────────────────────────────
+  // 终态（acknowledged / declined / escalated）不再给操作按钮——后端也会拒，
+  // 前端隐藏只是避免用户点出必然失败的请求。
+  const ackColumns = [
+    {
+      title: '派单目标',
+      render: (_: unknown, r: OnCallAcknowledgement) => (
+        <span>
+          {r.targetType} #{r.targetId}
+        </span>
+      ),
+    },
+    {
+      title: '值班人',
+      render: (_: unknown, r: OnCallAcknowledgement) => userName(r.assigneeId),
+    },
+    {
+      title: '状态',
+      render: (_: unknown, r: OnCallAcknowledgement) => (
+        <Tag color={ACK_STATUS_COLOR[r.status] || 'default'}>
+          {ACK_STATUS_LABEL[r.status] || r.status}
+        </Tag>
+      ),
+    },
+    {
+      title: '派单时间',
+      render: (_: unknown, r: OnCallAcknowledgement) =>
+        dayjs(r.createdAt).format('YYYY-MM-DD HH:mm'),
+    },
+    {
+      title: '处理时间',
+      render: (_: unknown, r: OnCallAcknowledgement) =>
+        r.decidedAt ? dayjs(r.decidedAt).format('YYYY-MM-DD HH:mm') : '-',
+    },
+    {
+      title: '原因',
+      render: (_: unknown, r: OnCallAcknowledgement) => r.reason || '-',
+    },
+    {
+      title: '操作',
+      width: 160,
+      render: (_: unknown, r: OnCallAcknowledgement) =>
+        r.status === 'pending' ? (
+          <Space size='small'>
+            <Button
+              size='small'
+              type='primary'
+              loading={ackSubmitBusy}
+              onClick={() => ackAction(r, 'ack')}
+            >
+              确认受理
+            </Button>
+            <Button
+              size='small'
+              danger
+              disabled={ackSubmitBusy}
+              onClick={() => {
+                declineForm.resetFields();
+                setDeclineTarget(r);
+              }}
+            >
+              拒绝
+            </Button>
+          </Space>
+        ) : (
+          <Text type='secondary'>已处理</Text>
+        ),
+    },
+  ];
+
   return (
     <div>
       <Card className='mb-4'>
@@ -312,6 +469,33 @@ export default function OnCallPage() {
           columns={scheduleColumns}
           dataSource={schedules}
           pagination={false}
+        />
+      </Card>
+
+      <Card className='mb-4'>
+        <div className='flex items-center justify-between mb-4'>
+          <Title level={4} className='!mb-0'>
+            值班确认回执
+          </Title>
+          <Button icon={<ReloadOutlined />} onClick={loadAcknowledgements}>
+            刷新
+          </Button>
+        </div>
+        {ackError ? (
+          <Alert
+            type='error'
+            showIcon
+            title='值班确认回执加载失败'
+            description={ackError}
+            className='mb-4'
+          />
+        ) : null}
+        <Table
+          rowKey='id'
+          loading={ackLoading}
+          columns={ackColumns}
+          dataSource={acknowledgements}
+          pagination={{ pageSize: 10 }}
         />
       </Card>
 
@@ -412,6 +596,30 @@ export default function OnCallPage() {
           </Form.Item>
           <Form.Item name='range' label='值班时段' rules={[{ required: true }]}>
             <DatePicker.RangePicker showTime className='w-full' format='YYYY-MM-DD HH:mm' />
+          </Form.Item>
+        </Form>
+      </Modal>
+
+      <Modal
+        title='拒绝值班回执'
+        open={declineTarget !== null}
+        onOk={submitDecline}
+        confirmLoading={ackSubmitBusy}
+        onCancel={() => {
+          setDeclineTarget(null);
+          declineForm.resetFields();
+        }}
+      >
+        <Form form={declineForm} layout='vertical'>
+          <Form.Item
+            name='reason'
+            label='拒绝原因'
+            rules={[{ required: true, message: '拒绝必须填写原因' }]}
+          >
+            <Input.TextArea
+              rows={3}
+              placeholder='请说明拒绝原因（例如：不在值班时段 / 设备不可用）'
+            />
           </Form.Item>
         </Form>
       </Modal>

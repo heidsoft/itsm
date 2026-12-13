@@ -1,0 +1,165 @@
+# CloudMesh ITSM 产品审计报告（第二轮 · 商业化交付切片）
+
+> 审计基准：`origin/main = a9e4c1a1d`（2026-12-13，含 PR #281 初始化菜单与工单自动化配置对齐）。
+> 审计方法：**所有结论回 `origin/main` 代码核验**（`git show origin/main:<path>` / `grep`），不读主树工作区（主树 HEAD 落后 9 提交、携带 60+ 项并行 WIP，读它会得出反向结论）。不采信历史文档的「已修复」声明，文档只作为线索。
+> 本轮边界：未触碰主树、未部署、未执行破坏性迁移、未跑 Ent codegen。隔离树 `/private/tmp/itsm-r79-audit-p0`，账本 `2026-12-13-commercial-p0`。
+> 前序：`docs/audits/product-audit-2026-12-12.md`（第一轮，基准 `4cf55b2ea`）。本报告为增量核验 + 本轮修复记录。
+
+---
+
+## 1. 执行摘要
+
+| 级别 | 数量 | 状态 |
+|:---|:---:|:---|
+| P0（开放） | 1 | QA-0303 值班人员确认机制——**本轮完成实现并交付 PR，待人工审批合并** |
+| P1（开放） | 3 | QA-0305 场景证据包、QA-0304 主树 WIP 污染、审计失败半完成（本轮新发现） |
+| P2（残留） | 1 | `check-release-claims.sh` 未接入 release workflow |
+| 已排除（已修 / 不成立） | 20+ | 见 §3，逐项给出代码核验口径 |
+
+**本轮结论**：任务书列出的「架构问题清单」绝大多数已在 V4.0 r43–r78 治理闭合。唯一仍阻断商业验收的 P0 是 QA-0303；本轮把它从「契约已定、实现未开始」推进到「实现完成、PR 待审」。
+
+---
+
+## 2. 审计范围与真实代码核验
+
+| # | 方向 | 核验结论 | 证据锚点（origin/main） |
+|:--|:---|:---|:---|
+| 1 | 前后端目录与模块边界 | 符合目标架构 | `handlers/<domain>/` 71 个域包垂直切片；`controller/` 已删（48eae74a）；`service/` 顶层 0 个 `.go`（已迁入 `internal/services/`） |
+| 2 | Ent / Migration / Seed / Repository / Service / Handler 职责 | 纪律已固化 | `ent/schema/*.go` 手写 DSL 142 个；禁跑 generate；新表走 `migrations/*.sql`；仓储与 handler 分层见 `handlers/cmdb/scope_state_repository.go` 范式 |
+| 3 | Next.js 路由 / API Client / 权限 | 服务端授权为主 | `middleware/RequirePermission` + `rbac_precheck_gen.go` 生成守卫；前端 `catalog.gen.ts` 由同一 catalog 派生 |
+| 4 | 工单 / 工作流状态机 | 共享状态机存在 | `common/constants.go` 与 `constants/taxonomy.ts` 十值对齐；`IsValidTicketStatusTransition` 单一事实源；CAS 版本更新见 `incident/service.go` |
+| 5 | 租户 / 组织 / 角色 / 菜单 | 统一授权入口 | `AuthorizeResourceForRole` + `WithRoles`；写路径 `RegisterTenantWriteGuard` Hook；读面收窄在 SQL `tenant_id` / `user_id` 谓词 |
+| 6 | CMDB 统一模型 | 统一 CI 抽象已落地 | `ConfigurationItem` + `CIType` / `CIAttributeDefinition` + 关系图 + 工业设备扩展属性（不污染核心模型） |
+| 7 | 初始化 / 升级 / 默认数据 | 幂等 + 门禁 | 幂等 bootstrap + checksum 账本 + `fresh-install-gate.yml`；基线 / 演示 / 业务数据分离 |
+| 8 | 测试 / CI / 容器 | 分层体系齐备，缺口在证据包 | Go 单测 / PG 集成守卫 / RBAC 矩阵 / Playwright E2E 骨架均在工作流；`pg-integration-guard.yml` 已接 9 类 DSN |
+| 9 | AI Agent / LLM / 工具 / 审批 | 治理链闭合 | `handlers/ai/service.go:227` `RevalidateApprovedTool` + 三 Gate + PolicyVersion + HITL 双人 + 禁自批 + 执行前重判 |
+
+### 任务书「架构问题清单」逐项排除
+
+| 疑点 | 结论 | 核验方法 |
+|:---|:---|:---|
+| Handler 直接操作数据库 | 不成立（域包内 Repository 分层；`handlers/<domain>/repository*.go`） | `ls itsm-backend/handlers/*/repository*.go` |
+| 业务逻辑分散多模块 | 部分成立但已收敛（V4.0 L.3 迁移，`service/` 顶层 0） | `git ls-tree origin/main itsm-backend/service/` |
+| 前端状态枚举与后端不一致 | 不成立（十值逐一对齐 + 守卫测试） | 双侧 grep `taxonomy.ts` / `constants.go` |
+| 权限判断只在前端 | 不成立（`RequirePermission` 服务端 + authz-gen 守卫） | `grep -rn RequirePermission itsm-backend/router/` |
+| 不同模块重复租户过滤 | 已收敛（写 Hook + 读 SQL 谓词 + fail-closed 守卫） | `grep -rn RegisterTenantWriteGuard` |
+| 事务边界不明确 | 已收敛（`WithTenantSQL` 事务边界守卫 + QA-0301） | `grep -rn WithTenantSQL` |
+| 工作流任务与工单状态各自更新 | 已修（BPMN 完成边界守卫 + SLA 回写路径对称 r59） | `grep -rn bpmn_completion_guard` |
+| Ent 全量生成耗时过长 | 已规避（禁 generate + 手写 schema + SQL 迁移） | `AGENTS.md` 数据模型纪律 |
+| 迁移与初始化数据耦合 | 已分离（checksum 账本 + fresh-install gate） | `internal/initialization/` |
+| API 错误结构不统一 | 已统一（`common.BusinessError` + 稳定错误码） | `grep -rn NewBusinessError` |
+| 缺少领域事件 / 异步可靠性 | 不成立（Outbox + 唯一键 + fencing token + lease + attempt 上限） | `internal/commandbus/commandbus.go` |
+| AI 执行绕过权限 / 审批 | 不成立（Gate 2 RBAC + Gate 2.5 主体零信任 + 写工具审批 + 执行前重判） | `handlers/ai/service.go` |
+
+---
+
+## 3. P0 — QA-0303 值班人员确认机制缺失（本轮修复）
+
+- **位置**：`handlers/on_call/`（审计前仅 `handler.go` / `service.go` / `service_test.go` 三文件）；派单挂点 `handlers/email_intake/orchestrator.go:315` `CurrentResolver` → `assigneeID` → `incidentService.CreateFromEmail`；权限目录 `internal/authz/catalog.go:193-194`（审计前仅 `on_call:read` / `on_call:write`）。
+- **复现方式**（代码级，静态三重交叉）：① `handlers/on_call/` 只有排班 CRUD（schedules ×5、shifts ×4）与当前值班人解析（current ×1），无任何确认 / 拒绝 / 升级入口；② `ent/schema/` 与 `migrations/` 均无 acknowledgement 实体或表；③ `internal/authz/catalog.go` 无确认权限码。三者交叉证明：值班人被派单后无任何「我已知晓 / 我拒绝 / 超时升级」的正式动作，无法证明故障被受理，SLA 责任边界悬空。
+- **根因**：值班通知只建了投递侧（`notification_deliveries`），缺人员回执状态机、权限码与派单接线。
+- **影响范围**：场景 A（企业 IT 服务台）与场景 B（告警事件）商业验收阻断；`docs/quality/customer-acceptance.md` 明确「QA-0303 未关闭即无阻断性 P0 未满足」。
+- **严重程度**：P0（商业交付阻断，L0 能力缺口）。
+- **修复方案**：按已入库契约 `docs/engineering/qa-0303-oncall-ack-contract.md` 方案 A（保守：回执只做责任凭证，不改 SLA 起算点，零报表口径变更）实现四态闭集状态机 + 原生 SQL 迁移 + version CAS + 行级/边级租户隔离 + 4 条路由 + 审计 + 派单接线 + 超时升级 + 值班工作台前端。
+- **回归测试方法**：`TestAckStatusMachine`（四态闭集 / 非法转换）、`TestAckRepository_Postgres`（唯一键幂等 / CAS）、`TestAckService_Postgres`（本人 200 / 他人 409 / 跨租户 404 / 迟到回调不改写终态）、`TestAckConcurrentDecide_Postgres`（并发双确认只有一个成功）、`TestAckDispatcher_Postgres`（派单幂等 / 超时升级）、`TestAckDispatcher_RunEscalationWorker`（调度循环逐租户扫描、取消后退出）、路由真实 SetupRoutes+RBAC 集成测试。
+
+### 本轮新增发现与处置
+
+| ID | 发现 | 严重度 | 处置 |
+|:---|:---|:---|:---|
+| R79-1 | `EscalateOverdue` 审计前只有定义、无任何生产调用点——超时升级是死代码，Slice C 名义完成实际不生效 | P1（P0 闭环阻塞） | **本轮已修**：`AckDispatcher.RunEscalationWorker` + `Application.OnCallAckDispatcher` + `startBackgroundTasks` safeGo 接线，逐租户 SystemContext 枚举；新增判别性测试并做反向验证（中和 worker → 精确红、cmp 逐字恢复 → 全绿） |
+| R79-2 | `acknowledgement_service.go:217-242` 先 `repo.Decide`（状态已改）再写审计，审计失败返回 error 但状态已升级，调用方收到 500、重放得到 409——责任凭证与反馈不一致 | P1 | **本轮未修**，登记下一轮；最小修法=审计先写（以预期状态）或引入补偿/读幂等语义，须配「审计失败 + 重放」用例 |
+
+---
+
+## 4. P1 / P2 开放清单与修复依赖关系
+
+| ID | 标题 | 证据 | 依赖 | 建议 |
+|:---|:---|:---|:---|:---|
+| QA-0305 | 场景 A–G 端到端证据缺失 | `tests/e2e/` 74 spec 无按场景组织的可重复证据包（截图/Trace/DB/审计串联）；`docs/quality/commercial-readiness.md` 登记阻断 | **依赖本轮 QA-0303 合并** + prod 重建到当前 main | 独立验收轮，逐场景跑真实浏览器取证 |
+| QA-0304 | 主树并行 WIP 污染提交快照 | 本轮实测主树 HEAD `87a3095d6` 落后 origin/main 9 提交、60+ 项未提交文件 | 无技术依赖，流程纪律 | 持续隔离树协议；本轮已全程只读主树 |
+| R79-2 | 回执审计失败半完成 | `acknowledgement_service.go:217-242` | 依赖本轮 PR 合并后另起切片 | 审计与状态一致性切片 |
+| AUDIT-003 | `check-release-claims.sh` 未接 release workflow | `.github/workflows/release.yml` 无该脚本调用 | 无 | 小切片接线 |
+
+**依赖关系链**：
+
+```
+QA-0303 契约（r72 已入库）
+  └─ Slice A 领域内核（状态机 + SQL 迁移）      ← 本轮交付
+      └─ Slice B API + RBAC（4 路由 + authz-gen）← 本轮交付
+          └─ Slice C 派单接线 + 超时升级        ← 本轮交付（含 R79-1 修复）
+              └─ Slice D 前端值班工作台         ← 本轮交付
+                  └─ QA-0305 场景 A/B E2E 证据包 ← 下一轮（前置：PR 合并 + prod 重建）
+                      └─ 商业验收签字
+SLA 方案 B（未确认不计时）← 产品拍板，单独立项，不阻塞上述链路
+```
+
+---
+
+## 5. 本轮选定切片与实现摘要
+
+**选择理由**：QA-0303 是审计报告确认的唯一开放 P0，且是 `customer-acceptance.md` 明确的商业阻断项——影响商业交付最大。r76 隔离树自 2026-12-13 10:30 起停滞 6 小时、分支从未推送、无中和哨兵、与最新 main 零文件重叠（merge-tree exit 0），按并行协议 2b 判定为遗留 WIP 并接管收口（原 worktree 保持不动）。
+
+**代码变更**（隔离树 `fix/r79-commercial-p0`，基线 `a9e4c1a1d`）：
+
+| 层 | 文件 | 变更 |
+|:---|:---|:---|
+| 领域内核 | `handlers/on_call/acknowledgement.go`（新增 344 行） | 四态闭集、转换白名单、唯一键、version CAS、tenant 谓词仓储 |
+| 应用服务 | `acknowledgement_service.go`（新增 293 行） | 边级 assignee 校验、审计 sink、幂等创建、方案 A 零 SLA 口径变更 |
+| HTTP | `acknowledgement_handler.go`（新增 219 行） | 4 条 @Router 端点，跨租户统一 404、他人操作 409、终态 409、版本冲突 409 |
+| 调度 | `acknowledgement_dispatch.go`（新增 + 本轮补 worker） | 派单幂等建回执、`EscalateOverdue` CAS、`RunEscalationWorker` 逐租户循环 |
+| 迁移 | `migrations/20261213_create_on_call_acknowledgements{,_down}.sql` | 可重复执行；唯一键 + 状态 CHECK + 3 个索引；含回滚脚本；零生产数据删除 |
+| 权限 | `internal/authz/catalog.go` / `roles.go` + `middleware/rbac_precheck_gen.go` | 新增 `on_call:acknowledge`（已跑 authz-gen） |
+| 路由 / 装配 | `router/on_call_routes.go`、`router/router.go`、`internal/bootstrap/app.go` | nil handler 不注册（未跑迁移的部署行为不变）；后台 worker 复用同一 dispatcher 实例 |
+| Swagger | `docs/{docs.go,swagger.json,swagger.yaml}` | 已跑 swagger-gen |
+| CI 守卫 | `.github/workflows/pg-integration-guard.yml` | 新增 `ITSM_ON_CALL_ACK_DSN` 库 + 6 个测试 `-run` 接线 + 零静默跳过统计 |
+| 前端 | `on-call/page.tsx` + `__tests__/`、`catalog.gen.ts`、`emailIntakeService.ts` | 值班工作台回执入口 + 权限清单同步 |
+| 文档 | `docs/quality/defect-backlog.md`（待补状态）、本审计报告、CHANGELOG | 状态推进与交付记录 |
+
+**数据库兼容性**：新增表 `on_call_acknowledgements`，不修改任何存量表/列；`CREATE TABLE IF NOT EXISTS` + `CREATE UNIQUE INDEX IF NOT EXISTS` + `ALTER TABLE DROP CONSTRAINT IF EXISTS` 保证重复执行幂等；`_down.sql` 提供回滚。旧部署未跑迁移时 `database.GetRawDB()` 仍非 nil 但表不存在——路由照常注册，读面会得到 DB 错误（非 404）；此为已知取舍，下一轮可加「表存在性探测」收窄为能力未启用。无生产数据删除。
+
+---
+
+## 6. 测试报告
+
+> 口径：PASS = 本轮真实执行通过；FAIL = 真实失败；BLOCKED = 前置未满足；NOT_RUN = 未执行。**不得把未执行标为通过**。
+
+| 测试 | 口径 | 结果 | 说明 |
+|:---|:---|:---:|:---|
+| `go test ./handlers/on_call/ ./router/` | 本地真实执行 | PASS | on_call 0.675s / router 15.242s |
+| `TestAckDispatcher_RunEscalationWorker` 正向 | 本地真实执行 | PASS | 0.01s |
+| 反向验证：中和 worker → 目标用例 | 本地真实执行 | PASS（精确红） | 红在「worker 应把超时 pending 回执升级为 escalated」断言；`cmp` 逐字恢复后全绿、无哨兵残留 |
+| `go build ./...` / `go vet ./...` | 本地真实执行 | PASS | 修正一次装配字段错位后重跑全绿（`OnCallAckDispatcher` 属 `Application` 而非 `RouterConfig`——编译期只报一次错，修完须 grep 全部字面量核对） |
+| `go test ./internal/layering/` | 本地真实执行 | PASS | 4.530s |
+| 后端 gofumpt v0.7.0 | 本地真实执行 | PASS | 全仓零命中 |
+| authz-gen / swagger-gen 重跑 | 本地真实执行 | PASS | 生成物与 WIP 已生成版本逐字一致，无新漂移 |
+| `gate-at-head.sh` C.6 | 本地真实执行 | PASS | HEAD 与工作树判定行一致，0 FAIL / 0 WARN；handlers_dirs=71、shared_services_go_files=388、frontend_pages=173 均等于基线 |
+| PostgreSQL 集成（6 个 DSN 用例） | CI | BLOCKED（本地） | 本机无 PG DSN；已接线 `pg-integration-guard.yml`，由远端 CI 执行，本轮不宣称本地通过 |
+| 前端 on-call Jest | 本地真实执行 | PASS | 首次并发资源竞争下 4 例 Jest 超时（无断言失败）；后端编译结束后单独复跑 `--testTimeout=120000` → 6/6 PASS（49.986s）。如实记录首轮超时，不把它当作逻辑缺陷、也不把未复跑标成通过 |
+| Playwright E2E 场景 A–G | 未执行 | NOT_RUN | prod 镜像落后当前 main；以真实 handler / go test 为证，不伪造 E2E Passed |
+
+---
+
+## 7. 未解决问题与下一轮建议
+
+1. **人工审批合并本轮 PR**（唯一交付瓶颈，仓库禁自批；owner 可用 `--admin` 需用户授权）。合并后在干净 main 复跑 docs-gate + gate-at-head + PR CI。
+2. **R79-2 审计失败半完成**：审计先写或引入补偿 / 读幂等，配「审计失败 + 重放」用例。
+3. **QA-0305 场景 A/B 证据包**：前置 prod 重建到当前 main，按 `e2e-acceptance-matrix.md` 逐场景取证。
+4. **AUDIT-003** release claims 门禁接线（小切片）。
+5. **SLA 方案 B**：产品拍板后单独立项，禁止擅自改报表口径。
+
+---
+
+## 8. 增量：PR #282 CI 红收敛（V4.0 r81）
+
+> 审计基准仍为 `a9e4c1a1d`（本轮 `origin/main` 未前进）。本轮审计发现：唯一 P0 的实现已交付，但 **PR #282 的 CI 有 3 个真实 FAIL**（job 时长 6–9 分钟，非 0s 并发取消），P0 代码合不进 main = 商业交付仍被阻断。这是当前影响交付最大的 P0 问题。
+
+| # | CI 失败 | 根因（回代码核验） | 严重度 | 修复 | 回归 / 反向验证 |
+|:--|:---|:---|:---|:---|:---|
+| 1 | `Lint`（golangci-lint U1000） | `acknowledgement_handler.go:54` `ackListQuery` 定义后零引用（列表查询实际读 `c.Query`） | P1（P0 交付阻断） | 删除结构体及注释 | `golangci-lint run ./handlers/on_call/...` 无 U1000/unused 输出 |
+| 2 | `Frontend` `permissions-i18n.test.ts` 2 failed | r79 新增 `on_call:acknowledge` 的 action `acknowledge` 缺 zh-CN/en-US `roles.actionLabels` 映射，页面暴露英文 code | P1（P0 交付阻断） | 补两处翻译（`确认回执` / `Acknowledge`） | 中和 zh-CN `acknowledge` → `[zh-CN] 全部 24 个 action` 精确红，`cmp` 逐字恢复 |
+| 3 | `Source/Test Coverage Guard` 2 missing | `catalog.gen.ts` 与 `emailIntakeService.ts` 被改却无对应测试文件（Guard 候选名为驼峰 `catalog.gen.test.ts` / `emailIntakeService.test.ts`，与磁盘上已有的 kebab `catalog-contract.test.ts` / `email-intake-service.test.ts` 不匹配） | P1（P0 交付阻断） | 补 2 个判别性契约测试，非 waive 注释 | 中和 decline 的 `reason` / catalog 权限码 → 对应测试精确红，`cmp` 逐字恢复；guard 0 missing |
+
+**本轮修复 tiny diff**：仅删死代码（−6 行）+ 补翻译（+2 行）+ 补 2 个测试文件（+87 行）+ CHANGELOG/审计报告。**零业务代码/schema/迁移/路由/权限码/API 契约变更**——纯交付收敛，让已完成的 QA-0303 P0 从「代码就绪但 CI 红」推进到「CI 绿可合并」。
+
+**本轮测试口径**：coverage guard 0 missing（PASS）；`catalog.gen.test` + `emailIntakeService.test` + `permissions-i18n` 60 passed（PASS）；三处反向验证均精确红且逐字恢复（PASS）；`gofmt`/`golangci-lint` U1000 零命中（PASS）。远端 CI 转绿结果由推送后 checks 核实，本轮不预判。继续遵守：未合并/未部署/未执行破坏性迁移。

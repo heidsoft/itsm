@@ -12,18 +12,21 @@ import { useUserMenusQuery } from '@/lib/hooks/useUserMenusQuery';
 // 后端 RBAC 仍是唯一授权方。admin/super_admin 直通保持旧行为。
 function menuContainsPath(nodes: MenuItem[] | undefined, pathname: string): boolean {
   if (!nodes?.length) return false;
-  return nodes.some(node => node.path === pathname || menuContainsPath(node.children, pathname));
+  return nodes.some(node => (node.path === pathname && !node.isNavContainer) || menuContainsPath(node.children, pathname));
 }
 
 // 「系统管理」分组节点自 2026-10-26 起统一取 system_config:read（不再用 system:write），
 // 但个别子页面的真实授权码与分组不同（如 /admin/cmdb-types 后端路由要求 cmdb:write）。
 // 这类页面在此按后端路由同款权限码单独放行，避免为个别页面放宽整个菜单分组语义。
 // 值类型是生成的权限码：引用码空间不存在的码会编译失败（幽灵码零容忍）。
-const ADMIN_ROUTE_PERMISSIONS: Record<string, PermissionCode> = {
+const PAGE_PERMISSIONS: Record<string, PermissionCode> = {
   '/admin/cmdb-types': PERM.cmdb.write,
+  '/admin/tickets/automation-rules': PERM.automation_rule.read,
   // 运维命令台独有的后端路由要求 system:write；菜单分组取 system_config:read，
   // 只持 system:write 的 sysadmin 会「菜单可见、页面 403」，直连 URL 也必须同口径放行。
   '/admin/operations': PERM.system.write,
+  '/tickets/types': PERM.ticket_type.read,
+  '/workflow/automation': PERM.automation_rule.read,
 };
 
 // 业务模块准入：这些页面不依赖菜单树兜底，直连 URL 时按后端路由同款读权限码
@@ -92,15 +95,12 @@ export function AdminRouteGuard({ children }: { children: React.ReactNode }) {
     return <>{children}</>;
   }
 
+  const routePermission = PAGE_PERMISSIONS[pathname];
+  if (routePermission) {
+    return hasPermission(routePermission) ? <>{children}</> : <DeniedResult router={router} />;
+  }
+
   if (pathname.startsWith('/admin')) {
-    const routePermission = ADMIN_ROUTE_PERMISSIONS[pathname];
-    if (routePermission) {
-      const allowed = hasPermission(routePermission);
-      if (!allowed) {
-        return <DeniedResult router={router} />;
-      }
-      return <>{children}</>;
-    }
     // 深链硬刷新时菜单请求在途，先等结果再判定，避免误闪 403
     if (isLoading) {
       return <MenuLoading />;
