@@ -463,3 +463,17 @@ fix(incident): keep business recovery confirmation retryable)
 | 恢复 | 两次均 `cp` + `cmp`，`BYTE_IDENTICAL`（EXIT=0） |
 | 包级结果 | `go test ./handlers/systemconfig -run TestBatchUpdateSystemConfigs -count=1 -v`：修复前 EXIT=1（1 FAIL / 2 PASS），修复后 EXIT=0（3 PASS），反向注入各 EXIT=1 |
 | 未执行 | 全仓 `go test ./...`、真实浏览器 E2E / 场景 A–G / 真实 PG 并发 / 空卷首装复跑 / 升级预检 / 备份恢复：本轮未执行，不标记 Passed |
+
+## 10. V4.0 r80 — SLA 工作日配置死循环回归（QA-0326）
+
+| 项 | 内容 |
+|:---|:---|
+| 隔离树 / 基线 | `fix/v4-r80-sla-workdays-hang` / `origin/main@a9e4c1a1d`（未合并、未部署） |
+| 新增用例 | `itsm-backend/service/sla/engine_test.go` 并入 2 例（不新建文件，避开 C.6.4 产物面棘轮） |
+| 用例 1 | `TestParseBusinessHoursConfig_AllInvalidWorkDaysFailClosed`：`work_days` 与 `workdays` 各喂全非法值 → 工作日集合非空、恰为周一至周五、周末不在内 |
+| 用例 2 | `TestComputeDeadlines_AllInvalidWorkDaysDoesNotHang`：goroutine + `time.After(3s)` 包住 `ComputeDeadlines`，断言双截止时间非空且不超时 |
+| 修复前 | 用例 1 FAIL（两子例均报 `empty workDays`）；用例 2 FAIL（3.00s 超时报 hung）——精确红 |
+| 反向注入 | fallback 改 no-op `_ = cfg.workDays`（`MATCH_COUNT=1`，可编译）→ 用例 1/2 再红（用例 2 3.107s 超时） |
+| 恢复 | `cp` + `cmp`，`BYTE_IDENTICAL` |
+| 包级结果 | `go test ./service/sla/ -count=1`：修复前 EXIT=1、修复后 EXIT=0（1.309s）、反向注入 EXIT=1；全包 1.309s 绿 |
+| 未执行 | 全仓 `go test ./...`、真实浏览器 E2E / 场景 A–G / 真实 PG / 空卷首装复跑 / 升级预检 / 备份恢复：本轮未执行，不标记 Passed |

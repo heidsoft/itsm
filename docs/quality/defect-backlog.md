@@ -7,6 +7,19 @@
 > r60 更新：本轮基于 `origin/main@0439958cd2`，新增 QA-0320（问题重开未回写 SLA 权威状态）。
 > r66 更新：本轮基于 `origin/main@8e4b98fe4`，新增 QA-0322（批量删除假成功 / 跨租户 ID 静默跳过）。
 > r73 更新：本轮基于 `origin/main@bd4365515`，新增 QA-0323（系统配置批量保存假成功 / 半提交）。
+> r80 更新：本轮基于 `origin/main@a9e4c1a1d`，新增 QA-0326（SLA 工作日配置全非法值导致截止时间计算死循环 / 同步接口挂死）。
+
+## QA-0326 — SLA 工作日配置全非法值使截止时间计算陷入死循环（P1，拒绝服务）
+
+- **严重程度**：P1（同步请求 goroutine 永久挂起；SLA 策略保存后可触发工单/事件建单与更新链路卡死）。
+- **影响范围**：`itsm-backend/service/sla/engine.go` `parseBusinessHoursConfig` / `nextWorkDayStart` / `addBusinessMinutes`；上游经 `PUT /api/v1/slas/policies/:id`、`/definitions/:id`（`sla:write`，router/sla_routes.go:24,31）写入任意 `businessHours.work_days` JSON，再由 `internal/services/bpmn_sla_service.go:150` 与 `service/sla/store.go:42` 的 `ComputeDeadlines` 在工单/事件生命周期同步路径消费。
+- **复现步骤**：① 管理员对某 SLA 策略保存 `"businessHours":{"work_days":[8],"start_time":"09:00","end_time":"18:00"}`（值 8 越界，合法区间 1–7）；② 系统对该策略下新工单计算响应/解决截止时间；③ `parseDays` 把 `cfg.workDays` 清成空表且未补任何合法值；④ `addBusinessMinutes → adjustToBusinessHoursStart → nextWorkDayStart` 的 `for !isWorkDay(next)` 恒真，`next.AddDate` 无限推进；⑤ 请求 goroutine 永久占用，接口无响应、无错误。
+- **根因**：`parseDays` 在检测到 `work_days`/`workdays` 非空数组时先无条件清空 `workDays`，但只把 1–7 的整数写入合法值；当所有元素越界/类型不符时不做回退，留下空集合。SLA 引擎的非 24x7 分支假定工作日集合至少一天，无终止护栏。
+- **涉及代码**：`itsm-backend/service/sla/engine.go`（仅 `parseBusinessHoursConfig`，`parseDays()` 之后补 fail-closed）。零 schema / 迁移 / 路由 / 权限码 / API 契约 / 前端变更。
+- **修复**：`parseDays()` 后若 `len(cfg.workDays)==0`，回落到 `defaultBusinessHoursConfig().workDays`（周一至周五），与「未配置工作日」同义；绝不因空集误判为 24x7 而放大 SLA 承诺。
+- **回归用例**：`itsm-backend/service/sla/engine_test.go` 并入两例——① `TestParseBusinessHoursConfig_AllInvalidWorkDaysFailClosed`：`work_days` 与 `workdays` 两个键各喂全非法值 `[0,8,99,"Monday"]`，断言工作日集合非空、恰为周一至周五、周末不在内；② `TestComputeDeadlines_AllInvalidWorkDaysDoesNotHang`：用 goroutine + `time.After(3s)` 包住 `ComputeDeadlines`，断言响应/解决截止时间均非空且不超时（超时即判死循环，避免挂死整套件）。
+- **验收证据**：修复前两例精确红（①立即报「empty workDays」，② 3.00s 超时报 hung）；正向修复后 `service/sla` 整包 1.309s 绿；反向注入把 fallback 换成 no-op `_ = cfg.workDays`（`MATCH_COUNT=1`，可编译）后两例再红（② 3.107s 超时）；`cp`+`cmp` 逐字恢复后整包全绿。详见 `test-coverage-matrix.md` §10。
+- **验证边界**：本轮零业务装配变更，未跑 Playwright / 场景 A–G / 真实 PG；缺陷在同步纯计算路径，单元测试足以确定性复现与回归。
 
 ## QA-0323 — 系统配置批量保存吞错、HTTP 200 假成功且半提交（P1）
 
