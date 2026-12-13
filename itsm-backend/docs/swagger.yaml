@@ -16635,6 +16635,39 @@ paths:
       summary: 标记所有通知为已读
       tags:
       - 通知管理
+  /api/v1/on-call/acknowledgements:
+    get:
+      parameters:
+      - description: 状态：pending/acknowledged/declined/escalated
+        in: query
+        name: status
+        type: string
+      - description: 被指派人ID
+        in: query
+        name: assigneeId
+        type: integer
+      responses: {}
+      summary: 值班确认回执列表
+      tags:
+      - 值班管理
+  /api/v1/on-call/acknowledgements/{id}:
+    get:
+      responses: {}
+      summary: 值班确认回执详情
+      tags:
+      - 值班管理
+  /api/v1/on-call/acknowledgements/{id}/ack:
+    post:
+      responses: {}
+      summary: 确认值班回执
+      tags:
+      - 值班管理
+  /api/v1/on-call/acknowledgements/{id}/decline:
+    post:
+      responses: {}
+      summary: 拒绝值班回执
+      tags:
+      - 值班管理
   /api/v1/on-call/current:
     get:
       parameters:

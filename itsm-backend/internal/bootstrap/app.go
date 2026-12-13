@@ -157,6 +157,11 @@ type Application struct {
 	// 后台升级 pass 是它唯一的消费者，必须复用路由侧同一个实例（共享连接器/技能运行态注入）。
 	MarketplaceService *marketplaceService.Service
 
+	// OnCallAckDispatcher 是值班确认回执的派单接线与超时升级入口。
+	// 后台 worker 必须复用路由侧这个实例（同一仓储 / 审计 sink）——
+	// 自行 new 私有副本会让"确认"与"超时升级"各写一套状态机。
+	OnCallAckDispatcher *on_call.AckDispatcher
+
 	// backgroundWG 跟踪由 startBackgroundTasks 启动的所有后台 goroutine。
 	// 在 Stop() 中等待它们退出，避免应用关闭时强制杀死进行中的任务。
 	backgroundWG sync.WaitGroup
@@ -1231,6 +1236,28 @@ func NewApplication() *Application {
 	// （历史入口）消费。两处共用同一个实例，避免语义分叉。
 	onCallService := on_call.NewService(client)
 	onCallHTTPHandler := on_call.NewHandler(onCallService, sugar)
+	// 值班确认回执（QA-0303）：走原生 SQL 仓储（表由版本化迁移建立，不进 ent
+	// schema——本仓纪律是禁跑 ent codegen、新表一律 SQL 迁移）。仓储为 nil 时
+	// 整组路由不注册（能力未启用的部署形态行为不变）。
+	onCallAckService := on_call.NewAckService(
+		on_call.NewAcknowledgementRepository(database.GetRawDB()),
+		on_call.NewEntAckAuditSink(client),
+	)
+	onCallAckHTTPHandler := on_call.NewAckHandler(onCallAckService, sugar)
+	// 派单接线（QA-0303 Slice C）：邮件派单成功后为被派单的值班人建立
+	// pending 回执。未装配（仓储为 nil）时 dispatcher 为 nil，邮件派单照常
+	// 成功、不建回执——能力缺席不该让派单失败。
+	onCallAckDispatcher := on_call.NewAckDispatcher(onCallAckService)
+	if onCallAckDispatcher != nil {
+		onCallAckDispatcher.SetLogger(sugar)
+		emailIntakeOrchestrator.SetAckDispatcher(onCallAckDispatcher)
+	}
+	// 回执路由只在仓储已装配时注册：未跑迁移的旧部署不应该挂一组必然 404
+	// 的端点（挂上去只会把"能力未启用"伪装成"数据不存在"）。
+	var onCallAckRouteHandler *on_call.AckHandler
+	if onCallAckService.Enabled() {
+		onCallAckRouteHandler = onCallAckHTTPHandler
+	}
 	connectorManager.SetInboundHandler("email", emailIntakeOrchestrator.IngestConnectorMessage)
 
 	// Evaluator bySkill 维度：将 SkillRegistry 注入到 AI 评估服务。
@@ -1508,24 +1535,25 @@ func NewApplication() *Application {
 		// 仪表盘个性化配置落 system_configs（dashboard.config/layout/widgets 前缀 + user_id）。
 		// 此前 /dashboard/config|layout|widgets 写面只回显请求体、无任何持久化，
 		// 表现为"保存成功"实则重启即丢。
-		DashboardConfigStore:        dashboardpkg.NewDashboardConfigStore(client, sugar),
-		ServiceCatalogHandler:       scHandler,
-		ServiceRequestHandler:       srHandler,
-		ApplicationHandler:          applicationHTTPHandler,
-		ProjectHandler:              projectHTTPHandler,
-		ProblemHandler:              problemHandler,
-		ProblemInvestigationHandler: problemInvestigationHandler,
-		ChangeHandler:               changeHandler,
-		ChangeReviewHandler:         changeReviewHandler,
-		KnowledgeHandler:            knowledgeHandler,
-		SLAHandler:                  slaHandler,
-		SLATemplateHandler:          slaTemplateHandler.NewHandler(slaTemplateService),
-		VectorStoreHandler:          vectorStoreHandler.NewHandler(service.NewVectorStore(database.GetRawDB()), sugar),
-		AIHandler:                   aiHandler, // Added AI domain handler
-		EmailIntakeHandler:          emailIntakeHandler,
-		OnCallHandler:               onCallHTTPHandler,
-		CommonHandler:               commonHandler,
-		AuthHandler:                 authHTTPHandler,
+		DashboardConfigStore:         dashboardpkg.NewDashboardConfigStore(client, sugar),
+		ServiceCatalogHandler:        scHandler,
+		ServiceRequestHandler:        srHandler,
+		ApplicationHandler:           applicationHTTPHandler,
+		ProjectHandler:               projectHTTPHandler,
+		ProblemHandler:               problemHandler,
+		ProblemInvestigationHandler:  problemInvestigationHandler,
+		ChangeHandler:                changeHandler,
+		ChangeReviewHandler:          changeReviewHandler,
+		KnowledgeHandler:             knowledgeHandler,
+		SLAHandler:                   slaHandler,
+		SLATemplateHandler:           slaTemplateHandler.NewHandler(slaTemplateService),
+		VectorStoreHandler:           vectorStoreHandler.NewHandler(service.NewVectorStore(database.GetRawDB()), sugar),
+		AIHandler:                    aiHandler, // Added AI domain handler
+		EmailIntakeHandler:           emailIntakeHandler,
+		OnCallHandler:                onCallHTTPHandler,
+		OnCallAcknowledgementHandler: onCallAckRouteHandler,
+		CommonHandler:                commonHandler,
+		AuthHandler:                  authHTTPHandler,
 		// 自助改密：复用 userService（与用户管理面同一 service 层，
 		// 但 ChangeOwnPassword 强制校验旧密码，权限面独立）。
 		AccountHandler: accountHandler.NewHandler(userService),
@@ -1612,6 +1640,9 @@ func NewApplication() *Application {
 
 		// 市场 auto_upgrade 的后台执行者（与 HTTP 路由同一实例）
 		MarketplaceService: marketplaceSvc,
+
+		// 值班确认回执的派单接线与超时升级（与 HTTP 路由同一实例）
+		OnCallAckDispatcher: onCallAckDispatcher,
 	}
 }
 
@@ -2078,6 +2109,20 @@ func (app *Application) startBackgroundTasks(ctx context.Context) {
 			}
 		}
 	})
+
+	// 值班确认回执超时升级（QA-0303 Slice C）：逐租户扫 pending 且超过 ack 时限
+	// 的回执，走同一套 version CAS 升级为 escalated。未装配（仓储缺失/未跑迁移）
+	// 时不启动；跨租户枚举在 SystemContext 下完成，逐租户沿用 EscalateOverdue
+	// 自带的 tenant_id 谓词，不依赖调用方传上下文权限。
+	if app.OnCallAckDispatcher != nil {
+		safeGo("on-call-ack-escalation", func() {
+			app.OnCallAckDispatcher.RunEscalationWorker(ctx, func(ctx context.Context) ([]int, error) {
+				sysCtx := tenantctx.SystemContext(ctx, "bootstrap:on-call-ack-escalation",
+					"scan all tenants for overdue on-call acknowledgements")
+				return app.DBClient.Tenant.Query().IDs(sysCtx)
+			}, 5*time.Minute, 15*time.Minute, 100)
+		})
+	}
 
 	// 云发现 cron 调度：每分钟为「配置了 schedule 且到期」的来源排上发现任务。
 	//

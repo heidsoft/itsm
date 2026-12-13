@@ -302,6 +302,14 @@ fix(incident): keep business recovery confirmation retryable)
   version CAS、审计字段、SLA 起算点方案 A/B（**待产品拍板，默认推荐 A**）、四切片实施计划。
   「需先定契约」的停滞根因已解除；实现（Slice A 领域内核起步）待 §5 拍板后启动。
   QA-0303 保持 P0 未闭合直至 Slice A–D 全部验收通过。
+- **r79 更新（2026-12-13，本轮）**：按方案 A（保守，零 SLA 口径变更）完成 Slice A–D 实现：
+  四态状态机 + 原生 SQL 迁移（唯一键/CAS/租户谓词）+ 4 路由 + `on_call:acknowledge` + 审计 +
+  邮件派单幂等建 pending + 超时 CAS 升级 + 值班工作台前端；并修复审计发现的 `EscalateOverdue`
+  死代码（新增 `AckDispatcher.RunEscalationWorker` 逐租户接线，反向验证中和后精确红）。
+  **状态：实现完成、PR 待人工审批合并；P0 尚未闭合**（合并后 main 复跑门禁 + QA-0305 场景 A/B
+  E2E 证据包方可关闭）。新发现 P1 `R79-2`：回执状态已 CAS 升级但审计 sink 失败时，调用方收到 500、
+  重放得到 409，责任凭证与反馈不一致（`acknowledgement_service.go` decide/审计段）——登记下一轮，
+  本批未修。详见 `docs/audit/product-audit.md` §3/§5。
 
 ## QA-0304 — 主工作树并行 WIP 污染提交快照（P1，流程）
 

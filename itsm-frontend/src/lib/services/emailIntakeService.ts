@@ -136,6 +136,32 @@ export interface OnCallShift {
   createdAt?: string;
 }
 
+// 值班确认回执（QA-0303）。
+//
+// 四态闭集与后端唯一事实源一致（handlers/on_call/acknowledgement.go）：
+// pending / acknowledged / declined / escalated。终态 acknowledged 不可再改写。
+export type OnCallAckStatus =
+  | 'pending'
+  | 'acknowledged'
+  | 'declined'
+  | 'escalated';
+
+export interface OnCallAcknowledgement {
+  id: number;
+  tenantId: number;
+  targetType: string;
+  targetId: number;
+  assigneeId: number;
+  status: OnCallAckStatus;
+  version: number;
+  reason?: string;
+  decidedAt?: string;
+  policyVersion?: string;
+  traceId?: string;
+  createdAt: string;
+  updatedAt: string;
+}
+
 interface ListResponse<T> {
   items: T[];
   total: number;
@@ -338,6 +364,45 @@ class EmailIntakeService {
     endAt: string;
   } | null> {
     return httpClient.get(`${this.onCallBaseUrl}/current`, { groupId });
+  }
+
+  // ─── 值班确认回执（QA-0303）────────────────────────────────────
+
+  async acknowledgements(
+    status?: OnCallAckStatus,
+    assigneeId?: number
+  ): Promise<ListResponse<OnCallAcknowledgement>> {
+    const params: Record<string, unknown> = {};
+    if (status) params.status = status;
+    if (assigneeId && assigneeId > 0) params.assigneeId = assigneeId;
+    return httpClient.get(
+      `${this.onCallBaseUrl}/acknowledgements`,
+      Object.keys(params).length > 0 ? params : undefined
+    );
+  }
+
+  // acknowledge 确认值班回执。必须带 expectedVersion（后端乐观锁 CAS）：
+  // 缺版本号会被后端当作版本冲突拒绝，而不是"按当前版本放行"。
+  async acknowledgeAcknowledgement(
+    id: number,
+    expectedVersion: number
+  ): Promise<OnCallAcknowledgement> {
+    return httpClient.post(
+      `${this.onCallBaseUrl}/acknowledgements/${id}/ack`,
+      { expectedVersion }
+    );
+  }
+
+  // decline 拒绝值班回执。reason 必填（后端拒绝缺原因）。
+  async declineAcknowledgement(
+    id: number,
+    expectedVersion: number,
+    reason: string
+  ): Promise<OnCallAcknowledgement> {
+    return httpClient.post(
+      `${this.onCallBaseUrl}/acknowledgements/${id}/decline`,
+      { expectedVersion, reason }
+    );
   }
 }
 

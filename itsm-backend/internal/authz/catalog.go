@@ -192,6 +192,11 @@ func Definitions() []PermissionDef {
 		{"support_contract:write", "管理支持合同", "support_contract", "write", "维护支持合同和外部合同映射"},
 		{"on_call:read", "查看值班", "on_call", "read", "查看支持组排班"},
 		{"on_call:write", "管理值班", "on_call", "write", "维护支持组排班"},
+		// QA-0303：值班人员确认回执。独立于 on_call:write（管理排班）与
+		// on_call:read（查看排班）——「谁被派单了、派单的人确认了没有」是
+		// 责任凭证面，混进管理码会让值班人拿到排班编辑权、或让只读岗
+		// 拿到确认权。acknowledge 只授予值班人角色与坐席，不授予 end_user。
+		{"on_call:acknowledge", "确认值班回执", "on_call", "acknowledge", "确认或拒绝派给自己的值班回执"},
 		{"vendor:read", "查看供应商", "vendor", "read", "查看供应商"},
 		{"vendor:write", "管理供应商", "vendor", "write", "创建、编辑供应商"},
 		{"vendor:delete", "删除供应商", "vendor", "delete", "删除供应商"},
