@@ -13773,6 +13773,56 @@ const docTemplate = `{
                 }
             }
         },
+        "/api/v1/on-call/acknowledgements": {
+            "get": {
+                "tags": [
+                    "值班管理"
+                ],
+                "summary": "值班确认回执列表",
+                "parameters": [
+                    {
+                        "type": "string",
+                        "description": "状态：pending/acknowledged/declined/escalated",
+                        "name": "status",
+                        "in": "query"
+                    },
+                    {
+                        "type": "integer",
+                        "description": "被指派人ID",
+                        "name": "assigneeId",
+                        "in": "query"
+                    }
+                ],
+                "responses": {}
+            }
+        },
+        "/api/v1/on-call/acknowledgements/{id}": {
+            "get": {
+                "tags": [
+                    "值班管理"
+                ],
+                "summary": "值班确认回执详情",
+                "responses": {}
+            }
+        },
+        "/api/v1/on-call/acknowledgements/{id}/ack": {
+            "post": {
+                "tags": [
+                    "值班管理"
+                ],
+                "summary": "确认值班回执",
+                "responses": {}
+            }
+        },
+        "/api/v1/on-call/acknowledgements/{id}/decline": {
+            "post": {
+                "tags": [
+                    "值班管理"
+                ],
+                "summary": "拒绝值班回执",
+                "responses": {}
+            }
+        },
         "/api/v1/on-call/current": {
             "get": {
                 "tags": [

@@ -218,6 +218,9 @@ type RouterConfig struct {
 	NotificationChannelHandler *notificationHandler.ChannelHandler
 	// OnCallHandler 暴露值班排班管理（此前只有表与权限，没有 HTTP 面）。
 	OnCallHandler *onCallHandler.Handler
+	// OnCallAcknowledgementHandler 暴露值班确认回执（QA-0303）。
+	// 为 nil 时对应路由不注册（回执仓储未装配的部署形态行为不变）。
+	OnCallAcknowledgementHandler *onCallHandler.AckHandler
 
 	// Additional domain controllers
 	ProvisioningHandler *provisioningHandler.Handler
@@ -762,6 +765,11 @@ func SetupRoutes(r *gin.Engine, config *RouterConfig) {
 		// ==================== On-call 值班排班 ====================
 		if config.OnCallHandler != nil {
 			SetupOnCallRoutes(tenant.(*gin.RouterGroup), config.OnCallHandler)
+		}
+
+		// ==================== On-call 值班确认回执（QA-0303）====================
+		if config.OnCallAcknowledgementHandler != nil {
+			SetupOnCallAcknowledgementRoutes(tenant.(*gin.RouterGroup), config.OnCallAcknowledgementHandler)
 		}
 
 		if config.TicketTypeHandler != nil {

@@ -137,6 +137,7 @@ export const PERMISSION_CATALOG = [
   { code: "support_contract:write", resource: "support_contract", action: "write", name: "管理支持合同", description: "维护支持合同和外部合同映射" },
   { code: "on_call:read", resource: "on_call", action: "read", name: "查看值班", description: "查看支持组排班" },
   { code: "on_call:write", resource: "on_call", action: "write", name: "管理值班", description: "维护支持组排班" },
+  { code: "on_call:acknowledge", resource: "on_call", action: "acknowledge", name: "确认值班回执", description: "确认或拒绝派给自己的值班回执" },
   { code: "vendor:read", resource: "vendor", action: "read", name: "查看供应商", description: "查看供应商" },
   { code: "vendor:write", resource: "vendor", action: "write", name: "管理供应商", description: "创建、编辑供应商" },
   { code: "vendor:delete", resource: "vendor", action: "delete", name: "删除供应商", description: "删除供应商" },
@@ -408,6 +409,7 @@ export const PERM = {
   "on_call": {
     "read": "on_call:read",
     "write": "on_call:write",
+    "acknowledge": "on_call:acknowledge",
   },
   "vendor": {
     "read": "vendor:read",

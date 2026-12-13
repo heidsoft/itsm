@@ -279,7 +279,18 @@ func containsNormalized(values []string, needle string) bool {
 type (
 	OnCallService = oncall.Service
 	CurrentOnCall = oncall.CurrentOnCall
+	// AckDispatcher 是值班确认回执的派单接线器（QA-0303 Slice C）。
+	// 邮件派单成功后由 orchestrator 调用，为被派单的值班人建立 pending 回执。
+	AckDispatcher = oncall.AckDispatcher
 )
+
+// NewAckDispatcher 创建值班确认回执派单接线器（QA-0303 Slice C）。
+func NewAckDispatcher(svc *oncall.AckService) *oncall.AckDispatcher {
+	return oncall.NewAckDispatcher(svc)
+}
+
+// AckTargetIncident 是回执的派单目标类型（事件）。
+const AckTargetIncident = oncall.AckTargetIncident
 
 var (
 	ErrOverlappingShift = oncall.ErrOverlappingShift

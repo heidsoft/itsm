@@ -67,7 +67,10 @@ type EmailIntakeOrchestrator struct {
 	incidentService EmailIncidentCreator
 	repairTickets   RepairTicketCreator
 	onCall          *OnCallService
-	config          OrchestratorConfig
+	// ackDispatcher 为派单后建立值班确认回执（QA-0303 Slice C）。
+	// 未注入时不做回执（能力未启用的部署形态行为不变）。
+	ackDispatcher *AckDispatcher
+	config        OrchestratorConfig
 }
 
 func NewEmailIntakeOrchestrator(client *ent.Client, extractor *EmailIntakeExtractor, incidentService EmailIncidentCreator, config OrchestratorConfig) *EmailIntakeOrchestrator {
@@ -85,6 +88,14 @@ func NewEmailIntakeOrchestrator(client *ent.Client, extractor *EmailIntakeExtrac
 func (o *EmailIntakeOrchestrator) SetRepairTicketCreator(creator RepairTicketCreator) {
 	if o != nil {
 		o.repairTickets = creator
+	}
+}
+
+// SetAckDispatcher 注入值班确认回执派单接线器（QA-0303 Slice C）。
+// 未注入时邮件派单不建回执——派单本身照常成功，不因凭证能力缺席而失败。
+func (o *EmailIntakeOrchestrator) SetAckDispatcher(dispatcher *AckDispatcher) {
+	if o != nil {
+		o.ackDispatcher = dispatcher
 	}
 }
 
@@ -331,6 +342,20 @@ func (o *EmailIntakeOrchestrator) Confirm(ctx context.Context, tenantID, convers
 	incidentResponse, err := o.incidentService.CreateFromEmail(ctx, tenantID, dto.EmailIncidentCommand{ConversationID: conversation.ID, SupportContractID: resolution.SupportContractID, ReporterUserID: runtimeConfig.AutomationReporterUserID, AssignmentGroupID: runtimeConfig.DefaultAssignmentGroupID, AssigneeID: assigneeID, Title: defaultString(fields.Title, "邮件报障"), Description: fields.Description, Impact: defaultString(fields.Impact, "medium"), Urgency: defaultString(fields.Urgency, "medium"), Category: "network", Metadata: map[string]interface{}{"customerId": resolution.CustomerID, "branchId": resolution.BranchID, "sourceOrganizationId": resolution.SourceOrganizationID, "aiConfidence": fields.Confidence}})
 	if err != nil {
 		return nil, err
+	}
+	// QA-0303：事件已受理且派给了值班人 → 建立 pending 回执（责任凭证）。
+	//
+	// 为什么放在事件创建**之后**而不是同事务：回执表走原生 SQL（不进 ent
+	// schema），与事件创建的 ent 事务无法共享 tx handle。放前面会留下孤儿
+	// 回执（事件失败但回执已建）。
+	//
+	// 为什么回执失败不阻断事件主流程：回执是责任凭证而不是业务主键。为
+	// 一张凭证表写失败而让"派单"整体失败，反而制造真实故障。回执缺失可
+	// 从回执列表发现，且派单重试会幂等补建（唯一键保证不重复）。
+	if o.ackDispatcher != nil && assigneeID != nil && incidentResponse != nil && incidentResponse.ID > 0 {
+		// 回执写失败不阻断派单（理由见上）；dispatcher 内部记录可观察信号，
+		// 这里只吞掉错误继续走主流程。
+		_, _ = o.ackDispatcher.DispatchRecords(ctx, tenantID, AckTargetIncident, incidentResponse.ID, *assigneeID, "", "")
 	}
 	updated, err := o.client.EmailConversation.UpdateOneID(conversation.ID).Where(emailconversation.TenantIDEQ(tenantID), emailconversation.VersionEQ(version)).SetStatus("INCIDENT_CREATED").SetCustomerID(resolution.CustomerID).SetNillableBranchID(optionalInt(resolution.BranchID)).SetSupportContractID(resolution.SupportContractID).AddVersion(1).Save(ctx)
 	if err != nil {
