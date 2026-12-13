@@ -149,7 +149,7 @@ func TestOnCallAcknowledgementRoute_EndToEnd(t *testing.T) {
 
 	ackSvc := on_call.NewAckService(
 		on_call.NewAcknowledgementRepository(drv),
-		on_call.NewEntAckAuditSink(client),
+		on_call.NewEntAckAuditSink(drv),
 	)
 	require.True(t, ackSvc.Enabled())
 

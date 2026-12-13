@@ -167,6 +167,12 @@ type AcknowledgementRepository interface {
 	// 受影响行数为 0 时区分「不存在/跨租户」（ErrAckNotFound）与
 	// 「版本失配」（ErrAckVersionConflict）。
 	Decide(ctx context.Context, d AckDecision, to string) (*Acknowledgement, error)
+	// DecideWithAudit 在**同一个数据库事务**内完成状态 CAS 与审计落库。
+	//
+	// audit 回调在 CAS 成功之后、事务提交之前执行，且只能使用传入的 *sql.Tx
+	// 写审计——任何一步失败都整笔回滚，状态不会停留在终态而审计缺失。
+	// 这是 QA-0303 责任凭证的原子性边界（R79-2）：没有审计的确认等于没确认。
+	DecideWithAudit(ctx context.Context, d AckDecision, to string, audit func(tx *sql.Tx, updated *Acknowledgement) error) (*Acknowledgement, error)
 }
 
 // ErrAckAlreadyExists 表示同一派单事件已有回执（唯一键冲突）。
@@ -215,17 +221,7 @@ func (r *ackRepo) CreatePending(ctx context.Context, in AckInput) (*Acknowledgem
 }
 
 func (r *ackRepo) Get(ctx context.Context, tenantID, id int) (*Acknowledgement, error) {
-	row := r.db.QueryRowContext(ctx,
-		`SELECT `+ackColumns+` FROM on_call_acknowledgements WHERE tenant_id = $1 AND id = $2`,
-		tenantID, id)
-	ack, err := scanAck(row)
-	if err != nil {
-		if errors.Is(err, sql.ErrNoRows) {
-			return nil, ErrAckNotFound
-		}
-		return nil, fmt.Errorf("load on-call acknowledgement: %w", err)
-	}
-	return ack, nil
+	return ackGetOn(ctx, r.db, tenantID, id)
 }
 
 func (r *ackRepo) List(ctx context.Context, tenantID int, status string, assigneeID int) ([]*Acknowledgement, error) {
@@ -260,6 +256,52 @@ func (r *ackRepo) List(ctx context.Context, tenantID int, status string, assigne
 }
 
 func (r *ackRepo) Decide(ctx context.Context, d AckDecision, to string) (*Acknowledgement, error) {
+	return decideOn(ctx, r.db, d, to)
+}
+
+// DecideWithAudit 把状态 CAS 与审计写入放在同一事务里：任一步失败整笔回滚，
+// 杜绝「状态已终态、审计却缺失」的半完成凭证（R79-2）。
+//
+// 审计 sink 走 ent.Client，而 ent 的 driver 由同一 *sql.DB（entsql.OpenDB）
+// 构造，因此审计写入可以使用本事务的 *sql.Tx，与 CAS 同生共死。
+func (r *ackRepo) DecideWithAudit(ctx context.Context, d AckDecision, to string, audit func(tx *sql.Tx, updated *Acknowledgement) error) (*Acknowledgement, error) {
+	tx, err := r.db.BeginTx(ctx, nil)
+	if err != nil {
+		return nil, fmt.Errorf("begin acknowledgement transition tx: %w", err)
+	}
+	committed := false
+	defer func() {
+		if !committed {
+			_ = tx.Rollback()
+		}
+	}()
+
+	updated, err := decideOn(ctx, tx, d, to)
+	if err != nil {
+		return nil, err
+	}
+	if audit != nil {
+		if auditErr := audit(tx, updated); auditErr != nil {
+			// 审计失败必须让状态转换一起回滚——没有审计的责任凭证等于没有凭证。
+			return nil, fmt.Errorf("record on-call acknowledgement audit: %w", auditErr)
+		}
+	}
+	if err := tx.Commit(); err != nil {
+		return nil, fmt.Errorf("commit acknowledgement transition tx: %w", err)
+	}
+	committed = true
+	return updated, nil
+}
+
+// ackRowQueryer 是 *sql.DB 与 *sql.Tx 的公共 QueryRow 能力，
+// 让 CAS 语句既能在自动提交连接上执行，也能在显式事务内执行。
+type ackRowQueryer interface {
+	QueryRowContext(ctx context.Context, query string, args ...interface{}) *sql.Row
+}
+
+// decideOn 是 CAS 状态转换的唯一实现。q 为 *sql.DB（Decide）或 *sql.Tx
+// （DecideWithAudit），两条入口共用同一份判定与错误映射，避免语义漂移。
+func decideOn(ctx context.Context, q ackRowQueryer, d AckDecision, to string) (*Acknowledgement, error) {
 	if d.ExpectedVersion <= 0 {
 		return nil, ErrAckVersionConflict
 	}
@@ -273,7 +315,7 @@ func (r *ackRepo) Decide(ctx context.Context, d AckDecision, to string) (*Acknow
 	// CAS：WHERE 同时带 id / tenant_id / version / status=pending。
 	// status 谓词让"迟到回调不改写终态"在 SQL 层成立，而不是靠应用层
 	// 先读后写（那有 TOCTOU 窗口）。
-	row := r.db.QueryRowContext(ctx, `
+	row := q.QueryRowContext(ctx, `
 		UPDATE on_call_acknowledgements
 		SET status = $1, version = version + 1, reason = $2, decided_at = NOW(), updated_at = NOW()
 		WHERE id = $3 AND tenant_id = $4 AND version = $5 AND status = 'pending'
@@ -284,7 +326,7 @@ func (r *ackRepo) Decide(ctx context.Context, d AckDecision, to string) (*Acknow
 	if err != nil {
 		if errors.Is(err, sql.ErrNoRows) {
 			// 区分「不存在/跨租户」与「版本/状态失配」。
-			existing, getErr := r.Get(ctx, d.TenantID, d.ID)
+			existing, getErr := ackGetOn(ctx, q, d.TenantID, d.ID)
 			if getErr != nil {
 				if errors.Is(getErr, ErrAckNotFound) {
 					return nil, ErrAckNotFound
@@ -297,6 +339,21 @@ func (r *ackRepo) Decide(ctx context.Context, d AckDecision, to string) (*Acknow
 			return nil, ErrAckVersionConflict
 		}
 		return nil, fmt.Errorf("decide on-call acknowledgement: %w", err)
+	}
+	return ack, nil
+}
+
+// ackGetOn 与 decideOn 共用同一句柄（*sql.DB 或 *sql.Tx）读取回执。
+func ackGetOn(ctx context.Context, q ackRowQueryer, tenantID, id int) (*Acknowledgement, error) {
+	row := q.QueryRowContext(ctx,
+		`SELECT `+ackColumns+` FROM on_call_acknowledgements WHERE tenant_id = $1 AND id = $2`,
+		tenantID, id)
+	ack, err := scanAck(row)
+	if err != nil {
+		if errors.Is(err, sql.ErrNoRows) {
+			return nil, ErrAckNotFound
+		}
+		return nil, fmt.Errorf("load on-call acknowledgement: %w", err)
 	}
 	return ack, nil
 }

@@ -10,13 +10,12 @@ package on_call
 
 import (
 	"context"
+	"database/sql"
 	"encoding/json"
 	"errors"
 	"fmt"
 	"strings"
 	"time"
-
-	"itsm-backend/ent"
 )
 
 // AckAuditSink 是回执审计的落库边界。
@@ -28,6 +27,10 @@ import (
 type AckAuditSink interface {
 	// RecordAckTransition 落一条状态转换审计。实现不应吞掉错误。
 	RecordAckTransition(ctx context.Context, entry AckAuditEntry) error
+	// RecordAckTransitionTx 在同一事务内落审计（R79-2 原子性边界）。
+	// 实现必须用传入的 tx 执行写入，不得另开连接——否则回滚时审计不会被撤销，
+	// "状态回滚但审计残留"与"状态落库但审计缺失"同样是半完成。
+	RecordAckTransitionTx(ctx context.Context, tx *sql.Tx, entry AckAuditEntry) error
 }
 
 // AckAuditEntry 是一次回执状态转换的审计载荷。
@@ -143,6 +146,40 @@ func (s *AckService) Decline(ctx context.Context, d AckDecision, actorRole strin
 	return s.decide(ctx, d, AckStatusDeclined, actorRole)
 }
 
+// decideAtomically 在单一事务内完成状态 CAS + 审计落库（R79-2）。
+//
+// current 是转换前从仓储读到的回执（供 FromStatus / 身份判定使用）；to 是目标
+// 状态；actorRole 是操作者角色（人工确认或 system_escalation）。审计载荷在
+// 回调里基于 updated（CAS 返回值）构造，确保 actual_version / decided_at 与
+// 库中最终状态逐字一致。
+//
+// 关键语义：s.audit 非 nil 时走 DecideWithAudit——审计写失败则整个事务回滚，
+// 状态回到 pending，调用方可安全重放；审计未装配（nil sink）时退化为单纯 CAS，
+// 这是"未启用审计"的既有部署形态，行为保持不变。
+func (s *AckService) decideAtomically(ctx context.Context, d AckDecision, current *Acknowledgement, to, actorRole string) (*Acknowledgement, error) {
+	if s.audit == nil {
+		return s.repo.Decide(ctx, d, to)
+	}
+	return s.repo.DecideWithAudit(ctx, d, to, func(tx *sql.Tx, updated *Acknowledgement) error {
+		return s.audit.RecordAckTransitionTx(ctx, tx, AckAuditEntry{
+			TenantID:          d.TenantID,
+			ActorID:           d.ActorID,
+			ActorRole:         actorRole,
+			AcknowledgementID: updated.ID,
+			TargetType:        updated.TargetType,
+			TargetID:          updated.TargetID,
+			FromStatus:        current.Status,
+			ToStatus:          updated.Status,
+			ExpectedVersion:   d.ExpectedVersion,
+			ActualVersion:     updated.Version,
+			PolicyVersion:     updated.PolicyVersion,
+			TraceID:           updated.TraceID,
+			Reason:            updated.Reason,
+			DecidedAt:         time.Now(),
+		})
+	})
+}
+
 // Escalate 是超时自动升级（系统动作）。
 //
 // 与人工确认的差别：**不做 assignee 边校验**——升级是系统代替值班人
@@ -164,31 +201,7 @@ func (s *AckService) Escalate(ctx context.Context, d AckDecision, actorRole stri
 	if !CanTransitionAck(current.Status, AckStatusEscalated) {
 		return nil, ErrAckInvalidTransition
 	}
-	updated, err := s.repo.Decide(ctx, d, AckStatusEscalated)
-	if err != nil {
-		return nil, err
-	}
-	if s.audit != nil {
-		if auditErr := s.audit.RecordAckTransition(ctx, AckAuditEntry{
-			TenantID:          d.TenantID,
-			ActorID:           d.ActorID,
-			ActorRole:         actorRole,
-			AcknowledgementID: updated.ID,
-			TargetType:        updated.TargetType,
-			TargetID:          updated.TargetID,
-			FromStatus:        current.Status,
-			ToStatus:          updated.Status,
-			ExpectedVersion:   d.ExpectedVersion,
-			ActualVersion:     updated.Version,
-			PolicyVersion:     updated.PolicyVersion,
-			TraceID:           updated.TraceID,
-			Reason:            updated.Reason,
-			DecidedAt:         time.Now(),
-		}); auditErr != nil {
-			return nil, fmt.Errorf("record on-call acknowledgement audit: %w", auditErr)
-		}
-	}
-	return updated, nil
+	return s.decideAtomically(ctx, d, current, AckStatusEscalated, actorRole)
 }
 
 func (s *AckService) decide(ctx context.Context, d AckDecision, to, actorRole string) (*Acknowledgement, error) {
@@ -214,54 +227,48 @@ func (s *AckService) decide(ctx context.Context, d AckDecision, to, actorRole st
 	if !CanTransitionAck(current.Status, to) {
 		return nil, ErrAckInvalidTransition
 	}
-	updated, err := s.repo.Decide(ctx, d, to)
-	if err != nil {
-		return nil, err
-	}
-	if s.audit != nil {
-		if auditErr := s.audit.RecordAckTransition(ctx, AckAuditEntry{
-			TenantID:          d.TenantID,
-			ActorID:           d.ActorID,
-			ActorRole:         actorRole,
-			AcknowledgementID: updated.ID,
-			TargetType:        updated.TargetType,
-			TargetID:          updated.TargetID,
-			FromStatus:        current.Status,
-			ToStatus:          updated.Status,
-			ExpectedVersion:   d.ExpectedVersion,
-			ActualVersion:     updated.Version,
-			PolicyVersion:     updated.PolicyVersion,
-			TraceID:           updated.TraceID,
-			Reason:            updated.Reason,
-			DecidedAt:         time.Now(),
-		}); auditErr != nil {
-			// 审计失败必须让整个动作失败：没有审计的责任凭证等于没有凭证。
-			return nil, fmt.Errorf("record on-call acknowledgement audit: %w", auditErr)
-		}
-	}
-	return updated, nil
+	return s.decideAtomically(ctx, d, current, to, actorRole)
 }
 
 // ─── 审计实现 ───────────────────────────────────────────────────────
 
-// EntAckAuditSink 是基于 ent 的审计落库实现。
+// EntAckAuditSink 是审计落库实现。它持有与回执仓储同一个 *sql.DB
+// （生产装配里 ent.Client 也由它包装而来，见 database.InitDatabase*），
+// 因此审计既能独立落库，也能在状态转换事务里与 CAS 同生共死。
 type EntAckAuditSink struct {
-	client *ent.Client
+	db *sql.DB
 }
 
-// NewEntAckAuditSink 创建审计落库器。client 为 nil 时返回 nil（不装配）。
-func NewEntAckAuditSink(client *ent.Client) AckAuditSink {
-	if client == nil {
+// NewEntAckAuditSink 创建审计落库器。db 为 nil 时返回 nil（不装配）。
+func NewEntAckAuditSink(db *sql.DB) AckAuditSink {
+	if db == nil {
 		return nil
 	}
-	return &EntAckAuditSink{client: client}
+	return &EntAckAuditSink{db: db}
 }
 
-// RecordAckTransition 写一条 audit_logs 记录。
+// ackAuditExecer 是 *sql.DB 与 *sql.Tx 的公共 Exec 能力。
+// 审计写入既能在自动提交连接上执行（独立落库），也能在状态转换事务内执行
+// （R79-2：与 CAS 同生共死）。
+type ackAuditExecer interface {
+	ExecContext(ctx context.Context, query string, args ...interface{}) (sql.Result, error)
+}
+
+// RecordAckTransition 写一条 audit_logs 记录（独立事务）。
 //
 // resource 形如 "on_call_acknowledgement:12"（与仓库既有 "ticket:123" 范式一致）。
 // 审计只做证据链，不当状态存储（契约 §4）。
 func (s *EntAckAuditSink) RecordAckTransition(ctx context.Context, entry AckAuditEntry) error {
+	return recordAckAudit(ctx, s.db, entry)
+}
+
+// RecordAckTransitionTx 在给定事务内写审计——供 DecideWithAudit 调用。
+func (s *EntAckAuditSink) RecordAckTransitionTx(ctx context.Context, tx *sql.Tx, entry AckAuditEntry) error {
+	return recordAckAudit(ctx, tx, entry)
+}
+
+// recordAckAudit 是两种审计入口共用的唯一 SQL 实现，避免两条写入漂移。
+func recordAckAudit(ctx context.Context, exec ackAuditExecer, entry AckAuditEntry) error {
 	body, err := json.Marshal(map[string]interface{}{
 		"actor_id":         entry.ActorID,
 		"actor_role":       entry.ActorRole,
@@ -279,15 +286,14 @@ func (s *EntAckAuditSink) RecordAckTransition(ctx context.Context, entry AckAudi
 	if err != nil {
 		body = []byte("{}")
 	}
-	_, err = s.client.AuditLog.Create().
-		SetTenantID(entry.TenantID).
-		SetUserID(entry.ActorID).
-		SetResource(fmt.Sprintf("on_call_acknowledgement:%d", entry.AcknowledgementID)).
-		SetAction("on_call.acknowledgement." + entry.ToStatus).
-		SetPath("on-call/acknowledgements").
-		SetMethod("POST").
-		SetStatusCode(200).
-		SetRequestBody(string(body)).
-		Save(ctx)
+	_, err = exec.ExecContext(ctx, `
+		INSERT INTO audit_logs
+			(tenant_id, user_id, resource, action, path, method, status_code, request_body, created_at)
+		VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9)`,
+		entry.TenantID, entry.ActorID,
+		fmt.Sprintf("on_call_acknowledgement:%d", entry.AcknowledgementID),
+		"on_call.acknowledgement."+entry.ToStatus,
+		"on-call/acknowledgements", "POST", 200, string(body), entry.DecidedAt,
+	)
 	return err
 }

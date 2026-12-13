@@ -208,3 +208,53 @@ SLA 方案 B（未确认不计时）← 产品拍板，单独立项，不阻塞�
 | gofumpt v0.7.0（改动 2 文件） | 本地真实执行 | PASS | 零命中 |
 
 > 口径：PASS=真实执行通过/精确红达成；BLOCKED/未执行项不标 PASS。本轮零 UI 改动、分支未部署、prod 为旧批次镜像，Playwright E2E 不适用（NOT_RUN），以真实 go test + 反向验证为证。未合并/未部署/未执行任何 DB 迁移。
+## 10. 增量审计与 R79-2 修复（V4.0 r82 · 自动化触发）
+
+> 审计基准：`origin/main = 42555c9a0`（2026-12-14）。核验口径同前：所有结论回 `origin/main` 代码核验，不读主树工作区（主树 HEAD `76c3602d7` 落后 17 提交、携带 60+ 项并行 WIP，全程只读未碰）。隔离树 `/private/tmp/itsm-r82-audit-commercial`，账本 `2026-12-14-commercial-audit`。
+
+### 10.1 状态复核
+
+| 项 | 上轮结论 | 本轮回代码核验 |
+|:---|:---|:---|
+| QA-0303（唯一开放 P0） | 实现完成、PR #282 待审 | **已合并进 main**（mergeCommit `9ee209fb6`）；`on_call:acknowledge`、回执表迁移、4 路由、前端工作台均在 main 核验存在 |
+| R79-2（回执审计失败半完成） | P1，本批未修 | **仍在 main**：`acknowledgement_service.go` 的 `decide`/`Escalate` 先 `repo.Decide` 后写审计，审计失败只返错不回滚 → 本轮修复 |
+| 在途 PR | 5 个 | 开放 2 个（#283 SLA 全非法工作日挂死、#284 变更评审成员身份租户回显），均 base=main / CI 全绿（仅 2 项既有 skip）/ 来自并行会话，未触碰 |
+| 开放 Issue | — | 0 个新功能 Issue |
+
+**结论**：任务书列出的架构疑点与前轮 P0 已闭合；当前唯一可独立交付、且直接削弱刚合并 P0 可信度的是 R79-2——值班回执是故障「已被正式受理」的责任凭证，半完成会让审计证据链与业务状态分叉。选它作为本轮纵向切片。
+
+### 10.2 R79-2 缺陷分析
+
+- **文件路径与位置**：`itsm-backend/handlers/on_call/acknowledgement_service.go` 的 `decide()`（人工确认/拒绝）与 `Escalate()`（超时升级）；审计落库 `EntAckAuditSink.RecordAckTransition`；仓储 `handlers/on_call/acknowledgement.go` 的 `ackRepo.Decide`。
+- **复现方式**（真实 PG）：构造 `AckAuditSink` 返回 error 的 service → 对一条 `pending` 回执 `Acknowledge` → 返回 500；再 `repo.Get` 见 `status=acknowledged, version=2`（状态已变）；用正常 sink 持同一 `expected_version` 重放 → 409（`ErrAckTerminal`）。升级路径同构。
+- **根因**：状态 CAS 在自动提交连接上先提交，审计是另一次独立写；两者无共同事务边界，「审计必须成功动作才算成功」的契约只靠返回错误表达，无法撤销已提交的状态。ent client 与回执仓储虽共享同一 `*sql.DB`（`entsql.OpenDB("postgres", db)`），但原实现让审计走 ent builder、状态走 raw SQL，无法共用一个 `*sql.Tx`。
+- **影响范围**：QA-0303 责任凭证可信度（场景 A/B 的故障受理证据链）；审计失败（DB 抖动/权限/磁盘）时状态与凭证分叉，重放被 409 卡死，只能人工改库。
+- **严重程度**：P1（P0 交付链上的一致性缺陷，非新功能缺口）。
+- **修复方案**：仓储新增 `DecideWithAudit(ctx, d, to, audit func(tx, updated) error)`——`BeginTx` → 事务内 CAS → 事务内审计回调 → `Commit`，任一步失败 `Rollback`。`AckAuditSink` 增加 `RecordAckTransitionTx`（强制用传入 tx 写，不得另开连接）。确认/拒绝/升级统一经 `decideAtomically`。`EntAckAuditSink` 改持有同一 `*sql.DB`，两条审计入口共用一条 SQL INSERT。审计未装配（nil sink）时退化为纯 CAS，保持既有部署形态。
+- **回归测试方法**：真实 PG 上两条路径各一例——审计失败→状态仍 `pending` 且 version 不变→同 version 重放成功且恰写一条审计；审计 sink 成功时 `resource`/`action`/`request_body`（含 trace/role）字段口径不回退。反向验证：中和原子路径为旧写法后，新用例精确红在「状态停在 acknowledged」，`cmp` 逐字恢复。
+
+### 10.3 依赖关系（更新）
+
+```
+QA-0303 契约/Slice A–D（已合并 main）
+  └─ R79-2 审计原子性（本轮修复）  ← 消除半完成凭证，P0 证据链可信
+      └─ QA-0305 场景 A/B E2E 证据包（前置：prod 重建到当前 main）
+          └─ 商业验收签字
+SLA 方案 B（未确认不计时）← 产品拍板，单独立项
+```
+
+### 10.4 本轮测试报告（口径：PASS / FAIL / BLOCKED / NOT_RUN）
+
+| 测试 | 口径 | 结果 | 说明 |
+|:---|:---|:---:|:---|
+| `go test ./handlers/on_call/` （真实 PG `itsm_init_test_on_call_ack_r82`） | 本地真实执行 | PASS | 含 2 条 R79-2 判别用例 |
+| `go test ./router/ -run OnCallAcknowledgement`（真实 PG） | 本地真实执行 | PASS | 干净库上路由端到端；重跑前须 TRUNCATE tenant/users（既有测试 hygiene） |
+| 反向验证：中和原子路径 → R79-2 用例 | 本地真实执行 | PASS（精确红） | 红在「状态停在 acknowledged」；`cmp` 逐字恢复后全绿、无哨兵 |
+| `go build ./...` / gofmt / gofumpt v0.7.0 | 本地真实执行 | PASS | 改动文件零格式命中 |
+| `go test ./...` 全量（真实 PG DSN） | 本地真实执行 | PASS | 139 包 ok / 0 FAIL；第一次因测试库残留租户码失败，TRUNCATE 测试库后重跑全绿（既有测试 hygiene，非代码缺陷） |
+| `go vet` 改动三包 / `go test ./internal/layering/` | 本地真实执行 | PASS | vet 零输出；layering 8.916s ok |
+| Playwright E2E 场景 A–G | 未执行 | NOT_RUN | prod 镜像落后当前 main，不以浏览器截图冒充当前版本证据 |
+
+### 10.5 数据库兼容性
+
+零 schema / 迁移 / 数据表变更。审计 INSERT 从 ent builder 改为同表原生 SQL，列集合一致（`tenant_id,user_id,resource,action,path,method,status_code,request_body,created_at`），`created_at` 显式写入（原 ent `field.Time` 默认值由 Go 侧提供，DB 列 NOT NULL 无默认）。无生产数据删除，无回滚脚本需求。

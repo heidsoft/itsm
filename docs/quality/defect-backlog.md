@@ -334,6 +334,12 @@ fix(incident): keep business recovery confirmation retryable)
   E2E 证据包方可关闭）。新发现 P1 `R79-2`：回执状态已 CAS 升级但审计 sink 失败时，调用方收到 500、
   重放得到 409，责任凭证与反馈不一致（`acknowledgement_service.go` decide/审计段）——登记下一轮，
   本批未修。详见 `docs/audit/product-audit.md` §3/§5。
+- **r82 更新（2026-12-14，QA-0303 已合并 main / mergeCommit 9ee209fb6）**：`R79-2` 已修复——
+  状态 CAS 与审计 INSERT 合入同一 PostgreSQL 事务（`DecideWithAudit` + `RecordAckTransitionTx`），
+  审计失败整笔回滚、状态回 `pending`、同 version 可安全重放；确认/拒绝/升级三路径统一经
+  `decideAtomically`。真实 PG 双路径回归 + 反向验证（中和后精确红、逐字恢复）通过。详见
+  `docs/audit/product-audit.md` §9。QA-0303 的 P0 实现与证据链一致性均已闭合；
+  余 QA-0305 场景 A/B E2E 证据包（前置 prod 重建）待验收。
 
 ## QA-0304 — 主工作树并行 WIP 污染提交快照（P1，流程）
 

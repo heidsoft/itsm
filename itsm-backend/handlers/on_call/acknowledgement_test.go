@@ -131,6 +131,11 @@ func (r *recordingAckAudit) RecordAckTransition(_ context.Context, e AckAuditEnt
 	return nil
 }
 
+// RecordAckTransitionTx 让假 sink 满足新接口；事务句柄对内存假实现无意义。
+func (r *recordingAckAudit) RecordAckTransitionTx(ctx context.Context, _ *sql.Tx, e AckAuditEntry) error {
+	return r.RecordAckTransition(ctx, e)
+}
+
 // ─── 纯函数层：状态机闭集 ──────────────────────────────────────────
 
 func TestAckStatusMachine_ClosedSet(t *testing.T) {
@@ -348,6 +353,43 @@ func TestAckService_Postgres(t *testing.T) {
 		require.Error(t, err, "没有审计的责任凭证等于没有凭证——动作必须失败")
 	})
 
+	t.Run("R79-2 审计失败不得留下半完成终态，且可安全重放", func(t *testing.T) {
+		failing := &recordingAckAudit{err: errors.New("audit sink down")}
+		svcFail := NewAckService(repo, failing)
+		ack, err := svcFail.CreatePending(ctx, AckInput{
+			TenantID: tenantA, TargetType: AckTargetIncident, TargetID: 606,
+			AssigneeID: assignee, PolicyVersion: "v1", TraceID: "trace-606",
+		})
+		require.NoError(t, err)
+
+		_, err = svcFail.Acknowledge(ctx, AckDecision{
+			TenantID: tenantA, ID: ack.ID, ActorID: assignee, ExpectedVersion: ack.Version,
+		}, "on_call_engineer")
+		require.Error(t, err, "审计失败必须让整个动作失败")
+
+		// 判别断言 1：审计失败后状态必须仍是 pending、版本未推进——
+		// 否则「状态已终态但审计缺失」就是半完成责任凭证。
+		current, err := repo.Get(ctx, tenantA, ack.ID)
+		require.NoError(t, err)
+		require.Equal(t, AckStatusPending, current.Status,
+			"审计失败不得让回执停留在终态（R79-2 半完成）")
+		require.Equal(t, ack.Version, current.Version,
+			"审计失败回滚后版本必须回到发起时刻，供调用方用同一 version 重放")
+
+		// 判别断言 2：审计 sink 恢复后，持同一 expected_version 重放必须成功，
+		// 不得被误判为终态/版本冲突；且恰写一条审计。
+		good := &recordingAckAudit{}
+		svcGood := NewAckService(repo, good)
+		updated, err := svcGood.Acknowledge(ctx, AckDecision{
+			TenantID: tenantA, ID: ack.ID, ActorID: assignee, ExpectedVersion: ack.Version,
+		}, "on_call_engineer")
+		require.NoError(t, err, "审计恢复后同一 version 重放必须成功")
+		require.Equal(t, AckStatusAcknowledged, updated.Status)
+		require.Equal(t, ack.Version+1, updated.Version)
+		require.Len(t, good.entries, 1, "一次成功确认恰写一条审计")
+		require.Empty(t, failing.entries, "失败的那次不得留下审计条目")
+	})
+
 	t.Run("重复派单读幂等", func(t *testing.T) {
 		first, err := svc.CreatePending(ctx, AckInput{
 			TenantID: tenantA, TargetType: AckTargetIncident, TargetID: 605,
@@ -445,7 +487,11 @@ func TestAckAuditSink_Postgres(t *testing.T) {
 	client := ent.NewClient(ent.Driver(drv))
 	t.Cleanup(func() { _ = client.Close() })
 
-	sink := NewEntAckAuditSink(client)
+	rawDB, err := sql.Open("postgres", dsn)
+	require.NoError(t, err)
+	t.Cleanup(func() { _ = rawDB.Close() })
+
+	sink := NewEntAckAuditSink(rawDB)
 	require.NotNil(t, sink)
 
 	ctx := context.Background()
@@ -461,4 +507,16 @@ func TestAckAuditSink_Postgres(t *testing.T) {
 	count, err := client.AuditLog.Query().Count(ctx)
 	require.NoError(t, err)
 	require.GreaterOrEqual(t, count, 1, "审计必须真实落库")
+
+	// 原生 SQL 写入必须保留 ent builder 之前的字段口径（resource/action/body）。
+	row := rawDB.QueryRowContext(ctx, `
+		SELECT resource, action, request_body FROM audit_logs
+		WHERE tenant_id = $1 AND resource = $2 ORDER BY created_at DESC LIMIT 1`,
+		tenantA, "on_call_acknowledgement:42")
+	var resource, action, body string
+	require.NoError(t, row.Scan(&resource, &action, &body))
+	require.Equal(t, "on_call_acknowledgement:42", resource)
+	require.Equal(t, "on_call.acknowledgement.acknowledged", action)
+	require.Contains(t, body, "trace-801")
+	require.Contains(t, body, "on_call_engineer")
 }
