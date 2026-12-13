@@ -86,3 +86,15 @@
 **新增反例**：9 个存量/新例覆盖成功、重复、建单失败、无 reporter、CI 查询失败等路径仍漏掉
 「事件+工单已建成、仅收尾记账失败」这一窗口——失败可重入性必须专门审计失败发生的位置，
 而不是只测「某个步骤报错了」。
+
+## 7. r74 复核：CMDB 批量删除（2026-12-13）
+
+> 基线 `origin/main@bd4365515`。在既有 CMDB 功能矩阵基础上补一条「批量写失败后对外计数是否等于落库事实」的判别证据；其余能力本轮未重跑，不计通过。
+
+| 能力 | 代码证据 | 本轮结论 |
+|:---|:---|:---|
+| CMDB 批量删除计数诚实性 | `internal/services/configuration_item_service.go::BatchDeleteCI` 回滚分支 `successCount = 0`；既有 `BatchCreateCI`/`BatchUpdateCI` 同语义 | 曾整批回滚后仍报 `successCount>0`（QA-0324）；本轮判别性复现 + 修复 + 回归，2/2 绿 |
+| CMDB 批量删除事务原子性（保留） | `BatchDeleteCI` 的 `tx.Rollback()` / `tx.Commit()` 分支、正控制用例确认全成功真提交 | 修复未削弱原子性：全成功仍提交并如实报 2，部分失败仍整批回滚 |
+
+**新增反例**：`cmdb_audit_regression_test.go` 既有的历史失败回滚用例覆盖 create/update/batch-create/batch-update/revert，唯独漏了 batch-delete——
+事务原子性通过（库里没删）不等于对外反馈诚实（`successCount` 仍 >0）；失败路径要同时断言「落库事实」与「API 反馈」两侧。
