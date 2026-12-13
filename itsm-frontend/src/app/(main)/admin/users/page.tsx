@@ -61,6 +61,8 @@ const UserManagement: React.FC = () => {
   const { hasPermission } = usePermissions();
   const canWrite = hasPermission(PERM.user.write);
   const canDelete = hasPermission(PERM.user.delete);
+  // 附加角色下拉依赖 role:read；只有 user:read 的角色打开本页不应触发角色目录 403。
+  const canReadRoles = hasPermission(PERM.role.read);
   useAuthStoreHydration();
 
   // 状态管理
@@ -177,6 +179,12 @@ const UserManagement: React.FC = () => {
   const [roleError, setRoleError] = useState(false);
   const [roleRetry, setRoleRetry] = useState(0);
   useEffect(() => {
+    if (!canReadRoles) {
+      setRoleLoading(false);
+      setRoleError(false);
+      setRbacRoles([]);
+      return;
+    }
     let cancelled = false;
     setRoleLoading(true);
     setRoleError(false);
@@ -189,13 +197,13 @@ const UserManagement: React.FC = () => {
       if (!cancelled) setRoleLoading(false);
     });
     return () => { cancelled = true; };
-  }, [currentTenant?.id, roleRetry]);
+  }, [canReadRoles, currentTenant?.id, roleRetry]);
 
   const roleSelectProps = {
     showSearch: { optionFilterProp: 'label' },
-    disabled: roleLoading || roleError,
+    disabled: !canReadRoles || roleLoading || roleError,
     loading: roleLoading,
-    placeholder: roleError ? '无法加载角色' : '请选择附加角色',
+    placeholder: !canReadRoles ? '无权查看角色目录' : roleError ? '无法加载角色' : '请选择附加角色',
     options: rbacRoles.map(r => ({
       value: r.id, label: r.status === 'inactive' ? r.name + '（已停用）' : r.name,
       disabled: r.status === 'inactive',

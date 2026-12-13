@@ -19,6 +19,7 @@ interface ServiceCatalogFiltersProps {
   onCloudServiceFilterChange: (value: number) => void;
   ciTypes: CIType[];
   cloudServices: CloudService[];
+  showCMDBFilters?: boolean;
   optionsLoading?: boolean;
   onCreateService?: () => void;
   onRefresh: () => void;
@@ -31,6 +32,7 @@ export const ServiceCatalogFilters: React.FC<ServiceCatalogFiltersProps> = ({
   onCloudServiceFilterChange,
   ciTypes,
   cloudServices,
+  showCMDBFilters = true,
   optionsLoading,
   onCreateService,
   onRefresh,
@@ -51,37 +53,41 @@ export const ServiceCatalogFilters: React.FC<ServiceCatalogFiltersProps> = ({
             aria-label="搜索服务目录"
           />
         </Col>
-        <Col xs={24} sm={12} md={5}>
-          <Select
-            placeholder="配置项类型"
-            aria-label="配置项类型"
-            value={ciTypeFilter}
-            showSearch={{ optionFilterProp: 'label' }}
-            size="large"
-            allowClear
-            loading={optionsLoading}
-            onChange={onCITypeFilterChange}
-            style={{ width: '100%' }}
-            options={ciTypes.map(type => ({ value: type.id, label: type.name }))}
-          />
-        </Col>
-        <Col xs={24} sm={12} md={5}>
-          <Select
-            placeholder="云服务"
-            size="large"
-            allowClear
-            loading={optionsLoading}
-            value={cloudServiceFilter}
-            aria-label="云服务"
-            showSearch={{ optionFilterProp: 'label' }}
-            onChange={onCloudServiceFilterChange}
-            style={{ width: '100%' }}
-            options={cloudServices.map(service => ({
-              value: service.id,
-              label: `${service.serviceName} (${service.resourceTypeName})`,
-            }))}
-          />
-        </Col>
+        {showCMDBFilters && (
+          <>
+            <Col xs={24} sm={12} md={5}>
+              <Select
+                placeholder="配置项类型"
+                aria-label="配置项类型"
+                value={ciTypeFilter}
+                showSearch={{ optionFilterProp: 'label' }}
+                size="large"
+                allowClear
+                loading={optionsLoading}
+                onChange={onCITypeFilterChange}
+                style={{ width: '100%' }}
+                options={ciTypes.map(type => ({ value: type.id, label: type.name }))}
+              />
+            </Col>
+            <Col xs={24} sm={12} md={5}>
+              <Select
+                placeholder="云服务"
+                size="large"
+                allowClear
+                loading={optionsLoading}
+                value={cloudServiceFilter}
+                aria-label="云服务"
+                showSearch={{ optionFilterProp: 'label' }}
+                onChange={onCloudServiceFilterChange}
+                style={{ width: '100%' }}
+                options={cloudServices.map(service => ({
+                  value: service.id,
+                  label: `${service.serviceName} (${service.resourceTypeName})`,
+                }))}
+              />
+            </Col>
+          </>
+        )}
         <Col flex="auto">
           <div className="flex flex-wrap items-center gap-2">
             <Tooltip title="重新加载服务目录">

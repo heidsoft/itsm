@@ -47,6 +47,8 @@ export default function ServiceCatalogPage() {
   const { t } = useI18n();
   const { hasPermission } = usePermissions();
   const canManageCatalog = hasPermission(PERM.service_catalog.write);
+  // CI 类型/云服务只是筛选选项，读不到 CMDB 的最终用户不该因此看到「获取失败」。
+  const canReadCMDB = hasPermission(PERM.cmdb.read);
   const [activeCategory, setActiveCategory] = useState('all');
   const [creating, setCreating] = useState(false);
 
@@ -119,6 +121,10 @@ export default function ServiceCatalogPage() {
 
   // 加载选项数据
   useEffect(() => {
+    if (!canReadCMDB) {
+      setOptionsLoading(false);
+      return;
+    }
     const loadOptions = async () => {
       try {
         setOptionsLoading(true);
@@ -135,7 +141,7 @@ export default function ServiceCatalogPage() {
       }
     };
     loadOptions();
-  }, [message, t]);
+  }, [canReadCMDB, message, t]);
 
   const hasFilters = !!(searchText || activeCategory !== 'all' || ciTypeFilter || cloudServiceFilter);
   const resetFilters = () => {
@@ -267,6 +273,7 @@ export default function ServiceCatalogPage() {
         onCloudServiceFilterChange={setCloudServiceFilter}
         ciTypes={ciTypes}
         cloudServices={cloudServices}
+        showCMDBFilters={canReadCMDB}
         optionsLoading={optionsLoading}
         onCreateService={canManageCatalog ? handleCreateService : undefined}
         onRefresh={loadServiceCatalogs}
