@@ -137,7 +137,6 @@ SLA 方案 B（未确认不计时）← 产品拍板，单独立项，不阻塞�
 | PostgreSQL 集成（6 个 DSN 用例） | CI | BLOCKED（本地） | 本机无 PG DSN；已接线 `pg-integration-guard.yml`，由远端 CI 执行，本轮不宣称本地通过 |
 | 前端 on-call Jest | 本地真实执行 | PASS | 首次并发资源竞争下 4 例 Jest 超时（无断言失败）；后端编译结束后单独复跑 `--testTimeout=120000` → 6/6 PASS（49.986s）。如实记录首轮超时，不把它当作逻辑缺陷、也不把未复跑标成通过 |
 | Playwright E2E 场景 A–G | 未执行 | NOT_RUN | prod 镜像落后当前 main；以真实 handler / go test 为证，不伪造 E2E Passed |
-| Playwright E2E 场景 A–G | 未执行 | NOT_RUN | prod 镜像落后当前 main；以真实 handler / go test 为证，不伪造 E2E Passed |
 
 ---
 
@@ -148,3 +147,19 @@ SLA 方案 B（未确认不计时）← 产品拍板，单独立项，不阻塞�
 3. **QA-0305 场景 A/B 证据包**：前置 prod 重建到当前 main，按 `e2e-acceptance-matrix.md` 逐场景取证。
 4. **AUDIT-003** release claims 门禁接线（小切片）。
 5. **SLA 方案 B**：产品拍板后单独立项，禁止擅自改报表口径。
+
+---
+
+## 8. 增量：PR #282 CI 红收敛（V4.0 r81）
+
+> 审计基准仍为 `a9e4c1a1d`（本轮 `origin/main` 未前进）。本轮审计发现：唯一 P0 的实现已交付，但 **PR #282 的 CI 有 3 个真实 FAIL**（job 时长 6–9 分钟，非 0s 并发取消），P0 代码合不进 main = 商业交付仍被阻断。这是当前影响交付最大的 P0 问题。
+
+| # | CI 失败 | 根因（回代码核验） | 严重度 | 修复 | 回归 / 反向验证 |
+|:--|:---|:---|:---|:---|:---|
+| 1 | `Lint`（golangci-lint U1000） | `acknowledgement_handler.go:54` `ackListQuery` 定义后零引用（列表查询实际读 `c.Query`） | P1（P0 交付阻断） | 删除结构体及注释 | `golangci-lint run ./handlers/on_call/...` 无 U1000/unused 输出 |
+| 2 | `Frontend` `permissions-i18n.test.ts` 2 failed | r79 新增 `on_call:acknowledge` 的 action `acknowledge` 缺 zh-CN/en-US `roles.actionLabels` 映射，页面暴露英文 code | P1（P0 交付阻断） | 补两处翻译（`确认回执` / `Acknowledge`） | 中和 zh-CN `acknowledge` → `[zh-CN] 全部 24 个 action` 精确红，`cmp` 逐字恢复 |
+| 3 | `Source/Test Coverage Guard` 2 missing | `catalog.gen.ts` 与 `emailIntakeService.ts` 被改却无对应测试文件（Guard 候选名为驼峰 `catalog.gen.test.ts` / `emailIntakeService.test.ts`，与磁盘上已有的 kebab `catalog-contract.test.ts` / `email-intake-service.test.ts` 不匹配） | P1（P0 交付阻断） | 补 2 个判别性契约测试，非 waive 注释 | 中和 decline 的 `reason` / catalog 权限码 → 对应测试精确红，`cmp` 逐字恢复；guard 0 missing |
+
+**本轮修复 tiny diff**：仅删死代码（−6 行）+ 补翻译（+2 行）+ 补 2 个测试文件（+87 行）+ CHANGELOG/审计报告。**零业务代码/schema/迁移/路由/权限码/API 契约变更**——纯交付收敛，让已完成的 QA-0303 P0 从「代码就绪但 CI 红」推进到「CI 绿可合并」。
+
+**本轮测试口径**：coverage guard 0 missing（PASS）；`catalog.gen.test` + `emailIntakeService.test` + `permissions-i18n` 60 passed（PASS）；三处反向验证均精确红且逐字恢复（PASS）；`gofmt`/`golangci-lint` U1000 零命中（PASS）。远端 CI 转绿结果由推送后 checks 核实，本轮不预判。继续遵守：未合并/未部署/未执行破坏性迁移。

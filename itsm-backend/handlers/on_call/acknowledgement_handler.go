@@ -50,12 +50,6 @@ type ackDecisionRequest struct {
 	Reason          string `json:"reason"`
 }
 
-// ackListQuery 是列表查询参数。
-type ackListQuery struct {
-	Status     string `json:"status"`
-	AssigneeID int    `json:"assigneeId"`
-}
-
 // ListAcknowledgements 列出回执。
 //
 // @Summary 值班确认回执列表

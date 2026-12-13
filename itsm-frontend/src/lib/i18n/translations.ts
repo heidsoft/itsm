@@ -3686,6 +3686,7 @@ export const translations = {
         review: '复核',
         retry: '重试',
         override: '覆盖',
+        acknowledge: '确认回执',
       },
     },
     // 用户组管理
@@ -8862,6 +8863,7 @@ export const translations = {
         review: 'Review',
         retry: 'Retry',
         override: 'Override',
+        acknowledge: 'Acknowledge',
       },
     },
     // 用户组管理
