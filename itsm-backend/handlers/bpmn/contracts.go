@@ -110,6 +110,12 @@ type WorkflowEngine interface {
 	TerminateProcess(ctx context.Context, processInstanceID string, reason string) error
 }
 
+// VersionedProcessStarter 是引擎的可选能力：手动试运行需要钉住某个定义版本，
+// 否则引擎按 active+latest 选版，「试运行此版本」会静默跑成另一个版本。
+type VersionedProcessStarter interface {
+	StartProcessWithVersion(ctx context.Context, processDefinitionKey string, version string, businessKey string, variables map[string]interface{}) (*ent.ProcessInstance, error)
+}
+
 // VersionCatalog 是 workflow.go 版本管理路由消费的窄契约（8 个方法）。
 //
 // version 一律是 process_definitions.version 列的原始字符串：该列同时是版本

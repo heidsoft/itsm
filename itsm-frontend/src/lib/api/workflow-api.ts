@@ -1033,6 +1033,7 @@ export class WorkflowApi {
   static async startWorkflow(request: StartWorkflowRequest): Promise<WorkflowInstance> {
     const payload = {
       processDefinitionKey: request.workflowId, // Assuming workflowId is the Key
+      processVersion: request.processVersion,
       businessKey: request.businessKey || `BIZ-${Date.now()}`, // 优先使用调用方传入的业务键
       variables: request.variables,
     };

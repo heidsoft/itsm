@@ -423,12 +423,18 @@ describe('WorkflowApi', () => {
 
       const result = await WorkflowApi.startWorkflow({
         workflowId: 'approval_workflow',
+        businessKey: 'BIZ-123',
+        processVersion: '1.2.0',
         variables: { ticketId: 123 },
       });
 
       expect(httpClient.post).toHaveBeenCalledWith(
         expect.stringContaining('/api/v1/bpmn/process-instances'),
-        expect.any(Object)
+        expect.objectContaining({
+          processDefinitionKey: 'approval_workflow',
+          processVersion: '1.2.0',
+          businessKey: 'BIZ-123',
+        })
       );
 
       expect(result.status).toBe('running');

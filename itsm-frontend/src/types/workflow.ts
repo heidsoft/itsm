@@ -537,6 +537,8 @@ export interface StartWorkflowRequest {
   workflowId: string;
   ticketId?: number;
   businessKey?: string;
+  /** 指定流程定义版本（试运行用）；不传则按 active+latest 启动 */
+  processVersion?: string;
   variables?: Record<string, any>;
 }
 

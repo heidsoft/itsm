@@ -561,6 +561,7 @@ func (c *WorkflowHandler) SetProcessDefinitionActive(ctx *gin.Context) {
 func (c *WorkflowHandler) StartProcess(ctx *gin.Context) {
 	var req struct {
 		ProcessDefinitionKey string                 `json:"processDefinitionKey" binding:"required"`
+		ProcessVersion       string                 `json:"processVersion"`
 		BusinessKey          string                 `json:"businessKey"`
 		Variables            map[string]interface{} `json:"variables"`
 	}
@@ -587,7 +588,19 @@ func (c *WorkflowHandler) StartProcess(ctx *gin.Context) {
 		}
 	}
 
-	instance, err := c.processEngine.StartProcess(workflowCtx, req.ProcessDefinitionKey, req.BusinessKey, req.Variables)
+	// 指定版本用于「试运行此版本」：引擎只在 active 定义中按版本精确匹配，
+	// 未指定时保持 active+latest 的默认选版。
+	var instance *ent.ProcessInstance
+	version := strings.TrimSpace(req.ProcessVersion)
+	var err error
+	if version == "" {
+		instance, err = c.processEngine.StartProcess(workflowCtx, req.ProcessDefinitionKey, req.BusinessKey, req.Variables)
+	} else if starter, ok := c.processEngine.(VersionedProcessStarter); ok {
+		instance, err = starter.StartProcessWithVersion(workflowCtx, req.ProcessDefinitionKey, version, req.BusinessKey, req.Variables)
+	} else {
+		common.Fail(ctx, 1001, "当前流程引擎不支持按指定版本启动")
+		return
+	}
 	if err != nil {
 		common.RespondError(ctx, err, "启动流程实例失败")
 		return

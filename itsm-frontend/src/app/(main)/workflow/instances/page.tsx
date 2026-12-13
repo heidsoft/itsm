@@ -3,8 +3,8 @@
 import { usePermissions } from '@/lib/hooks/use-permissions';
 import { PERM } from '@/lib/permissions';
 import React, { Suspense, useEffect, useMemo, useState } from 'react';
-import { App, Button, Card, Form, Input, Modal, Select, Space, Table, Tag, Typography } from 'antd';
-import { Eye, PauseCircle, PlayCircle, RefreshCw, StopCircle, Rocket } from 'lucide-react';
+import { App, Button, Card, Input, Modal, Select, Space, Table, Tag, Typography } from 'antd';
+import { Eye, PauseCircle, PlayCircle, RefreshCw, StopCircle } from 'lucide-react';
 import { useSearchParams } from 'next/navigation';
 
 import { FilterToolbarCard } from '@/components/ui/FilterToolbarCard';
@@ -13,7 +13,6 @@ import { ManagementNotice, ManagementPageHeader } from '@/components/ui/Manageme
 import { StatsOverview } from '@/components/ui/StatsOverview';
 import { WorkflowApi } from '@/lib/api/workflow-api';
 import { WorkflowInstanceDetail } from '@/components/workflow/WorkflowInstanceDetail';
-import type { WorkflowDefinition } from '@/types/workflow';
 import { formatDateTime } from '@/lib/formatters';
 
 type InstanceRow = {
@@ -104,20 +103,12 @@ function WorkflowInstancesContent() {
     if (urlWorkflowId && urlWorkflowId !== keyword) {
       setKeyword(urlWorkflowId);
     }
-    // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [urlWorkflowId]);
 
   // 详情弹窗状态
   const [detailModalVisible, setDetailModalVisible] = useState(false);
   const [selectedInstanceId, setSelectedInstanceId] = useState<string | null>(null);
   const [selectedInstanceSummary, setSelectedInstanceSummary] = useState<InstanceRow | null>(null);
-
-  // 发起流程弹窗状态
-  const [startModalVisible, setStartModalVisible] = useState(false);
-  const [startSubmitting, setStartSubmitting] = useState(false);
-  const [definitions, setDefinitions] = useState<WorkflowDefinition[]>([]);
-  const [definitionsLoading, setDefinitionsLoading] = useState(false);
-  const [startForm] = Form.useForm();
 
   // 默认回到第 1 页：筛选条件变化、状态操作后重拉都应从首页开始；
   // 分页器翻页时显式传入目标页，刷新按钮则保留当前页。
@@ -180,54 +171,6 @@ function WorkflowInstancesContent() {
     setSelectedInstanceId(record.id);
     setSelectedInstanceSummary(record);
     setDetailModalVisible(true);
-  };
-
-  // 打开发起流程弹窗：加载已激活的流程定义供选择
-  const openStartModal = async () => {
-    setStartModalVisible(true);
-    setDefinitionsLoading(true);
-    try {
-      const { workflows } = await WorkflowApi.getWorkflows({ page: 1, pageSize: 100 });
-      setDefinitions(workflows.filter(w => String(w.status) === 'active'));
-    } catch {
-      message.error('加载流程定义失败');
-      setDefinitions([]);
-    } finally {
-      setDefinitionsLoading(false);
-    }
-  };
-
-  // 发起流程实例：选择已激活的流程定义，填写业务键与变量后调用 startWorkflow
-  const handleStartSubmit = async () => {
-    try {
-      const values = await startForm.validateFields();
-      let variables: Record<string, unknown> | undefined;
-      if (values.variables) {
-        try {
-          variables = JSON.parse(values.variables);
-        } catch {
-          message.error('流程变量必须是合法的 JSON 对象');
-          return;
-        }
-      }
-      setStartSubmitting(true);
-      const instance = await WorkflowApi.startWorkflow({
-        workflowId: values.processDefinitionKey,
-        businessKey: values.businessKey || undefined,
-        variables: variables as Record<string, unknown> | undefined,
-      });
-      message.success(`流程实例已启动：${instance.id}`);
-      setStartModalVisible(false);
-      startForm.resetFields();
-      loadData();
-    } catch (error) {
-      // validateFields 失败时不提示；API 失败提示错误
-      if (error instanceof Error) {
-        message.error(`启动流程失败：${error.message}`);
-      }
-    } finally {
-      setStartSubmitting(false);
-    }
   };
 
   useEffect(() => {
@@ -419,11 +362,11 @@ function WorkflowInstancesContent() {
     <div className="space-y-6">
       <ManagementPageHeader
         title="工作流实例"
-        description="查看流程实例的运行状态、起止时间和持续时长，支持按状态和流程筛选。"
+        description="查看流程实例的运行状态、当前停留节点和起止时间。业务单据（工单、变更、服务目录申请）会自动起流，本页用于排查卡点并进行暂停/恢复/终止等干预。"
         notice={
           <ManagementNotice
-            message="本版本"
-            description="支持实例列表、状态操作（暂停/恢复/终止）和详情查看，详情里可以看节点任务与执行历史。会签视图将在后续版本补充。"
+            message="起流不在这里发起"
+            description="正式业务流由工单、变更或服务目录申请自动触发，无需手工启动。设计阶段的验证请到流程版本页使用「试运行此版本」；直接手工起流会绕过业务单据，产生没有归属的实例。"
           />
         }
       />
@@ -467,21 +410,14 @@ function WorkflowInstancesContent() {
           </>
         }
         actions={
-          <Space>
-            {canWrite && (
-              <Button type="primary" icon={<Rocket className="h-4 w-4" />} onClick={openStartModal}>
-                发起流程
-              </Button>
-            )}
-            <Button
-              icon={<RefreshCw className="h-4 w-4" />}
-              onClick={() => {
-                void loadData(page);
-              }}
-            >
-              刷新
-            </Button>
-          </Space>
+          <Button
+            icon={<RefreshCw className="h-4 w-4" />}
+            onClick={() => {
+              void loadData(page);
+            }}
+          >
+            刷新
+          </Button>
         }
       />
 
@@ -525,51 +461,6 @@ function WorkflowInstancesContent() {
           />
         </LoadingEmptyError>
       </Card>
-
-      <Modal
-        title="发起流程实例"
-        open={startModalVisible}
-        onCancel={() => {
-          setStartModalVisible(false);
-          startForm.resetFields();
-        }}
-        onOk={handleStartSubmit}
-        confirmLoading={startSubmitting}
-        okText="启动"
-        cancelText="取消"
-        destroyOnHidden
-      >
-        <Form form={startForm} layout="vertical">
-          <Form.Item
-            name="processDefinitionKey"
-            label="流程定义"
-            rules={[{ required: true, message: '请选择要发起的流程定义' }]}
-          >
-            <Select
-              placeholder="选择已激活的流程定义"
-              showSearch
-              optionFilterProp="label"
-              loading={definitionsLoading}
-              options={definitions.map(w => ({ label: `${w.name} (${w.code})`, value: w.code }))}
-              notFoundContent="没有已激活的流程定义，请先部署/激活"
-            />
-          </Form.Item>
-          <Form.Item
-            name="businessKey"
-            label="业务键（可选）"
-            tooltip="关联的业务单据标识，如工单号、变更号；留空将自动生成"
-          >
-            <Input placeholder="例如 TICKET-2026-0001" />
-          </Form.Item>
-          <Form.Item
-            name="variables"
-            label="流程变量（可选，JSON）"
-            tooltip='以 JSON 对象形式传入启动变量，例如 {"priority": "high"}'
-          >
-            <Input.TextArea rows={4} placeholder='{"priority": "high"}' />
-          </Form.Item>
-        </Form>
-      </Modal>
 
       <Modal
         title={selectedInstanceSummary ? `实例详情 · ${selectedInstanceSummary.id}` : '实例详情'}

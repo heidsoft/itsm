@@ -2461,6 +2461,9 @@ GET /api/v1/bpmn/tasks?status=&processDefinitionKey=&page=1&pageSize=20
 - 生命周期端点 `suspend`/`resume`/`terminate` 校验源状态：`suspend←running`、`resume←suspended`、
   `terminate←running|suspended`，非法迁移返回 **409/`4090`**（实例状态与审计均不变），实例不存在
   或跨租户返回 **404/`4004`**，不再对已完成的实例返回 200。
+- `POST /api/v1/bpmn/process-instances` 的请求体支持可选 `processVersion`：传入时在该 Key 的**已激活**
+  定义中按此版本精确启动（供「试运行此版本」使用）；版本不存在或未激活按业务错误返回，不会静默回退到
+  active+latest。省略时按 active+latest 选版。
 - `DELETE /api/v1/bpmn/process-definitions/{key}?version=` 同理：仍有 running/suspended 活跃实例
   → 409/`4090`；只剩历史实例 → 409/`4090`（`process_instances.process_definition_id` 是必填外键，
   删除会破坏历史），无实例的版本才真正删除。

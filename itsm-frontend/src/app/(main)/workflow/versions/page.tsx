@@ -1,8 +1,9 @@
 'use client';
 
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
-import { App, Alert, Button, Card, Descriptions, Modal, Select, Space, Table, Tag } from 'antd';
-import { Diff, Download, Eye, PlayCircle, RefreshCw, RotateCcw, Trash2 } from 'lucide-react';
+import { App, Alert, Button, Card, Descriptions, Form, Input, Modal, Select, Space, Table, Tag } from 'antd';
+import { Diff, Download, Eye, FlaskConical, PlayCircle, RefreshCw, RotateCcw, Trash2 } from 'lucide-react';
+import Link from 'next/link';
 import { useSearchParams } from 'next/navigation';
 
 import BPMNDiagramPreview from '@/components/workflow/BPMNDiagramPreview';
@@ -11,6 +12,7 @@ import { LoadingEmptyError } from '@/components/ui/LoadingEmptyError';
 import { ManagementNotice, ManagementPageHeader } from '@/components/ui/ManagementPageHeader';
 import { StatsOverview } from '@/components/ui/StatsOverview';
 import {
+  WorkflowApi,
   WorkflowAPI,
   type BpmnProcessVersion,
   type BpmnVersionChange,
@@ -66,6 +68,10 @@ export default function WorkflowVersionsPage() {
   const [comparison, setComparison] = useState<BpmnVersionComparison | null>(null);
   const [comparisonVisible, setComparisonVisible] = useState(false);
   const [comparingId, setComparingId] = useState<string | null>(null);
+  const [testRunVersion, setTestRunVersion] = useState<BpmnProcessVersion | null>(null);
+  const [testRunSubmitting, setTestRunSubmitting] = useState(false);
+  const [testRunInstanceId, setTestRunInstanceId] = useState<string | null>(null);
+  const [testRunForm] = Form.useForm();
 
   // 流程 Key 必须来自真实定义列表；硬编码清单会让新建流程在版本页不可选。
   useEffect(() => {
@@ -155,6 +161,53 @@ export default function WorkflowVersionsPage() {
     [message, versions]
   );
 
+  // 试运行 = 用该版本启动一个真实实例，验证节点、受理人与分支是否符合预期。
+  // 官方业务流由工单/服务目录自动起流，手工入口只保留在设计阶段，避免在实例页
+  // 制造绕过业务单据的孤儿实例。
+  const handleTestRun = async () => {
+    if (!testRunVersion) return;
+    let values: { businessKey?: string; variables?: string };
+    try {
+      values = await testRunForm.validateFields();
+    } catch {
+      return;
+    }
+    let variables: Record<string, unknown> | undefined;
+    if (values.variables?.trim()) {
+      try {
+        const parsed = JSON.parse(values.variables);
+        if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) {
+          throw new Error('not an object');
+        }
+        variables = parsed as Record<string, unknown>;
+      } catch {
+        message.error('流程变量必须是合法的 JSON 对象');
+        return;
+      }
+    }
+    setTestRunSubmitting(true);
+    try {
+      const instance = await WorkflowApi.startWorkflow({
+        workflowId: testRunVersion.processDefinitionKey,
+        processVersion: testRunVersion.version,
+        businessKey: values.businessKey?.trim() || undefined,
+        variables,
+      });
+      setTestRunInstanceId(instance.id);
+      message.success(`已按 v${testRunVersion.version} 启动试运行实例`);
+    } catch (error) {
+      message.error(`试运行失败：${error instanceof Error ? error.message : '请稍后重试'}`);
+    } finally {
+      setTestRunSubmitting(false);
+    }
+  };
+
+  const closeTestRun = () => {
+    setTestRunVersion(null);
+    setTestRunInstanceId(null);
+    testRunForm.resetFields();
+  };
+
   const columns = useMemo(
     () => [
       {
@@ -196,6 +249,22 @@ export default function WorkflowVersionsPage() {
               icon={<Eye className="h-4 w-4" />}
               aria-label={`查看版本 v${record.version} 详情`}
               onClick={() => setSelectedVersion(record)}
+            />
+            <Button
+              type="text"
+              icon={<FlaskConical className="h-4 w-4" />}
+              aria-label={`试运行版本 v${record.version}`}
+              disabled={!record.isActive}
+              title={
+                record.isActive
+                  ? '用此版本启动一个真实实例进行验证'
+                  : '只有已激活版本可试运行，请先激活该版本'
+              }
+              onClick={() => {
+                setTestRunInstanceId(null);
+                testRunForm.resetFields();
+                setTestRunVersion(record);
+              }}
             />
             <Button
               type="text"
@@ -292,7 +361,7 @@ export default function WorkflowVersionsPage() {
     <div className="space-y-6">
       <ManagementPageHeader
         title="工作流版本"
-        description="查看流程的历史版本和当前激活版本，支持版本激活、回滚和比较。"
+        description="查看流程的历史版本和当前激活版本，支持版本激活、回滚和比较；可用「试运行」按指定版本启动实例，验证节点、受理人与分支。"
         notice={
           <ManagementNotice
             message="本版本"
@@ -412,6 +481,65 @@ export default function WorkflowVersionsPage() {
               <div className="mb-2 text-sm font-medium">流程预览</div>
               <BPMNDiagramPreview xml={selectedVersion.bpmnXml} height={380} />
             </div>
+          </div>
+        )}
+      </Modal>
+
+      <Modal
+        title={testRunVersion ? `试运行 v${testRunVersion.version} · ${testRunVersion.name}` : '试运行'}
+        open={!!testRunVersion}
+        onCancel={closeTestRun}
+        onOk={handleTestRun}
+        okText="启动试运行"
+        cancelText="取消"
+        confirmLoading={testRunSubmitting}
+        footer={testRunInstanceId ? null : undefined}
+        destroyOnHidden
+      >
+        {testRunInstanceId ? (
+          <Alert
+            type="success"
+            showIcon
+            title="试运行已启动"
+            description={
+              <span>
+                实例会在流程实例与待办中真实存在，验证完成后请到实例页终止或推进它。
+                <br />
+                <Link
+                  href={`/workflow/instances?processDefinitionKey=${encodeURIComponent(
+                    testRunVersion?.processDefinitionKey || ''
+                  )}&instanceId=${encodeURIComponent(testRunInstanceId)}`}
+                  onClick={closeTestRun}
+                >
+                  打开实例 {testRunInstanceId}
+                </Link>
+              </span>
+            }
+          />
+        ) : (
+          <div className="space-y-4">
+            <Alert
+              type="warning"
+              showIcon
+              title="试运行会创建真实实例"
+              description="该实例会写入流程实例与待办列表，用于验证此版本的节点、受理人与分支；验证完成后请在实例页终止它。"
+            />
+            <Form form={testRunForm} layout="vertical">
+              <Form.Item
+                name="businessKey"
+                label="业务键（可选）"
+                tooltip="留空会自动生成；建议用 TEST- 前缀，便于在实例列表里识别试运行数据"
+              >
+                <Input placeholder="例如 TEST-CHANGE-001" />
+              </Form.Item>
+              <Form.Item
+                name="variables"
+                label="流程变量（可选，JSON）"
+                tooltip='以 JSON 对象形式传入启动变量，例如 {"priority": "high"}'
+              >
+                <Input.TextArea rows={4} placeholder='{"priority": "high"}' />
+              </Form.Item>
+            </Form>
           </div>
         )}
       </Modal>

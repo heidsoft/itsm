@@ -2,7 +2,7 @@ import React from 'react';
 import { render, screen, fireEvent, within, waitFor } from '@testing-library/react';
 import { App } from 'antd';
 import WorkflowVersionsPage from '../page';
-import { WorkflowAPI } from '@/lib/api/workflow-api';
+import { WorkflowAPI, WorkflowApi } from '@/lib/api/workflow-api';
 import type { BpmnProcessVersion, BpmnVersionComparison } from '@/lib/api/workflow-api';
 
 jest.mock('next/navigation', () => ({
@@ -18,7 +18,9 @@ jest.mock('@/lib/api/workflow-api', () => ({
     rollbackVersion: jest.fn(),
     deleteVersion: jest.fn(),
   },
-  WorkflowApi: undefined,
+  WorkflowApi: {
+    startWorkflow: jest.fn(),
+  },
 }));
 
 // 预览子组件自带 bpmn-js，页面测试只关心它收到的是哪一份 XML
@@ -201,6 +203,41 @@ describe('工作流版本页', () => {
 
     expect(await screen.findByText('版本相同，无需比较。')).toBeInTheDocument();
     expect(screen.queryByRole('dialog')).not.toBeInTheDocument();
+  });
+
+  it('未激活版本不可试运行', async () => {
+    renderPage();
+
+    await screen.findByRole('table');
+    expect(screen.getByLabelText('试运行版本 v1')).toBeDisabled();
+    expect(screen.getByLabelText('试运行版本 v2')).not.toBeDisabled();
+  });
+
+  it('试运行按所选版本启动实例，并给出实例入口', async () => {
+    (WorkflowApi.startWorkflow as jest.Mock).mockResolvedValue({ id: 'PI-TEST-1' });
+    renderPage();
+
+    await screen.findByRole('table');
+    // 只有已激活版本可试运行：v2 是激活版本，v1 未激活。
+    fireEvent.click(screen.getByLabelText('试运行版本 v2'));
+
+    const dialog = await screen.findByRole('dialog');
+    expect(within(dialog).getByText('试运行会创建真实实例')).toBeInTheDocument();
+    fireEvent.click(within(dialog).getByRole('button', { name: '启动试运行' }));
+
+    await waitFor(() =>
+      expect(WorkflowApi.startWorkflow).toHaveBeenCalledWith({
+        workflowId: 'incident_flow',
+        processVersion: '2',
+        businessKey: undefined,
+        variables: undefined,
+      })
+    );
+    expect(await within(dialog).findByText('试运行已启动')).toBeInTheDocument();
+    expect(within(dialog).getByRole('link', { name: '打开实例 PI-TEST-1' })).toHaveAttribute(
+      'href',
+      '/workflow/instances?processDefinitionKey=incident_flow&instanceId=PI-TEST-1'
+    );
   });
 
   it('兼容结论未知时仍给出可读提示', async () => {

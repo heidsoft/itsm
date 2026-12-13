@@ -47,6 +47,42 @@ func TestStartProcess_AssignsFirstTaskToStarter(t *testing.T) {
 		"首个任务必须回落给发起人，而不是 assignee 为空的待指派黑洞")
 }
 
+// 「试运行此版本」必须真正钉住版本：请求带 processVersion 时，实例必须指向
+// 该版本定义，不能被 active+latest 选版静默覆盖成另一个版本。
+func TestStartProcess_HonorsRequestedVersion(t *testing.T) {
+	client := enttest.Open(t, "sqlite3", "file:bpmn_start_version?mode=memory&cache=shared&_fk=1")
+	t.Cleanup(func() { client.Close() })
+	ctx := context.Background()
+	r := newTaskActorTestRouter(t, client, 7)
+
+	// v1 停在用户任务；v2 启动即完成，且设为 latest。若版本参数被忽略，
+	// 实例会落到 v2 并直接 completed，两个断言都能发现。
+	v1 := seedStartableDefinition(t, client, "start-version", instanceStartWireBPMN)
+	v2Deployment, err := client.ProcessDeployment.Create().
+		SetDeploymentID("DEP-start-version-2").SetDeploymentName("start-version-v2").
+		SetIsActive(true).SetTenantID(1).Save(ctx)
+	require.NoError(t, err)
+	v2, err := client.ProcessDefinition.Create().
+		SetKey("start-version").SetName("start-version").SetVersion("2").
+		SetIsLatest(true).SetIsActive(true).SetBpmnXML([]byte(instanceAutoWireBPMN)).
+		SetDeploymentID(v2Deployment.ID).SetTenantID(1).Save(ctx)
+	require.NoError(t, err)
+	client.ProcessDefinition.UpdateOneID(v1.ID).SetIsLatest(false).ExecX(ctx)
+
+	status, env := doInstanceAction(t, r, http.MethodPost, "/api/v1/bpmn/process-instances",
+		`{"processDefinitionKey":"start-version","processVersion":"1","businessKey":"wf-ver"}`, "1")
+	require.Equal(t, http.StatusOK, status, "%v", env)
+	key, _ := env["data"].(map[string]interface{})["instanceId"].(string)
+	require.NotEmpty(t, key)
+
+	instance := client.ProcessInstance.Query().
+		Where(processinstance.ProcessInstanceID(key)).OnlyX(ctx)
+	assert.Equal(t, v1.ID, instance.ProcessDefinitionID,
+		"实例必须指向请求的 v1，而不是 active+latest 的 v2")
+	assert.NotEqual(t, v2.ID, instance.ProcessDefinitionID)
+	assert.Equal(t, "running", instance.Status, "v1 停在用户任务，不应启动即完成")
+}
+
 // 显式传入的 triggered_by 优先：平台代发起场景不能被认证身份覆盖。
 func TestStartProcess_KeepsExplicitTriggeredBy(t *testing.T) {
 	client := enttest.Open(t, "sqlite3", "file:bpmn_start_triggered_by_explicit?mode=memory&cache=shared&_fk=1")
