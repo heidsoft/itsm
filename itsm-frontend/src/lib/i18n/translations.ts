@@ -7795,7 +7795,7 @@ export const translations = {
         toolbarSave: 'Save',
         toolbarSaveDeploy: 'Save & Deploy',
         toolbarRedeploy: 'Redeploy',
-        deployTitle: 'Deploy “{name}”?',
+        deployTitle: 'Deploy "{name}"?',
         deployChanges: 'After validation, save and publish these changes for new process instances.',
         deploySaved: 'Republish saved version {version} for new process instances.',
         confirmDeploy: 'Confirm deployment',
