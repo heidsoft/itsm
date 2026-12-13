@@ -8,6 +8,17 @@
 > r66 更新：本轮基于 `origin/main@8e4b98fe4`，新增 QA-0322（批量删除假成功 / 跨租户 ID 静默跳过）。
 > r73 更新：本轮基于 `origin/main@bd4365515`，新增 QA-0323（系统配置批量保存假成功 / 半提交）。
 > r84 更新：本轮基于 `origin/main@42555c9a0`，登记并修复 QA-0326（全非法工作日配置导致 SLA 截止时间无限循环挂死，P0）。
+> r83 更新：本轮基于 `origin/main@42555c9a0`，新增 QA-0329（评分业务拒绝文案被吞成「操作失败」）。
+
+## QA-0329 — 工单评分业务拒绝文案被吞成「操作失败」（P2，错误信息不可操作 / 需求 #9）
+
+- **影响范围**：`POST /api/v1/tickets/:id/rating`（路由带 `ticket:update`）。服务层对三类业务违规返回带可操作文案的 `BusinessError`：待解决工单「只能对已解决或已关闭的工单进行评分」、非申请人「只有申请人可以评分」、重复评分「该工单已经评分过了」；但 handler 用 `common.FailWithErr(c, err, "操作失败")`，`classifyError` 已提取领域文案却被 `FailWithErr` 丢弃，只写 publicMsg。用户看到「操作失败」无从判断该换工单、换账号还是查看已有评分——业务拒绝退化成无信息盖章，评分闭环在客户端无法自恢复。HTTP 状态码/业务码正确（400/1001、403/2003、409/4090），仅文案失信息；与「防枚举」无关（不涉及存在性泄露）。
+- **复现步骤**：① 造一条 `status=open` 工单，申请人持 `ticket:update` 提交 `{"rating":5}` → 修复前 400/1001 但 message=`操作失败`，不含状态原因；② 同租户非申请人对 `resolved` 工单评分 → 403/2003 但 message=`操作失败`；③ 申请人对已评分工单再提交 → 409/4090 但 message=`操作失败`。
+- **根因**：`handlers/ticket_rating/handler.go::SubmitRating` 错用 `FailWithErr`（其注释明确「保留 handler 传入的 publicMsg 而不是领域错误自带文案；需要领域文案时用 RespondError」）。领域文案是面向中文终端用户的可操作提示，正是应当透出的那一类；用错 helper 与 r81 的 change-review 同源。
+- **涉及代码**：`itsm-backend/handlers/ticket_rating/handler.go`（`SubmitRating` 错误分支一行改为 `common.RespondError`）。零 schema / 迁移 / 路由 / 权限码 / API 契约 / 前端变更；未分类错误仍回落 fallback 且不泄漏 `err.Error()`。
+- **修复**：`FailWithErr` → `RespondError`：分类成功透出领域安全文案；未分类（驱动错误等）回落 `操作失败`，`classifyError` 对未知错误返回 `ok=false` 保证不泄漏内部串。
+- **回归用例**：`handlers/ticket_rating/rating_error_message_test.go` 三例——三类业务拒绝的 message 必须包含各自可操作文案；另有一例未分类错误仍回落 generic、不含内部串（正控制）。复用同包 `newFixture`（真实 ent + SetupRoutes + JWT）。
+- **验收证据**：修复前三例精确红（message=`操作失败`，日志可见领域层已构造正确文案）；反向注入把 `RespondError` 改回 `FailWithErr`（`MATCH_COUNT=1`，可编译）三例再精确红；`cp`+`cmp` 逐字恢复后整包全绿（含既有 HTTP 契约 7 例）；`handlers/ticket_rating` 与 `common` 包 `go test` EXIT=0、vet/gofumpt v0.7.0 干净、docs-gate --strict 8/8、C.6.4 产物面 388=388 不变。
 
 ## QA-0323 — 系统配置批量保存吞错、HTTP 200 假成功且半提交（P1）
 

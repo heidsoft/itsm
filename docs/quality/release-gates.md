@@ -211,3 +211,16 @@
 
 交付状态：CMDB 批量删除的「API 200 ≠ 业务成功」单点已修，总体仍**未达商业可交付**。
 
+
+## V4.0 r83 增补（QA-0329，隔离树 `fix/v4-r83-scoped-hardening`）
+
+| Gate | 增量结论 |
+|:---|:---|
+| Gate 1 代码质量 | PASS：`go build -p 1 -ldflags='-s -w' ./...` EXIT=0、`go vet ./handlers/ticket_rating/... ./common/...` EXIT=0、pinned gofumpt v0.7.0 两文件零输出、`DOCS_GATE_ARGS=--strict make docs-gate` 8 total / 0 failed；C.6.4 产物面 388=388 不变 |
+| Gate 2 领域逻辑 | PASS：`handlers/ticket_rating` 3 例判别性回归——修复前 3 精确红、反向注入（`RespondError`→`FailWithErr`，`MATCH_COUNT=1`）再 3 精确红、`cp`+`cmp` 逐字恢复后整包全绿（含既有 HTTP 契约 7 例）；未分类错误回落 generic 正控制保绿 |
+| Gate 3 业务闭环 | 不变：场景 A–G 未执行；评分拒绝文案是闭环可用性增量，不构成完整场景通过 |
+| Gate 4 安全 | 不变：本轮为错误文案诚实性，未分类错误仍不泄漏 `err.Error()`（正控制）；两租户 IDOR 全矩阵仍未执行 |
+| Gate 5 交付 | 不变：首装 r31 PASS；升级预检 / 备份恢复未执行 |
+| Gate 6 客户验收 | 不变：证据包不完整，无签字材料 |
+
+交付状态：评分业务拒绝的可操作文案缺口（需求 #9）单点已修，总体仍**未达商业可交付**。

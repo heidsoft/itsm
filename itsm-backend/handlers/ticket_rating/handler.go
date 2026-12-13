@@ -53,7 +53,9 @@ func (h *Handler) SubmitRating(c *gin.Context) {
 	rating, err := h.ratingService.SubmitRating(c.Request.Context(), ticketID, &req, userID, tenantID)
 	if err != nil {
 		h.logger.Errorw("Failed to submit rating", "error", err, "ticket_id", ticketID, "user_id", userID)
-		common.FailWithErr(c, err, "操作失败")
+		// 业务违规（待解决工单/非申请人/重复评分）由领域层给出可操作文案，必须透出；
+		// 未分类的驱动错误仍回落 fallback，不泄漏 err.Error()。见 QA-0329。
+		common.RespondError(c, err, "操作失败")
 		return
 	}
 
