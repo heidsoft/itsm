@@ -112,7 +112,7 @@ func (s *BPMNMetricsService) GetDashboardMetrics(ctx context.Context, tenantID i
 	}
 
 	// 平均完成时间
-	avgDuration := s.calculateAvgCompletionTime(ctx, tenantID, startTime, endTime)
+	avgDuration := s.calculateAvgCompletionTime(ctx, tenantID, "", startTime, endTime)
 
 	// 流程健康度
 	health := s.calculateProcessHealth(ctx, tenantID)
@@ -142,14 +142,17 @@ func (s *BPMNMetricsService) GetDashboardMetrics(ctx context.Context, tenantID i
 	}, nil
 }
 
-// calculateAvgCompletionTime 计算平均完成时间
-func (s *BPMNMetricsService) calculateAvgCompletionTime(ctx context.Context, tenantID int, startTime, endTime time.Time) float64 {
-	instances, err := s.client.ProcessInstance.Query().
+// calculateAvgCompletionTime 计算平均完成时间；processDefinitionKey 为空时统计全租户。
+func (s *BPMNMetricsService) calculateAvgCompletionTime(ctx context.Context, tenantID int, processDefinitionKey string, startTime, endTime time.Time) float64 {
+	query := s.client.ProcessInstance.Query().
 		Where(processinstance.TenantID(tenantID)).
 		Where(processinstance.Status("completed")).
 		Where(processinstance.StartTimeGTE(startTime)).
-		Where(processinstance.StartTimeLTE(endTime)).
-		All(ctx)
+		Where(processinstance.StartTimeLTE(endTime))
+	if processDefinitionKey != "" {
+		query = query.Where(processinstance.ProcessDefinitionKey(processDefinitionKey))
+	}
+	instances, err := query.All(ctx)
 	if err != nil || len(instances) == 0 {
 		return 0
 	}
@@ -372,10 +375,14 @@ func (s *BPMNMetricsService) GetProcessMetrics(ctx context.Context, processDefin
 		return nil, err
 	}
 
+	// running 也必须落在同一时间窗内，否则会出现「总实例数 0 / 进行中 5」：
+	// 窗口内没有新实例，但窗外的长跑实例被算了进来。
 	runningInstances, err := s.client.ProcessInstance.Query().
 		Where(processinstance.ProcessDefinitionKey(processDefinitionKey)).
 		Where(processinstance.TenantID(tenantID)).
 		Where(processinstance.Status("running")).
+		Where(processinstance.StartTimeGTE(startTime)).
+		Where(processinstance.StartTimeLTE(endTime)).
 		Count(ctx)
 	if err != nil {
 		return nil, err
@@ -413,8 +420,8 @@ func (s *BPMNMetricsService) GetProcessMetrics(ctx context.Context, processDefin
 		slaRate, slaCompliant, slaTotal = 0, 0, 0
 	}
 
-	// 平均处理时间
-	avgDuration := s.calculateAvgCompletionTime(ctx, tenantID, startTime, endTime)
+	// 平均处理时间必须只统计当前流程，否则单流程卡片展示的是全租户均值。
+	avgDuration := s.calculateAvgCompletionTime(ctx, tenantID, processDefinitionKey, startTime, endTime)
 
 	return &BPMNProcessMetrics{
 		TotalInstances:      totalInstances,

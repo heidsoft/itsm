@@ -356,7 +356,8 @@ const gatedCases: GatedCase[] = [
   { file: 'app/(main)/admin/process-routing/page.tsx', gate: '!loading &&' },
   { file: 'app/(main)/admin/workflows/page.tsx', gate: '!listLoading &&' },
   { file: 'app/(main)/sla-monitor/page.tsx', gate: '!listLoading &&' },
-  { file: 'app/(main)/workflow/sla/page.tsx', gate: '!listLoading &&' },
+  // SLA 页的统计卡与违规列表各自独立加载：统计未到达时显示占位符，而不是 0。
+  { file: 'app/(main)/workflow/sla/page.tsx', gate: "statsLoading ? '…'" },
   { file: 'app/(main)/workflow/bottlenecks/page.tsx', gate: '!listLoading &&' },
   { file: 'app/(main)/admin/department-processes/page.tsx', gate: '!listLoading &&' },
   { file: 'app/(main)/admin/service-catalogs/page.tsx', gate: '!loading &&' },
@@ -419,7 +420,7 @@ describe('B 类列表页首帧加载态（D56 回归）', () => {
         'utf8',
       );
       // 「暂无SLA违规」是 success Alert，首帧误报会把「还没拉到」说成「没有违规」。
-      expect(source).toContain('listLoading ? (');
+      expect(source).toContain('violationsLoading ? (');
       expect(source).toContain('<Skeleton active paragraph={{ rows: 3 }} />');
     });
   });

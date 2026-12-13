@@ -32,7 +32,7 @@ import {
   Typography,
 } from 'antd';
 import type { ColumnsType } from 'antd/es/table';
-import { Search, Clock, AlertTriangle, BarChart3, Zap, Rocket } from 'lucide-react';
+import { Search, Clock, AlertTriangle, BarChart3, Zap, Rocket, RefreshCw } from 'lucide-react';
 import { useEffect, useMemo, useState } from 'react';
 import {
   BPMNMonitoringApi,
@@ -97,11 +97,19 @@ export default function BottlenecksPage() {
   const [listLoading, setListLoading] = useState(true);
   const [analysis, setAnalysis] = useState<BottleneckAnalysis | null>(null);
   const [loadError, setLoadError] = useState<string | null>(null);
+  const [processesLoading, setProcessesLoading] = useState(true);
+  const [processesError, setProcessesError] = useState(false);
+  const [processesReloadKey, setProcessesReloadKey] = useState(0);
+  const [analysisReloadKey, setAnalysisReloadKey] = useState(0);
+  const [lastAnalyzedAt, setLastAnalyzedAt] = useState<string | null>(null);
 
   // 加载流程列表：以流程定义为准（未运行过实例的流程也能分析），
-  // 不再用 dashboard topProcesses（仅统计有实例的流程，新环境会恒空）
+  // 不再用 dashboard topProcesses（仅统计有实例的流程，新环境会恒空）。
+  // 依赖里不能放 selectedProcess：否则每次切换流程都会重拉整个列表。
   useEffect(() => {
     let alive = true;
+    setProcessesLoading(true);
+    setProcessesError(false);
     WorkflowApi.getWorkflows({ page: 1, pageSize: BACKEND_MAX_PAGE_SIZE })
       .then(result => {
         if (!alive) return;
@@ -109,37 +117,41 @@ export default function BottlenecksPage() {
           .map(w => ({ key: w.code, name: w.name }))
           .filter(w => w.key);
         setProcessList(list);
-        if (list.length > 0 && !selectedProcess) {
-          setSelectedProcess(list[0].key);
+        if (list.length > 0) {
+          setSelectedProcess(prev => prev ?? list[0].key);
         }
       })
-      .catch(err => {
-        console.error(err);
+      .catch(() => {
         if (alive) {
+          setProcessesError(true);
           message.warning('流程列表加载失败，可直接输入流程 Key 分析');
         }
+      })
+      .finally(() => {
+        if (alive) setProcessesLoading(false);
       });
     return () => {
       alive = false;
     };
-  }, [selectedProcess, message]);
+  }, [message, processesReloadKey]);
 
-  // 加载瓶颈分析
+  // 加载瓶颈分析。切换流程/时间范围时先清掉旧结果，避免新请求在途时
+  // 统计卡仍显示上一个流程的数字。
   useEffect(() => {
     if (!selectedProcess) return;
     let alive = true;
     setListLoading(true);
+    setAnalysis(null);
+    setLoadError(null);
     BPMNMonitoringApi.getBottleneckAnalysis(selectedProcess, timeRange)
       .then(data => {
         if (!alive) return;
         setAnalysis(data);
-        setLoadError(null);
+        setLastAnalyzedAt(new Date().toLocaleTimeString('zh-CN', { hour12: false }));
       })
-      .catch(err => {
-        console.error(err);
+      .catch(() => {
         if (alive) {
           message.error('加载瓶颈分析失败');
-          setAnalysis(null);
           setLoadError('瓶颈分析请求失败，请稍后重试或调整时间范围');
         }
       })
@@ -149,7 +161,7 @@ export default function BottlenecksPage() {
     return () => {
       alive = false;
     };
-  }, [selectedProcess, timeRange, message]);
+  }, [selectedProcess, timeRange, message, analysisReloadKey]);
 
   const filteredProcesses = useMemo(() => {
     if (!keyword) return processList;
@@ -158,6 +170,11 @@ export default function BottlenecksPage() {
       p => p.key.toLowerCase().includes(k) || p.name?.toLowerCase().includes(k)
     );
   }, [processList, keyword]);
+
+  // 选中值不在流程定义列表里 = 用户手动输入的分析目标（草稿/历史定义）。
+  const isCustomKey = !!selectedProcess && !processList.some(p => p.key === selectedProcess);
+  const timeRangeLabel: Record<string, string> =
+    { '1h': '最近 1 小时', '24h': '最近 24 小时', '7d': '最近 7 天', '30d': '最近 30 天' };
 
   const totalWait = useMemo(
     () => (analysis?.bottleneckTasks ?? []).reduce((acc, t) => acc + (t.waitTimeSeconds ?? 0), 0),
@@ -251,14 +268,31 @@ export default function BottlenecksPage() {
 
   return (
     <div className="space-y-6">
-      <div>
-        <Title level={3} style={{ marginBottom: 4 }}>
-          <BarChart3 style={{ marginRight: 8 }} />
-          BPMN 节点停留时间分析
-        </Title>
-        <Paragraph type="secondary">
-          分析每个 BPMN 节点的等待时间和处理时间，识别流程瓶颈。等待时间 = 节点创建到被领取；处理时间 = 领取到完成；总耗时 = 等待 + 处理。仅当节点满足「处理 P95 超过 30 分钟 / 等待 P95 超过 15 分钟 / 排队超过 10」之一时才计入瓶颈，未达阈值的节点不展示（因此秒级完成的流程会显示「暂无瓶颈任务」）。
-        </Paragraph>
+      <div className="flex flex-wrap items-start justify-between gap-4">
+        <div>
+          <Title level={3} style={{ marginBottom: 4 }}>
+            <BarChart3 style={{ marginRight: 8 }} />
+            BPMN 节点停留时间分析
+          </Title>
+          <Paragraph type="secondary" style={{ marginBottom: 0 }}>
+            分析每个 BPMN 节点的等待时间和处理时间，识别流程瓶颈。等待时间 = 节点创建到被领取；处理时间 = 领取到完成；总耗时 = 等待 + 处理。仅当节点满足「处理 P95 超过 30 分钟 / 等待 P95 超过 15 分钟 / 排队超过 10」之一时才计入瓶颈，未达阈值的节点不展示（因此秒级完成的流程会显示「暂无瓶颈任务」）。
+          </Paragraph>
+        </div>
+        <Space size={4} className="shrink-0">
+          {lastAnalyzedAt && (
+            <Text type="secondary" style={{ fontSize: 12 }}>
+              最近分析 {lastAnalyzedAt}
+            </Text>
+          )}
+          <Button
+            icon={<RefreshCw size={16} />}
+            loading={listLoading}
+            disabled={!selectedProcess}
+            onClick={() => setAnalysisReloadKey(key => key + 1)}
+          >
+            重新分析
+          </Button>
+        </Space>
       </div>
 
       <Card>
@@ -266,30 +300,36 @@ export default function BottlenecksPage() {
           <Select
             showSearch
             allowClear
-            placeholder="选择流程 key"
-            style={{ minWidth: 320 }}
+            loading={processesLoading}
+            placeholder="选择流程（可按名称或 Key 搜索）"
+            style={{ minWidth: 360 }}
             value={selectedProcess ?? undefined}
             onChange={v => setSelectedProcess(v ?? null)}
             options={filteredProcesses.map(p => ({
-              label: p.name ? `${p.name} (${p.key})` : p.key,
+              label: p.name ? `${p.name}（${p.key}）` : p.key,
               value: p.key,
             }))}
             filterOption={(input, option) =>
               (option?.label as string)?.toLowerCase().includes(input.toLowerCase())
             }
+            notFoundContent={processesLoading ? '加载中…' : '没有匹配的流程定义'}
           />
           <Input
-            placeholder="或输入流程 key 检索"
+            placeholder="或输入流程 key 检索 / 直接分析"
             allowClear
             prefix={<Search />}
             value={keyword}
             onChange={e => setKeyword(e.target.value)}
-            style={{ width: 240 }}
+            onPressEnter={() => {
+              const value = keyword.trim();
+              if (value) setSelectedProcess(value);
+            }}
+            style={{ width: 260 }}
           />
           <Select
             value={timeRange}
             onChange={setTimeRange}
-            style={{ width: 140 }}
+            style={{ width: 150 }}
             options={[
               { label: '最近 1 小时', value: '1h' },
               { label: '最近 24 小时', value: '24h' },
@@ -299,13 +339,29 @@ export default function BottlenecksPage() {
           />
           <Button
             icon={<Rocket />}
-            onClick={() => {
-              if (keyword) setSelectedProcess(keyword);
-            }}
+            disabled={!keyword.trim()}
+            title={keyword.trim() ? `按 Key「${keyword.trim()}」分析` : '先输入流程 Key'}
+            onClick={() => setSelectedProcess(keyword.trim())}
           >
-            分析
+            按 Key 分析
           </Button>
+          {isCustomKey && <Tag color="orange">自定义 Key · 不在流程定义列表中</Tag>}
         </Space>
+
+        {processesError && (
+          <Alert
+            className="mt-4"
+            type="warning"
+            showIcon
+            title="流程定义列表加载失败"
+            description="不影响按 Key 分析；也可以重试拉取列表。"
+            action={
+              <Button size="small" onClick={() => setProcessesReloadKey(key => key + 1)}>
+                重试
+              </Button>
+            }
+          />
+        )}
       </Card>
 
       {!selectedProcess ? (
@@ -341,21 +397,25 @@ export default function BottlenecksPage() {
               <Card>
                 <Statistic
                   title="瓶颈任务数"
-                  value={analysis?.bottleneckTasks.length ?? 0}
+                  value={loadError ? '—' : (analysis?.bottleneckTasks.length ?? 0)}
                   prefix={<Zap />}
                 />
               </Card>
             </Col>
             <Col xs={24} sm={6}>
               <Card>
-                <Statistic title="总等待时间" value={formatSeconds(totalWait)} styles={{ content: { color: '#fa8c16' } }} />
+                <Statistic
+                  title="总等待时间"
+                  value={loadError ? '—' : totalWait > 0 ? formatSeconds(totalWait) : '0 秒'}
+                  styles={{ content: { color: '#fa8c16' } }}
+                />
               </Card>
             </Col>
             <Col xs={24} sm={6}>
               <Card>
                 <Statistic
                   title="总处理时间"
-                  value={formatSeconds(totalProcessing)}
+                  value={loadError ? '—' : totalProcessing > 0 ? formatSeconds(totalProcessing) : '0 秒'}
                   styles={{ content: { color: '#1677ff' } }}
                 />
               </Card>
@@ -378,13 +438,26 @@ export default function BottlenecksPage() {
             />
           )}
 
-          <Card title={`瓶颈任务明细 - ${selectedProcess}`} loading={listLoading}>
+          <Card
+            title={`瓶颈任务明细 · ${selectedProcess} · ${timeRangeLabel[timeRange] ?? timeRange}`}
+            loading={listLoading}
+          >
             {loadError ? (
-              <Alert type="error" showIcon title="瓶颈分析加载失败" description={loadError} />
+              <Alert
+                type="error"
+                showIcon
+                title="瓶颈分析加载失败"
+                description={loadError}
+                action={
+                  <Button size="small" onClick={() => setAnalysisReloadKey(key => key + 1)}>
+                    重试
+                  </Button>
+                }
+              />
             ) : !analysis ? (
               <Empty description="后端未返回瓶颈分析数据" />
             ) : analysis.bottleneckTasks.length === 0 ? (
-              <Empty description="暂无瓶颈任务" />
+              <Empty description={`${timeRangeLabel[timeRange] ?? timeRange}内没有节点达到瓶颈阈值`} />
             ) : (
               <Table<BottleneckTask>
                 rowKey="taskId"

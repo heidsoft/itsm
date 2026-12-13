@@ -52,10 +52,11 @@ describe('流程 SLA 监控页的权限失败分流', () => {
 
   it('无权限分支的文案点明权限码，且不把「重试」当建议', () => {
     const src = pageSource();
-    // 只取 true 分支的字面量，不能把 else 分支（「请稍后重试」）一起框进来：
-    // 那是给真失败用的建议，属于正确文案。
+    // 无权限与真失败现在是两个独立分支，各自写死自己的文案与 Alert 类型。
+    // 只取「没有查看 SLA 违规的权限」这一条文案，避免把真失败分支的
+    // 「请稍后重试」一起框进来——那是给真失败用的建议，属于正确文案。
     const deniedDesc = src.match(
-      /description=\{[\s\S]*?violationsDenied\s*\n?\s*\?\s*'([^']*)'/
+      /title='没有查看 SLA 违规的权限'[\s\S]{0,400}?description='([^']*)'/
     );
     expect(deniedDesc).not.toBeNull();
     const desc = deniedDesc![1];
@@ -66,6 +67,8 @@ describe('流程 SLA 监控页的权限失败分流', () => {
 
   it('两种失败用不同的 Alert 类型（warning vs error），肉眼可区分', () => {
     const src = pageSource();
-    expect(/type=\{violationsDenied \? 'warning' : 'error'\}/.test(src)).toBe(true);
+    // 无权限：warning + 指向 sla:read；真失败：error + 建议重试。
+    expect(/title='没有查看 SLA 违规的权限'[\s\S]{0,200}?type='warning'/.test(src)).toBe(true);
+    expect(/title='SLA 违规数据加载失败'[\s\S]{0,200}?type='error'/.test(src)).toBe(true);
   });
 });

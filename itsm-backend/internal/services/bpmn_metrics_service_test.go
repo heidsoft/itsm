@@ -243,6 +243,59 @@ func TestBPMNMetricsService_TaskDistributionRounded(t *testing.T) {
 	}
 }
 
+// TestBPMNMetricsService_ProcessMetricsWindowAndScope 锁住单流程指标的两个口径：
+// 进行中数量必须与总实例数共用同一时间窗（否则出现「总实例数 0 / 进行中 5」），
+// 平均完成时间必须只统计当前流程（否则单流程卡片展示的是全租户均值）。
+func TestBPMNMetricsService_ProcessMetricsWindowAndScope(t *testing.T) {
+	client := enttest.Open(t, "sqlite3", testDSN())
+	defer client.Close()
+
+	ctx := context.Background()
+	svc := NewBPMNMetricsService(client, zaptest.NewLogger(t).Sugar())
+
+	tenant, deployment := metricsTenant(t, client)
+	defA := metricsDef(t, client, tenant, deployment, "proc_window_a", 60, 45)
+	defB := metricsDef(t, client, tenant, deployment, "proc_window_b", 60, 45)
+
+	now := time.Now()
+	start := now.Add(-time.Hour)
+	end := now.Add(time.Minute)
+
+	createInstance := func(id, key string, defID int, status string, started, ended time.Time) {
+		t.Helper()
+		builder := client.ProcessInstance.Create().
+			SetProcessInstanceID(id).
+			SetBusinessKey(id).
+			SetProcessDefinitionKey(key).
+			SetProcessDefinitionID(defID).
+			SetStatus(status).
+			SetTenantID(tenant.ID).
+			SetStartTime(started)
+		if !ended.IsZero() {
+			builder = builder.SetEndTime(ended)
+		}
+		_, err := builder.Save(ctx)
+		require.NoError(t, err)
+	}
+
+	// 窗口外启动、至今仍在运行：不得计入窗口内的进行中实例。
+	createInstance("PI-WIN-A-RUN-OUT", defA.Key, defA.ID, "running", now.Add(-48*time.Hour), time.Time{})
+	// 窗口内启动的运行中实例。
+	createInstance("PI-WIN-A-RUN-IN", defA.Key, defA.ID, "running", now.Add(-30*time.Minute), time.Time{})
+	// 窗口内完成、耗时 5 分钟的实例。
+	createInstance("PI-WIN-A-DONE", defA.Key, defA.ID, "completed", now.Add(-10*time.Minute), now.Add(-5*time.Minute))
+	// 另一流程的已完成实例耗时 9 分钟，不得稀释 defA 的平均完成时间。
+	createInstance("PI-WIN-B-DONE", defB.Key, defB.ID, "completed", now.Add(-10*time.Minute), now.Add(-time.Minute))
+
+	metrics, err := svc.GetProcessMetrics(ctx, defA.Key, tenant.ID, start, end)
+	require.NoError(t, err)
+	assert.Equal(t, 2, metrics.TotalInstances)
+	assert.Equal(t, 1, metrics.RunningInstances, "窗口外启动的运行中实例不得计入")
+	assert.Equal(t, 1, metrics.CompletedInstances)
+	assert.Equal(t, 50.0, metrics.CompletionRate)
+	assert.Equal(t, 5.0, metrics.AvgCompletionTime, "平均完成时间只统计当前流程")
+}
+
 // TestBPMNMetricsService_ProcessMetricsExposesSLASamples 单定义指标必须带出合规样本量。
 //
 // 为什么这条比「少两个字段」严重：GetProcessMetrics 在零样本时如实返回

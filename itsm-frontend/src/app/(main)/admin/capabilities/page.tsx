@@ -58,6 +58,19 @@ const FILTER_OPTIONS: { label: string; value: MaturityFilter }[] = [
   { label: '未就绪', value: 'unready' },
 ];
 
+// 后端对固定不可用原因下发英文常量（handlers/capability/handler.go），直接铺到
+// 交付界面上既不可读也容易被当成报错原文。已知常量映射成中文，原文留在 tooltip；
+// 探测返回的任意 reason 仍按原样展示，不吞运维排障信息。
+const DEGRADED_REASON_LABELS: Record<string, string> = {
+  'deployment dependency is not ready': '部署依赖未就绪',
+  'capability is not included in the current commercial release': '当前商业版本未包含该能力',
+};
+
+function degradedText(reason: string): { text: string; raw?: string } {
+  const label = DEGRADED_REASON_LABELS[reason];
+  return label ? { text: label, raw: reason } : { text: reason };
+}
+
 /** 部署就绪 + 探测健康才算「此刻可用」。探测缺失（无信号）不算失败。 */
 function isUnready(item: ProductCapabilityState): boolean {
   if (!item.deploymentReady) return true;
@@ -81,9 +94,14 @@ function PilotReasonCell({
 }) {
   const parts = splitPilotReason(item.pilotReason);
   if (!item.degradedReason && !parts) return <Text type='secondary'>—</Text>;
+  const degraded = item.degradedReason ? degradedText(item.degradedReason) : null;
   return (
     <Space orientation='vertical' size={2} style={{ maxWidth: 460 }}>
-      {item.degradedReason && <Text type='danger'>{item.degradedReason}</Text>}
+      {degraded && (
+        <Text type='danger' title={degraded.raw}>
+          {degraded.text}
+        </Text>
+      )}
       {parts && !parts.structured && (
         <>
           <Text type='warning'>未声明晋升条件（契约不完整）</Text>
@@ -126,7 +144,7 @@ function PilotReasonDetail({ item }: { item: ProductCapabilityState }) {
     <Space orientation='vertical' size={12} style={{ width: '100%' }}>
       <Text type='secondary'>
         对账基线 {item.acceptanceVersion || '未声明'} · 成熟度：预览（Pilot）
-        {item.degradedReason ? ` · 此刻不可用：${item.degradedReason}` : ''}
+        {item.degradedReason ? ` · 此刻不可用：${degradedText(item.degradedReason).text}` : ''}
       </Text>
       <div>
         <Text strong>已达成进展</Text>
@@ -305,17 +323,17 @@ export default function CapabilitiesAdminPage() {
         {!loading && (
           <Row gutter={16}>
             <Col xs={12} md={6}>
-              <Card size='small'>
+              <Card size='small' hoverable style={{ cursor: 'pointer' }} onClick={() => setFilter('all')}>
                 <Statistic title='能力总数' value={summary.total} prefix={<ShieldCheck size={16} />} />
               </Card>
             </Col>
             <Col xs={12} md={6}>
-              <Card size='small'>
+              <Card size='small' hoverable style={{ cursor: 'pointer' }} onClick={() => setFilter('ga')}>
                 <Statistic title='GA（可承诺）' value={summary.ga} styles={{ content: { color: '#3f8600' } }} />
               </Card>
             </Col>
             <Col xs={12} md={6}>
-              <Card size='small'>
+              <Card size='small' hoverable style={{ cursor: 'pointer' }} onClick={() => setFilter('pilot')}>
                 <Statistic
                   title='预览（Pilot）'
                   value={summary.pilot}
@@ -325,7 +343,7 @@ export default function CapabilitiesAdminPage() {
               </Card>
             </Col>
             <Col xs={12} md={6}>
-              <Card size='small'>
+              <Card size='small' hoverable style={{ cursor: 'pointer' }} onClick={() => setFilter('unready')}>
                 <Statistic
                   title='此刻不可用'
                   value={summary.unready}
@@ -340,13 +358,15 @@ export default function CapabilitiesAdminPage() {
         <Space wrap size={6}>
           <Text type='secondary'>契约验收基线</Text>
           <Tag color={acceptanceVersion ? 'blue' : 'default'}>{acceptanceVersion || '未声明'}</Tag>
-          <Tooltip title='预览能力中写出「晋升条件」的条数 / 预览总数。小于分母说明有条目无法据此推进晋升，需回后端补齐理由。'>
-            <span>
-              <Tag color={summary.criteriaDeclared === summary.pilot ? 'green' : 'orange'}>
-                晋升条件 {summary.criteriaDeclared}/{summary.pilot}
-              </Tag>
-            </span>
-          </Tooltip>
+          {summary.pilot > 0 && (
+            <Tooltip title='预览能力中写出「晋升条件」的条数 / 预览总数。小于分母说明有条目无法据此推进晋升，需回后端补齐理由。'>
+              <span>
+                <Tag color={summary.criteriaDeclared === summary.pilot ? 'green' : 'orange'}>
+                  晋升条件 {summary.criteriaDeclared}/{summary.pilot}
+                </Tag>
+              </span>
+            </Tooltip>
+          )}
           <Tooltip title='能力矩阵最近一次对账日期，不是发布版本。它不得早于最新发布版本；单条能力是否可承诺仍看成熟度、部署就绪与说明。'>
             <Text type='secondary' style={{ cursor: 'help' }}>
               说明
@@ -368,7 +388,12 @@ export default function CapabilitiesAdminPage() {
             type='error'
             showIcon
             title={`${summary.unready} 项能力此刻不可用`}
-            description='部署依赖未就绪或探测失败。切到「未就绪」筛选可看到具体原因，修好后刷新本页即可复核。'
+            description='部署依赖未就绪或探测失败。修好后刷新本页即可复核。'
+            action={
+              <Button size='small' onClick={() => setFilter('unready')}>
+                查看未就绪
+              </Button>
+            }
           />
         )}
 

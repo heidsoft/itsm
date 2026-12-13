@@ -25,8 +25,12 @@ jest.mock('@/lib/i18n', () => ({
 }));
 
 jest.mock('@/lib/store/auth-store', () => ({
-  useAuthStore: (selector: (s: { currentTenant: { id: number } }) => unknown) =>
-    selector({ currentTenant: { id: 1 } }),
+  // 页面同时用 selector 读 currentTenant、用无参调用读 user.permissions；
+  // 只实现 selector 形态会让 usePermissions 解构 undefined 直接抛错。
+  useAuthStore: (selector?: (s: { currentTenant: { id: number } }) => unknown) =>
+    selector
+      ? selector({ currentTenant: { id: 1 } })
+      : { currentTenant: { id: 1 }, user: { permissions: [] } },
 }));
 
 jest.mock('@/lib/api/workflow-api', () => ({
@@ -75,10 +79,14 @@ async function selectProcessAndReadRateCard() {
     expect(screen.getByRole('combobox')).toBeInTheDocument();
   });
   await user.click(screen.getByRole('combobox'));
-  await waitFor(() => {
-    expect(screen.getByTitle('流程 A')).toBeInTheDocument();
+  // 页面会自动选中第一个流程，选中值与下拉项都带同一个 title，需要取下拉项。
+  const option = await waitFor(() => {
+    const candidates = screen.getAllByTitle('流程 A（flow_a）');
+    const dropdownOption = candidates.find(el => el.classList.contains('ant-select-item-option'));
+    expect(dropdownOption).toBeTruthy();
+    return dropdownOption!;
   });
-  await user.click(screen.getByTitle('流程 A'));
+  await user.click(option);
   await waitFor(() => {
     expect(mockedApi.getProcessMetrics).toHaveBeenCalled();
   });
