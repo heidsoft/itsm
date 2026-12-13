@@ -164,7 +164,7 @@ func (s *ChangeReviewService) ListMembers(ctx context.Context, boardType string,
 
 // UpdateMember 更新评审组成员（角色 / 激活状态）
 func (s *ChangeReviewService) UpdateMember(ctx context.Context, memberID, tenantID int, role string, isActive bool) (*dto.ChangeReviewMemberResponse, error) {
-	_, err := s.client.ChangeReviewMember.Query().
+	existing, err := s.client.ChangeReviewMember.Query().
 		Where(
 			changereviewmember.ID(memberID),
 			changereviewmember.TenantID(tenantID),
@@ -178,6 +178,23 @@ func (s *ChangeReviewService) UpdateMember(ctx context.Context, memberID, tenant
 		return nil, fmt.Errorf("failed to get member: %w", err)
 	}
 
+	// user_id 是不带 FK edge 的普通字段，历史导入/迁移可能留下指向他租用户或
+	// 已不存在用户的成员行（ListMembers 已有同类纵深防御）。身份回显必须在
+	// 请求租户内解析引用用户：无租户谓词的 User.Get 会把别租姓名/邮箱回显给
+	// 本租管理员，且 not-found 返回 nil+err 后继续解引用 user.Name 会 panic→500。
+	// 放在更新前解析：失败即整笔拒绝，不留「角色已改、响应失败」的半提交。
+	user, err := s.client.User.Query().
+		Where(entuser.ID(existing.UserID), entuser.TenantID(tenantID)).
+		Only(ctx)
+	if err != nil {
+		if ent.IsNotFound(err) {
+			// 与 AddMember 引用型资源缺失同口径；文案给出下一步（先移除该成员）。
+			return nil, common.NewBusinessError(common.ParamErrorCode,
+				"评审组成员关联的用户不存在或不属于当前租户，请先移除该成员", "")
+		}
+		return nil, fmt.Errorf("failed to get member user: %w", err)
+	}
+
 	member, err := s.client.ChangeReviewMember.UpdateOneID(memberID).
 		SetRole(role).
 		SetIsActive(isActive).
@@ -185,11 +202,6 @@ func (s *ChangeReviewService) UpdateMember(ctx context.Context, memberID, tenant
 	if err != nil {
 		s.logger.Errorw("Failed to update change review member", "error", err, "member_id", memberID)
 		return nil, fmt.Errorf("failed to update member: %w", err)
-	}
-
-	user, err := s.client.User.Get(ctx, member.UserID)
-	if err != nil {
-		s.logger.Warnw("Failed to get user info", "error", err, "user_id", member.UserID)
 	}
 
 	s.logger.Infow("Change review member updated", "member_id", memberID, "role", role, "is_active", isActive)

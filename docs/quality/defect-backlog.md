@@ -32,6 +32,19 @@
 - **验收证据**：修复前两例精确红（`[]int{1,2,3} should not contain 2 / 3`，姓名同样泄漏）；反向注入仅移除 `TenantIDEQ`（`MATCH_COUNT=1`，可编译）他租用户再次进入候选；`cp` + `cmp` 逐字恢复后两例全绿；`internal/services` 整包 `go test` 99.994s 全绿；build(`-p 1 -s -w`)/vet/pinned gofumpt v0.7.0 通过。详见 `test-coverage-matrix.md` 与 `release-gates.md` 的 r85 记录。
 > r86 更新：本轮基于 `origin/main@42555c9a0`，新增 QA-0331（CMDB 统一 CI 类型基线只给 8 类、缺 5 类统一抽象，商业场景 B/C 无落点，P1）。
 > r86 补登记：QA-0332（CI 属性模板既无种子也无前端入口，P1）—— 见文末与审计报告 §10.4，代码修复留作下一轮独立切片。
+> r81 更新：本轮基于 `origin/main@a9e4c1a1d`，新增 QA-0327（变更评审组成员更新跨租户身份回显 / 空引用 nil-deref 500）。
+
+## QA-0327 — 变更评审组成员更新跨租户身份回显 + 空引用 panic（P1，水平越权 + 500）
+
+- **严重程度**：P1（跨租户用户身份泄漏 + 可触发的服务端 panic→500；身份面属审计敏感数据）。
+- **影响范围**：`PUT /api/v1/change-review/members/:id`（`router/change_review_routes.go:16`，`change:write`）。`handlers/change_review/service.go::UpdateMember` 在成员行通过本租校验后，用无租户谓词的 `s.client.User.Get(ctx, member.UserID)` 解析引用用户并回显 `userName`/`email`。`ChangeReviewMember.user_id` 是不带 FK edge 的普通整数字段（`ent/schema/change_review_member.go:21`），历史导入/迁移可能留下指向他租用户或已不存在用户的成员行——`ListMembers` 已有同类纵深防御注释，但 UpdateMember 遗漏。
+- **复现步骤**：① 租户 A 管理员；② 构造租户 A 的成员行，`user_id` 指向租户 B 用户（Stranger B / cr-b@example.com）；③ `PUT /change-review/members/{id} {"role":"chair","isActive":false}`；④ 修复前返回 200，响应体含 `"userName":"Stranger B","email":"cr-b@example.com"`（跨租户 IDOR）。变体：成员 `user_id` 指向不存在的用户 → `User.Get` 返回 nil+err，仅告警后 `user.Name` 解引用 → gin.Recovery 转 500，且成员角色已被改（半提交）。
+- **根因**：① 身份回显的用户解析缺租户谓词（`User.Get` 实为 `Query().Where(ID(id)).Only()`）；② not-found 时继续解引用 nil `user`；③ 用户解析放在成员更新之后，失败留下「角色已改、响应失败」半提交；④ handler 用 `FailWithErr` 丢弃领域安全文案，统一压成「操作失败」。
+- **涉及代码**：`itsm-backend/handlers/change_review/service.go`（`UpdateMember`）、`itsm-backend/handlers/change_review/handler.go`（`UpdateMember` 改 `RespondError`）。零 schema / 迁移 / 路由 / 权限码 / API 契约 / 前端变更。
+- **修复**：在请求租户内以 `Where(entuser.ID(existing.UserID), entuser.TenantID(tenantID)).Only(ctx)` 解析引用用户，且放在成员更新之前；缺失返回 `NewBusinessError(ParamErrorCode, "评审组成员关联的用户不存在或不属于当前租户，请先移除该成员", "")`，整笔拒绝（更新未发生）；handler 改用 `RespondError(c, err, "操作失败")` 透出领域安全文案、未知错误仍回落兜底。
+- **回归用例**：`handlers/change_review/update_member_user_scope_test.go` 3 例——① 他租 user 引用不回显他租身份且零副作用（拒绝后角色/激活态未变）；② dangling user 引用是 4xx 而非 500、无半提交；③ 本租正常成员仍更新并正确回显本租姓名。
+- **验收证据**：修复前两例精确红（① 200 泄漏 `Stranger B`/`cr-b@example.com`；② 500 + 真实 nil-deref 堆栈）；反向注入仅移除租户谓词（`MATCH_COUNT=1`，可编译）→ ① 再红（200 泄漏）；`cp`+`cmp` 逐字恢复两文件 `BYTE_IDENTICAL` 后整包 `go test ./handlers/change_review/... -count=1` EXIT=0（8 存量 + 3 新例全绿）；build(`-p 1 -s -w`)/vet/pinned gofumpt v0.7.0/docs-gate --strict 8/8 全绿。详见 `test-coverage-matrix.md` §11。
+- **验证边界**：本轮零业务装配变更，未跑 Playwright / 场景 A–G / 真实 PG 并发 / 空卷首装 / 升级预检 / 备份恢复；缺陷在同步 HTTP 请求路径，集成测试足以确定性复现与回归。
 
 ## QA-0323 — 系统配置批量保存吞错、HTTP 200 假成功且半提交（P1）
 

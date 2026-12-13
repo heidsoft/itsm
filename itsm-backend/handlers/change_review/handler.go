@@ -91,7 +91,9 @@ func (h *Handler) UpdateMember(c *gin.Context) {
 	}
 	member, err := h.svc.UpdateMember(c.Request.Context(), id, tenantID, req.Role, req.IsActive)
 	if err != nil {
-		common.FailWithErr(c, err, "操作失败")
+		// 引用用户缺失/跨租户等业务拒绝自带可操作文案（先移除该成员），
+		// 走 RespondError 透出领域安全文案；未知错误仍回落「操作失败」。
+		common.RespondError(c, err, "操作失败")
 		return
 	}
 	common.Success(c, member)

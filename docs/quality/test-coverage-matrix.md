@@ -505,3 +505,19 @@ fix(incident): keep business recovery confirmation retryable)
 | 包级执行 | `go test -p 1 ./internal/services/ -count=1` EXIT=0（99.994s） |
 | 静态门禁 | `go build -p 1 -ldflags='-s -w' ./...`、`go vet ./internal/services/`、pinned gofumpt v0.7.0（两文件零输出） |
 | 证据口径 | SQLite 内存库 + 真实 ent + 真实 `ApprovalChainService.Evaluate`；未执行真实 PG、浏览器 E2E |
+
+## 15. V4.0 r81 — 变更评审组成员身份回显租户边界（QA-0327）
+
+| 项 | 内容 |
+|:---|:---|
+| 隔离树 / 基线 | `fix/v4-r81-change-review-member-tenant` / `origin/main@a9e4c1a1d`（未合并、未部署） |
+| 新增用例 | `itsm-backend/handlers/change_review/update_member_user_scope_test.go`（3 例，经真实 `SetupRoutes`+JWT+RBAC+ent sqlite） |
+| 用例 1 | 租户 A 成员行 `user_id` 指向租户 B 用户 → `PUT /members/:id` 不得 200、不得含 `Stranger B`/`cr-b@example.com`、须 4xx 且成员角色/激活态未变（零副作用） |
+| 用例 2 | 成员行 `user_id` 指向不存在用户 → 4xx 而非 500、不伪装成功、无半提交 |
+| 用例 3 | 本租正常成员 → 200、回显本租姓名 `Owner A`、角色真实落库（正控制） |
+| 修复前 | 用例 1 FAIL（200 + `"userName":"Stranger B","email":"cr-b@example.com"` 泄漏）；用例 2 FAIL（500 + `runtime error: invalid memory address or nil pointer dereference` 于 `UpdateMember`，body 空）；用例 3 PASS——精确红 |
+| 反向注入 | service.go 用户查询移除 `entuser.TenantID(tenantID)`（`MATCH_COUNT=1`，可编译）→ 用例 1 再红（200 泄漏 `Stranger B`），用例 2/3 绿 |
+| 恢复 | 两文件 `cp` + `cmp`，均 `BYTE_IDENTICAL`（EXIT=0） |
+| 包级结果 | `go test -p 1 ./handlers/change_review/... -count=1`：修复前 EXIT=1（2 FAIL / 1 PASS）、修复后 EXIT=0（8 存量 + 3 新例全绿）、反向注入 EXIT=1、逐字恢复 EXIT=0 |
+| 静态门禁 | `go build -p 1 -ldflags='-s -w' ./...` EXIT=0；`go vet ./handlers/change_review/...` EXIT=0；pinned gofumpt v0.7.0 三文件零输出；`DOCS_GATE_ARGS=--strict make docs-gate` 8/8 |
+| 未执行 | 全仓 `go test ./...`、真实浏览器 E2E / 场景 A–G / 真实 PG 并发 / 空卷首装复跑 / 升级预检 / 备份恢复：本轮未执行，不标记 Passed |
