@@ -306,3 +306,18 @@ SLA 方案 B（未确认不计时）← 产品拍板，单独立项
 | docs-gate run-all | 本地真实执行 | PASS（8/8） |
 | gate-at-head C.6 | 本地真实执行 | PASS（判定行一致，0 FAIL/0 WARN） |
 | Playwright E2E | 未执行 | NOT_RUN（零前端改动——前端通过 API 动态拉取 ciTypes，新类型自动可见；分支未部署，prod 为旧批次镜像） |
+
+### 10.4 本轮复盘登记（未修，下一轮切片）
+
+| ID | 发现 | 证据锚点（origin/main） | 严重度 | 影响 |
+|:---|:---|:---|:---:|:---|
+| QA-0332 | **CI 属性模板既无种子也无前端入口** | ① `ent/schema/ciattributedefinition.go` 模型完备（18 字段：type / required / unique / validation_rules / enum_values / reference_type / group_name / is_searchable / is_system）；② `router/cmdb_routes.go:72-84` 后端 CRUD 完整（列表 / 详情 / 增 / 改 / 删）；③ **前端 `app/(main)/cmdb/ci-types/page.tsx` 零 `attribute` 引用**，`lib/api/cmdb-api.ts` 无属性模板 API 封装；④ `pkg/seeder` 无 `seedCIAttribute*` 函数，属性模板亦不在 `manifest_digest.go` 任何组件摘要内 | P1 | 本轮补齐的 13 类 CI 类型是**空壳**——有类型名、无属性定义。运营人员在 UI 上无法为 `industrial_equipment` 定义「设备编号 / 厂商 / 位置 / 运行状态 / 维保计划」，也无法在 UI 上为 `runtime_instance` 定义「副本数 / 镜像 / 端口」。任务书「工业设备模型支持扩展属性、但不污染通用 CI 核心模型」无法落地 |
+| AUDIT-004 | `cmd/cmdb/main.go` 存在第二套 CI 类型清单（`cmdb_ci_*` 前缀，含 `cmdb_ci_business_service`），与主链路 `ciTypeDefinitions()` 的 code 命名完全不同 | `cmd/cmdb/main.go:245-263` vs `pkg/seeder/manifest_definitions.go:ciTypeDefinitions()` | P2 | 运营人员从独立 CMDB 入口与主链路建出的 CI 台账互不相通；主链路已补 `business_service`，独立入口是 `cmdb_ci_business_service` |
+
+**QA-0332 的修复建议（下一轮切片，非本轮）**：
+
+1. 新增 `seedCIAttributeDefinitions()`，与 CI 类型播种同事务、同组件（`cmdb-core`）落地；属性模板清单纳入 `manifest_digest.go` 的 `cmdb-core` 摘要（否则存量租户收不到新模板）。
+2. 属性模板必须绑定 `ci_type_id`——`CIAttributeDefinition` 已有 `(tenant_id, ci_type_id, name)` 唯一索引，天然支持「按类型挂模板」，符合「不污染通用 CI 核心模型」。
+3. 优先为 `industrial_equipment`（设备编号 / 厂商 / 位置 / 运行状态 / 维保计划）与 `runtime_instance`（副本数 / 镜像 / 端口）提供内置模板。
+4. 前端在 `cmdb/ci-types/page.tsx` 增加属性模板抽屉（按类型分组、表单校验、必填/唯一/枚举/引用类型编辑），复用现有 `cmdb-api.ts` 封装新增 5 个方法。
+5. 回归：播种幂等（同类型同属性名不重复）、摘要变更触发存量重放、前端组件测试覆盖「增删改属性模板」主路径。
