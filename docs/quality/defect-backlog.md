@@ -30,6 +30,7 @@
 - **修复**：用户详情改用 `client.User.Query().Where(user.ID(m.UserID), user.TenantIDEQ(tenantID), user.Active(true)).Only(ctx)`，缺失即静默跳过，与同文件兜底解析与管理端列表口径一致。
 - **回归用例**：并入既有 `internal/services/approval_chain_evaluation_test.go` 两例——① `TestEvaluateApprovalChain_ReviewMembersTenantScopedAndActive`（经公开 `Evaluate` 断言他租/停用都不进候选、本租活跃保留）；② `TestResolveReviewMembers_TenantScopedAndActive`（直接断言解析函数，防「只堵 Evaluate 一条路」假修复）。
 - **验收证据**：修复前两例精确红（`[]int{1,2,3} should not contain 2 / 3`，姓名同样泄漏）；反向注入仅移除 `TenantIDEQ`（`MATCH_COUNT=1`，可编译）他租用户再次进入候选；`cp` + `cmp` 逐字恢复后两例全绿；`internal/services` 整包 `go test` 99.994s 全绿；build(`-p 1 -s -w`)/vet/pinned gofumpt v0.7.0 通过。详见 `test-coverage-matrix.md` 与 `release-gates.md` 的 r85 记录。
+> r86 更新：本轮基于 `origin/main@42555c9a0`，新增 QA-0331（CMDB 统一 CI 类型基线只给 8 类、缺 5 类统一抽象，商业场景 B/C 无落点，P1）。
 
 ## QA-0323 — 系统配置批量保存吞错、HTTP 200 假成功且半提交（P1）
 
@@ -462,3 +463,15 @@ fix(incident): keep business recovery confirmation retryable)
 - **修复**：`if len(cfg.workDays) == 0 { cfg.workDays = defaultBusinessHoursConfig().workDays }` —— 与「未配置 work_days」同义（默认周一至周五），绝不放大成 24×7。
 - **回归用例**：并入既有 `engine_test.go` 两例——`TestParseBusinessHoursConfig_AllInvalidWorkDaysFailClosed`（work_days/workdays 两键：空表必回落默认工作日、周末不得被当工作日）、`TestComputeDeadlines_AllInvalidWorkDaysDoesNotHang`（端到端 3 秒超时锁不挂死 + 截止时间非 nil）。并入既有文件避免新增文件触发 C.6.4 棘轮。
 - **验收证据**：红前置两例精确红（parse 空表红 + 端到端 3 秒超时红证明真实挂死）；反向中和 fail-closed 后两例再次精确红，`cp`+`cmp` 逐字恢复后 sla 包全量 1.099s 全绿、gofumpt v0.7.0 零命中、哨兵=0。注：原承载 PR #283 含 7589 行删除（倒退分支，会回退 QA-0303 等），本轮从最新 main 干净隔离树只移植最小修复，见审计报告 §9.2。
+
+
+## QA-0331 — CMDB 统一 CI 类型基线只给 8 类，缺 5 类统一抽象（P1，商业场景 B/C 无落点）
+
+- **影响范围**：`itsm-backend/pkg/seeder/manifest_definitions.go` 的 `ciTypeDefinitions()`、`itsm-backend/config/seed/default.json` 的 `ci_types`。CMDB 建项的类型下拉开箱只有 8 项通用类型（server/database/network/storage/application/middleware/cloud_vm/kubernetes），任务书要求的 13 类统一 CI 抽象缺 `business_service` / `application_environment` / `deployment` / `runtime_instance` / `container` / `industrial_equipment`。后果：①「一个应用多套独立生产环境」的应用拓扑（服务→应用→环境→部署→实例）无法建模；②工业设备（制造设备维护场景 C）没有类型可挂，CI 台账退化为自由文本 `ci_type` 字段；③业务服务节点缺失，影响分析无法从技术资产跨到业务线。
+- **复现步骤**：① `ciTypeDefinitions()` 返回 8 条，逐一比对 13 类必需 code，缺 6 条；② `config/seed/default.json` 的 `ci_types` 同样只有 8 条；③ 全新部署后打开 CMDB 建项表单，类型下拉只有 8 项。
+- **根因**：CMDB 类型目录是数据驱动的（`ci_types` 表 + `CIAttributeDefinition` 属性模板 + 父子层级），模型层完备；但产品基线只铺了通用 IT 资产，未按统一 CI 抽象补齐。`business_service` 仅出现在独立 CMDB 兼容入口（`cmd/cmdb/main.go` 的 `cmdb_ci_business_service`）与工具入参枚举中，主链路基线未落地——双轨且主链缺失。
+- **涉及代码**：`itsm-backend/pkg/seeder/manifest_definitions.go`（`ciTypeDefinitions()`，+6 条）、`itsm-backend/config/seed/default.json`（`ci_types`，+6 行）、`itsm-backend/pkg/seeder/manifest_digest_test.go`（+2 个守卫测试）。零 schema / 迁移 / 路由 / 权限码 / API 契约 / 前端变更。
+- **修复**：①内置基线补齐到 13 类；②shipped default.json 同步补齐——该段合并语义是**整体替换**（`mergeSeedConfig` 对 `override.CITypes` 直接赋值；`expectedCITypes()` 在 JSON 非空时完全以 JSON 为准），两处不同步则补的类型永不生效；③历史 code `server`/`cloud_vm`/`kubernetes`/`network` 不重命名——它们被 `ci_type` 字段默认值 `"server"`、云发现投影 `ecs|cvm|ec2→cloud_vm` 与 `pod→kubernetes`、规范类型排序白名单硬编码依赖，重命名会让存量 CI 指向已不存在的类型并打断发现链路。
+- **升级路径**：内置清单已计入 `cmdb-core` 组件摘要（`manifest_digest.go` 的 `ci-type-default=` 条目），新增类型改变 checksum → 存量部署升级时 cmdb-core 重放 → `seedCITypes` 的「存在则跳过、不存在则创建」把新类型补进存量租户。零 DDL、零数据迁移。
+- **回归用例**：并入既有 `manifest_digest_test.go` 两例——`TestBuiltinCITypesCoverUnifiedCIabstraction`（13 类齐备且属性非空）、`TestShippedDefaultJSONCITypesMatchBuiltinBaseline`（双向一致：shipped 有而内置无、内置有而 shipped 无、同名属性漂移均须红）。并入既有文件避免 C.6.4 产物面棘轮。
+- **验收证据**：红前置精确红于「CI type baseline missing business_service」；两路反向注入（shipped 删 `industrial_equipment` → 精确红「would never be installed」；内置删 `business_service` → 两例各自精确红）后 `cp`+`cmp` 逐字恢复，哨兵=0；`pkg/seeder` 整包 22.674s 全绿；`internal/initialization` / `cmd/...` / `internal/services` 全绿；gofumpt v0.7.0 零命中、vet 通过、docs-gate 8/8、gate-at-head C.6 判定行一致 0 FAIL。详见 `docs/audit/product-audit.md` §10.2。

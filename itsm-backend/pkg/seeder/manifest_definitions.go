@@ -153,16 +153,40 @@ func standardChangeDefinitions() []StandardChangeSeed {
 	}
 }
 
+// ciTypeDefinitions 是 CMDB 统一 CI 抽象的产品基线。
+//
+// 词表覆盖两条主线：
+//   - 应用拓扑：business_service → application → application_environment →
+//     deployment → runtime_instance。一套应用可以有多套独立生产环境，
+//     同一应用不必覆盖全部平台。
+//   - 资源与设备：server(主机) / cloud_vm(虚拟机) / container /
+//     kubernetes(K8s 集群) / database / network(网络设备) / storage /
+//     industrial_equipment(工业设备) / middleware。
+//
+// 🔴 只增不改：既有 code（server/cloud_vm/kubernetes/network）被多处硬编码依赖
+// ——configurationitem.go 的 ci_type 字段默认值 "server"、云发现投影
+// discovery_ci_projection.go 的 ecs|cvm|ec2→cloud_vm 与 pod→kubernetes 映射、
+// 规范类型排序白名单 canonicalCITypeCodes。重命名会让存量 CI 指向已不存在的
+// 类型、并打断发现链路，因此本基线只做新增，历史 code 保持稳定。
+//
+// 该清单是 in-code 事实源，且已计入 cmdb-core 组件摘要（见 manifest_digest.go），
+// 因此新增类型会让已初始化部署重放 cmdb-core 组件并补齐存量租户，无需额外迁移。
 func ciTypeDefinitions() []CITypeSeed {
 	return []CITypeSeed{
+		{Name: "business_service", Description: "业务服务", Icon: "business-service", Color: "#0d6efd"},
+		{Name: "application", Description: "应用服务", Icon: "app", Color: "#6610f2"},
+		{Name: "application_environment", Description: "应用环境", Icon: "environment", Color: "#6f42c1"},
+		{Name: "deployment", Description: "部署单元", Icon: "deployment", Color: "#5a23c4"},
+		{Name: "runtime_instance", Description: "运行实例", Icon: "runtime", Color: "#3b0f91"},
 		{Name: "server", Description: "服务器", Icon: "server", Color: "#28a745"},
+		{Name: "cloud_vm", Description: "云虚拟机", Icon: "cloud", Color: "#6f42c1"},
+		{Name: "container", Description: "容器", Icon: "container", Color: "#20c997"},
+		{Name: "kubernetes", Description: "Kubernetes资源", Icon: "kubernetes", Color: "#20c997"},
 		{Name: "database", Description: "数据库", Icon: "database", Color: "#fd7e14"},
 		{Name: "network", Description: "网络设备", Icon: "network", Color: "#17a2b8"},
 		{Name: "storage", Description: "存储设备", Icon: "storage", Color: "#e83e8c"},
-		{Name: "application", Description: "应用服务", Icon: "app", Color: "#6610f2"},
+		{Name: "industrial_equipment", Description: "工业设备", Icon: "industrial", Color: "#dc3545"},
 		{Name: "middleware", Description: "中间件", Icon: "middleware", Color: "#e74c3c"},
-		{Name: "cloud_vm", Description: "云虚拟机", Icon: "cloud", Color: "#6f42c1"},
-		{Name: "kubernetes", Description: "Kubernetes资源", Icon: "kubernetes", Color: "#20c997"},
 	}
 }
 

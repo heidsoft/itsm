@@ -114,7 +114,13 @@
     {"name": "application", "description": "应用服务", "icon": "app", "color": "#6610f2", "is_active": true},
     {"name": "middleware", "description": "中间件", "icon": "middleware", "color": "#e74c3c", "is_active": true},
     {"name": "cloud_vm", "description": "云虚拟机", "icon": "cloud", "color": "#6f42c1", "is_active": true},
-    {"name": "kubernetes", "description": "Kubernetes资源", "icon": "kubernetes", "color": "#20c997", "is_active": true}
+    {"name": "kubernetes", "description": "Kubernetes资源", "icon": "kubernetes", "color": "#20c997", "is_active": true},
+    {"name": "business_service", "description": "业务服务", "icon": "business-service", "color": "#0d6efd", "is_active": true},
+    {"name": "application_environment", "description": "应用环境", "icon": "environment", "color": "#6f42c1", "is_active": true},
+    {"name": "deployment", "description": "部署单元", "icon": "deployment", "color": "#5a23c4", "is_active": true},
+    {"name": "runtime_instance", "description": "运行实例", "icon": "runtime", "color": "#3b0f91", "is_active": true},
+    {"name": "container", "description": "容器", "icon": "container", "color": "#20c997", "is_active": true},
+    {"name": "industrial_equipment", "description": "工业设备", "icon": "industrial", "color": "#dc3545", "is_active": true}
   ],
   "incident_categories": [
     {"name": "硬件故障", "code": "hardware", "description": "服务器、存储、网络设备等硬件故障"},

@@ -4,6 +4,8 @@ import (
 	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
+	"os"
+	"path/filepath"
 	"testing"
 
 	"itsm-backend/internal/authz"
@@ -110,4 +112,93 @@ func hasPrefixFrom(values []string, prefix string) bool {
 		}
 	}
 	return false
+}
+
+// The unified CI abstraction must ship as a product baseline. A fresh install
+// has to offer the whole vocabulary an operator needs to model an application
+// topology (service → application → environment → deployment → runtime) and
+// an industrial estate, otherwise the CMDB can only hold ad-hoc device rows
+// and the commercial scenarios B/C have nothing to hang their incidents on.
+//
+// The baseline is the in-code ciTypeDefinitions() list (already part of the
+// cmdb-core digest), so adding a type here also makes existing deployments
+// replay the cmdb-core component and receive the new type.
+func TestBuiltinCITypesCoverUnifiedCIabstraction(t *testing.T) {
+	definitions := ciTypeDefinitions()
+	require.NotEmpty(t, definitions)
+
+	byName := make(map[string]CITypeSeed, len(definitions))
+	for _, def := range definitions {
+		_, duplicated := byName[def.Name]
+		require.False(t, duplicated, "duplicate CI type %q", def.Name)
+		byName[def.Name] = def
+	}
+
+	// The 13-type unified CI abstraction the product contract commits to.
+	// Code names follow the shipped vocabulary (server/cloud_vm/kubernetes/network
+	// are the long-standing codes that the discovery projection and the ci_type
+	// column default depend on; they carry the host / virtual machine /
+	// kubernetes cluster / network device semantics).
+	required := []string{
+		"business_service",
+		"application",
+		"application_environment",
+		"deployment",
+		"runtime_instance",
+		"server",
+		"cloud_vm",
+		"container",
+		"kubernetes",
+		"database",
+		"network",
+		"storage",
+		"industrial_equipment",
+	}
+	for _, name := range required {
+		def, ok := byName[name]
+		require.True(t, ok, "CI type baseline missing %q", name)
+		require.NotEmpty(t, def.Description, "CI type %q must carry a description", name)
+		require.NotEmpty(t, def.Icon, "CI type %q must carry an icon", name)
+		require.NotEmpty(t, def.Color, "CI type %q must carry a color", name)
+	}
+}
+
+// The seeded baseline must not drift away from the built-in list: default.json
+// is a tenant override layer, and the merge semantics for ci_types replace the
+// whole list (expectedCITypes returns the JSON list whenever it is non-empty).
+// So the shipped file is what actually installs — if it disagrees with the
+// in-code baseline in either direction, one of the two promises is silently
+// broken: a JSON-only entry installs a type the product baseline does not
+// describe, and a baseline-only entry never reaches any deployment.
+func TestShippedDefaultJSONCITypesMatchBuiltinBaseline(t *testing.T) {
+	raw, err := os.ReadFile(filepath.Join("..", "..", "config", "seed", "default.json"))
+	require.NoError(t, err)
+
+	var shipped struct {
+		CITypes []CITypeSeed `json:"ci_types"`
+	}
+	require.NoError(t, json.Unmarshal(raw, &shipped))
+	require.NotEmpty(t, shipped.CITypes, "shipped default.json must carry a CI type baseline")
+
+	builtin := make(map[string]CITypeSeed, len(ciTypeDefinitions()))
+	for _, def := range ciTypeDefinitions() {
+		builtin[def.Name] = def
+	}
+	shippedNames := make(map[string]CITypeSeed, len(shipped.CITypes))
+	for _, def := range shipped.CITypes {
+		_, duplicated := shippedNames[def.Name]
+		require.False(t, duplicated, "duplicate CI type %q in shipped default.json", def.Name)
+		shippedNames[def.Name] = def
+
+		expected, ok := builtin[def.Name]
+		require.True(t, ok, "shipped default.json declares CI type %q that the built-in baseline does not define", def.Name)
+		assert.Equal(t, expected.Description, def.Description, "CI type %q description drifted", def.Name)
+		assert.Equal(t, expected.Icon, def.Icon, "CI type %q icon drifted", def.Name)
+		assert.Equal(t, expected.Color, def.Color, "CI type %q color drifted", def.Name)
+	}
+
+	for name := range builtin {
+		_, ok := shippedNames[name]
+		assert.True(t, ok, "built-in CI type %q is missing from shipped default.json and would never be installed", name)
+	}
 }
