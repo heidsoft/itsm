@@ -171,13 +171,25 @@ func standardChangeDefinitions() []StandardChangeSeed {
 //
 // 该清单是 in-code 事实源，且已计入 cmdb-core 组件摘要（见 manifest_digest.go），
 // 因此新增类型会让已初始化部署重放 cmdb-core 组件并补齐存量租户，无需额外迁移。
+// 内置属性模板只覆盖商业场景 B/C 与应用拓扑链直接依赖的 5 类，避免把未经验证的
+// 字段塞进通用 CI 核心模型。模板 JSON 契约与前端 attributeSchemaUtils 一致：
+// {fields:[{key,label,type,options?,required?,placeholder?}]}，type 取值
+// string/number/boolean/date/select。select 必须带非空 options。
+const (
+	businessServiceAttributeSchema        = `{"fields":[{"key":"service_owner","label":"服务负责人","type":"string","required":true},{"key":"service_tier","label":"服务等级","type":"select","options":["L1","L2","L3","L4"],"required":true}]}`
+	applicationEnvironmentAttributeSchema = `{"fields":[{"key":"environment_type","label":"环境类型","type":"select","options":["生产","预发","测试","开发"],"required":true},{"key":"region","label":"区域","type":"string"},{"key":"cluster","label":"集群","type":"string"}]}`
+	deploymentAttributeSchema             = `{"fields":[{"key":"deploy_platform","label":"部署平台","type":"select","options":["kubernetes","虚拟机","裸金属"],"required":true},{"key":"version","label":"部署版本","type":"string"},{"key":"deployed_at","label":"部署时间","type":"date"}]}`
+	runtimeInstanceAttributeSchema        = `{"fields":[{"key":"replica_count","label":"副本数","type":"number"},{"key":"image","label":"容器镜像","type":"string"},{"key":"port","label":"服务端口","type":"number"},{"key":"health_status","label":"健康状态","type":"select","options":["健康","降级","异常"]}]}`
+	industrialEquipmentAttributeSchema    = `{"fields":[{"key":"asset_code","label":"设备编号","type":"string","required":true},{"key":"manufacturer","label":"厂商","type":"string"},{"key":"location","label":"安装位置","type":"string"},{"key":"operating_status","label":"运行状态","type":"select","options":["运行","停机","检修","报废"],"required":true},{"key":"maintenance_plan","label":"维保计划","type":"date"}]}`
+)
+
 func ciTypeDefinitions() []CITypeSeed {
 	return []CITypeSeed{
-		{Name: "business_service", Description: "业务服务", Icon: "business-service", Color: "#0d6efd"},
+		{Name: "business_service", Description: "业务服务", Icon: "business-service", Color: "#0d6efd", AttributeSchema: businessServiceAttributeSchema},
 		{Name: "application", Description: "应用服务", Icon: "app", Color: "#6610f2"},
-		{Name: "application_environment", Description: "应用环境", Icon: "environment", Color: "#6f42c1"},
-		{Name: "deployment", Description: "部署单元", Icon: "deployment", Color: "#5a23c4"},
-		{Name: "runtime_instance", Description: "运行实例", Icon: "runtime", Color: "#3b0f91"},
+		{Name: "application_environment", Description: "应用环境", Icon: "environment", Color: "#6f42c1", AttributeSchema: applicationEnvironmentAttributeSchema},
+		{Name: "deployment", Description: "部署单元", Icon: "deployment", Color: "#5a23c4", AttributeSchema: deploymentAttributeSchema},
+		{Name: "runtime_instance", Description: "运行实例", Icon: "runtime", Color: "#3b0f91", AttributeSchema: runtimeInstanceAttributeSchema},
 		{Name: "server", Description: "服务器", Icon: "server", Color: "#28a745"},
 		{Name: "cloud_vm", Description: "云虚拟机", Icon: "cloud", Color: "#6f42c1"},
 		{Name: "container", Description: "容器", Icon: "container", Color: "#20c997"},
@@ -185,7 +197,7 @@ func ciTypeDefinitions() []CITypeSeed {
 		{Name: "database", Description: "数据库", Icon: "database", Color: "#fd7e14"},
 		{Name: "network", Description: "网络设备", Icon: "network", Color: "#17a2b8"},
 		{Name: "storage", Description: "存储设备", Icon: "storage", Color: "#e83e8c"},
-		{Name: "industrial_equipment", Description: "工业设备", Icon: "industrial", Color: "#dc3545"},
+		{Name: "industrial_equipment", Description: "工业设备", Icon: "industrial", Color: "#dc3545", AttributeSchema: industrialEquipmentAttributeSchema},
 		{Name: "middleware", Description: "中间件", Icon: "middleware", Color: "#e74c3c"},
 	}
 }
