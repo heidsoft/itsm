@@ -385,7 +385,13 @@ func resolveReviewMembers(ctx context.Context, client *ent.Client, tenantID int,
 	ids := make([]int, 0, len(members))
 	names := make([]string, 0, len(members))
 	for _, m := range members {
-		u, uerr := client.User.Get(ctx, m.UserID)
+		// 成员行的 user_id 是无 FK edge 的整数字段，历史脏数据 / 用户跨租户重装后
+		// 主键复用都可能让它指向他租用户；停用的成员用户同样无法登录、不能审批。
+		// 与同文件 resolveFallbackApprovers / handlers/change_review.ListMembers 同口径：
+		// 用户详情读取必须带租户谓词 + active，缺失则静默跳过而不是回显他租身份。
+		u, uerr := client.User.Query().
+			Where(user.ID(m.UserID), user.TenantIDEQ(tenantID), user.Active(true)).
+			Only(ctx)
 		if uerr != nil || u == nil {
 			continue
 		}

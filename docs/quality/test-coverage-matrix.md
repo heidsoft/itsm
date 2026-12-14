@@ -493,3 +493,15 @@ fix(incident): keep business recovery confirmation retryable)
 | 包级结果 | `go test ./handlers/ticket_rating/... ./common/... -count=1`：全 ok（ticket_rating 0.661s / common 0.568s / handlerctx / tenantctx） |
 | 静态门禁 | `go build -p 1 -ldflags='-s -w' ./...` EXIT=0；vet EXIT=0；pinned gofumpt v0.7.0 零输出；docs-gate --strict 8/8 |
 | 未执行 | 真实浏览器 E2E / 场景 A–G / 真实 PG 并发 / 空卷首装复跑 / 升级预检 / 备份恢复 / 两租户 IDOR 全矩阵：本轮未执行，不标记 Passed |
+## 14. r85 — 评审组审批人租户隔离（QA-0330）
+
+| 项 | 内容 |
+|:---|:---|
+| 基线 | `origin/main@42555c9a`（隔离树 `/private/tmp/itsm-r85-review-member-tenant`） |
+| 回归入口 | `internal/services/approval_chain_evaluation_test.go` 两例（并入既有文件，C.6.4 产物面仍 388） |
+| 判别性 | 修复前 2 例精确红（他租用户 id=2 / 停用用户 id=3 进入 ApproverIDs，姓名泄漏）；正控制（本租活跃成员保留）绿 |
+| 反向注入 | 仅移除 `TenantIDEQ` 谓词（`MATCH_COUNT=1`，可编译）→ 他租用户再次泄漏、精确红 |
+| 逐字恢复 | `cp` + `cmp` 与固定版字节一致，2 例全绿 |
+| 包级执行 | `go test -p 1 ./internal/services/ -count=1` EXIT=0（99.994s） |
+| 静态门禁 | `go build -p 1 -ldflags='-s -w' ./...`、`go vet ./internal/services/`、pinned gofumpt v0.7.0（两文件零输出） |
+| 证据口径 | SQLite 内存库 + 真实 ent + 真实 `ApprovalChainService.Evaluate`；未执行真实 PG、浏览器 E2E |

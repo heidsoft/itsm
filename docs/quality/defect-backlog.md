@@ -19,6 +19,17 @@
 - **修复**：`FailWithErr` → `RespondError`：分类成功透出领域安全文案；未分类（驱动错误等）回落 `操作失败`，`classifyError` 对未知错误返回 `ok=false` 保证不泄漏内部串。
 - **回归用例**：`handlers/ticket_rating/rating_error_message_test.go` 三例——三类业务拒绝的 message 必须包含各自可操作文案；另有一例未分类错误仍回落 generic、不含内部串（正控制）。复用同包 `newFixture`（真实 ent + SetupRoutes + JWT）。
 - **验收证据**：修复前三例精确红（message=`操作失败`，日志可见领域层已构造正确文案）；反向注入把 `RespondError` 改回 `FailWithErr`（`MATCH_COUNT=1`，可编译）三例再精确红；`cp`+`cmp` 逐字恢复后整包全绿（含既有 HTTP 契约 7 例）；`handlers/ticket_rating` 与 `common` 包 `go test` EXIT=0、vet/gofumpt v0.7.0 干净、docs-gate --strict 8/8、C.6.4 产物面 388=388 不变。
+> r85 更新：本轮基于 `origin/main@42555c9a`，新增 QA-0330（评审组审批人跨租户身份泄漏 + 停用成员可审批）。
+
+## QA-0330 — 变更审批链评审组解析注入他租审批人 / 停用成员（P1，跨租户身份泄漏 + 审批绕过）
+
+- **影响范围**：`review:REVIEW` / `review:EREVIEW` 审批链步骤（变更 / 服务申请的审批计划求值）。`resolveReviewMembers` 注释声明「租户隔离、仅活跃成员」，但成员行 `ChangeReviewMember.user_id` 是无 FK edge 的整数字段——历史脏数据、用户跨租户重装后主键复用都可能让它指向他租用户。旧实现只给成员行查询加 `TenantID` 谓词，用户详情却用无租户谓词的 `client.User.Get(ctx, m.UserID)` 解析，于是他租用户 ID + 姓名被注入本租变更审批链的 `ApproverIDs` / `ApproverNames`，外租人员成为本租变更的合法审批人（P0-04 租户隔离 + P0-01 审批归属一致性）；停用成员（`active=false`）同样被当成可审批人，指派给无法登录的账号会造成永久无人可批。
+- **复现步骤**：① 建租户 A、B；② 在 A 建 REVIEW 成员行，`user_id` 指向 B 的用户，另建一条指向 A 的停用用户和一条指向 A 的活跃用户；③ 用 `role="review:REVIEW"` 的审批链在租户 A 求值；④ 修复前 `ApproverIDs` 含 B 用户与停用用户 ID，`ApproverNames` 回显他租姓名。
+- **根因**：用户详情读取缺少租户谓词与 `active` 过滤；同文件 `resolveFallbackApprovers` 与 `handlers/change_review/service.go::ListMembers` 已有正确口径，唯独本路径遗漏。
+- **涉及代码**：`itsm-backend/internal/services/approval_chain_evaluation.go`（`resolveReviewMembers` 一处查询）。零 schema / 迁移 / 路由 / 权限码 / API 契约 / 前端变更。
+- **修复**：用户详情改用 `client.User.Query().Where(user.ID(m.UserID), user.TenantIDEQ(tenantID), user.Active(true)).Only(ctx)`，缺失即静默跳过，与同文件兜底解析与管理端列表口径一致。
+- **回归用例**：并入既有 `internal/services/approval_chain_evaluation_test.go` 两例——① `TestEvaluateApprovalChain_ReviewMembersTenantScopedAndActive`（经公开 `Evaluate` 断言他租/停用都不进候选、本租活跃保留）；② `TestResolveReviewMembers_TenantScopedAndActive`（直接断言解析函数，防「只堵 Evaluate 一条路」假修复）。
+- **验收证据**：修复前两例精确红（`[]int{1,2,3} should not contain 2 / 3`，姓名同样泄漏）；反向注入仅移除 `TenantIDEQ`（`MATCH_COUNT=1`，可编译）他租用户再次进入候选；`cp` + `cmp` 逐字恢复后两例全绿；`internal/services` 整包 `go test` 99.994s 全绿；build(`-p 1 -s -w`)/vet/pinned gofumpt v0.7.0 通过。详见 `test-coverage-matrix.md` 与 `release-gates.md` 的 r85 记录。
 
 ## QA-0323 — 系统配置批量保存吞错、HTTP 200 假成功且半提交（P1）
 

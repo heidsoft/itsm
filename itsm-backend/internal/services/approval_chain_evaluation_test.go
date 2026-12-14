@@ -401,3 +401,79 @@ func TestEvaluateApprovalChain_ActiveFallbackStillWorks(t *testing.T) {
 	assert.Equal(t, "pending", res.Levels[0].Status)
 	assert.False(t, res.Blocked)
 }
+
+// ---- 15. QA-0330：评审组审批人解析必须租户隔离 + 仅活跃成员 ----
+// resolveReviewMembers 注释声明「租户隔离、仅活跃成员」，但成员行 user_id 是无 FK
+// 整数的历史遗留字段：成员行经 TenantID 谓词筛出后，用户详情却用无租户谓词的
+// User.Get(ctx, m.UserID) 解析。历史脏数据（成员行指向他租用户 / 用户跨租户重装
+// 后主键复用）会把外租用户 ID 与姓名注入本租变更审批链，外租人员成为本租变更的
+// 合法审批人——既是跨租户身份泄漏，也是审批绕过（P0-04 + P0-01）。
+// 同样地，停用的成员用户（active=false）不应作为审批人，否则指派给无法登录的
+// 账号会造成永久无人可批；与主路径 resolveChainApprovers 的 Active(true) 口径一致。
+func TestEvaluateApprovalChain_ReviewMembersTenantScopedAndActive(t *testing.T) {
+	client, svc, ctx := newEvalClient(t)
+	defer client.Close()
+	tnA := mkEvalTenant(t, ctx, client, "rm-a")
+	tnB := mkEvalTenant(t, ctx, client, "rm-b")
+
+	// 本租活跃成员：正控制，必须仍被解析为审批人。
+	local := mkEvalUser(t, ctx, client, tnA.ID, "manager", "rm-local")
+	// 他租用户：成员行被塞进本租评审组（模拟历史脏数据 / 主键复用）。
+	stranger := mkEvalUser(t, ctx, client, tnB.ID, "manager", "rm-stranger")
+	// 本租停用用户：不得作为审批人。
+	inactive := mkEvalInactiveUser(t, ctx, client, tnA.ID, "rm-inactive")
+
+	for _, row := range []struct {
+		userID int
+	}{
+		{local.ID}, {stranger.ID}, {inactive.ID},
+	} {
+		_, err := client.ChangeReviewMember.Create().
+			SetUserID(row.userID).
+			SetType("REVIEW").
+			SetRole("member").
+			SetIsActive(true).
+			SetTenantID(tnA.ID).
+			Save(ctx)
+		require.NoError(t, err)
+	}
+
+	chain := mkChainEntity(t, ctx, client, tnA.ID, "change", []schema.ApprovalChainStep{
+		{Level: 1, Role: "review:REVIEW", Name: "评审组审批", IsRequired: true},
+	})
+	res, err := svc.Evaluate(ctx, chain, ApprovalEvalContext{TenantID: tnA.ID, EntityType: "change"}, nil)
+	require.NoError(t, err)
+	require.Len(t, res.Levels, 1)
+	ids := res.Levels[0].ApproverIDs
+	names := res.Levels[0].ApproverNames
+
+	assert.Contains(t, ids, local.ID, "本租活跃成员必须保留（防「一律拒绝」假修复）")
+	assert.Contains(t, names, local.Name)
+	assert.NotContains(t, ids, stranger.ID, "他租用户不得成为本租审批人")
+	assert.NotContains(t, names, stranger.Name, "他租用户姓名不得泄漏进本租审批链")
+	assert.NotContains(t, ids, inactive.ID, "停用成员不得作为审批人")
+	assert.NotContains(t, names, inactive.Name)
+}
+
+// 防「只删评审组路径」假修复：直接解析函数也必须租户隔离，
+// 保证除 Evaluate 之外的调用点同样安全。
+func TestResolveReviewMembers_TenantScopedAndActive(t *testing.T) {
+	client, _, ctx := newEvalClient(t)
+	defer client.Close()
+	tnA := mkEvalTenant(t, ctx, client, "rs-a")
+	tnB := mkEvalTenant(t, ctx, client, "rs-b")
+	local := mkEvalUser(t, ctx, client, tnA.ID, "manager", "rs-local")
+	stranger := mkEvalUser(t, ctx, client, tnB.ID, "manager", "rs-stranger")
+	inactive := mkEvalInactiveUser(t, ctx, client, tnA.ID, "rs-inactive")
+
+	for _, userID := range []int{local.ID, stranger.ID, inactive.ID} {
+		_, err := client.ChangeReviewMember.Create().
+			SetUserID(userID).SetType("EREVIEW").SetIsActive(true).SetTenantID(tnA.ID).Save(ctx)
+		require.NoError(t, err)
+	}
+
+	ids, names, err := resolveReviewMembers(ctx, client, tnA.ID, "EREVIEW")
+	require.NoError(t, err)
+	assert.ElementsMatch(t, []int{local.ID}, ids)
+	assert.ElementsMatch(t, []string{local.Name}, names)
+}
