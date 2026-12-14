@@ -109,6 +109,12 @@ func manifestDigestInputs(component string) ([]string, error) {
 		for _, ciType := range ciTypeDefinitions() {
 			inputs = append(inputs, fmt.Sprintf("ci-type-default=%s|%s|%s|%s",
 				ciType.Name, ciType.Description, ciType.Icon, ciType.Color))
+			// QA-0332：属性模板必须入摘要，否则模板变更不改变 cmdb-core 校验和，
+			// 已初始化租户升级时组件不重放，空壳类型永远拿不到内置模板。
+			if ciType.AttributeSchema != "" {
+				inputs = append(inputs, fmt.Sprintf("ci-attr-schema-default=%s|%s",
+					ciType.Name, ciType.AttributeSchema))
+			}
 		}
 		// 云服务类型入摘要：否则已初始化的部署看到的 cmdb-core 校验和不变，
 		// 新补的发现基线永远不会落到存量租户上。

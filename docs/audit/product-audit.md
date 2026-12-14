@@ -358,3 +358,49 @@ SLA 方案 B（未确认不计时）← 产品拍板，单独立项
 - 真实文档反向验证：把 commercial-readiness.md 中和回「未实现」→ 守卫精确报 `:57 :: QA-0303 marked not-implemented`；`cmp` 逐字恢复后 EXIT=0。
 
 **当前真实状态**：P0=0（QA-0303 已合并 main，代码核验闭合）。本轮为交付可信度切片：商业就绪文档与验收清单的 QA-0303 状态现已一致，且守卫覆盖从 1 份扩到清单声明的全部当前态状态文档。
+
+---
+
+## 14. 商业化交付审计 + QA-0332 内置属性模板（V4.0 r90，基准 `origin/main = ae55ad674`，2026-12-14）
+
+> 审计方法：所有结论回 `origin/main` 隔离树代码核验（`/private/tmp/itsm-r90-audit-p0`，账本 `2026-12-14-r90-commercial-p0`）。主树 HEAD `76c3602d7` 落后 34 提交、携带 60+ 项并行 WIP，全程只读未碰。开放 PR=0 / 开放 Issue=0（r89 已把 7 个 PR 全部收口）。
+> 边界：零 schema / 迁移 / 路由 / 权限码 / API 契约 / 前端变更；`attribute_schema` 列在 ent schema 中已存在，本轮只补数据面与校验和。
+
+### 14.1 真实 P0/P1 清单（r90 复核）
+
+| 级别 | 项 | r90 回代码结论 | 证据锚点 |
+|:---|:---|:---|:---|
+| P0 | QA-0303 值班确认回执 | **已关闭**（r89 前合入 main） | `internal/authz/catalog.go:199 on_call:acknowledge` + 迁移 + handler/路由测试 |
+| P0 | QA-0326 SLA 全非法工作日挂死 | **已关闭** | `service/sla/engine.go` fail-closed + 两判别测试 |
+| P0 | BPMN 首任务错误归属提交人 | **不成立**（设计如此且有回归锁） | `internal/services/bpmn_process_executor.go:1198` `resolveTaskAssignment`：审批节点过滤发起人、声明候选池不被兜底抢占；`instance_tasks_and_start_owner_test.go` 锁住手动起流回落发起人 |
+| P0 | SLA 暂停/恢复生命周期不对称 | **不成立**（已实现且同事务） | `internal/services/sla_monitor_service.go:1118/1249` Pause/Resume 同事务 + `recycleResolvedViolations` 回收；`handlers/ticket/handler_sla_pause_test.go` 端到端锁 |
+| P0 | 分派给离职/停用用户致工单卡死 | **不成立**（分派路径已过滤 active） | `internal/services/ticket_service.go:782/1386/2179`、`incident_service.go:202/894`、`approval_chain_evaluation.go:302/393` 均带 `ActiveEQ(true)` + 租户谓词 |
+| P1 | **QA-0332 CI 类型是空壳（无属性模板）** | **本轮修复** | 见 14.2 |
+| P1 | QA-0331 13 类 CI 类型基线 | 已关闭（r86） | `ciTypeDefinitions()` 14 类 + default.json 同步 + 双向守卫 |
+| P1 | QA-0304 主树 WIP 污染 | 持续隔离（本轮未碰主树） | 会话账本 + 隔离树 |
+| P1 | QA-0305 场景 A–G E2E 证据包 | 未执行（prod 旧镜像、无部署授权） | NOT_RUN，不伪造 |
+| P2 | AUDIT-004 `cmd/cmdb` 第二套词表 | 开放 | `cmd/cmdb/main.go:245-263` |
+
+### 14.2 本轮选定切片：QA-0332 内置属性模板
+
+**问题**：r86 补齐的 13 类统一 CI 抽象只有 name/description/icon/color，`CIType.attributeSchema` 恒为空。前端 CI 创建/编辑/详情表单以该字段为权威来源（`ci-editor-shared.ts:196 normalizeSchemaFields`、`CIBasicInfo.tsx:41`），因此空模板 = 工业设备没有「设备编号/厂商/位置/运行状态/维保计划」，应用拓扑没有「副本数/镜像/端口」——任务书场景 B/C 无落点。
+
+**根因（回代码核验后的修正）**：r86 台账把缺口定位在 `CIAttributeDefinition` 表「无种子无前端入口」。r87 已核实前端 `admin/cmdb-types/page.tsx` 有完整属性模板编辑器；本轮进一步核实前端**从不调用** `/cmdb/attributes/*` CRUD（仅 `types/cmdb.ts` 有类型声明），真实消费路径是 `CIType.attributeSchema`。所以缺口不是「二级表没种子」，而是「seeder 从未写一级字段」。
+
+**修复**：
+1. `CITypeSeed` 增加 `AttributeSchema` 字段，`ciTypeDefinitions()` 为 5 类商业关键类型内置模板（business_service / application_environment / deployment / runtime_instance / industrial_equipment）。
+2. `seedCITypes` 创建时写入模板；对存量租户已存在但模板为空（`AttributeSchemaIsNil()`）的行回填，**绝不覆盖租户自定义模板**。
+3. `config/seed/default.json` 的 `ci_types` 同步模板（该段是整体替换语义，两处必须一致，否则内置模板永不安装）。
+4. `manifest_digest.go` 的 `cmdb-core` 摘要纳入 `ci-attr-schema-default=`，模板变更触发存量重放。
+
+**回归测试（4 例，TDD 红→绿）**：`manifest_digest_test.go` 三例（内置模板字段齐备、shipped JSON 双向一致且非空、摘要覆盖模板）+ `cloud_service_baseline_test.go` 一例（真实 seeder 落地、存量回填、保留自定义、幂等）。
+
+**反向验证**：中和创建写模板 → 装配用例精确红在「CI type deployment attribute template must be installed」；恢复后中和回填分支 → 精确红在「upgrade must backfill empty attribute template for business_service」；两次 `cp`+`cmp` 逐字恢复，哨兵=0。
+
+**依赖关系更新**：
+
+```
+QA-0331 13类CI基线（已合 main）
+  └─ QA-0332 属性模板（本轮修复，待 PR 审批）  ← 场景 B/C 从「有类型无字段」变为可建模
+      └─ QA-0305 场景 B/C E2E 证据包（前置：prod 重建 + 部署授权）
+```

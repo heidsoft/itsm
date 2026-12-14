@@ -5,6 +5,7 @@ import (
 	"testing"
 
 	"itsm-backend/ent"
+	"itsm-backend/ent/citype"
 	"itsm-backend/ent/cloudservice"
 	"itsm-backend/ent/predicate"
 	"itsm-backend/ent/tenant"
@@ -120,4 +121,74 @@ func TestCMDBCoreComponentInstallsCloudServiceBaseline(t *testing.T) {
 
 	require.Equal(t, len(cloudServiceTypeDefinitions()),
 		countCloudServices(t, seeder, ctx, target.ID, cloudservice.IsSystem(true)))
+}
+
+// QA-0332 装配点回归：模板必须经真实 seedCITypes 落到 CIType 行，且升级重放时
+// 只回填空模板、不覆盖租户自定义模板。只测 manifest 常量无法发现「常量有了但
+// seeder 不写库」的假绿（同 R79-1「方法存在 != 被调用」判据）。
+func TestSeedCITypesInstallsAndBackfillsAttributeTemplates(t *testing.T) {
+	seeder, ctx := newTestSeeder(t, tenantmode.DeploymentModePrivate)
+	seeder.seedDefaultTenant(ctx)
+
+	defs := ciTypeDefinitions()
+	templated := make(map[string]string)
+	for _, def := range defs {
+		if def.AttributeSchema != "" {
+			templated[def.Name] = def.AttributeSchema
+		}
+	}
+	require.NotEmpty(t, templated)
+
+	// 1. 全新安装：模板随类型一起写入。
+	target := newCloudServiceTenant(t, seeder, ctx, "ci-attr-fresh")
+	scoped := seeder.withBaselineTenant(target.ID)
+	require.NoError(t, scoped.seedCITypes(ctx))
+
+	for name, schema := range templated {
+		got, err := seeder.client.CIType.Query().Where(
+			citype.TenantIDEQ(target.ID), citype.NameEQ(name),
+		).Only(ctx)
+		require.NoError(t, err, "CI type %s must be installed", name)
+		require.Equal(t, schema, got.AttributeSchema, "CI type %s attribute template must be installed", name)
+	}
+
+	// 2. 存量升级：预置类型已存在但模板为空 -> 回填内置模板。
+	upgrade := newCloudServiceTenant(t, seeder, ctx, "ci-attr-upgrade")
+	seeded := seeder.withBaselineTenant(upgrade.ID)
+	// 先以清模板的方式预置（模拟 r86 之前装好的租户）。
+	for _, def := range defs {
+		_, err := seeder.client.CIType.Create().
+			SetName(def.Name).SetDescription(def.Description).SetIcon(def.Icon).SetColor(def.Color).
+			SetTenantID(upgrade.ID).Save(ctx)
+		require.NoError(t, err)
+	}
+	require.NoError(t, seeded.seedCITypes(ctx))
+
+	for name, schema := range templated {
+		got, err := seeder.client.CIType.Query().Where(
+			citype.TenantIDEQ(upgrade.ID), citype.NameEQ(name),
+		).Only(ctx)
+		require.NoError(t, err)
+		require.Equal(t, schema, got.AttributeSchema, "upgrade must backfill empty attribute template for %s", name)
+	}
+
+	// 3. 重放不得覆盖租户自定义模板。
+	custom := `{"fields":[{"key":"custom_field","label":"租户自定义","type":"string"}]}`
+	_, err := seeder.client.CIType.Update().
+		Where(citype.TenantIDEQ(upgrade.ID), citype.NameEQ("industrial_equipment")).
+		SetAttributeSchema(custom).Save(ctx)
+	require.NoError(t, err)
+	require.NoError(t, seeded.seedCITypes(ctx))
+
+	got, err := seeder.client.CIType.Query().Where(
+		citype.TenantIDEQ(upgrade.ID), citype.NameEQ("industrial_equipment"),
+	).Only(ctx)
+	require.NoError(t, err)
+	require.Equal(t, custom, got.AttributeSchema, "replay must preserve tenant-customized attribute template")
+
+	// 4. 幂等：再次执行既不报错也不新增行。
+	require.NoError(t, seeded.seedCITypes(ctx))
+	count, err := seeder.client.CIType.Query().Where(citype.TenantIDEQ(upgrade.ID)).Count(ctx)
+	require.NoError(t, err)
+	require.Equal(t, len(defs), count, "replay must not create duplicate CI types")
 }

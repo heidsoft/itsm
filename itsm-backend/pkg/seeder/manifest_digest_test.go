@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"os"
 	"path/filepath"
+	"strings"
 	"testing"
 
 	"itsm-backend/internal/authz"
@@ -69,7 +70,14 @@ func TestManifestDigestInputsCoverTheirComponents(t *testing.T) {
 
 	cmdb, err := manifestDigestInputs("cmdb-core")
 	require.NoError(t, err)
-	assert.Len(t, cmdb, len(ciTypeDefinitions())+len(cloudServiceTypeDefinitions()))
+	// QA-0332：带内置属性模板的类型各额外贡献一条 ci-attr-schema-default 摘要。
+	withTemplate := 0
+	for _, def := range ciTypeDefinitions() {
+		if def.AttributeSchema != "" {
+			withTemplate++
+		}
+	}
+	assert.Len(t, cmdb, len(ciTypeDefinitions())+len(cloudServiceTypeDefinitions())+withTemplate)
 	// 发现基线必须进摘要：只加 seed helper 不改校验和的话，存量安装的
 	// cmdb-core 会被判成「已按同一版本装好」，新租户能建账号但发现任务
 	// 永远在 load cloud service 处失败。
@@ -201,4 +209,87 @@ func TestShippedDefaultJSONCITypesMatchBuiltinBaseline(t *testing.T) {
 		_, ok := shippedNames[name]
 		assert.True(t, ok, "built-in CI type %q is missing from shipped default.json and would never be installed", name)
 	}
+}
+
+// QA-0332 回归锁（V4.0 r90）：13 类统一 CI 抽象命中后，商业场景 C（制造企业设备维护）
+// 与场景 B（物流仓储运维）需要的内置属性模板仍缺席——seeder 只写 name/description/icon/color，
+// CIType.attributeSchema 始终为空。前端 CI 创建/编辑/详情表单以 attributeSchema 为权威来源
+// （ci-editor-shared.ts normalizeSchemaFields / CIBasicInfo.tsx），因此空模板 = 工业设备没有
+// 设备编号/厂商/位置/运行状态/维保计划字段，应用拓扑没有副本数/镜像/端口字段。
+// 这里把模板作为「产品基线」锁进 builtin 清单与 shipped default.json 双向一致。
+func TestBuiltinCITypesCarryCommercialAttributeTemplates(t *testing.T) {
+	definitions := ciTypeDefinitions()
+	byName := make(map[string]CITypeSeed, len(definitions))
+	for _, def := range definitions {
+		byName[def.Name] = def
+	}
+
+	// 每类必须给出的字段键：覆盖任务书场景 B/C 与应用拓扑链的关键扩展属性。
+	requiredFields := map[string][]string{
+		"industrial_equipment":    {"asset_code", "manufacturer", "location", "operating_status", "maintenance_plan"},
+		"runtime_instance":        {"replica_count", "image", "port", "health_status"},
+		"application_environment": {"environment_type", "region", "cluster"},
+		"deployment":              {"deploy_platform", "version", "deployed_at"},
+		"business_service":        {"service_owner", "service_tier"},
+	}
+	for name, fields := range requiredFields {
+		def, ok := byName[name]
+		require.True(t, ok, "CI type baseline missing %q", name)
+		require.NotEmpty(t, def.AttributeSchema, "CI type %q must carry a built-in attribute template (QA-0332)", name)
+
+		var schema struct {
+			Fields []map[string]interface{} `json:"fields"`
+		}
+		require.NoError(t, json.Unmarshal([]byte(def.AttributeSchema), &schema),
+			"CI type %q attribute template must be valid JSON", name)
+		keys := make(map[string]bool, len(schema.Fields))
+		for _, field := range schema.Fields {
+			if key, ok := field["key"].(string); ok {
+				keys[key] = true
+			}
+		}
+		for _, field := range fields {
+			assert.True(t, keys[field], "CI type %q attribute template missing field %q", name, field)
+		}
+	}
+}
+
+// 与 CI 类型基线同理：default.json 是租户覆盖层，ci_types 整体替换内置清单。
+// 属性模板必须在两处同步，否则「内置有、shipped 无」的模板永不到达任何部署。
+func TestShippedDefaultJSONAttributeTemplatesMatchBuiltin(t *testing.T) {
+	raw, err := os.ReadFile(filepath.Join("..", "..", "config", "seed", "default.json"))
+	require.NoError(t, err)
+
+	var shipped struct {
+		CITypes []CITypeSeed `json:"ci_types"`
+	}
+	require.NoError(t, json.Unmarshal(raw, &shipped))
+
+	builtin := make(map[string]CITypeSeed, len(ciTypeDefinitions()))
+	for _, def := range ciTypeDefinitions() {
+		builtin[def.Name] = def
+	}
+	templated := 0
+	for _, def := range shipped.CITypes {
+		expected, ok := builtin[def.Name]
+		require.True(t, ok, "shipped default.json declares unknown CI type %q", def.Name)
+		assert.Equal(t, expected.AttributeSchema, def.AttributeSchema,
+			"CI type %q attribute template drifted between builtin and shipped default.json (would never be installed)", def.Name)
+		if expected.AttributeSchema != "" {
+			templated++
+			assert.NotEmpty(t, def.AttributeSchema,
+				"CI type %q built-in template is missing from shipped default.json", def.Name)
+		}
+	}
+	require.GreaterOrEqual(t, templated, 5, "shipped default.json must carry the commercial attribute templates")
+}
+
+// 组件摘要必须覆盖属性模板：否则存量部署的 cmdb-core 校验和不变，
+// 升级时组件不重放，已装好的租户永远拿不到新模板。
+func TestCMDBCoreDigestCoversAttributeTemplates(t *testing.T) {
+	inputs, err := manifestDigestInputs("cmdb-core")
+	require.NoError(t, err)
+	joined := strings.Join(inputs, "\n")
+	assert.Contains(t, joined, "ci-attr-schema-default=industrial_equipment|",
+		"cmdb-core digest must include CI attribute templates so upgrades replay the component")
 }

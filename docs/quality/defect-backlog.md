@@ -497,7 +497,7 @@ fix(incident): keep business recovery confirmation retryable)
 - **复现步骤**：① `grep -rn "seedCIAttribute" itsm-backend/pkg/seeder/` → 零命中；② 全新部署后查 `ci_attribute_definitions` → 空表；③ 打开 CMDB「配置项类型」页 → 无属性模板入口；④ `GET /api/v1/cmdb/ci-types/:id/attributes` 返回空数组。
 - **根因**：属性模板是「类型 → 属性」的二级数据模型，产品基线只覆盖了一级（CI 类型），二级既无种子也无 UI 入口。
 - **修复建议（下一轮切片）**：① 新增 `seedCIAttributeDefinitions()`，与 CI 类型同事务、同组件（`cmdb-core`）落地，属性模板清单必须纳入 `cmdb-core` 摘要——否则存量租户收不到新模板；② 属性模板绑定 `ci_type_id`（表已有 `(tenant_id, ci_type_id, name)` 唯一索引，天然支持按类型挂模板，符合「不污染通用 CI 核心模型」）；③ 优先为 `industrial_equipment` 与 `runtime_instance` 提供内置模板；④ 前端在 `cmdb/ci-types/page.tsx` 增加属性模板抽屉（按类型分组、必填/唯一/枚举/引用类型编辑），`cmdb-api.ts` 补 5 个方法；⑤ 回归：播种幂等、摘要变更触发存量重放、前端组件测试覆盖属性模板增删改主路径。
-- **验收证据**：待回填（本轮仅登记，未写实现代码）。
+- **验收证据**：**V4.0 r90 已修复，待 PR 审批**。回代码复核修正根因：前端 `admin/cmdb-types/page.tsx` 已有完整属性模板编辑器（r87 结论），且前端从不调用 `/cmdb/attributes/*` CRUD（仅 `types/cmdb.ts` 声明），真实消费路径是 `CIType.attributeSchema`（`ci-editor-shared.ts:196` / `CIBasicInfo.tsx:41`）。缺口是 seeder 从未写该字段，不是二级表无种子。修复：`CITypeSeed` 增 `AttributeSchema`，`ciTypeDefinitions()` 为 business_service/application_environment/deployment/runtime_instance/industrial_equipment 5 类内置模板；`seedCITypes` 创建时写入并对存量空模板（NULL）按 `AttributeSchemaIsNil()` 回填、不覆盖租户自定义；`default.json` 同步（整体替换语义）；`cmdb-core` 摘要纳入 `ci-attr-schema-default=` 以触发存量重放。4 例判别测试（含真实 seeder 装配），两路反向中和精确红、`cmp` 逐字恢复。零 schema/迁移/路由/权限码/API/前端。细节见 `docs/audit/product-audit.md` §14。
 
 ## AUDIT-004 — `cmd/cmdb/main.go` 存在第二套 CI 类型清单，与主链路 code 命名不同（P2）
 

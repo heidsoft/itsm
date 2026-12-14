@@ -197,6 +197,9 @@ type CITypeSeed struct {
 	Description string `json:"description"`
 	Icon        string `json:"icon"`
 	Color       string `json:"color"`
+	// AttributeSchema 是该类型的内置属性模板（JSON 文本，契约见 attributeSchemaUtils）。
+	// 前端 CI 创建/编辑/详情表单以 CIType.attributeSchema 为权威来源；不填则类型为空壳。
+	AttributeSchema string `json:"attribute_schema,omitempty"`
 	// IsActive 缺省为启用：预置 CI 类型应开箱可用，配置省略时不得隐式禁用
 	IsActive *bool `json:"is_active"`
 }
@@ -2435,13 +2438,30 @@ func (s *Seeder) seedCITypes(ctx context.Context) error {
 
 	created := 0
 	for _, ciType := range s.expectedCITypes() {
-		exists, err := s.client.CIType.Query().
+		existing, err := s.client.CIType.Query().
 			Where(citype.TenantIDEQ(t.ID), citype.NameEQ(ciType.Name)).
-			Exist(ctx)
-		if err != nil {
+			Only(ctx)
+		if err != nil && !ent.IsNotFound(err) {
 			return fmt.Errorf("check CI type %s: %w", ciType.Name, err)
 		}
-		if exists {
+		if err == nil {
+			// 存量升级（QA-0332）：r86 之前装好的租户已有这 14 类但没有属性模板。
+			// 只在模板为空时回填内置模板；租户已自定义过的模板一律保留，
+			// 否则每次 cmdb-core 重放都会覆盖运营人员改过的字段。
+			if existing.AttributeSchema == "" && ciType.AttributeSchema != "" {
+				// attribute_schema 是可空列：未设置的行在库里是 NULL（Go 侧读成 ""），
+				// 因此回填条件必须用 IsNil，用 EQ("") 会漏掉所有存量空模板行。
+				if err := s.client.CIType.Update().
+					Where(
+						citype.ID(existing.ID),
+						citype.TenantIDEQ(t.ID),
+						citype.AttributeSchemaIsNil(),
+					).
+					SetAttributeSchema(ciType.AttributeSchema).
+					Exec(ctx); err != nil {
+					return fmt.Errorf("backfill CI type %s attribute template: %w", ciType.Name, err)
+				}
+			}
 			continue
 		}
 		builder := s.client.CIType.Create().
@@ -2450,6 +2470,10 @@ func (s *Seeder) seedCITypes(ctx context.Context) error {
 			SetIcon(ciType.Icon).
 			SetColor(ciType.Color).
 			SetTenantID(t.ID)
+		// 内置模板随类型一起落地：前端 CI 表单以 CIType.attributeSchema 为权威来源。
+		if ciType.AttributeSchema != "" {
+			builder.SetAttributeSchema(ciType.AttributeSchema)
+		}
 		// 仅在配置显式声明时覆盖；省略时保持 schema 默认 is_active=true，
 		// 避免 Go 零值 false 把预置类型隐式种为禁用。
 		if ciType.IsActive != nil {
