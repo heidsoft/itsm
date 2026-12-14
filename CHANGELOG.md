@@ -340,6 +340,8 @@ fix(incident): keep business recovery confirmation retryable)
   格式非法拒绝、ROADMAP 脱节五类场景。同时完成治理文档真实复审并更新复审日期。
   本轮不涉及任何后端代码、Schema、迁移、路由、权限码、API 契约与前端变更。
 
+- **Fix（SLA 截止时间计算 / 全非法工作日配置挂死，QA-0326 P0，V4.0 r84）**：`parseBusinessHoursConfig` 在用户提交的 `work_days`/`workdays` 全部越界（如 `[8]`/`[0]`）或类型不符时，会把工作日表清成空 map；`nextWorkDayStart` 的 `for !isWorkDay` 循环因此永远为真，SLA 响应/解决截止时间计算把请求 goroutine 永久挂死。fail-closed 回落到默认周一至周五（与「未配置 work_days」同义，绝不放大成 24x7）。零 schema/迁移/路由/权限码/API 契约/前端变更，仅 `service/sla/engine.go` +8 行。两个判别测试：parse 层锁「空表必回落默认工作日且不含周末」、端到端用 3 秒超时锁「ComputeDeadlines 不再挂死」。红前置两例精确红（parse 层空表红、端到端 3 秒超时红证明真实挂死）；反向中和 fail-closed 后两例再次精确红，`cmp` 逐字恢复后 sla 包全绿、哨兵=0。注：原承载该修复的 PR #283 基于很旧基线、含 7589 行删除（会回退已合并的 QA-0303 回执与 BPMN 版本试运行等），本轮从最新 main 干净隔离树只移植此最小修复，不接 #283 倒退分支。
+
 
 ## [1.6.73] - 2026-12-08
 

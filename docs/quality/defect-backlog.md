@@ -7,6 +7,7 @@
 > r60 更新：本轮基于 `origin/main@0439958cd2`，新增 QA-0320（问题重开未回写 SLA 权威状态）。
 > r66 更新：本轮基于 `origin/main@8e4b98fe4`，新增 QA-0322（批量删除假成功 / 跨租户 ID 静默跳过）。
 > r73 更新：本轮基于 `origin/main@bd4365515`，新增 QA-0323（系统配置批量保存假成功 / 半提交）。
+> r84 更新：本轮基于 `origin/main@42555c9a0`，登记并修复 QA-0326（全非法工作日配置导致 SLA 截止时间无限循环挂死，P0）。
 
 ## QA-0323 — 系统配置批量保存吞错、HTTP 200 假成功且半提交（P1）
 
@@ -424,3 +425,12 @@ fix(incident): keep business recovery confirmation retryable)
 - **修复**：页长统一为 10，`loadData(page=1)` 传服务端分页并消费 `total`；分页器受控翻页，失败时进入 error 态、清空列表/total/统计并保留重试入口。零 schema/迁移/权限码/路由/API 契约变更。
 - **回归**：`workflow/instances/__tests__/page.test.tsx` 新增两例（服务端分页可达第 2 页、失败错误态与重试），原有防抖/乱序两例保留。
 - **验收证据**：修复前 2 新例精确红（pageSize=50≠10；找不到「实例列表加载失败」），既有 2 例绿；两路反向注入各精确红 1 例、`cmp` 逐字恢复后 4/4 绿；`tsc`/eslint/lint:antd 干净。详见 `test-coverage-matrix.md` §6。
+## QA-0326 — 全非法工作日配置导致 SLA 截止时间计算无限循环挂死（P0）
+
+- **影响范围**：`itsm-backend/service/sla/engine.go` 的 `parseBusinessHoursConfig` / `isWorkDay` / `nextWorkDayStart` / `adjustToBusinessHoursStart`。任何启用业务时间窗口（非 24×7）的 SLA 策略，一旦保存了全越界或类型不符的 `work_days`（如 `[8,9]` / `[0]` / `["Monday"]`），`workDays` 成空 map，`nextWorkDayStart` 的 `for !isWorkDay` 恒真无限推进日期，SLA 响应/解决截止时间计算把请求 goroutine 永久挂死。工单/事件创建与该租户 SLA 监控扫描均会堆积挂死 goroutine，可致服务整体不可用。
+- **复现步骤**：① `parseBusinessHoursConfig({"work_days":[8,9],"start_time":"09:00","end_time":"18:00"})` → `workDays` 为空 map；② `ComputeDeadlines` 传入该 BusinessHours + 任一 Monday 起始时间 → 3 秒内不返回（修复前）；③ parse 层断言 `len(cfg.workDays)==0` 直接成立。
+- **根因**：配置归一化缺少 fail-closed 边界。「非法配置」被静默归一成「无任何工作日」，下游循环把「无工作日」当有限状态处理，形成活锁。
+- **涉及代码**：仅 `itsm-backend/service/sla/engine.go`（`parseDays()` 后 +8 行守卫）。零 schema / 迁移 / 路由 / 权限码 / API 契约 / 前端变更。
+- **修复**：`if len(cfg.workDays) == 0 { cfg.workDays = defaultBusinessHoursConfig().workDays }` —— 与「未配置 work_days」同义（默认周一至周五），绝不放大成 24×7。
+- **回归用例**：并入既有 `engine_test.go` 两例——`TestParseBusinessHoursConfig_AllInvalidWorkDaysFailClosed`（work_days/workdays 两键：空表必回落默认工作日、周末不得被当工作日）、`TestComputeDeadlines_AllInvalidWorkDaysDoesNotHang`（端到端 3 秒超时锁不挂死 + 截止时间非 nil）。并入既有文件避免新增文件触发 C.6.4 棘轮。
+- **验收证据**：红前置两例精确红（parse 空表红 + 端到端 3 秒超时红证明真实挂死）；反向中和 fail-closed 后两例再次精确红，`cp`+`cmp` 逐字恢复后 sla 包全量 1.099s 全绿、gofumpt v0.7.0 零命中、哨兵=0。注：原承载 PR #283 含 7589 行删除（倒退分支，会回退 QA-0303 等），本轮从最新 main 干净隔离树只移植最小修复，见审计报告 §9.2。
