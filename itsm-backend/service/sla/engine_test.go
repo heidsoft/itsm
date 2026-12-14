@@ -290,6 +290,69 @@ func TestParseBusinessHoursConfig_LegacyKeys(t *testing.T) {
 	}
 }
 
+// TestParseBusinessHoursConfig_AllInvalidWorkDaysFailClosed guards QA-0326:
+// a user-supplied work_days list whose values are all out of range (1-7) or
+// of the wrong type must never leave workDays empty. An empty workDays map
+// makes nextWorkDayStart loop forever, hanging SLA deadline computation.
+func TestParseBusinessHoursConfig_AllInvalidWorkDaysFailClosed(t *testing.T) {
+	allInvalid := []interface{}{float64(0), float64(8), float64(99), "Monday"}
+	for _, key := range []string{"work_days", "workdays"} {
+		t.Run(key, func(t *testing.T) {
+			cfg := parseBusinessHoursConfig(map[string]interface{}{
+				key:          allInvalid,
+				"start_time": "09:00",
+				"end_time":   "18:00",
+			})
+			if len(cfg.workDays) == 0 {
+				t.Fatal("parseBusinessHoursConfig produced empty workDays; nextWorkDayStart would loop forever")
+			}
+			// fail-closed restores the default Mon-Fri week, never invents 24x7.
+			for _, wd := range []time.Weekday{time.Monday, time.Tuesday, time.Wednesday, time.Thursday, time.Friday} {
+				if !cfg.workDays[wd] {
+					t.Errorf("default workDays missing weekday %v", wd)
+				}
+			}
+			if cfg.workDays[time.Saturday] || cfg.workDays[time.Sunday] {
+				t.Error("fail-closed must not treat weekend as working days")
+			}
+		})
+	}
+}
+
+// TestComputeDeadlines_AllInvalidWorkDaysDoesNotHang is the end-to-end guard:
+// deadline computation must return rather than spin forever. The timeout keeps
+// a regression from hanging the whole suite.
+func TestComputeDeadlines_AllInvalidWorkDaysDoesNotHang(t *testing.T) {
+	eng := NewEngine(nil)
+	input := ComputeInput{
+		TenantID:       1,
+		ResponseTime:   60,
+		ResolutionTime: 480,
+		BusinessHours: map[string]interface{}{
+			"work_days":  []interface{}{float64(8), float64(9)},
+			"start_time": "09:00",
+			"end_time":   "18:00",
+		},
+		StartTime: time.Date(2026, 12, 14, 10, 0, 0, 0, time.UTC), // Monday
+	}
+
+	type result struct{ r ComputeResult }
+	ch := make(chan result, 1)
+	go func() { ch <- result{eng.ComputeDeadlines(context.Background(), input)} }()
+
+	select {
+	case got := <-ch:
+		if got.r.ResponseDeadline == nil {
+			t.Fatal("ResponseDeadline nil after valid computation")
+		}
+		if got.r.ResolutionDeadline == nil {
+			t.Fatal("ResolutionDeadline nil after valid computation")
+		}
+	case <-time.After(3 * time.Second):
+		t.Fatal("ComputeDeadlines hung with all-invalid work_days (nextWorkDayStart infinite loop)")
+	}
+}
+
 func timePtr(t time.Time) *time.Time {
 	return &t
 }

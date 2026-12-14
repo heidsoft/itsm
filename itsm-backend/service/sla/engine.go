@@ -206,6 +206,14 @@ func parseBusinessHoursConfig(raw map[string]interface{}) businessHoursConfig {
 		}
 	}
 	parseDays()
+	// QA-0326: 调用方可提交工作日列表，但其中所有值都越界（如 [8]/[0]）或类型
+	// 不符。此时 parseDays 已把 workDays 清成空表；若放任空表进入 nextWorkDayStart，
+	// 其 `for !isWorkDay` 循环永远为真，SLA 截止时间计算会把请求 goroutine 永久
+	// 挂死。fail-closed 回落到默认周一至周五——与「未配置 work_days」同义，绝不
+	// 凭空放大成 24x7。
+	if len(cfg.workDays) == 0 {
+		cfg.workDays = defaultBusinessHoursConfig().workDays
+	}
 
 	parseHM := func(s string) (int, int) {
 		parts := strings.Split(s, ":")

@@ -1,6 +1,7 @@
 # CloudMesh ITSM 产品审计报告（第二轮 · 商业化交付切片）
 
-> 审计基准：`origin/main = a9e4c1a1d`（2026-12-13，含 PR #281 初始化菜单与工单自动化配置对齐）。
+> 🔴 增补基准：`origin/main = 42555c9a0`（2026-12-14，r84）。下方正文基准 a9e4c1a1d 为 r79 首版；QA-0303 已由 PR #282 合并进 main（mergeCommit `9ee209fb6`），本报告末尾 §9 为 r84 增量复核与本轮 P0 修复记录，以 §9 为当前事实。
+> 审计基准（首版）：`origin/main = a9e4c1a1d`（2026-12-13，含 PR #281 初始化菜单与工单自动化配置对齐）。
 > 审计方法：**所有结论回 `origin/main` 代码核验**（`git show origin/main:<path>` / `grep`），不读主树工作区（主树 HEAD 落后 9 提交、携带 60+ 项并行 WIP，读它会得出反向结论）。不采信历史文档的「已修复」声明，文档只作为线索。
 > 本轮边界：未触碰主树、未部署、未执行破坏性迁移、未跑 Ent codegen。隔离树 `/private/tmp/itsm-r79-audit-p0`，账本 `2026-12-13-commercial-p0`。
 > 前序：`docs/audits/product-audit-2026-12-12.md`（第一轮，基准 `4cf55b2ea`）。本报告为增量核验 + 本轮修复记录。
@@ -163,3 +164,47 @@ SLA 方案 B（未确认不计时）← 产品拍板，单独立项，不阻塞�
 **本轮修复 tiny diff**：仅删死代码（−6 行）+ 补翻译（+2 行）+ 补 2 个测试文件（+87 行）+ CHANGELOG/审计报告。**零业务代码/schema/迁移/路由/权限码/API 契约变更**——纯交付收敛，让已完成的 QA-0303 P0 从「代码就绪但 CI 红」推进到「CI 绿可合并」。
 
 **本轮测试口径**：coverage guard 0 missing（PASS）；`catalog.gen.test` + `emailIntakeService.test` + `permissions-i18n` 60 passed（PASS）；三处反向验证均精确红且逐字恢复（PASS）；`gofmt`/`golangci-lint` U1000 零命中（PASS）。远端 CI 转绿结果由推送后 checks 核实，本轮不预判。继续遵守：未合并/未部署/未执行破坏性迁移。
+
+---
+
+## 9. 增量复核（V4.0 r84，基准 `origin/main = 42555c9a0`，2026-12-14）
+
+> 审计方法不变：所有结论回 `origin/main` 代码核验，主树（HEAD `76c3602d7` 落后 17 提交、60+ WIP）全程只读未碰。隔离树 `/private/tmp/itsm-r84-sla-hang-fix`，账本 `2026-12-14-r84-sla-hang`。
+
+### 9.1 历史 P0 / 开放项状态复核
+
+| 项 | 首版状态 | r84 复核（回 origin/main 代码） | 结论 |
+|:---|:---|:---|:---|
+| QA-0303 值班确认回执（P0） | 本轮修复待审 | `handlers/on_call/acknowledgement*.go` 全 8 文件在 main；`catalog.go:199` `on_call:acknowledge` 权限码在 main；mergeCommit `9ee209fb6` | **已关闭**（代码落地）。但 `docs/quality/customer-acceptance.md:18,48` 仍写「QA-0303 未实现 / 未关闭」——文档漂移，见下 P1 |
+| R79-2 回执审计半完成（P1） | 待修 | 修复在 PR #286（OPEN/MERGEABLE，未合并），不在 main | 待人工审批合并；合并后 main 才生效 |
+| AUDIT-003 release claims 接线（P2） | 待接线 | `release.yml` 仅调 `check-release-notes-quality.sh`，`check-release-claims.sh` 仍未接 release workflow | 仍未修，P2 小切片 |
+
+### 9.2 本轮发现并修复的 P0 — QA-0326 SLA 截止时间计算挂死
+
+- **位置**：`itsm-backend/service/sla/engine.go` — `parseBusinessHoursConfig`（约 167–209 行）、`isWorkDay`（280）、`nextWorkDayStart`（297）、`adjustToBusinessHoursStart`（305）。
+- **复现方式**：调用 `parseBusinessHoursConfig` 传入 `work_days: [8, 9]`（或 `[0]`、`["Monday"]` 等全越界/类型不符），`parseDays()` 建空 map 且无任何有效落入 → `workDays` 为空 map。随后 `ComputeDeadlines` → `adjustToBusinessHoursStart` → `nextWorkDayStart` 的 `for !c.isWorkDay(next)` 恒真（所有 weekday 查表均为 false），无限 `AddDate` 推进日期，请求 goroutine 永久挂死。判别测试用 3 秒超时捕获：修复前 `ComputeDeadlines hung...` 精确红。
+- **根因**：可交配置缺少 fail-closed 边界——「非法配置」被静默归一成「无任何工作日」，而下游循环把「无工作日」当成有限状态处理，形成活锁（非死循环资源锁，但等价地永久占用 goroutine 与 CPU）。
+- **影响范围**：所有启用业务时间窗口（非 24×7）的 SLA 策略；一旦某租户保存了全非法工作日配置，该租户每次 SLA 截止时间计算（工单/事件创建、SLA 监控扫描）都会挂死对应 goroutine，堆积可致服务整体不可用。商业交付场景 A/B 的 SLA 计时直接阻断。
+- **严重程度**：**P0**（可触发的可用性事故，且由合法 API 配置即可触发）。
+- **修复方案**：`parseDays()` 之后加单一 fail-closed 守卫——`if len(cfg.workDays) == 0 { cfg.workDays = defaultBusinessHoursConfig().workDays }`。语义与「未配置 work_days」完全一致（默认周一至周五），不放大成 24×7。零 schema/迁移/路由/权限码/API/前端变更，仅 +8 行（含注释）。
+- **回归测试方法**：`TestParseBusinessHoursConfig_AllInvalidWorkDaysFailClosed`（work_days/workdays 两个键 × 空表必回落默认工作日、周末不得被当作工作日）、`TestComputeDeadlines_AllInvalidWorkDaysDoesNotHang`（端到端 3 秒超时锁不挂死，且截止时间非 nil）。
+- **反向验证**：中和 fail-closed 分支（`if false && ...`，保持可编译）后两例再次精确红（parse 层空表红、端到端 3 秒超时红）；`cp` + `cmp` 逐字恢复，哨兵=0；恢复后 sla 包全量 1.099s 全绿、gofumpt v0.7.0 零命中。
+- **与 PR #283 的关系（重要交付判据）**：该修复最初由并行会话 r80 承载于 PR #283。r84 核验 `git diff --stat origin/main origin/fix/v4-r80-sla-workdays-hang` 显示 **7589 行删除**——该分支基于很旧基线，会回退已合并的 QA-0303 on_call 回执全套、BPMN 版本试运行、大量前端修复。按交付收敛技能「倒退 PR」判据，**不收口 #283**。本轮从最新 main 干净隔离树只移植 engine.go 的最小修复，避免裹挟倒退。建议在途 #283 由作者关闭并以本轮 PR 取代。
+
+### 9.3 新增 P1（本轮登记，未修）— 验收文档漂移
+
+- **位置**：`docs/quality/customer-acceptance.md:18`（「无阻断性 P0/P1：未满足 — QA-0303/QA-0304/QA-0305 未关闭」）、`:48`（「值班人员确认机制尚未实现（QA-0303）」）。
+- **事实**：QA-0303 已由 #282 合并进 main，代码与权限码均在（§9.1）。文档仍将其列为未实现/未关闭，会让商业验收签字人误判 P0 未交付。
+- **修复**：待 QA-0303 的 main 合流复核完成后，将该文档两处更新为「已实现（PR #282，mergeCommit 9ee209fb6），待场景 A/B E2E 证据包验证」。零代码依赖，独立小切片。
+
+### 9.4 本轮测试报告
+
+| 测试 | 口径 | 结果 | 说明 |
+|:---|:---|:---:|:---|
+| `TestParseBusinessHoursConfig_AllInvalidWorkDaysFailClosed` 红前置 | 本地真实执行 | PASS（精确红） | 两个子用例红在「空 workDays」断言 |
+| `TestComputeDeadlines_AllInvalidWorkDaysDoesNotHang` 红前置 | 本地真实执行 | PASS（精确红） | 3 秒超时红，证明真实挂死 |
+| 修复后 sla 包全量 | 本地真实执行 | PASS | 1.099s，含全部既有测试无回归 |
+| 反向中和两测试 | 本地真实执行 | PASS（精确红） | 中和后再次红，`cmp` 逐字恢复 |
+| gofumpt v0.7.0（改动 2 文件） | 本地真实执行 | PASS | 零命中 |
+
+> 口径：PASS=真实执行通过/精确红达成；BLOCKED/未执行项不标 PASS。本轮零 UI 改动、分支未部署、prod 为旧批次镜像，Playwright E2E 不适用（NOT_RUN），以真实 go test + 反向验证为证。未合并/未部署/未执行任何 DB 迁移。
