@@ -258,3 +258,66 @@ SLA 方案 B（未确认不计时）← 产品拍板，单独立项
 ### 10.5 数据库兼容性
 
 零 schema / 迁移 / 数据表变更。审计 INSERT 从 ent builder 改为同表原生 SQL，列集合一致（`tenant_id,user_id,resource,action,path,method,status_code,request_body,created_at`），`created_at` 显式写入（原 ent `field.Time` 默认值由 Go 侧提供，DB 列 NOT NULL 无默认）。无生产数据删除，无回滚脚本需求。
+## 11. 产品功能复盘增量（V4.0 r86，基准 `origin/main = 42555c9a0`，2026-12-14）
+
+> 复盘方法：以「商业场景能否落地」为标尺，对开箱基线做**代码级核验**（不读文档声明）。隔离树 `/private/tmp/itsm-r86-cmdb-ci-catalog`，账本 `2026-12-14-r86-cmdb-ci-catalog`。
+
+### 11.1 开箱基线完备性复核（回 origin/main 代码核验）
+
+| 产品能力 | 核验口径 | 结论 |
+|:---|:---|:---|
+| 统一 CI 抽象（13 类） | `pkg/seeder/manifest_definitions.go:ciTypeDefinitions()` + `config/seed/default.json` 的 `ci_types` | **仅 8 类**——缺 business_service / application_environment / deployment / runtime_instance / container / industrial_equipment。应用拓扑链（服务→应用→环境→部署→实例）与工业设备均无类型可挂，**商业场景 B/C 无落点** |
+| 服务目录 | `getEmbeddedConfig()` 的 `ServiceCatalog` / `ServiceCatalogItems` | 12+ 目录 / 目录项齐备 ✅ |
+| SLA 策略 | `SLADefinitions` 6 条（incident 4 级 + service_request + change） | 齐备 ✅ |
+| 组织 / 角色 / 审批组 | `Departments` 14 / `Teams` 18 / `PracticeRoles()` / `BuiltinGroups()` | 齐备 ✅ |
+| CI 关系与影响分析 | `ci_relationships` 13 种受控关系类型 + `GetCIImpactAnalysis` BFS | 引擎完备 ✅ |
+| 值班排班 | `on_call_schedule` / `on_call_shift` 表 + QA-0303 回执（#282 已合并） | 结构完备 ✅ |
+
+### 11.2 本轮修复（P1→GA 交付缺口）：CI 类型基线补齐到统一抽象
+
+- **位置**：`itsm-backend/pkg/seeder/manifest_definitions.go`（`ciTypeDefinitions()`）、`itsm-backend/config/seed/default.json`（`ci_types`）。
+- **复现方式**：`ciTypeDefinitions()` 返回 8 条，其中无 business_service / application_environment / deployment / runtime_instance / container / industrial_equipment；`config/seed/default.json` 的 `ci_types` 同样只有 8 条。任务书要求的 13 类统一 CI 抽象中 5 类缺失。
+- **根因**：CMDB 的类型目录是**数据驱动**的（`ci_types` 表 + `CIAttributeDefinition` 属性模板 + 父子层级），模型层完备；但产品基线只给了 8 个通用类型，未按统一 CI 抽象铺开。存量代码中 `business_service` 在独立 CMDB 入口（`cmd/cmdb/main.go` 的 `cmdb_ci_business_service`）与 `tool_registry.go` 的工具入参枚举中已出现，说明能力意图存在但主链路基线未落地。
+- **影响范围**：CMDB 建项的类型下拉开箱只有 8 项；应用拓扑无法建模「一个应用多套生产环境」；工业设备（场景 C 制造设备维护）没有类型可挂，CI 台账只能退化为自由文本 `ci_type` 字段。
+- **严重程度**：P1（GA 交付缺口，非崩溃/越界类；直接压住场景 B/C 的可验收性）。
+- **修复方案**：
+  1. `ciTypeDefinitions()` 补齐到 13 类统一抽象：`business_service` / `application_environment` / `deployment` / `runtime_instance` / `container` / `industrial_equipment`，并保持 `server` / `cloud_vm` / `kubernetes` / `network` 等历史 code **稳定不改**。
+  2. `config/seed/default.json` 的 `ci_types` 同步补齐（该段在合并语义下是**整体替换**而非叠加——`mergeSeedConfig` 对 `override.CITypes` 直接赋值，`expectedCITypes()` 在 JSON 非空时完全以 JSON 为准，因此两处必须同步，否则补的类型永不生效）。
+  3. 新增两个守卫测试，锁住「内置基线 ↔ shipped default.json」双向一致。
+- **🔴 为何不重命名既有 code**：`server` / `cloud_vm` / `kubernetes` / `network` 被多处硬编码依赖——`ent/schema/configurationitem.go` 的 `ci_type` 字段默认值 `"server"`、`handlers/cmdb/discovery_ci_projection.go` 的 `ecs|cvm|ec2→cloud_vm` 与 `pod→kubernetes` 发现投影映射、`internal/services/ci_type_service.go` 的规范类型排序白名单。重命名会让存量 CI 指向已不存在的类型并打断云发现链路；本轮只做新增，语义等价由中文描述承载（`server`=主机、`cloud_vm`=虚拟机、`kubernetes`=K8s 集群、`network`=网络设备）。
+- **升级路径（无需迁移）**：`ciTypeDefinitions()` 已计入 `cmdb-core` 组件摘要（`manifest_digest.go:107-120` 的 `ci-type-default=` 条目），新增类型会改变该组件 checksum → 存量部署升级时 cmdb-core 被重放 → `seedCITypes` 的「存在则跳过、不存在则创建」语义把新类型补进存量租户。零 DDL、零数据迁移、零人工操作。
+- **回归测试方法**：
+  - `TestBuiltinCITypesCoverUnifiedCIabstraction`：13 类必需 code 齐备，且每类带 description / icon / color。
+  - `TestShippedDefaultJSONCITypesMatchBuiltinBaseline`：双向一致——shipped 有而内置无（会装出产品未描述的类型）、内置有而 shipped 无（**永不安装**的类型）都要红；同名类型的 description / icon / color 也要一致。
+  - 两例均并入既有 `manifest_digest_test.go`（不新建文件，避免 C.6.4 产物面棘轮）。
+- **反向验证**：①从 shipped default.json 删 `industrial_equipment` → 第二例精确红在「would never be installed」；②从内置基线删 `business_service` → 第一例精确红在「baseline missing」+ 第二例精确红在「does not define」；两路 `cp`+`cmp` 逐字恢复，哨兵=0。
+
+### 11.3 本轮测试报告
+
+| 测试 | 口径 | 结果 |
+|:---|:---|:---:|
+| 两个守卫测试红前置 | 本地真实执行 | PASS（精确红于「CI type baseline missing business_service」） |
+| 修复后两个守卫测试 | 本地真实执行 | PASS |
+| 反向验证两路 | 本地真实执行 | PASS（各自精确红 + 逐字恢复，哨兵=0） |
+| `go test ./pkg/seeder/` 全量 | 本地真实执行 | PASS（22.674s） |
+| `go test ./internal/initialization/... ./cmd/... ./internal/services/` | 本地真实执行 | PASS（0.705s / 0.137s / 99.117s） |
+| gofumpt v0.7.0（改动 2 个 Go 文件） | 本地真实执行 | PASS（零命中） |
+| go vet ./pkg/seeder/ | 本地真实执行 | PASS |
+| docs-gate run-all | 本地真实执行 | PASS（8/8） |
+| gate-at-head C.6 | 本地真实执行 | PASS（判定行一致，0 FAIL/0 WARN） |
+| Playwright E2E | 未执行 | NOT_RUN（零前端改动——前端通过 API 动态拉取 ciTypes，新类型自动可见；分支未部署，prod 为旧批次镜像） |
+
+### 10.4 本轮复盘登记（未修，下一轮切片）
+
+| ID | 发现 | 证据锚点（origin/main） | 严重度 | 影响 |
+|:---|:---|:---|:---:|:---|
+| QA-0332 | **CI 属性模板既无种子也无前端入口** | ① `ent/schema/ciattributedefinition.go` 模型完备（18 字段：type / required / unique / validation_rules / enum_values / reference_type / group_name / is_searchable / is_system）；② `router/cmdb_routes.go:72-84` 后端 CRUD 完整（列表 / 详情 / 增 / 改 / 删）；③ **前端 `app/(main)/cmdb/ci-types/page.tsx` 零 `attribute` 引用**，`lib/api/cmdb-api.ts` 无属性模板 API 封装；④ `pkg/seeder` 无 `seedCIAttribute*` 函数，属性模板亦不在 `manifest_digest.go` 任何组件摘要内 | P1 | 本轮补齐的 13 类 CI 类型是**空壳**——有类型名、无属性定义。运营人员在 UI 上无法为 `industrial_equipment` 定义「设备编号 / 厂商 / 位置 / 运行状态 / 维保计划」，也无法在 UI 上为 `runtime_instance` 定义「副本数 / 镜像 / 端口」。任务书「工业设备模型支持扩展属性、但不污染通用 CI 核心模型」无法落地 |
+| AUDIT-004 | `cmd/cmdb/main.go` 存在第二套 CI 类型清单（`cmdb_ci_*` 前缀，含 `cmdb_ci_business_service`），与主链路 `ciTypeDefinitions()` 的 code 命名完全不同 | `cmd/cmdb/main.go:245-263` vs `pkg/seeder/manifest_definitions.go:ciTypeDefinitions()` | P2 | 运营人员从独立 CMDB 入口与主链路建出的 CI 台账互不相通；主链路已补 `business_service`，独立入口是 `cmdb_ci_business_service` |
+
+**QA-0332 的修复建议（下一轮切片，非本轮）**：
+
+1. 新增 `seedCIAttributeDefinitions()`，与 CI 类型播种同事务、同组件（`cmdb-core`）落地；属性模板清单纳入 `manifest_digest.go` 的 `cmdb-core` 摘要（否则存量租户收不到新模板）。
+2. 属性模板必须绑定 `ci_type_id`——`CIAttributeDefinition` 已有 `(tenant_id, ci_type_id, name)` 唯一索引，天然支持「按类型挂模板」，符合「不污染通用 CI 核心模型」。
+3. 优先为 `industrial_equipment`（设备编号 / 厂商 / 位置 / 运行状态 / 维保计划）与 `runtime_instance`（副本数 / 镜像 / 端口）提供内置模板。
+4. 前端在 `cmdb/ci-types/page.tsx` 增加属性模板抽屉（按类型分组、表单校验、必填/唯一/枚举/引用类型编辑），复用现有 `cmdb-api.ts` 封装新增 5 个方法。
+5. 回归：播种幂等（同类型同属性名不重复）、摘要变更触发存量重放、前端组件测试覆盖「增删改属性模板」主路径。
