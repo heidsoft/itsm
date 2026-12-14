@@ -1241,7 +1241,7 @@ func NewApplication() *Application {
 	// 整组路由不注册（能力未启用的部署形态行为不变）。
 	onCallAckService := on_call.NewAckService(
 		on_call.NewAcknowledgementRepository(database.GetRawDB()),
-		on_call.NewEntAckAuditSink(client),
+		on_call.NewEntAckAuditSink(database.GetRawDB()),
 	)
 	onCallAckHTTPHandler := on_call.NewAckHandler(onCallAckService, sugar)
 	// 派单接线（QA-0303 Slice C）：邮件派单成功后为被派单的值班人建立

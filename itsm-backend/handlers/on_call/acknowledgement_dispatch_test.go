@@ -2,6 +2,7 @@ package on_call
 
 import (
 	"context"
+	"database/sql"
 	"errors"
 	"sync"
 	"testing"
@@ -75,6 +76,39 @@ func TestAckDispatcher_Postgres(t *testing.T) {
 		current, err := svc.Get(ctx, tenantA, ack.ID)
 		require.NoError(t, err)
 		require.Equal(t, AckStatusEscalated, current.Status)
+	})
+
+	t.Run("R79-2 升级审计失败不得留下半完成终态", func(t *testing.T) {
+		truncateAckTable(t, db)
+		failing := &recordingAckAudit{err: errors.New("audit sink down")}
+		svcFail := NewAckService(repo, failing)
+		dispatchFail := NewAckDispatcher(svcFail)
+		require.NotNil(t, dispatchFail)
+		ack, err := dispatchFail.DispatchRecords(ctx, tenantA, AckTargetIncident, 909, assignee, "v1", "trace-909")
+		require.NoError(t, err)
+		_, err = db.Exec(`UPDATE on_call_acknowledgements SET created_at = NOW() - INTERVAL '2 hours' WHERE id = $1`, ack.ID)
+		require.NoError(t, err)
+
+		// 审计 sink 失败 → 升级动作必须整笔失败（worker 下一轮会重试）。
+		_, err = dispatchFail.EscalateOverdue(ctx, tenantA, time.Hour, 100)
+		require.Error(t, err, "升级审计失败必须让整次升级失败")
+
+		current, err := svcFail.Get(ctx, tenantA, ack.ID)
+		require.NoError(t, err)
+		require.Equal(t, AckStatusPending, current.Status,
+			"审计失败不得让升级停留在 escalated 终态（R79-2）")
+		require.Equal(t, ack.Version, current.Version,
+			"回滚后版本必须回到发起时刻")
+
+		// sink 恢复后，同一 version 的升级必须能成功。
+		good := &recordingAckAudit{}
+		svcGood := NewAckService(repo, good)
+		updated, err := svcGood.Escalate(ctx, AckDecision{
+			TenantID: tenantA, ID: ack.ID, ActorID: assignee, ExpectedVersion: ack.Version,
+		}, "system_escalation")
+		require.NoError(t, err)
+		require.Equal(t, AckStatusEscalated, updated.Status)
+		require.Len(t, good.entries, 1)
 	})
 
 	t.Run("迟到的人工确认不得改写 escalated 终态", func(t *testing.T) {
@@ -194,6 +228,21 @@ func (r *workerFakeRepo) Decide(_ context.Context, _ AckDecision, to string) (*A
 	r.ack.Version++
 	cp := *r.ack
 	return &cp, nil
+}
+
+// DecideWithAudit 在假仓储上保持与 Decide 相同的语义；worker 调度测试注入的
+// svc 不带审计 sink，事务回调不会被执行。这里仍保留回调入口以证明接口一致。
+func (r *workerFakeRepo) DecideWithAudit(ctx context.Context, d AckDecision, to string, audit func(tx *sql.Tx, updated *Acknowledgement) error) (*Acknowledgement, error) {
+	updated, err := r.Decide(ctx, d, to)
+	if err != nil {
+		return nil, err
+	}
+	if audit != nil {
+		if auditErr := audit(nil, updated); auditErr != nil {
+			return nil, auditErr
+		}
+	}
+	return updated, nil
 }
 
 // TestAckDispatcher_RunEscalationWorker 证明超时升级已接入可运行循环，
