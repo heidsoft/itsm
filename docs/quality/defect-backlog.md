@@ -10,6 +10,19 @@
 > r84 更新：本轮基于 `origin/main@42555c9a0`，登记并修复 QA-0326（全非法工作日配置导致 SLA 截止时间无限循环挂死，P0）。
 > r83 更新：本轮基于 `origin/main@42555c9a0`，新增 QA-0329（评分业务拒绝文案被吞成「操作失败」）。
 
+> r92 更新：本轮基于 `origin/main@ae55ad674`（CI 27 success / 1 skipped），新增 QA-0334（通知偏好批量保存吞错、HTTP 200 假成功 / 半提交，P1）。
+
+## QA-0334 — 通知偏好批量保存吞错、HTTP 200 假成功且半提交（P1）
+
+- **严重程度**：P1（API 成功但数据库状态错误；通知渠道配置与界面不一致，直接影响 SLA 升级通知是否送达）。
+- **影响范围**：`PUT /api/v1/notification-preferences`（`router/common_system_routes.go:214`，`notification:write`）→ `handlers/notification/handler.go::BulkUpdatePreferences` → `preferenceService.BulkUpdatePreferences`。批量设置某事件类型的邮件/站内/短信/推送开关时，任一条写入失败（DB 抖动、约束、超时）旧实现只打 Warn 日志后 `continue`，handler 用 `nil` error 回 200 且结果数组只含成功项。用户看不到失败信号；失败渠道随后按旧偏好投递或漏投，SLA 告警/审批提醒链路失真，重试又对已落库项重复写入。
+- **复现步骤**：① 租户 A 用户 u1；② 批量请求 `[{eventType:ticket_created},{eventType:ticket_assigned}]`；③ 在第二条 `NotificationPreference.Create` 注入失败；④ 修复前返回 `err=nil`、响应仅 1 项、HTTP 200；⑤ 读库 `ticket_created` 已落库、`ticket_assigned` 不存在。更新分支变体：第一条已存在的 `ticket_created.email_enabled=true` 被改成 false、第二条失败 → 修复后旧值应保留 true。
+- **根因**：`BulkUpdatePreferences` 逐条调用单条写入、捕获错误后 `continue`，既不上抛也无事务边界，且逐条用根客户端独立提交。
+- **涉及代码**：`itsm-backend/handlers/notification/preference_service.go`（抽出 `createOrUpdatePreferenceWithClient`（`client *ent.Client` 承载查询/更新/创建），`BulkUpdatePreferences` 单事务 + `tx.Client()` + fail-fast）；`handlers/notification/handler.go`、路由、DTO 未改（Service 的 fail-closed 保证 200 响应诚实）。零 schema / 迁移 / 路由 / 权限码 / API 契约 / 前端变更。
+- **修复**：整批一个 `s.client.Tx(ctx)`，`defer tx.Rollback()`（Commit 后 no-op）；任一条错误带 `第 N 条（事件类型）` 上抛，全部成功才 `Commit`。与 `handlers/systemconfig.BatchUpdateSystemConfigs`（QA-0323/r73）及事务连接归属纪律（QA-0301/r25）同口径。
+- **回归用例**：`handlers/notification/preference_bulk_atomicity_test.go` 三例——① 创建分支部分失败：必须报错、不得返回部分数据、错误文案含 `ticket_assigned`、库中零行；② 正控制：全成功 2 条全部落库；③ 更新分支部分失败：第一条的旧值 `email_enabled=true` 必须回滚保留。全部使用真实 ent + SQLite 内存库（`cache=shared&_fk=1`，真实租户/用户 FK）+ ent hook 确定性故障注入。
+- **验收证据**：修复前 2 例精确红（`Expected error ... but got nil`）、正控制绿；反向注入恢复 `continue` 吞错（`MATCH_COUNT=1`，可编译）两例再精确红；`cp` + `cmp` 逐字恢复后三例与整包（含既有 15 例）全绿。`go vet` / pinned gofumpt v0.7.0 / `go build -p 1 -ldflags='-s -w' ./...` / docs-gate --strict 8/8 均通过。详见 `test-coverage-matrix.md` §r92。
+
 ## QA-0329 — 工单评分业务拒绝文案被吞成「操作失败」（P2，错误信息不可操作 / 需求 #9）
 
 - **影响范围**：`POST /api/v1/tickets/:id/rating`（路由带 `ticket:update`）。服务层对三类业务违规返回带可操作文案的 `BusinessError`：待解决工单「只能对已解决或已关闭的工单进行评分」、非申请人「只有申请人可以评分」、重复评分「该工单已经评分过了」；但 handler 用 `common.FailWithErr(c, err, "操作失败")`，`classifyError` 已提取领域文案却被 `FailWithErr` 丢弃，只写 publicMsg。用户看到「操作失败」无从判断该换工单、换账号还是查看已有评分——业务拒绝退化成无信息盖章，评分闭环在客户端无法自恢复。HTTP 状态码/业务码正确（400/1001、403/2003、409/4090），仅文案失信息；与「防枚举」无关（不涉及存在性泄露）。

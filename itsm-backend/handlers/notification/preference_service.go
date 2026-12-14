@@ -66,12 +66,24 @@ func (s *preferenceService) GetUserPreferenceByEventType(ctx context.Context, us
 	return s.toPreferenceResponse(pref), nil
 }
 
-// CreateOrUpdatePreference 创建或更新通知偏好
+// CreateOrUpdatePreference 创建或更新通知偏好（单条，独立提交）。
 func (s *preferenceService) CreateOrUpdatePreference(ctx context.Context, userID, tenantID int, req *dto.NotificationPreferenceRequest) (*dto.NotificationPreferenceResponse, error) {
+	return s.createOrUpdatePreferenceWithClient(ctx, s.client, userID, tenantID, req)
+}
+
+// createOrUpdatePreferenceWithClient 是单条写入的唯一实现。client 既可以是根客户端
+// （单条 API），也可以是事务客户端 tx.Client()（批量 API）——所有查询与写入都必须
+// 走同一个 client，否则事务内的写入会借到第二条连接，既破坏原子性又会在池=1 时自锁。
+func (s *preferenceService) createOrUpdatePreferenceWithClient(
+	ctx context.Context,
+	client *ent.Client,
+	userID, tenantID int,
+	req *dto.NotificationPreferenceRequest,
+) (*dto.NotificationPreferenceResponse, error) {
 	s.logger.Infow("Creating/updating notification preference", "user_id", userID, "event_type", req.EventType)
 
 	// 检查是否已存在
-	existing, err := s.client.NotificationPreference.Query().
+	existing, err := client.NotificationPreference.Query().
 		Where(
 			notificationpreference.UserID(userID),
 			notificationpreference.TenantID(tenantID),
@@ -110,7 +122,7 @@ func (s *preferenceService) CreateOrUpdatePreference(ctx context.Context, userID
 
 	if existing != nil {
 		// 更新现有偏好
-		updated, err := existing.Update().
+		updated, err := client.NotificationPreference.UpdateOneID(existing.ID).
 			SetEmailEnabled(emailEnabled).
 			SetSmsEnabled(smsEnabled).
 			SetInAppEnabled(inAppEnabled).
@@ -125,7 +137,7 @@ func (s *preferenceService) CreateOrUpdatePreference(ctx context.Context, userID
 	}
 
 	// 创建新偏好
-	created, err := s.client.NotificationPreference.Create().
+	created, err := client.NotificationPreference.Create().
 		SetUserID(userID).
 		SetTenantID(tenantID).
 		SetEventType(req.EventType).
@@ -143,21 +155,34 @@ func (s *preferenceService) CreateOrUpdatePreference(ctx context.Context, userID
 	return s.toPreferenceResponse(created), nil
 }
 
-// BulkUpdatePreferences 批量更新通知偏好
+// BulkUpdatePreferences 批量更新通知偏好。
+//
+// 整批共用一个事务：任一条查询/写入失败即整笔回滚并把带事件类型序号的错误上抛，
+// 由 handler 映射为失败响应。旧实现逐条吞错后 continue，HTTP 200 + 只含成功项的
+// 数组让界面显示「保存成功」，库里却缺条目；重试又重复写已落库项。语义与
+// handlers/systemconfig.BatchUpdateSystemConfigs 保持一致。
 func (s *preferenceService) BulkUpdatePreferences(ctx context.Context, userID, tenantID int, req *dto.BulkNotificationPreferenceRequest) ([]*dto.NotificationPreferenceResponse, error) {
 	s.logger.Infow("Bulk updating notification preferences", "user_id", userID, "count", len(req.Preferences))
 
-	responses := make([]*dto.NotificationPreferenceResponse, 0, len(req.Preferences))
+	tx, err := s.client.Tx(ctx)
+	if err != nil {
+		return nil, fmt.Errorf("开启批量更新事务失败: %w", err)
+	}
+	defer func() { _ = tx.Rollback() }() // Commit 后再 Rollback 是 no-op
 
-	for _, pref := range req.Preferences {
-		resp, err := s.CreateOrUpdatePreference(ctx, userID, tenantID, &pref)
+	responses := make([]*dto.NotificationPreferenceResponse, 0, len(req.Preferences))
+	for i := range req.Preferences {
+		pref := &req.Preferences[i]
+		resp, err := s.createOrUpdatePreferenceWithClient(ctx, tx.Client(), userID, tenantID, pref)
 		if err != nil {
-			s.logger.Warnw("Failed to update preference", "event_type", pref.EventType, "error", err)
-			continue
+			return nil, fmt.Errorf("第 %d 条通知偏好（%s）保存失败: %w", i+1, pref.EventType, err)
 		}
 		responses = append(responses, resp)
 	}
 
+	if err := tx.Commit(); err != nil {
+		return nil, fmt.Errorf("提交批量更新事务失败: %w", err)
+	}
 	return responses, nil
 }
 

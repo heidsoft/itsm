@@ -1,6 +1,8 @@
 ## [Unreleased]
 
 - **Fix（CMDB 属性模板 / 商业场景 B-C 无落点，V4.0 r90 / QA-0332）**：r86 补齐的 13 类统一 CI 抽象只有类型名，前端 CI 表单以 `CIType.attributeSchema` 为权威来源，而 seeder 从未写该字段——工业设备没有「设备编号/厂商/位置/运行状态/维保计划」，应用拓扑没有「副本数/镜像/端口」。现为 business_service / application_environment / deployment / runtime_instance / industrial_equipment 5 类内置属性模板；`seedCITypes` 创建时写入、存量空模板（NULL）按 `AttributeSchemaIsNil()` 回填且不覆盖租户自定义；`default.json` 同步（ci_types 整体替换语义）；`cmdb-core` 摘要纳入 `ci-attr-schema-default=` 以触发存量部署升级重放。零 schema/迁移/路由/权限码/API/前端变更。4 例判别测试（含真实 seeder 装配点），两路反向中和精确红、`cmp` 逐字恢复。
+- **Fix（通知偏好批量保存 / HTTP 200 假成功，V4.0 r92 / QA-0334）**：`PUT /api/v1/notification-preferences` 曾逐条吞掉写入错误后 `continue`，接口返回 200 + 只含成功项的数组；用户看到「保存成功」，失败项的偏好从未落库，重试还会重复写已落库项。现整批共用一个事务，所有查询与写入走 `tx.Client()`，任一条失败整笔回滚并把带序号/事件类型的错误上抛。零 schema / 迁移 / 路由 / 权限码 / API 契约 / 前端变更。
+
 - 工单评分的业务拒绝不再只显示「操作失败」：待评分工单状态不对、非申请人、重复评分分别提示下一步该怎么做。
 - **Fix（值班确认回执 / 审计失败半完成凭证，V4.0 r82）**：QA-0303 的值班回执此前先把状态 CAS 推进到终态、再离线写审计；审计 sink 一旦失败，调用方收到 500、回执却已停在 `acknowledged`/`escalated`，重放同一 `expected_version` 又得到 409——留下「状态已终态、审计缺失」的半完成责任凭证，违反契约「没有审计的确认等于没有确认」。修法把状态 CAS 与审计 INSERT 放进同一个 PostgreSQL 事务：仓储新增 `DecideWithAudit`（事务内 CAS + 审计回调，任一步失败整笔回滚），`AckAuditSink` 新增 `RecordAckTransitionTx`（必须用传入的 `sql.Tx` 写），确认/拒绝/超时升级三条路径统一走 `decideAtomically`；审计失败后状态回到 `pending`、版本不变，调用方可安全重放。`EntAckAuditSink` 由内嵌 ent client 改为持有同一 `*sql.DB`，两种写入共用一条 SQL（字段口径一致，含 `created_at`/`actor`/`policy_version`/`trace_id`）。零 schema/迁移/路由/权限码/API 契约/前端变更。回归在真实 PG 上验证人工确认与超时升级两条路径的「审计失败→状态仍 pending→同 version 重放成功且恰写一条审计」，反向验证中和原子路径后新用例精确红在「状态停在 acknowledged」，`cmp` 逐字恢复全绿。
 

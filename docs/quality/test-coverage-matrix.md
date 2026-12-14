@@ -521,3 +521,21 @@ fix(incident): keep business recovery confirmation retryable)
 | 包级结果 | `go test -p 1 ./handlers/change_review/... -count=1`：修复前 EXIT=1（2 FAIL / 1 PASS）、修复后 EXIT=0（8 存量 + 3 新例全绿）、反向注入 EXIT=1、逐字恢复 EXIT=0 |
 | 静态门禁 | `go build -p 1 -ldflags='-s -w' ./...` EXIT=0；`go vet ./handlers/change_review/...` EXIT=0；pinned gofumpt v0.7.0 三文件零输出；`DOCS_GATE_ARGS=--strict make docs-gate` 8/8 |
 | 未执行 | 全仓 `go test ./...`、真实浏览器 E2E / 场景 A–G / 真实 PG 并发 / 空卷首装复跑 / 升级预检 / 备份恢复：本轮未执行，不标记 Passed |
+
+## r92 执行记录（通知偏好批量保存原子性 QA-0334）
+
+> 隔离树 `fix/v4-r92-scoped-hardening`，基线 `origin/main@ae55ad674`（未合并、未部署）。
+
+| 命令 / 注入 | 环境 | 结果 | 备注 |
+|:---|:---|:---|:---|
+| `go test -p 1 -run TestBulkUpdatePreferences ./handlers/notification/ -count=1`（修复前） | 隔离树 + SQLite 内存库（`cache=shared&_fk=1`）+ 真实 ent + hook 注入 | **FAIL / EXIT=1** | 2 例精确红：`Expected error with "injected ... failure" in chain but got nil`；正控制绿 |
+| 同上（修复后） | 同上 | **PASS / EXIT=0** | 3/3 全绿 |
+| 反向注入 `return nil, fmt.Errorf(...)` → `Warnw + continue`（`MATCH_COUNT=1`，可编译） | 同上 | **FAIL / EXIT=1** | 2 例再精确红 |
+| `cp` + `cmp` 逐字恢复固定版 | 同上 | **BYTE_IDENTICAL** | 恢复后整包全绿 |
+| `go test -p 1 ./handlers/notification/ -count=1` | 同上 | **PASS / EXIT=0**（1.109s） | 既有 15 例 + 新 3 例 |
+| `go build -p 1 -ldflags='-s -w' ./...` | 同上 | 见本轮质量报告 | 串行去符号 |
+| `go vet ./handlers/notification/` | 同上 | **PASS / EXIT=0** | 无输出 |
+| pinned `gofumpt v0.7.0 -l`（2 文件） | pinned | **PASS** | 零输出 |
+
+**新增用例**（`handlers/notification/preference_bulk_atomicity_test.go`）：`TestBulkUpdatePreferences_WriteFailureMustRollbackAll`（创建失败整批回滚 + 错误文案含事件类型 + 零部分写入）、`TestBulkUpdatePreferences_AllSuccessPersistsAll`（正控制）、`TestBulkUpdatePreferences_UpdateFailureKeepsOldValue`（更新分支回滚保旧值）。
+
