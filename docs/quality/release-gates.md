@@ -230,3 +230,16 @@
 - Gate 2（领域逻辑）：评审组审批人解析的租户谓词 + active 过滤补齐，判别性回归修复前红、反向注入红、逐字恢复绿。
 - Gate 4（安全）：仅补「评审组审批人解析」单点跨租户读面；**不转绿**——完整两租户 IDOR 负向矩阵（列表/搜索/导出/批量/异步/Agent 工具）仍未执行。
 - Gate 3/5/6：不变。场景 A–G、Playwright E2E、真实 PG、空卷首装复跑、升级预检、备份恢复本轮未执行。
+
+
+## r93 增补（Gate 4 可重复入口，隔离树 `fix/v4-r93-tenant-idor-matrix`）
+
+| Gate | 增量结论 |
+|:---|:---|
+| Gate 1 代码质量 | 新增 shell 门禁脚本 `bash -n` 通过；本轮零 Go 业务代码改动 |
+| Gate 2 领域逻辑 | 16 个既有跨租户 HTTP 判别用例（analytics/asset/auditlog/change_review/provisioning/ticket_attachment/ticket_comment/ticket_dependency/ticket_notification/ticket_view）基线全绿 `-run 'CrossTenant\|TenantIsolation'` EXIT=0 |
+| Gate 3 业务闭环 | 不变：场景 A–G 未执行 |
+| Gate 4 安全 | **增量（非转绿）**：新增 `make tenant-idor-matrix` 一条命令覆盖 10 包跨租户负向面，fail-closed 且产出三件证据；判别性自检正控制 PASS / 注入失败精确红 FAIL + 逐字恢复。仍未覆盖列表/搜索/导出/批量/异步/Agent 工具全矩阵，PG DSN 用例由 CI 覆盖——Gate 4 **不因此转绿** |
+| Gate 5 交付 | 不变：首装 r31 PASS；升级预检 / 备份恢复未执行 |
+| Gate 6 客户验收 | 不变：证据包不完整，无签字材料 |
+

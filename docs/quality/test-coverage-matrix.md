@@ -521,3 +521,20 @@ fix(incident): keep business recovery confirmation retryable)
 | 包级结果 | `go test -p 1 ./handlers/change_review/... -count=1`：修复前 EXIT=1（2 FAIL / 1 PASS）、修复后 EXIT=0（8 存量 + 3 新例全绿）、反向注入 EXIT=1、逐字恢复 EXIT=0 |
 | 静态门禁 | `go build -p 1 -ldflags='-s -w' ./...` EXIT=0；`go vet ./handlers/change_review/...` EXIT=0；pinned gofumpt v0.7.0 三文件零输出；`DOCS_GATE_ARGS=--strict make docs-gate` 8/8 |
 | 未执行 | 全仓 `go test ./...`、真实浏览器 E2E / 场景 A–G / 真实 PG 并发 / 空卷首装复跑 / 升级预检 / 备份恢复：本轮未执行，不标记 Passed |
+
+
+## r93 执行记录（Gate 4 两租户 IDOR 矩阵入口）
+
+> 隔离树 `fix/v4-r93-tenant-idor-matrix`，基线 `origin/main@f8442819c`（未合并、未部署）。
+
+| 命令 | 环境 | 结果 |
+|:---|:---|:---|
+| `go test -v -p 1 -run 'CrossTenant\|TenantIsolation' <10 handler 包> -count=1` | 隔离树 + SQLite 真实 ent 夹具 | **PASS** EXIT=0，10/10 包 ok，2m57s（冷编 ent 已由缓存命中） |
+| `bash scripts/acceptance/tenant-idor-matrix.sh`（正控制） | 同上 + `EVIDENCE_DIR=/tmp/...` | **PASS** EXIT=0，`verdict=PASS`，`packages_passed=10`，产出 go-test.log + summary.json + summary.md |
+| 反向注入：单用例 `t.Fatal("INJECTED FAILURE")` 后重跑 | 同上 | **FAIL** EXIT=1，日志精确出现注入串，`verdict=FAIL` |
+| `cp` + `cmp` 逐字恢复被注入用例 | 同上 | BYTE_IDENTICAL |
+
+**新增入口**：`make tenant-idor-matrix` → `scripts/acceptance/tenant-idor-matrix.sh`。fail-closed（TEST_EXIT≠0 或任一 FAIL/SKIP 标记即 EXIT=1）；证据三件带统一 `RUN_TAG`。`IDOR_EXTRA_PKGS=1` 可追加 ai/bpmn/incident/skill/internal-services 更多租户测试包。
+
+**边界**：SQLite 夹具面 ≠ 完整 IDOR 矩阵；不含 PG DSN 专属用例（`t.Skip`），不含真实运行栈 HTTP 差距；Gate 4 不因此转绿。
+
