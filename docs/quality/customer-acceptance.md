@@ -15,7 +15,7 @@
 | 工单状态与 DB 持久化一致 | 未执行 | 每步操作后 DB 行快照 |
 | CMDB 核心关系可用 | 部分 | r23 写谓词判别用例；真实关联场景未跑 |
 | SLA 与审计记录正确 | 部分 | r18 未绑定口径；端到端 SLA 时间线未跑 |
-| 无阻断性 P0/P1 | 未满足 | QA-0303/QA-0304/QA-0305 未关闭 |
+| 无阻断性 P0/P1 | 部分满足 | QA-0303 已交付并合入 main（commit 9ee209fb6 / PR #282）；QA-0304/QA-0305 仍开放 |
 | 关键操作有可重复自动化测试 | 部分 | 1008 backend / 338 frontend / 74 E2E spec，但本场景未串联 |
 | 部署/升级/备份恢复已验证 | 部分（仅首装） | fresh-install 已通过（r31）；preflight / restore drill 未执行 |
 | 客户验收材料完整 | 否 | 本文件刚建立 |
@@ -45,5 +45,5 @@ API Response、关键 DB 状态。缺任一项不得勾选通过。
 - README 明确定位「生产加固阶段，尚未 GA」。
 - 应用市场插件类型返回 501/400（无宿主运行时），技能无制品仓库/签名/沙箱。
 - CMDB 云发现真实账号验收未做；服务目录仅阿里云 ECS Provider，中途失败补偿未实现。
-- 值班人员确认机制尚未实现（QA-0303）。
+- 值班确认回执（QA-0303）已实现并合入 main：权限码 on_call:acknowledge（internal/authz/catalog.go:199）、迁移 20261213_create_on_call_acknowledgements.sql、handler 与路由测试齐全（commit 9ee209fb6 / PR #282）；端到端场景 A/B 浏览器证据仍待补（QA-0305）。
 - 能力边界属目标描述，真正的 edition 授权门禁尚未落地，不得宣称已按版本切割。

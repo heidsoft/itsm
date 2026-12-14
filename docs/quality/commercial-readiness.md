@@ -54,7 +54,7 @@ fix(incident): keep business recovery confirmation retryable)
 |:---|:---|:---|:---|
 | QA-0301 | P1 | **本轮修复 + 守卫** | 事务内二次借连接只修过单条路径，缺少静态防线；同类改动可重新引入静默挂死 |
 | QA-0302 | P2（潜伏） | 未修 | 22 处 `WithTenantSQL` 仍在独立请求路径；被包进事务即变 QA-0301 |
-| QA-0303 | P0（能力缺口） | 未实现 | 值班「人员确认」闭环：无确认入口，SLA 计时无法由正式受理触发 |
+| QA-0303 | P0（能力缺口） | 已交付并合入 main | 值班确认回执已实现：权限码 on_call:acknowledge（internal/authz/catalog.go）、迁移 20261213_create_on_call_acknowledgements.sql、四态状态机 + handler/路由测试齐全（commit 9ee209fb6 / PR #282）；端到端场景 A/B 浏览器证据仍待补（QA-0305） |
 | QA-0304 | P1（流程） | 持续隔离 | 主工作树有并行会话未提交 WIP，直接提交会产生编译不过的快照 |
 | QA-0306 | P1（门禁漏检） | **r31 修复** | 首装门禁不校验管理员/角色/权限/菜单/服务目录基线，seed 组件整体跳过仍会假绿 |
 | QA-0308 | P1 | **r34 修复 + 判别性回归** | SLA 多级升级一次扫描只升到 L1，超时升级链滞后；claim-once CAS 用未推进的旧快照 |
