@@ -77,6 +77,57 @@ test('C.4 accepts an evidence anchor after a release claim', (t) => {
 });
 
 // ---------------------------------------------------------------------------
+// Gate C.4b — 已交付能力的验收真值一致性（r87）
+//
+// 2026-12-14 审计发现：QA-0303（值班确认回执）代码已合并 main（权限码
+// on_call:acknowledge 在 catalog.go，迁移 20261213_* 在），但客户验收清单
+// customer-acceptance.md 仍写"尚未实现/未关闭"，直接误导商业验收签字。
+// 真值来源是代码锚点本身，不是文档自述；清单腐烂或文档漂移都必须 FAIL。
+// ---------------------------------------------------------------------------
+
+const ACCEPTANCE_TRUTH = 'QA-TEST|itsm-backend/internal/authz/catalog.go|on_call:acknowledge\n';
+const ACCEPTANCE_ANCHOR = 'package authz\n// on_call:acknowledge\n';
+
+test('C.4b blocks a delivered capability still marked not-implemented in acceptance', (t) => {
+  const root = fixture({
+    'scripts/docs-gate/delivered-capabilities.txt': ACCEPTANCE_TRUTH,
+    'itsm-backend/internal/authz/catalog.go': ACCEPTANCE_ANCHOR,
+    'docs/quality/customer-acceptance.md': '| 判据 | 未满足 | QA-TEST 尚未实现 |\n',
+  });
+  t.after(() => rmSync(root, { recursive: true, force: true }));
+
+  const result = run(root, 'check-release-claims.sh');
+  assert.equal(result.status, 1, result.stdout + result.stderr);
+  assert.match(result.stdout, /QA-TEST.*marked not-implemented/);
+});
+
+test('C.4b passes once the acceptance doc reflects the delivered state', (t) => {
+  const root = fixture({
+    'scripts/docs-gate/delivered-capabilities.txt': ACCEPTANCE_TRUTH,
+    'itsm-backend/internal/authz/catalog.go': ACCEPTANCE_ANCHOR,
+    'docs/quality/customer-acceptance.md':
+      '| 判据 | 通过 | QA-TEST 已实现并合并 main（commit 9ee209fb6） |\n',
+  });
+  t.after(() => rmSync(root, { recursive: true, force: true }));
+
+  const result = run(root, 'check-release-claims.sh');
+  assert.equal(result.status, 0, result.stdout + result.stderr);
+});
+
+test('C.4b fails closed when a delivered-capability anchor no longer exists', (t) => {
+  const root = fixture({
+    'scripts/docs-gate/delivered-capabilities.txt':
+      'QA-GHOST|itsm-backend/internal/authz/missing.go|some_symbol\n',
+    'docs/quality/customer-acceptance.md': '| 判据 | 通过 | 无 |\n',
+  });
+  t.after(() => rmSync(root, { recursive: true, force: true }));
+
+  const result = run(root, 'check-release-claims.sh');
+  assert.equal(result.status, 1, result.stdout + result.stderr);
+  assert.match(result.stdout, /QA-GHOST.*anchor missing/);
+});
+
+// ---------------------------------------------------------------------------
 // Gate C.5 — 文档同步新鲜度守卫
 //
 // 2026-12-12 实测：守卫用 `date -j -f`（BSD/macOS 专有）解析日期。

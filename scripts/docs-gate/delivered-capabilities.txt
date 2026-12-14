@@ -1,0 +1,10 @@
+# Gate C.4b — 已交付能力真值清单
+#
+# 格式：QA-ID|相对仓库根的代码锚点文件|锚点符号
+#   - 锚点文件/符号必须真实存在（防清单伪造；能力被回退后清单腐烂会 FAIL）
+#   - 锚点存在即视为能力已交付，客户验收清单不得再把它标为未实现/未关闭
+# 新增已交付能力时才追加本清单；能力尚未交付时禁止登记（会误导验收）。
+#
+# QA-0303 值班确认回执：权限码 + 迁移 + handler + 路由测试均已在 origin/main
+# （mergeCommit 9ee209fb6，PR #282），见 internal/authz/catalog.go:on_call:acknowledge
+QA-0303|itsm-backend/internal/authz/catalog.go|on_call:acknowledge

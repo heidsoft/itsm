@@ -321,3 +321,21 @@ SLA 方案 B（未确认不计时）← 产品拍板，单独立项
 3. 优先为 `industrial_equipment`（设备编号 / 厂商 / 位置 / 运行状态 / 维保计划）与 `runtime_instance`（副本数 / 镜像 / 端口）提供内置模板。
 4. 前端在 `cmdb/ci-types/page.tsx` 增加属性模板抽屉（按类型分组、表单校验、必填/唯一/枚举/引用类型编辑），复用现有 `cmdb-api.ts` 封装新增 5 个方法。
 5. 回归：播种幂等（同类型同属性名不重复）、摘要变更触发存量重放、前端组件测试覆盖「增删改属性模板」主路径。
+## 12. 增量：验收文档—代码事实漂移修复 + 防复发守卫（V4.0 r87）
+
+> 审计基准 `origin/main@42555c9a0`（本轮 origin/main 未前进）。任务书要求「输出真实的 P0/P1 清单」——审计报告与验收文档本身也必须经受代码核验，不得成为过时的误导源。
+
+**本轮发现（经代码核验，非命名推断）**：QA-0303（值班确认回执，唯一历史 P0）的实现早已合入 main——权限码 `on_call:acknowledge` 在 `internal/authz/catalog.go:199`、迁移 `20261213_create_on_call_acknowledgements.sql`、handler 与路由测试均存在（mergeCommit `9ee209fb6` / PR #282）。但 `docs/quality/customer-acceptance.md` §1 判据表仍写「无阻断性 P0/P1｜未满足｜QA-0303/QA-0304/QA-0305 未关闭」、§4 仍写「值班人员确认机制尚未实现（QA-0303）」。这是文档—代码事实漂移，直接误导商业验收签字：已交付的 P0 被标为阻断项。
+
+**根因**：QA-0303 的交付走的是 PR 合并，验收清单状态靠人工维护，没有以代码为事实源的机器守卫；此类「只写在文档里的状态」必然漂移（与 `check-product-drift.sh` 的立论同构）。
+
+**修复（零业务代码/schema/迁移/路由/权限码/API/前端变更）**：
+1. 更正 `customer-acceptance.md` 两处状态，写明真实落地证据（commit + 代码位置 + 迁移文件名），保留 QA-0304/QA-0305 的开放状态不误改。
+2. 新增守卫 Gate C.4b：真值清单 `scripts/docs-gate/delivered-capabilities.txt`（`QA-ID|锚点文件|锚点符号`），嵌入 `check-release-claims.sh`。锚点不存在→FAIL（防清单腐烂）；锚点存在但验收文档仍把它标未实现→FAIL。真值来源是代码，不是文档自述。
+
+**复现 / 反向验证**：
+- 红前置（真实文档）：守卫精确报 `customer-acceptance.md:18/48 :: QA-0303 marked not-implemented`。
+- 测试 TDD：3 例（已交付仍标未实现→红、状态同步→绿、锚点失效 fail-closed→红），实现前 2 红 1 绿，实现后 29/29 全绿。
+- 反向验证：把文档中和回过时声明→守卫精确红 1 处；`cmp` 逐字恢复后 EXIT=0。
+
+**当前真实 P0/P1 状态（r87 复核）**：P0=0（QA-0303 已合并 main，代码核验闭合）；开放项均 P1/P2（QA-0304 主树 WIP 流程、QA-0305 场景 A–G E2E 证据、AUDIT-003 release claims 接线等）。在途 7 PR 全卡人工审批（owner 可 `--admin` 自批但本轮无授权，不合并）。任务书要求的「选一个影响商业交付最大的 P0 做修复」——本轮以「已交付 P0 的验收真值修复 + 防复发守卫」这一交付可信度切片替代（唯一 P0 已在 main，无新 P0 可修；不虚构问题）。

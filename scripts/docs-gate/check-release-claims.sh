@@ -97,6 +97,80 @@ while IFS= read -r -d '' f; do
   done
 done < <(git ls-files -z '*.md')
 
+# ---------------------------------------------------------------------------
+# C.4b — 已交付能力的验收真值一致性
+#
+# 真值来源必须是代码本身，不是文档自述（r87 审计教训：QA-0303 已合并 main，
+# customer-acceptance.md 却仍写"尚未实现/未关闭"，误导商业验收签字）。
+#
+# delivered-capabilities.txt 每行：`QA-ID|相对仓库根的代码锚点文件|锚点符号`
+#   - 锚点文件/符号不存在 → 清单腐烂（能力被回退或 ID 写错）→ FAIL（fail-closed）
+#   - 锚点存在（能力已交付）→ 验收文档中该 ID 不得与"未实现/未关闭/尚未实现"
+#     等否定声明同现 → 否则 FAIL
+# 否定声明必须与 ID 处于同一表格单元格/短句内（分隔段不含换行、长度 ≤ 80），
+# 避免跨行误伤"已实现"的历史说明。
+# ---------------------------------------------------------------------------
+TRUTH_FILE="${ROOT_DIR}/scripts/docs-gate/delivered-capabilities.txt"
+ACCEPT_DOC="${ROOT_DIR}/docs/quality/customer-acceptance.md"
+
+scan_acceptance_truth() {
+  if [ ! -f "${TRUTH_FILE}" ] || [ ! -f "${ACCEPT_DOC}" ]; then
+    return 0
+  fi
+  while IFS='|' read -r qa_id anchor_file anchor_sym _rest; do
+    # 跳过空行与注释
+    [[ -z "${qa_id}" || "${qa_id}" =~ ^[[:space:]]*# ]] && continue
+    qa_id="$(echo "${qa_id}" | tr -d '[:space:]')"
+    anchor_file="$(echo "${anchor_file}" | tr -d '[:space:]')"
+    anchor_sym="$(echo "${anchor_sym}" | tr -d '[:space:]')"
+    [[ -z "${qa_id}" || -z "${anchor_file}" || -z "${anchor_sym}" ]] && continue
+
+    # (1) 锚点校验：能力必须真的在代码里（防清单伪造 / 能力回退后清单腐烂）
+    if [ ! -f "${ROOT_DIR}/${anchor_file}" ] || ! grep -qF -- "${anchor_sym}" "${ROOT_DIR}/${anchor_file}" 2>/dev/null; then
+      echo "  - ${ACCEPT_DOC#${ROOT_DIR}/}:${qa_id} anchor missing (${anchor_file} :: ${anchor_sym})"
+      VIOLATIONS=$((VIOLATIONS + 1))
+      continue
+    fi
+
+    # (2) 真值校验：已交付能力不得在验收文档中与否定声明同现。
+    #     逐行扫描；同一"单元格/短句"（| 或 ；或 。分段）内同时含 ID 与否定词即违规。
+    local hits
+    hits="$(awk \
+      -v id="${qa_id}" \
+      -v neg='尚未实现|未实现|未关闭|未交付|未实现|not implemented|未闭合|待实现' \
+      '
+      BEGIN { nneg = split(neg, negarr, "|") }
+      {
+        line = $0
+        # 按表格分隔符/句号/分号切成短句，逐段判断
+        nseg = split(line, segs, /[|；;。]/)
+        for (s = 1; s <= nseg; s++) {
+          seg = segs[s]
+          if (index(seg, id) == 0) continue
+          # 去掉 ID 本身后再找否定词（避免 ID 描述文字误命中）
+          rest = seg
+          gsub(id, "", rest)
+          hit = 0
+          for (k = 1; k <= nneg; k++) {
+            if (index(rest, negarr[k]) > 0) { hit = 1; break }
+          }
+          if (hit) {
+            printf("%s:%d :: %s marked not-implemented in acceptance doc\n", FILENAME, FNR, id)
+            found = 1
+          }
+        }
+      }
+      END { exit(found ? 1 : 0) }
+      ' "${ACCEPT_DOC}" 2>/dev/null)"
+    if [ -n "${hits}" ]; then
+      echo "${hits}"
+      VIOLATIONS=$((VIOLATIONS + $(echo "${hits}" | wc -l | tr -d ' ')))
+    fi
+  done < "${TRUTH_FILE}"
+}
+
+scan_acceptance_truth
+
 echo ""
 echo "########################################"
 echo "# Gate C.4 Summary: ${VIOLATIONS} claim(s) without anchor"
