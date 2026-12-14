@@ -478,3 +478,18 @@ fix(incident): keep business recovery confirmation retryable)
 | 静态门禁 | `go build -p 1 -ldflags='-s -w' ./...` EXIT=0；`go vet ./internal/services` EXIT=0；pinned gofumpt v0.7.0 两文件零输出 |
 | 未执行 | 真实浏览器 E2E / 场景 A–G / 真实 PG 并发 / 空卷首装复跑 / 升级预检 / 备份恢复 / 两租户 IDOR 全矩阵：本轮未执行，不标记 Passed |
 
+
+## 13. V4.0 r83 — 评分业务拒绝文案可操作性（QA-0329）
+
+| 项 | 内容 |
+|:---|:---|
+| 隔离树 / 基线 | `fix/v4-r83-scoped-hardening` / `origin/main@42555c9a0` |
+| 新增用例 | `itsm-backend/handlers/ticket_rating/rating_error_message_test.go`（3+1 例；新建在 handlers 域，不触发 C.6.4——只数 `internal/services/*.go`，仍 388） |
+| 用例 1 | `TestSubmitRatingSurfacesActionableDomainMessage`：待解决工单/非申请人/重复评分三类业务拒绝，message 必须分别含「只能对已解决或已关闭的工单进行评分」「只有申请人可以评分」「该工单已经评分过了」 |
+| 用例 2 | `TestSubmitRatingDoesNotLeakInternalError`：不存在工单 → 404/4004，body 不含 `ticket not found` / `ent:`（防「为透文案而裸透 err.Error()」假绿） |
+| 修复前 | 用例 1 三子例 FAIL（message=`操作失败`，日志可见领域层已构造正确文案）；用例 2 PASS——精确红 |
+| 反向注入 | `RespondError`→`FailWithErr`（`MATCH_COUNT=1`，保持可编译）→ 用例 1 三子例再次精确红 |
+| 恢复 | `cp` + `cmp`，BYTE_IDENTICAL=YES；恢复后整包全绿 |
+| 包级结果 | `go test ./handlers/ticket_rating/... ./common/... -count=1`：全 ok（ticket_rating 0.661s / common 0.568s / handlerctx / tenantctx） |
+| 静态门禁 | `go build -p 1 -ldflags='-s -w' ./...` EXIT=0；vet EXIT=0；pinned gofumpt v0.7.0 零输出；docs-gate --strict 8/8 |
+| 未执行 | 真实浏览器 E2E / 场景 A–G / 真实 PG 并发 / 空卷首装复跑 / 升级预检 / 备份恢复 / 两租户 IDOR 全矩阵：本轮未执行，不标记 Passed |
