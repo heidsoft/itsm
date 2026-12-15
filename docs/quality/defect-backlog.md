@@ -2,6 +2,7 @@
 
 > 每项必须有：ID / 级别 / 影响范围 / 复现 / 根因 / 涉及代码 / 修复 / 回归 / 验收证据。
 > 未验证的修复写「待回填」，不得预写「已通过」。
+> r97 更新：本轮基于 `origin/main@f8442819c`，修复 QA-0338（密码找回邮件服务生产装配遗漏）并登记 QA-0339（重置链接 baseURL 硬编码，需产品拍板）。
 > r46 更新：本轮基于 `origin/main@9195502ec`（CI 绿），新增 QA-0312（Agent Learning Plane 发布门禁 TOCTOU）。
 > r51 更新：本轮基于 `origin/main@7bdcd16aa`（CI 绿），新增 QA-0315（告警提升去重记账失败后重投重复建单）。
 > r60 更新：本轮基于 `origin/main@0439958cd2`，新增 QA-0320（问题重开未回写 SLA 权威状态）。
@@ -9,6 +10,22 @@
 > r73 更新：本轮基于 `origin/main@bd4365515`，新增 QA-0323（系统配置批量保存假成功 / 半提交）。
 > r84 更新：本轮基于 `origin/main@42555c9a0`，登记并修复 QA-0326（全非法工作日配置导致 SLA 截止时间无限循环挂死，P0）。
 > r83 更新：本轮基于 `origin/main@42555c9a0`，新增 QA-0329（评分业务拒绝文案被吞成「操作失败」）。
+
+## QA-0338 — 密码找回邮件服务生产装配遗漏，生产恒返 503（P1，商业交付 / 账号自助）
+
+- **影响范围**：全新部署后「忘记密码」对任意已注册邮箱恒返 `503/5003`，用户无法自助找回密码，只能求助管理员。前端 `/forgot-password`、`/reset-password` 与登录入口完整，产品承诺可达。
+- **复现步骤**：① 全新部署（不注入任何 mock）；② 登录页点「忘记密码」提交已注册邮箱；③ 修复前恒 503「密码重置功能未启用：邮件服务未配置」。
+- **根因**：`NewApplication`（`internal/bootstrap/app.go:1297`）构造 `authService` 后从未调用 `SetEmailService`，全仓亦无生产代码调用 `NewEmailService`；`s.emailService==nil` 走 fail-closed 分支。服务级/路由级测试自注入 mock 而全绿，属「测试注入 ≠ 生产装配」盲区（同 `SetSSOService`/`SetMatrixService`）。
+- **涉及代码**：`internal/bootstrap/app.go`（NewApplication）、新增 `internal/bootstrap/auth_email_wiring.go`（字段映射）。
+- **修复**：按 `cfg.SMTP.Enabled` 开关注入生产邮件服务；`passwordResetEmailConfig` 完成 SMTPConfig→EmailConfig 全字段映射；默认 `enabled=false` 行为不变。零 schema/迁移/路由/权限码/API/前端。
+- **回归**：`internal/bootstrap/auth_email_wiring_test.go` 2 例（装配链 + 字段映射），红前置精确红、两路反向中和精确红后 `cmp` 逐字恢复、哨兵=0。
+- **验收证据**：`go test ./internal/bootstrap/ ./handlers/auth/` EXIT=0；`go build ./...` EXIT=0；PR 待人工审批合并。浏览器 E2E NOT_RUN（分支未部署、prod 旧镜像，不伪造）。
+
+## QA-0339 — 密码重置邮件链接 baseURL 硬编码 localhost（P1，未修，需产品决策）
+
+- **影响范围**：即便 QA-0338 完成装配，重置邮件里的链接仍是 `http://localhost:3000/reset-password?token=...`（`handlers/auth/service.go:33` `SetBaseURL` 全仓无生产调用点、`baseURL` 在 `NewService` 硬编码），生产用户点开指向本机，仍无法完成重置。
+- **根因**：缺少生产 URL 配置项与注入；config/config.go 无 PublicBaseURL/FrontendURL 字段，compose/k8s 仅有前端 `NEXT_PUBLIC_*`（构建期 bake），无后端可用的对外域名来源。
+- **修复（待产品拍板）**：新增配置项（如 `PUBLIC_BASE_URL`）或从既有部署域名派生，在 `NewApplication` 注入 `SetBaseURL`；不擅自定域名。未修前不宣称密码找回端到端可用。
 
 ## QA-0329 — 工单评分业务拒绝文案被吞成「操作失败」（P2，错误信息不可操作 / 需求 #9）
 

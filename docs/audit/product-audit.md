@@ -404,3 +404,47 @@ QA-0331 13类CI基线（已合 main）
   └─ QA-0332 属性模板（本轮修复，待 PR 审批）  ← 场景 B/C 从「有类型无字段」变为可建模
       └─ QA-0305 场景 B/C E2E 证据包（前置：prod 重建 + 部署授权）
 ```
+
+---
+
+## 15. 密码找回邮件服务生产装配遗漏（V4.0 r97，基准 `origin/main = f8442819c`，2026-12-15）
+
+> 审计方法：回 `origin/main` 隔离树代码核验（`/private/tmp/itsm-r97-auth-email-wiring`，账本 `2026-12-15-r97-auth-email-wiring`）。主树 HEAD `76c3602d7` 落后 36 提交、携带 57 项并行 WIP，全程只读未碰。开工时开放 PR=16（6 功能 + 10 dependabot），全卡人工审批；开放 Issue=0。
+
+### 15.1 真实 P0/P1 清单（r97 复核，回代码逐项核验）
+
+| 级别 | 项 | r97 回代码结论 | 证据锚点 |
+|:---|:---|:---|:---|
+| P0 | QA-0303 / QA-0326 / QA-0336 等历史 P0 | **均已关闭**（主线已合） | 见 §14.1 与台账 |
+| P0 | 任务书点名三关注点（首任务归属 / SLA 暂停恢复 / 停用用户分派） | **不成立**（设计如此或已修） | 见 §14.1 |
+| P1 | **QA-0338 密码找回邮件服务生产装配遗漏** | **本轮修复** | 见 15.2 |
+| P1 | QA-0339 重置链接 baseURL 硬编码 `localhost:3000` | **新增登记，未修**（需产品决策配置源） | `handlers/auth/service.go:33` `SetBaseURL` 全仓无生产调用点 |
+| P1 | QA-0305 场景 A–G E2E 证据包 | 未执行（prod 旧镜像、无部署授权） | NOT_RUN，不伪造 |
+
+### 15.2 本轮选定切片：QA-0338 生产密码找回恒 503（影响商业交付最大）
+
+**问题复现**：全新部署后访问登录页「忘记密码」→ 提交已注册邮箱 → 后端 `ForgotPassword` 恒返 `503 / 5003 密码重置功能未启用：邮件服务未配置`。前端 `/forgot-password`、`/reset-password` 页面与登录入口完整，用户看到明确失败，无法自助找回密码。
+
+**根因**：`handlers/auth/service.go` 具备完整 `ForgotPassword` 逻辑与 `SetEmailService` 注入点；`internal/services/email_service.go` 具备完整 `NewEmailService` / `SendPasswordResetEmail` / `ValidateConfig` 生产实现；`config.SMTPConfig` + `config.yaml` + SMTP_* 环境变量齐全。唯一断链是组合根 `internal/bootstrap/app.go:1297` 构造 `authService` 后从未调用 `SetEmailService`，且全仓无生产代码调用 `NewEmailService`。`s.emailService==nil` 时 `ForgotPassword` 走 fail-closed 分支返回 503。服务级/路由级测试各自注入 mock，故全绿却掩盖生产缺口——与同文件 SSO 装配注释所述 `SetSSOService`、SLA `SetMatrixService` 是同一「测试注入 ≠ 生产装配」盲区。
+
+**修复**：`NewApplication` 在构造 `authService` 后，按 `cfg.SMTP.Enabled` 开关注入生产邮件服务（`service.NewEmailService(passwordResetEmailConfig(cfg.SMTP), sugar)`）；未启用保持 nil 降级语义不变（config.yaml 默认 `smtp.enabled=false`，默认部署行为不变）。`passwordResetEmailConfig` 负责 `SMTPConfig → EmailConfig` 全字段映射（Host/Port/Username/Password/From/FromName），满足 `ValidateConfig` 四项必填校验。零 schema / 迁移 / 路由 / 权限码 / API 契约 / 前端变更。
+
+### 15.3 测试报告（口径：PASS / FAIL / BLOCKED / NOT_RUN）
+
+| 项 | 结果 | 证据 |
+|:---|:---|:---|
+| 红前置：未接线时装配守卫 | FAIL（精确红） | 缺 `cfg.SMTP.Enabled` / `auth_email_wiring.go` 不存在 |
+| 修复后装配守卫 2 例 | PASS | `TestAuthEmailServiceIsInjectedIntoAuthService`、`TestAuthEmailWiringMapsAllRequiredConfigFields` |
+| 反向验证1：中和注入链 | FAIL（精确红，缺 `service.NewEmailService(`）后 `cmp` 逐字恢复 | 已核 |
+| 反向验证2：中和 FromName 映射 | FAIL（精确红，缺 `FromName:`）后 `cmp` 逐字恢复 | 已核 |
+| 哨兵残留扫描 | PASS | `grep NEUTRALIZED` 零命中 |
+| `go test ./internal/bootstrap/ ./handlers/auth/` | PASS | EXIT=0 |
+| `go build ./...` | PASS | EXIT=0 |
+| gofumpt（CI 版）/ vet / layering / docs-gate | 见提交前门禁 | 待补 |
+| 浏览器 E2E | NOT_RUN | 分支未部署、prod 旧镜像，不伪造 |
+
+### 15.4 未解决问题与下一轮建议
+
+- **QA-0339（P1）**：即使装配修复，重置邮件里的链接 baseURL 仍是硬编码 `http://localhost:3000`（`SetBaseURL` 无生产调用点、配置项缺失）。需产品决策配置源（新增 `PUBLIC_BASE_URL` 或复用部署域名）后修，避免擅自定域名。
+- 开放 PR 16 个（远超 ≤3 红线），瓶颈在人工审批；dependence PR 批量合并属交付收敛范畴，非本轮范围。
+- 下一轮建议：QA-0339 baseURL 配置化（待产品拍板配置源）→ 场景 A–G E2E 证据包（前置 prod 重建 + 部署授权）→ 在途 PR 收敛。
