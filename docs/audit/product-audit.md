@@ -489,3 +489,31 @@ QA-0338（r97，PR #308 未合并）修好「邮件服务注入」后，若 base
 - 浏览器 E2E：NOT_RUN（分支未部署、prod 旧镜像，需部署授权 + prod 重建，不伪造）。
 - 开放 PR 17 个（远超 ≤3 红线），瓶颈人工审批；本轮不新增 PR、更新 PR #308。
 - 下一轮：PR #308 合并 → 场景 A–G E2E 证据包 → 开放 PR 收敛。
+
+## 17. 增量：事件通用更新绕过生命周期专用动作（V4.0 r99，基准 `origin/main = f8442819c4`，2026-12-15）
+
+### 17.1 本轮选定切片：QA-0340（codex 审计 P1-01）
+
+**问题**：`PUT /api/v1/incidents/:id`（与 `PUT /:id/status` 共用 handler）允许直接写 `status=resolved|closed`，也允许 `resolved/closed → in_progress`。专用动作 `/resolve`、`/close`、`/reopen` 各自带必填凭据（解决方案 / 关闭说明）、SLA 权威回写（`RecordResolutionInTx` / `ReopenInTx`）、BPMN 待办推进（`advanceIncidentWorkflow`）与专用审计事件（`resolution` / `closure` / `reopen`）；通用入口只写业务行，这些副作用全部失联——事件已 `resolved` 而 `sla_states` 仍 `active`、已关闭事件流程待办仍悬挂、重开后 SLA 停留 `met` 永久退出逾期扫描。附带数据污染：编辑已解决事件时表单原样回传 `status=resolved`，旧逻辑无条件 `ResolvedAt = now`，把首次解决时间重写为当前时间。
+
+**根因**：同一业务动作多条写入口不对称。生产服务 `internal/services/incident_service.go::UpdateIncident` 早有「解决/关闭必须走专用动作」守卫，但 HTTP 路径走的是 `handlers/incident/service.go::updateIncident`（直接 `repo.Update`），守卫被整条绕过——与 QA-0336（工单 `PUT /tickets/:id` 失联 SLA/BPMN）同构：**守卫落在哪条路径上，决定了另一条路径是否成为后门**。
+
+**修复**：
+1. `handlers/incident/service.go` 新增 `rejectLifecycleStatusViaUpdate(from, to)`：通用更新入口在写入前拒绝 `→ resolved`、`→ closed` 与离开 `resolved/closed` 的转换，返回 `409/4090` + 可操作文案（指引使用对应专用动作），请求零写入、不推进 version、不写审计事件；状态未变化视为普通字段更新，不再进入状态机分支、不再改写 `resolved_at`/`closed_at`。
+2. `internal/services/incident_service.go::UpdateIncident` 同步补齐：离开 `resolved/closed` 必须走专用重开动作；同状态视为普通更新；移除原地写入状态时间戳的分支（时间戳只由专用动作写入）。
+3. 零 schema / 迁移 / 路由 / 权限码 / API 契约 / 前端变更；专用动作路径的既有行为与契约测试不变。
+
+**回归测试（5 + 2 例，TDD 红→绿）**：
+- `handlers/incident/update_contract_test.go::TestUpdateGenericEntryCannotBypassIncidentLifecycle` 5 子例：`in_progress→resolved` 409/4090 且状态/`resolved_at`/version/SLA/事件计数全不变；`resolved→closed` 409/4090 且零写入；`resolved→in_progress` 409/4090 且 SLA 仍 `met` + `resolved_at` 保留；`resolved` 同状态编辑允许改标题且 `resolved_at` 不被刷新；正控制：专用 `/resolve` 仍完成并回写 SLA 为 `met`。
+- `internal/services/incident_service_test.go` 在 `TestIncidentService_UpdateIncident_StatusTransition` 内补 2 子例：生产服务 `resolved→in_progress` 必须被拒绝（`dedicated reopen action`）；同状态更新不重写 `resolved_at`。
+
+**反向验证（4 路，各自精确红在目标断言）**：
+1. 中和 HTTP 守卫（`&& false`，可编译）→ 3 例负向再红（200 + 状态被改写），正控制仍绿；
+2. 恢复 HTTP 时间戳写入 → 仅「同状态编辑保留 `resolved_at`」精确红；
+3. 中和生产重开守卫 → 仅「重开 resolved 事件必须走专用动作」精确红；
+4. 去掉生产同状态跳过 → 仅「状态未变化不重写解决时间」精确红。
+每路 `cp`+`cmp` 逐字恢复，哨兵 `if true` 计数 = 0。
+
+**验证结果**：修复前 4 例精确红 + 正控制绿；修复后 `handlers/incident` 整包 6.625s 绿、`internal/services` 整包 116.050s 绿；`go vet ./handlers/incident/... ./internal/services/...` 通过；pinned gofumpt v0.7.0 零输出；`go build ./...` 通过；docs-gate 见提交记录。
+
+**未执行**：场景 A–G、Playwright E2E、真实 PG 并发、空卷首装复跑、升级预检、备份恢复、两租户 IDOR 全矩阵；本轮仅闭合事件域通用写入口的单个绕过面（其余状态如 `acknowledged`/`assigned`/`escalated` 经通用入口仍跳过对应专用动作的 BPMN 推进，登记为后续 P2 待评估）。

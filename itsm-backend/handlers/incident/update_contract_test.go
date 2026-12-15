@@ -21,6 +21,7 @@ import (
 	"itsm-backend/ent/enttest"
 	"itsm-backend/internal/services"
 	"itsm-backend/middleware"
+	"itsm-backend/service/sla"
 )
 
 // 本文件覆盖 PUT /api/v1/incidents/:id 的 HTTP 契约，走真实 Ent 仓储 + 真实
@@ -61,7 +62,11 @@ func newUpdateContractFixture(t *testing.T) *updateContractFixture {
 		SetPasswordHash("hash").SetTenantID(tenant.ID).
 		SaveX(ctx)
 
-	production := service.NewIncidentService(client, zap.NewNop().Sugar(), nil)
+	// SLA 收口需要真实 Store 才能断言「专用解决动作回写 sla_states」。
+	slaStore := sla.NewStore(client, sla.NewEngine(nil))
+	slaSvc := service.NewTicketSLAService(client, zap.NewNop().Sugar())
+	slaSvc.SetSLAStore(slaStore)
+	production := service.NewIncidentService(client, zap.NewNop().Sugar(), slaSvc)
 	repo := NewEntRepository(client)
 	handler := NewHandler(NewService(repo, nil, production, nil, nil, nil, nil, zap.NewNop().Sugar()))
 
@@ -360,4 +365,120 @@ func TestUpdateKeepsRealResolvedTimeViaHTTP(t *testing.T) {
 	row := f.client.Incident.GetX(ctx, inc.ID)
 	assert.True(t, row.ResolvedAt.Equal(resolvedAt), "PUT 不得丢失已有的 resolved_at")
 	assert.Contains(t, string(got.Data), `"resolvedAt"`, "已解决事件必须回传 resolvedAt")
+}
+
+// TestUpdateGenericEntryCannotBypassIncidentLifecycle 锁住 QA-0340（codex 审计 P1-01）：
+// 通用更新入口 PUT /api/v1/incidents/:id（PUT /:id/status 复用同一 handler）不得替代
+// 专用生命周期动作——解决、关闭、重开各有必填凭据（解决方案/关闭说明）、SLA 权威回写、
+// BPMN 待办推进与专用审计事件，通用更新写 status 会把这些副作用全部绕过。
+// 同时锁住「状态未变化」时的幂等语义：编辑已解决事件的标题不得把 resolved_at 重写为当前时间。
+func TestUpdateGenericEntryCannotBypassIncidentLifecycle(t *testing.T) {
+	f := newUpdateContractFixture(t)
+	ctx := context.Background()
+
+	t.Run("通用更新把 in_progress 改成 resolved 必须 409/4090 且零写入", func(t *testing.T) {
+		inc := f.seedContractIncident(t, "INC-LC-RESOLVE", "in_progress")
+		slaState := f.client.SLAState.Create().
+			SetTenantID(f.tenantID).
+			SetAggregateType("incident").
+			SetAggregateID(inc.ID).
+			SetStatus("active").
+			SaveX(ctx)
+		eventsBefore, err := f.client.IncidentEvent.Query().Count(ctx)
+		require.NoError(t, err)
+
+		got := f.doUpdate(t, inc.ID, f.userID, f.tenantID, map[string]interface{}{"status": "resolved"})
+		assert.Equal(t, http.StatusConflict, got.HTTPStatus, "解决必须走专用动作：body=%s", got.Body)
+		assert.Equal(t, common.ConflictCode, got.Code, got.Body)
+		assert.NotEmpty(t, got.Message)
+
+		row := f.client.Incident.GetX(ctx, inc.ID)
+		assert.Equal(t, "in_progress", row.Status, "通用更新不得绕过专用解决动作改写状态")
+		assert.True(t, row.ResolvedAt.IsZero(), "未走专用解决动作不得写入解决时间")
+		assert.Equal(t, inc.Version, row.Version, "被拒绝的请求不得推进 version")
+		assert.Equal(t, "active", f.client.SLAState.GetX(ctx, slaState.ID).Status, "被拒绝的请求不得改动 SLA 状态")
+		eventsAfter, err := f.client.IncidentEvent.Query().Count(ctx)
+		require.NoError(t, err)
+		assert.Equal(t, eventsBefore, eventsAfter, "被拒绝的请求不得写入审计事件")
+	})
+
+	t.Run("通用更新把 resolved 改成 closed 必须 409/4090 且零写入", func(t *testing.T) {
+		inc := f.seedContractIncident(t, "INC-LC-CLOSE", "resolved")
+		resolvedAt := time.Date(2026, 12, 1, 9, 0, 0, 0, time.UTC)
+		_, err := f.client.Incident.UpdateOneID(inc.ID).SetResolvedAt(resolvedAt).Save(ctx)
+		require.NoError(t, err)
+
+		got := f.doUpdate(t, inc.ID, f.userID, f.tenantID, map[string]interface{}{"status": "closed"})
+		assert.Equal(t, http.StatusConflict, got.HTTPStatus, "关闭必须走专用动作：body=%s", got.Body)
+		assert.Equal(t, common.ConflictCode, got.Code, got.Body)
+
+		row := f.client.Incident.GetX(ctx, inc.ID)
+		assert.Equal(t, "resolved", row.Status, "通用更新不得绕过专用关闭动作改写状态")
+		assert.True(t, row.ClosedAt.IsZero(), "未走专用关闭动作不得写入关闭时间")
+	})
+
+	t.Run("通用更新重开 resolved 事件必须 409/4090 且 SLA 权威状态不变", func(t *testing.T) {
+		inc := f.seedContractIncident(t, "INC-LC-REOPEN", "resolved")
+		resolvedAt := time.Date(2026, 12, 1, 9, 0, 0, 0, time.UTC)
+		_, err := f.client.Incident.UpdateOneID(inc.ID).SetResolvedAt(resolvedAt).Save(ctx)
+		require.NoError(t, err)
+		slaState := f.client.SLAState.Create().
+			SetTenantID(f.tenantID).
+			SetAggregateType("incident").
+			SetAggregateID(inc.ID).
+			SetStatus("met").
+			SetResolvedAt(resolvedAt).
+			SaveX(ctx)
+
+		got := f.doUpdate(t, inc.ID, f.userID, f.tenantID, map[string]interface{}{"status": "in_progress"})
+		assert.Equal(t, http.StatusConflict, got.HTTPStatus, "重开必须走专用动作：body=%s", got.Body)
+		assert.Equal(t, common.ConflictCode, got.Code, got.Body)
+
+		row := f.client.Incident.GetX(ctx, inc.ID)
+		assert.Equal(t, "resolved", row.Status, "通用更新不得绕过专用重开动作")
+		assert.True(t, row.ResolvedAt.Equal(resolvedAt), "被拒绝的重开不得清除解决时间")
+		stored := f.client.SLAState.GetX(ctx, slaState.ID)
+		assert.Equal(t, "met", stored.Status, "被拒绝的重开不得改动 SLA 权威状态")
+		assert.False(t, stored.ResolvedAt.IsZero(), "被拒绝的重开不得清除 SLA 解决时间")
+	})
+
+	t.Run("编辑已解决事件且状态未变：允许改字段但不得重写 resolved_at", func(t *testing.T) {
+		inc := f.seedContractIncident(t, "INC-LC-NOOP", "resolved")
+		resolvedAt := time.Date(2026, 12, 1, 9, 0, 0, 0, time.UTC)
+		_, err := f.client.Incident.UpdateOneID(inc.ID).SetResolvedAt(resolvedAt).Save(ctx)
+		require.NoError(t, err)
+
+		got := f.doUpdate(t, inc.ID, f.userID, f.tenantID, map[string]interface{}{
+			"title":  "仅改标题",
+			"status": "resolved",
+		})
+		require.Equal(t, http.StatusOK, got.HTTPStatus, got.Body)
+		require.Equal(t, common.SuccessCode, got.Code, got.Body)
+
+		row := f.client.Incident.GetX(ctx, inc.ID)
+		assert.Equal(t, "仅改标题", row.Title)
+		assert.Equal(t, "resolved", row.Status)
+		assert.True(t, row.ResolvedAt.Equal(resolvedAt),
+			"状态未变化的更新不得把 resolved_at 重写为当前时间，否则 MTTR 与 SLA 报表被污染")
+	})
+
+	t.Run("正控制：专用解决动作仍可完成并回写 SLA", func(t *testing.T) {
+		inc := f.seedContractIncident(t, "INC-LC-DEDICATED", "in_progress")
+		slaState := f.client.SLAState.Create().
+			SetTenantID(f.tenantID).
+			SetAggregateType("incident").
+			SetAggregateID(inc.ID).
+			SetStatus("active").
+			SetResolutionDeadline(time.Now().Add(time.Hour)).
+			SaveX(ctx)
+
+		require.NoError(t, f.handler.service.Resolve(ctx, inc.ID, f.userID, f.tenantID, "已回滚配置", "", "agent"))
+
+		row := f.client.Incident.GetX(ctx, inc.ID)
+		assert.Equal(t, "resolved", row.Status)
+		assert.False(t, row.ResolvedAt.IsZero(), "专用解决动作必须写入解决时间")
+		stored := f.client.SLAState.GetX(ctx, slaState.ID)
+		assert.Equal(t, "met", stored.Status, "专用解决动作必须收口 SLA，不得停留 active")
+		assert.False(t, stored.ResolvedAt.IsZero(), "专用解决动作必须写入 SLA 解决时间")
+	})
 }
