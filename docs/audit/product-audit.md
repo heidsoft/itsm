@@ -404,3 +404,77 @@ QA-0331 13类CI基线（已合 main）
   └─ QA-0332 属性模板（本轮修复，待 PR 审批）  ← 场景 B/C 从「有类型无字段」变为可建模
       └─ QA-0305 场景 B/C E2E 证据包（前置：prod 重建 + 部署授权）
 ```
+
+---
+
+## 15. 商业化交付审计 + 工单生命周期路径对称性修复（V4.0 r95，基准 `origin/main = f8442819c`，2026-12-15）
+
+> 审计方法：所有结论回 `origin/main` 隔离树代码核验（`/private/tmp/itsm-r95-audit-p0`，账本 `2026-12-15-r95-ticket-update-sla`）。主树 HEAD `76c3602d7` 落后 36 提交、携带 60+ 项并行 WIP，全程只读未碰。
+> 边界：零 schema / 迁移 / 路由 / 权限码 / API 契约 / 前端变更；本轮只补齐既有写入口的收敛路径。
+
+### 15.1 真实 P0/P1 清单（r95 复核）
+
+| 级别 | 项 | r95 回代码结论 | 证据锚点 |
+|:---|:---|:---|:---|
+| P0 | QA-0303 值班确认回执 | **已关闭** | `internal/authz/catalog.go:199` + 迁移 + handler/路由测试（PR #282） |
+| P0 | QA-0326 SLA 全非法工作日挂死 | **已关闭** | `service/sla/engine.go` fail-closed + 两判别测试（PR #287） |
+| P0 | BPMN 首任务错误归属提交人 | **不成立**（设计如此且有回归锁） | `internal/services/bpmn_process_executor.go:1198` |
+| P0 | SLA 暂停/恢复生命周期不对称 | **不成立**（同事务 + 回收） | `internal/services/sla_monitor_service.go:1118/1249` |
+| P0 | 分派给离职/停用用户致工单卡死 | **不成立**（分派路径已过滤 active） | `internal/services/ticket_service.go:782/1386/2179` 等 |
+| **P1** | **QA-0336 工单生命周期第三入口缺 SLA/流程收敛（路径不对称）** | **本轮修复** | 见 15.2 |
+| P1 | QA-0332 CI 属性模板 | 已关闭（r90 合并） | `pkg/seeder/manifest_definitions.go` + `docs/audit/product-audit.md` §14 |
+| P1 | QA-0305 场景 A–G E2E 证据包 | 未执行（prod 旧镜像、无部署授权） | NOT_RUN，不伪造 |
+| P2 | AUDIT-004 `cmd/cmdb` 第二套词表 | 开放 | `cmd/cmdb/main.go:245-263` |
+
+### 15.2 本轮选定切片：QA-0336 工单生命周期写入口的路径对称性
+
+**问题（经代码核验，非命名推断）**：工单的生命周期写入口有**四条**，其中三条已与权威事实同生共死，唯独第四条被漏掉：
+
+| 入口 | 解决 → SLA 收口 | 重开 → SLA 复原 | 关闭 → BPMN 终止 |
+|:---|:---:|:---:|:---:|
+| `POST /tickets/:id/resolve` | ✅ `ResolveTicketWithTxHook` | — | — |
+| `POST /tickets/:id/close` | — | — | ✅ `CloseTicketWithTxHook` |
+| `PUT /tickets/:id/status` | ✅（r 修复） | ✅（r45 修复） | ✅（F1 修复 `ebc01a701`） |
+| `POST /tickets/workflow/reopen` | — | ✅（r45 修复） | — |
+| **`PUT /tickets/:id`**（本轮修复） | ❌ **缺** | ❌ **缺** | ❌ **缺** |
+
+`PUT /tickets/:id` 会把 `status` 字段随表单一起提交，因此「解决 / 重开 / 关闭」三个业务动作在这里有**第二个可达入口**。此前该入口只改工单行，权威事实全部失联：
+
+1. **重开（resolved → open/in_progress）**：`sla_states` 停留 `met|breached` 且 `resolved_at` 非空 → `FindOverdueAggregateIDs` 只扫 `status=active`，该工单**永久退出逾期列表与看板分母**；且下一次解决会被 `RecordResolutionInTx` 的「已 resolved 幂等早退」吞掉（`service/sla/store.go:348`），SLA 计时彻底失联。
+2. **解决（→ resolved）**：`sla_states` 停留 `active`，解决后的工单仍被逾期扫描当作未解决计入分母。
+3. **关闭（→ closed）**：BPMN 流程实例不被终止、遗留待办不被取消——这正是 **F1**（`ebc01a701` 修复「工单已关闭却不断冒出新待办」）的**同构形态**；当时收敛点落在 `CloseTicket` 与 `UpdateStatus(closed)` 两个入口，本入口被漏掉。
+
+**根因**：收敛点虽落在 service 层（对），但**分派逻辑只覆盖了「专用状态入口」**，而通用更新入口（`Update`）自带 `status` 字段却没有走分派。逐个 handler 补必漏——这与 r59/r45 的判据完全同构：**「同一业务动作的多条路径必须对称」**。
+
+**现网可达性（非理论死路径）**：
+- `itsm-frontend/src/components/ticket/TicketDetail.tsx:1325` 编辑表单含 `status` 字段 → `TicketApi.updateTicket` → `PUT /api/v1/tickets/:id`；
+- `itsm-frontend/src/components/ticket/TicketKanban.tsx:196` 看板拖拽 → `updateTicket(ticket.id, { status: newStatus })` → 同一端点。
+
+**修复**（零 schema / 迁移 / 路由 / 权限码 / API 契约 / 前端变更）：
+
+1. `handlers/ticket/service.go` 新增 `applyUpdate`：把 `Update` 的写面按「本次是否改变工单状态」分派到与其它入口**同一条**收敛路径——
+   - `→ closed` → `closeWithWorkflowTermination`（拿事务 client 终止 BPMN 实例）；
+   - `→ resolved` → `ResolveTicketWithTxHook` + `slaResolutionHook`（SLA 收口与状态写入同事务）；
+   - `→ open/in_progress` 且属重开 → `ReopenTicketWithTxHook` + `ReopenTx`（SLA 复原与状态写入同事务）；
+   - 状态未变或其余状态 → 回落普通 `repo.Update`（普通字段更新不需要事务钩子）。
+2. 收敛点仍落在 service 层而非 handler：写 `status` 的入口不止一个，逐个 handler 补必漏。
+
+**回归测试（4 例，TDD 红→绿）**：`handlers/ticket/update_sla_symmetry_test.go`
+- `TestUpdateEndpointReopenReactivatesSLA`：重开后 `sla_states` 清 `resolved_at`、回 `active`，且**重新进入逾期扫描分母**（闭环断言）；
+- `TestUpdateEndpointResolveClosesSLA`：解决后 `sla_states` 写入 `resolved_at`、退出 `active`，且**不再出现在逾期列表**（闭环断言）；
+- `TestUpdateEndpointSLAHookFailureRollsBack`：SLA hook 失败时整笔状态写入回滚，不留「工单已 resolved 但 SLA 仍 active」的半截事实；
+- `TestUpdateEndpointClosedTerminatesWorkflow`：写 closed 必须经过事务钩子路径并终止 BPMN 实例，终止器拿到**事务 client**（F1 同构锁）。
+
+**反向验证（三路，各自精确红在断言）**：
+1. 中和 `closed` 分支 → `TestUpdateEndpointClosedTerminatesWorkflow` 红在「写 closed 必须经过事务钩子路径」（hookCalls 0≠1）；
+2. 中和 `resolved` 分支 → `TestUpdateEndpointResolveClosesSLA` 红在「解决后必须写入 SLA 权威解决时间戳」+ `TestUpdateEndpointSLAHookFailureRollsBack` 红在「hook 失败不得返回成功」；
+3. 中和 `open/in_progress` 重开分支 → `TestUpdateEndpointReopenReactivatesSLA` 红在「重开后必须清除 SLA 权威解决时间戳」。
+
+每次中和后 `cp` + `cmp` 逐字恢复，哨兵 `if true { break }` 计数 = 0。
+
+**依赖关系更新**：
+
+```
+QA-0336 工单生命周期路径对称性（本轮修复，待 PR 审批）
+  └─ QA-0305 场景 A E2E 证据包（前置：prod 重建 + 部署授权）
+```
