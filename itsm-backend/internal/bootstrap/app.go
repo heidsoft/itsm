@@ -1295,6 +1295,18 @@ func NewApplication() *Application {
 
 	// Auth handler owns account self-service and tenant session switching.
 	authService := authHandler.NewService(client, cfg.JWT.Secret, sugar)
+	// 密码重置邮件的链接源站：NewService 默认硬编码 localhost:3000，只适用于本地
+	// 二进制直跑。生产必须通过 PUBLIC_BASE_URL 注入对外可达的前端域名，否则用户
+	// 收到的重置链接指向本机、点开即失败（QA-0339）。配置层已做默认回填/归一。
+	authService.SetBaseURL(cfg.PublicBaseURL)
+	// 密码找回邮件服务：前端 /forgot-password 与 /reset-password 已完整实现，
+	// 后端 ForgotPassword 也有完整逻辑，但 emailService==nil 时恒返 503。
+	// 仅在显式启用 SMTP 时注入生产实现；未启用保持 nil（既有 fail-closed 降级）。
+	// config.yaml 默认 smtp.enabled=false，默认部署行为不变。
+	// 漏掉这一步会让整套密码找回在生产静默失效（路由/服务测试因自注入 mock 而全绿）。
+	if cfg.SMTP.Enabled {
+		authService.SetEmailService(service.NewEmailService(passwordResetEmailConfig(cfg.SMTP), sugar))
+	}
 	authHTTPHandler := authHandler.NewHandler(authService)
 
 	// SSO（OIDC）子系统装配。
