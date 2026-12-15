@@ -9,6 +9,17 @@
 > r73 更新：本轮基于 `origin/main@bd4365515`，新增 QA-0323（系统配置批量保存假成功 / 半提交）。
 > r84 更新：本轮基于 `origin/main@42555c9a0`，登记并修复 QA-0326（全非法工作日配置导致 SLA 截止时间无限循环挂死，P0）。
 > r83 更新：本轮基于 `origin/main@42555c9a0`，新增 QA-0329（评分业务拒绝文案被吞成「操作失败」）。
+> r94 更新：本轮基于 `origin/main@f8442819c`，新增 QA-0336（规则自动分派把工单派给跨租户/已停用用户）。
+
+## QA-0336 — 规则自动分派把工单指派给跨租户/停用用户（P1，API 200 但 DB 悬空引用 / P0-01+P0-04）
+
+- **影响范围**：两个生产入口——① 工单创建时按 TicketType 绑定规则自动分派（`ticket_service.go` → `AutoAssignWithRule`）；② `POST /api/v1/tickets/:id/auto-assign`（`ticket_assignment_smart_service.go::tryRuleBasedAssignment`，路由带 `ticket:assign`）。规则 `actions` 的 `type=user` / `round_robin` / `load_balance` 产出裸用户 ID 后直接 `SetAssigneeID` 落库，无归属/激活校验。
+- **复现步骤**：① 租户 A 管理员建规则 `{"type":"user","value":<租户 B 用户 ID>}`（误配或接口篡改）；② 租户 A 建工单触发绑定规则自动分派，或对新工单调 `auto-assign`；③ 修复前返回 200 + `AssignedTo=<租户 B 用户 ID>`，读回 `ticket.assignee_id` 为他租 ID——本租处理人列表查不到该单，他租账号按租户谓词也查不到（悬空引用），SLA 责任人与工作流执行人不一致。④ 规则指向本租已停用用户（`active=false`）时同样落库，工单指派给无法登录账号。
+- **根因**：`executeRuleAction` 只做类型断言与取模，返回裸 ID，不带租户/激活语义；两个调用点信任这个 ID 直接写库。对比 `ForwardTicket`（转发接收人 `user.TenantIDEQ(tenantID)+Active(true)`）与 `AssignTicket`（`getAvailableUsers` 同样双谓词），规则路径是唯一遗漏面。
+- **涉及代码**：`itsm-backend/internal/services/ticket_assignment_smart_service.go`（新增 `validateRuleAssignee`，在 `AutoAssignWithRule` 与 `tryRuleBasedAssignment` 两处写库前调用）。零 schema / 迁移 / 路由 / 权限码 / API 契约 / 前端变更。
+- **修复**：新增 `validateRuleAssignee(ctx, tenantID, userID)`：拒绝 `userID<=0`，并要求 `user.ID + user.TenantIDEQ(tenantID) + user.Active(true)` 命中后再落库，与既有接收人口径一致。绑定规则入口命中即返回领域错误（400/1001「分配规则指向的用户不存在、已停用或不属于当前租户」）；自动分派入口跳过该规则并 `continue` 到下一条/智能分配，记录 Warn 日志，保证整体可用性。
+- **回归用例**：并入既有 `approval_service_auto_assignment_test.go`（避免 C.6.4 产物面增长）的 `TestRuleAutoAssignRejectsForeignAndInactiveAssignee` 四子例：跨租户被指派人拒绝（绑定规则入口）、停用被指派人拒绝（绑定规则入口）、本租激活用户正控制仍落库、跨租户被指派人在 auto-assign 入口被拒并降级。真实 ent + SQLite 内存库（`cache=shared&_fk=1`）。
+- **验收证据**：修复前两入口精确红（「An error is expected but got nil」+ auto-assign 落他租 ID）；反向注入把租户/激活拒绝中和为 `_ = ok`（`MATCH_COUNT=1`，可编译，保留 import 使用）后三子例再精确红；`cp`+`cmp` 逐字恢复后 4/4 全绿。`internal/services` 整包 116.571s ok（另一次 110.992s 因 timer 时序用例在满载下偶发失败，单独重跑 `TestTimerScheduler_ScheduleAndFire` PASS、整包重跑 PASS，非本批引入）、`handlers/assignment_smart` 整包 0.166s ok、vet EXIT=0、pinned gofumpt v0.7.0 两文件零输出、C.6.4 产物面 388=388 不变。
 
 ## QA-0329 — 工单评分业务拒绝文案被吞成「操作失败」（P2，错误信息不可操作 / 需求 #9）
 
