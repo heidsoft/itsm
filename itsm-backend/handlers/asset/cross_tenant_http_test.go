@@ -450,3 +450,119 @@ func TestLicenseTenantIsolation(t *testing.T) {
 		require.Equal(t, 4004, decodeEnvelope(t, w).Code)
 	})
 }
+
+// seedCI 为资产引用校验测试造同租/他租 CI。ci_type_id 只需正整数（无 FK 约束）。
+func (fx *fixture) seedCI(t *testing.T, tenantID int, name string) *ent.ConfigurationItem {
+	t.Helper()
+	ctx := context.Background()
+	ciType := fx.client.CIType.Create().SetName(name + "-type").SetTenantID(tenantID).SaveX(ctx)
+	return fx.client.ConfigurationItem.Create().
+		SetName(name).SetCiTypeID(ciType.ID).SetTenantID(tenantID).SaveX(ctx)
+}
+
+// TestAssetPayloadReferenceTenantScope 覆盖请求体里「关联对象 ID」的租户边界。
+// 与既有的「目标资产 ID 跨租户」测试互补：这里目标是本租资产，夹带的是他租 CI / 用户 / 父资产。
+func TestAssetPayloadReferenceTenantScope(t *testing.T) {
+	fx := newFixture(t)
+	ctx := context.Background()
+	base := "/api/v1/assets"
+	ciA := fx.seedCI(t, fx.tenantA.ID, "本租CI")
+	ciB := fx.seedCI(t, fx.tenantB.ID, "他租CI")
+
+	assetCount := func() int {
+		n, err := fx.client.Asset.Query().Where(asset.TenantIDEQ(fx.tenantA.ID)).Count(ctx)
+		require.NoError(t, err)
+		return n
+	}
+
+	t.Run("创建拒绝他租CI引用且零副作用", func(t *testing.T) {
+		before := assetCount()
+		w := fx.do(t, http.MethodPost, base, fx.userA,
+			fmt.Sprintf(`{"assetNumber":"ASSET-REF-BAD-CI","name":"夹带他租CI","ciId":%d}`, ciB.ID))
+		require.Equal(t, http.StatusBadRequest, w.Code, "body=%s", w.Body.String())
+		require.Contains(t, decodeEnvelope(t, w).Message, "不属于当前租户")
+		require.Equal(t, before, assetCount(), "拒绝后不得落库")
+	})
+
+	t.Run("创建拒绝他租责任人引用", func(t *testing.T) {
+		before := assetCount()
+		w := fx.do(t, http.MethodPost, base, fx.userA,
+			fmt.Sprintf(`{"assetNumber":"ASSET-REF-BAD-USER","name":"夹带他租用户","assignedTo":%d}`, fx.stranger.ID))
+		require.Equal(t, http.StatusBadRequest, w.Code, "body=%s", w.Body.String())
+		require.Equal(t, before, assetCount())
+	})
+
+	t.Run("创建拒绝他租父资产引用", func(t *testing.T) {
+		before := assetCount()
+		w := fx.do(t, http.MethodPost, base, fx.userA,
+			fmt.Sprintf(`{"assetNumber":"ASSET-REF-BAD-PARENT","name":"夹带他租父资产","parentAssetId":%d}`, fx.assetB1.ID))
+		require.Equal(t, http.StatusBadRequest, w.Code, "body=%s", w.Body.String())
+		require.Equal(t, before, assetCount())
+	})
+
+	t.Run("更新与指派同样拒绝他租引用且原值不变", func(t *testing.T) {
+		w := fx.do(t, http.MethodPut, fmt.Sprintf("%s/%d", base, fx.assetA1.ID), fx.userA,
+			fmt.Sprintf(`{"ciId":%d}`, ciB.ID))
+		require.Equal(t, http.StatusBadRequest, w.Code, "body=%s", w.Body.String())
+		w = fx.do(t, http.MethodPut, fmt.Sprintf("%s/%d/assign", base, fx.assetA1.ID), fx.userA,
+			fmt.Sprintf(`{"assignedTo":%d}`, fx.stranger.ID))
+		require.Equal(t, http.StatusBadRequest, w.Code, "body=%s", w.Body.String())
+		fresh, err := fx.client.Asset.Get(ctx, fx.assetA1.ID)
+		require.NoError(t, err)
+		require.Zero(t, fresh.CiID, "拒绝后关联 CI 不得被改写")
+		require.Zero(t, fresh.AssignedTo, "拒绝后责任人不得被改写")
+	})
+
+	t.Run("同租引用正控制完整落库", func(t *testing.T) {
+		w := fx.do(t, http.MethodPost, base, fx.userA,
+			fmt.Sprintf(`{"assetNumber":"ASSET-REF-OK","name":"本租引用","ciId":%d,"assignedTo":%d,"parentAssetId":%d}`,
+				ciA.ID, fx.userA.ID, fx.assetA1.ID))
+		require.Equal(t, http.StatusOK, w.Code, "body=%s", w.Body.String())
+		var created struct {
+			ID int `json:"id"`
+		}
+		require.NoError(t, json.Unmarshal(decodeEnvelope(t, w).Data, &created))
+		fresh, err := fx.client.Asset.Get(ctx, created.ID)
+		require.NoError(t, err)
+		require.Equal(t, ciA.ID, fresh.CiID)
+		require.Equal(t, fx.userA.ID, fresh.AssignedTo)
+		require.Equal(t, fx.assetA1.ID, fresh.ParentAssetID)
+	})
+}
+
+func TestLicenseAssetReferenceTenantScope(t *testing.T) {
+	fx := newFixture(t)
+	ctx := context.Background()
+	base := "/api/v1/licenses"
+
+	t.Run("创建拒绝他租资产引用", func(t *testing.T) {
+		w := fx.do(t, http.MethodPost, base, fx.userA,
+			fmt.Sprintf(`{"name":"夹带他租资产","totalQuantity":1,"assetId":%d}`, fx.assetB1.ID))
+		require.Equal(t, http.StatusBadRequest, w.Code, "body=%s", w.Body.String())
+		n, err := fx.client.AssetLicense.Query().Where(assetlicense.TenantIDEQ(fx.tenantA.ID)).Count(ctx)
+		require.NoError(t, err)
+		require.Equal(t, 1, n, "拒绝后不得新增许可证")
+	})
+
+	t.Run("更新拒绝他租资产引用且原值不变", func(t *testing.T) {
+		w := fx.do(t, http.MethodPut, fmt.Sprintf("%s/%d", base, fx.licA1.ID), fx.userA,
+			fmt.Sprintf(`{"assetId":%d}`, fx.assetB1.ID))
+		require.Equal(t, http.StatusBadRequest, w.Code, "body=%s", w.Body.String())
+		fresh, err := fx.client.AssetLicense.Get(ctx, fx.licA1.ID)
+		require.NoError(t, err)
+		require.Zero(t, fresh.AssetID)
+	})
+
+	t.Run("同租资产引用正控制", func(t *testing.T) {
+		w := fx.do(t, http.MethodPost, base, fx.userA,
+			fmt.Sprintf(`{"name":"本租资产引用","totalQuantity":1,"assetId":%d}`, fx.assetA1.ID))
+		require.Equal(t, http.StatusOK, w.Code, "body=%s", w.Body.String())
+		var created struct {
+			ID int `json:"id"`
+		}
+		require.NoError(t, json.Unmarshal(decodeEnvelope(t, w).Data, &created))
+		fresh, err := fx.client.AssetLicense.Get(ctx, created.ID)
+		require.NoError(t, err)
+		require.Equal(t, fx.assetA1.ID, fresh.AssetID)
+	})
+}

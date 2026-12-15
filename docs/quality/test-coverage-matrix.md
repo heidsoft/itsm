@@ -521,3 +521,18 @@ fix(incident): keep business recovery confirmation retryable)
 | 包级结果 | `go test -p 1 ./handlers/change_review/... -count=1`：修复前 EXIT=1（2 FAIL / 1 PASS）、修复后 EXIT=0（8 存量 + 3 新例全绿）、反向注入 EXIT=1、逐字恢复 EXIT=0 |
 | 静态门禁 | `go build -p 1 -ldflags='-s -w' ./...` EXIT=0；`go vet ./handlers/change_review/...` EXIT=0；pinned gofumpt v0.7.0 三文件零输出；`DOCS_GATE_ARGS=--strict make docs-gate` 8/8 |
 | 未执行 | 全仓 `go test ./...`、真实浏览器 E2E / 场景 A–G / 真实 PG 并发 / 空卷首装复跑 / 升级预检 / 备份恢复：本轮未执行，不标记 Passed |
+
+## 16. V4.0 r97 — 资产/许可证关联对象租户边界（QA-0338）
+
+| 项 | 内容 |
+|:---|:---|
+| 隔离树 / 基线 | `fix/v4-r97-scoped-hardening` / `origin/main@f8442819c`（未合并、未部署） |
+| 回归入口 | 并入既有 `itsm-backend/handlers/asset/cross_tenant_http_test.go`（2 个顶层测试、8 子例，真实 `SetupRoutes`+JWT+ent sqlite） |
+| 负向子例 | 创建资产夹带他租 `ciId`/`assignedTo`/`parentAssetId`；更新资产夹带他租 `ciId`；`PUT /assets/:id/assign` 指派他租用户；创建/更新许可证夹带他租 `assetId` |
+| 正控制 | 同租 CI + 本租用户 + 本租父资产创建资产，同租资产创建许可证：200 且 DB 引用逐字一致 |
+| 修复前 | 6 个负向子例全部 FAIL（实际 200，响应体含他租 ID 且已落库），2 个正控制 PASS——精确红 |
+| 反向注入 | 四个查询分别移除 `TenantIDEQ(tenantID)`（`MATCH_COUNT=1`，可编译）→ 6 个负向子例再红、正控制仍绿 |
+| 逐字恢复 | 两个 service 文件 `cp` + `cmp` 均 `BYTE_IDENTICAL`；整包重跑全绿 |
+| 包级执行 | `GOTMPDIR=/tmp/r97-gotmp GOMAXPROCS=2 go test -p 1 ./handlers/asset -count=1` EXIT=0（1.416s） |
+| 静态门禁 | `go vet ./handlers/asset/...` EXIT=0；pinned gofumpt v0.7.0 四文件零输出；`go build -p 1 -ldflags='-s -w' ./...` 见 release-gates r97 |
+| 证据口径 | SQLite 内存库 + 真实 ent + 真实 HTTP 路由；未执行真实 PG、浏览器 E2E、场景 A–G |
