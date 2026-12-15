@@ -1115,6 +1115,80 @@ func TestIncidentService_CreateIncidentEvent_Success(t *testing.T) {
 	assert.Equal(t, "状态变更", response.EventName)
 }
 
+// TestIncidentService_CreateIncidentEvent_ActorBelongsToTenant 锁定活动操作者的租户归属校验。
+//
+// 2026-12-15 codex 审计 P1-06：请求体的 userId 此前直接落库为活动操作者，不校验
+// 租户归属——活动可被归到任意用户（含其他租户用户 ID），破坏调查归因。
+// 现在要求：传入的 userId 必须是本租户活跃用户。
+func TestIncidentService_CreateIncidentEvent_ActorBelongsToTenant(t *testing.T) {
+	client, service, ctx := setupIncidentTest(t)
+	defer client.Close()
+
+	testTenant, err := createIncidentTestTenant(ctx, client, "actor")
+	require.NoError(t, err)
+	otherTenant, err := createIncidentTestTenant(ctx, client, "actor-other")
+	require.NoError(t, err)
+
+	ownUser, err := createIncidentTestUser(ctx, client, testTenant.ID, "actor-own")
+	require.NoError(t, err)
+	// 另一个租户的用户：ID 存在，但不属于当前租户
+	foreignUser, err := createIncidentTestUser(ctx, client, otherTenant.ID, "actor-foreign")
+	require.NoError(t, err)
+	// 本租户但已停用的用户
+	inactiveUser, err := createIncidentTestUser(ctx, client, testTenant.ID, "actor-inactive")
+	require.NoError(t, err)
+	_, err = client.User.UpdateOneID(inactiveUser.ID).SetActive(false).Save(ctx)
+	require.NoError(t, err)
+
+	testIncident, err := client.Incident.Create().
+		SetTitle("Actor Test").
+		SetDescription("desc").
+		SetStatus("new").
+		SetPriority("medium").
+		SetSeverity("medium").
+		SetIncidentNumber("INC-ACTOR-001").
+		SetReporterID(ownUser.ID).
+		SetTenantID(testTenant.ID).
+		SetDetectedAt(time.Now()).
+		Save(ctx)
+	require.NoError(t, err)
+
+	newReq := func(userID *int) *dto.CreateIncidentEventRequest {
+		return &dto.CreateIncidentEventRequest{
+			IncidentID:  testIncident.ID,
+			EventType:   "status_change",
+			EventName:   "状态变更",
+			Description: "desc",
+			Status:      "active",
+			Severity:    "info",
+			Source:      "system",
+			UserID:      userID,
+		}
+	}
+
+	t.Run("本租户活跃用户可作为操作者", func(t *testing.T) {
+		resp, err := service.CreateIncidentEvent(ctx, newReq(&ownUser.ID), testTenant.ID)
+		require.NoError(t, err)
+		require.NotNil(t, resp)
+	})
+
+	t.Run("跨租户用户不得作为操作者", func(t *testing.T) {
+		_, err := service.CreateIncidentEvent(ctx, newReq(&foreignUser.ID), testTenant.ID)
+		require.Error(t, err, "跨租户用户 ID 不得成为活动操作者")
+	})
+
+	t.Run("本租户停用用户不得作为操作者", func(t *testing.T) {
+		_, err := service.CreateIncidentEvent(ctx, newReq(&inactiveUser.ID), testTenant.ID)
+		require.Error(t, err, "已停用用户不得成为活动操作者")
+	})
+
+	t.Run("不传操作者时按系统活动落库", func(t *testing.T) {
+		resp, err := service.CreateIncidentEvent(ctx, newReq(nil), testTenant.ID)
+		require.NoError(t, err)
+		require.NotNil(t, resp)
+	})
+}
+
 // ==================== 事件统计测试 ====================
 
 func TestIncidentService_GetIncidentStats(t *testing.T) {

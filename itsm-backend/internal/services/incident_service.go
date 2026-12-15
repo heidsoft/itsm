@@ -944,6 +944,22 @@ func (s *IncidentService) CreateIncidentEvent(ctx context.Context, req *dto.Crea
 		return nil, err
 	}
 
+	// 提交人归因校验（2026-12-15 codex 审计 P1-06）：请求体的 userId 直接落库为
+	// 活动操作者，此前不校验租户归属——活动可被归到任意用户（含其他租户用户 ID），
+	// 破坏调查归因。与 createIncidentEventTx 的事务版校验同口径：必须是本租户活跃用户。
+	if req.UserID != nil {
+		actorExists, err := s.client.User.Query().
+			Where(user.IDEQ(*req.UserID), user.TenantIDEQ(tenantID), user.ActiveEQ(true)).
+			Exist(ctx)
+		if err != nil {
+			return nil, fmt.Errorf("validate incident event actor: %w", err)
+		}
+		if !actorExists {
+			return nil, common.NewBusinessError(common.ParamErrorCode,
+				"活动操作者无效：用户不存在于当前租户或已停用", "")
+		}
+	}
+
 	occurredAt := time.Now()
 	if req.OccurredAt != nil {
 		occurredAt = *req.OccurredAt
