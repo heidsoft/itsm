@@ -478,3 +478,44 @@ QA-0331 13类CI基线（已合 main）
 QA-0336 工单生命周期路径对称性（本轮修复，待 PR 审批）
   └─ QA-0305 场景 A E2E 证据包（前置：prod 重建 + 部署授权）
 ```
+
+---
+
+## 16. 增量：Codex 自动评审两发现的补强（V4.0 r95b）
+
+> PR #306 的 Codex 自动评审报告了两个未解决的 P1 发现。**逐条回代码核实后两者均成立**，本节记录取证与修复。
+
+### 16.1 发现一：生命周期分派丢弃同请求提交的其它字段（P1）
+
+- **Codex 原文**：「When a request changes status to resolved, closed, or a reopened state alongside other fields, these early returns discard the rest of `UpdateParams`. …the edit form in `TicketDetail.tsx` submits title, description, priority, and status together, so changing the title while resolving the ticket now returns success without saving the title.」
+- **回代码核实：成立。** r95 的 `applyUpdate` 分派到 `ResolveTicketWithTxHook` / `ReopenTicketWithTxHook` / `CloseTicketWithTxHook` 三个 **status-only** 钩子——它们各自构造只含 `Status`/`Version`（解决时另加 `Resolution`）的新 params，**同请求提交的 title / description / priority / assignee / category / formFields 全部被丢弃**，而 API 返回 200（假成功）。
+- **现网载荷**：`TicketDetail.tsx:1325` 的编辑表单 `<Form.Item name="status">` 与 `name="title"` / `name="priority"` 同表单提交，`buildUpdateParams` 把它们一并放进 `UpdateParams`。「改标题的同时解决/关闭工单」是常态操作。
+- **修复**：新增窄契约 `TxTicketLifecycleUpdater`（`UpdateTicketWithTxHook`）+ `TxTicketLifecycleHook`，由 `handlers/ticket/repository_impl.go` 的 `EntRepository` 实现——走底层 `TransactionalUpdater.UpdateWithTxHook` 携带**完整 UpdateParams**，在同事务内既写全部字段又执行 SLA / 流程钩子。`applyUpdate` 三个生命周期分支统一改走它。
+- **回归**：`TestUpdateEndpointLifecyclePreservesSubmittedFields`（解决分支：标题 + 优先级 + 解决方案全部落库，且 SLA 收口语义不变）、`TestUpdateEndpointClosedPreservesSubmittedFields`（关闭分支同）。
+
+### 16.2 发现二：生命周期分支丢失客户端 version，stale 写入被静默放行（P1）
+
+- **Codex 原文**：「the new resolve and reopen branches pass `current.Version` instead, and the close helper also uses `current.Version`. Consequently, a stale edit that resolves, closes, or reopens a ticket can succeed instead of returning the conflict previously enforced by `repo.Update`.」
+- **回代码核实：成立。** r95 的三个分派分支都传 `current.Version`（服务端刚读到的版本），CAS 因此**永远命中**；而旧的 `repo.Update` 用的是 `params.Version`（客户端提交的版本），stale 客户端会得到 409。分派等于**把乐观锁语义从「客户端版本」降级成「无条件覆盖」**——过期客户端可以覆盖别人刚做的生命周期决策（如别人已解决的工单被旧页面重新打开）。
+- **修复**：`applyUpdate` 统一改走 `TxTicketLifecycleUpdater.UpdateTicketWithTxHook`，`params.Version` 原样透传给底层 `UpdateWithTxHook` → 底层 `currentEntity.Version != params.Version` 时返回类型化 `VersionConflictError` → handler 映射 409/4090，**与旧 `repo.Update` 语义完全一致**。
+- **回归**：`TestUpdateEndpointLifecycleStaleVersionConflicts`（服务器 version=3、客户端 version=1 的解决写入必须 409，且状态不得被推进）。
+
+### 16.3 本轮测试报告
+
+| 测试 | 口径 | 结果 |
+|:---|:---|:---:|
+| 两个新判别测试红前置 | 本地真实执行 | PASS（精确红于「标题不得静默丢弃」/「stale version 必须返回 409」） |
+| 修复后 7 例判别测试 | 本地真实执行 | PASS |
+| 反向验证三路（退回普通更新 / 模拟 status-only 丢字段 / 放行 stale version） | 本地真实执行 | PASS（各自精确红在对应断言，`cp`+`cmp` 逐字恢复，哨兵=0） |
+| `go test ./handlers/ticket/` | 本地真实执行 | PASS（1.601s） |
+| `go test ./internal/services/ ./internal/layering/ ./service/sla/ ./repository/ticket/` | 本地真实执行 | PASS（98.8s / 2.9s / 1.1s / 2.6s） |
+| `go build ./...` | 本地真实执行 | PASS（EXIT=0） |
+| `go vet ./handlers/ticket/` | 本地真实执行 | PASS |
+| gofumpt v0.7.0（改动 3 个 Go 文件） | 本地真实执行 | PASS（零命中） |
+| Playwright E2E | 未执行 | NOT_RUN（零前端改动；分支未部署，prod 为旧批次镜像） |
+
+### 16.4 补强后的不变式（收敛为一句）
+
+> **同一业务动作的每条路径，必须在同一事务里写入「客户端提交的完整字段集 + 客户端提交的 version」，并在该事务内完成权威副作用（SLA 收口 / SLA 复原 / BPMN 终止）。**
+
+r95 只保证了「权威副作用同事务」，漏了「完整字段集」与「客户端 version」两件事；r95b 补齐后，三个维度同时成立。

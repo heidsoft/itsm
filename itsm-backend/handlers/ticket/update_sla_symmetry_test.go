@@ -267,3 +267,81 @@ func TestUpdateEndpointClosedTerminatesWorkflow(t *testing.T) {
 	require.Equal(t, 100, stub.lastTerminateArg.actorID, "终止需记录实际操作人")
 	require.NotEmpty(t, stub.lastTerminateArg.reason, "终止原因必须留给审计")
 }
+
+// ---------------------------------------------------------------------------
+// r95b：Codex 评审两发现的判别测试（字段保全 + 客户端 version 语义）
+// ---------------------------------------------------------------------------
+
+// TestUpdateEndpointLifecyclePreservesSubmittedFields 证明状态流转与其余字段
+// 同请求提交时全部落库：详情页编辑表单（TicketDetail.tsx）会同时提交
+// title/description/priority/status——「改标题的同时解决工单」是现网常态载荷。
+// 红前置：旧 applyUpdate 分派到 status-only 钩子，标题静默丢弃。
+func TestUpdateEndpointLifecyclePreservesSubmittedFields(t *testing.T) {
+	gin.SetMode(gin.TestMode)
+	ctx := context.Background()
+	logger := zap.NewNop().Sugar()
+
+	client, tenant, user, tk, state := newSymmetryFixture(t, "fields", "open", "active", time.Time{})
+	// 同时改标题 + 优先级 + 解决。
+	w := httptest.NewRecorder()
+	newSymmetryRouter(newSymmetryHandler(client, logger, nil), tenant.ID, user.ID).ServeHTTP(w,
+		httptest.NewRequest(http.MethodPut, fmt.Sprintf("/api/v1/tickets/%d", tk.ID),
+			strings.NewReader(`{"title":"改标题同时解决","priority":"high","status":"resolved","resolution":"已处理","version":1}`)))
+	require.Equal(t, http.StatusOK, w.Code, w.Body.String())
+
+	fresh := client.Ticket.GetX(ctx, tk.ID)
+	require.Equal(t, "resolved", fresh.Status, "状态必须写入")
+	require.Equal(t, "改标题同时解决", fresh.Title, "同请求提交的标题不得静默丢弃")
+	require.Equal(t, "high", fresh.Priority, "同请求提交的优先级不得静默丢弃")
+	require.Equal(t, "已处理", fresh.Resolution, "同请求提交的解决方案必须写入")
+
+	// SLA 收口语义保持不变。
+	require.False(t, client.SLAState.GetX(ctx, state.ID).ResolvedAt.IsZero(),
+		"状态流转仍必须与 SLA 收口同事务")
+}
+
+// TestUpdateEndpointLifecycleStaleVersionConflicts 证明生命周期分派分支必须
+// 尊重客户端提交的 version：stale 客户端（version 落后于服务器）不得覆盖
+// 别人的写入——旧 repo.Update 在此会返回 409，分派后不得退化成「静默成功」。
+// 红前置：旧 applyUpdate 的 resolve/reopen 分支传 current.Version 而非
+// params.Version，CAS 永远命中。
+func TestUpdateEndpointLifecycleStaleVersionConflicts(t *testing.T) {
+	gin.SetMode(gin.TestMode)
+	ctx := context.Background()
+	logger := zap.NewNop().Sugar()
+
+	client, tenant, user, tk, _ := newSymmetryFixture(t, "stalev", "open", "active", time.Time{})
+	// 推进服务器版本到 3，客户端仍持 version=1。
+	client.Ticket.UpdateOneID(tk.ID).SetVersion(3).SaveX(ctx)
+
+	w := httptest.NewRecorder()
+	newSymmetryRouter(newSymmetryHandler(client, logger, nil), tenant.ID, user.ID).ServeHTTP(w,
+		httptest.NewRequest(http.MethodPut, fmt.Sprintf("/api/v1/tickets/%d", tk.ID),
+			strings.NewReader(`{"status":"resolved","resolution":"stale","version":1}`)))
+	require.Equal(t, http.StatusConflict, w.Code, "stale version 的生命周期写入必须返回 409，不得静默覆盖")
+	require.Equal(t, "open", client.Ticket.GetX(ctx, tk.ID).Status, "状态不得被 stale 写入推进")
+}
+
+// TestUpdateEndpointClosedPreservesSubmittedFields 证明关闭分支同样保全
+// 同请求提交的其它字段（标题 / 优先级）。
+//
+// 与 Codex 评审发现同源：关闭走 status-only 钩子会把 title/priority 丢弃，
+// 而详情页编辑表单正是「改标题 + 同时关闭」的现网载荷。
+func TestUpdateEndpointClosedPreservesSubmittedFields(t *testing.T) {
+	gin.SetMode(gin.TestMode)
+	ctx := context.Background()
+	logger := zap.NewNop().Sugar()
+
+	client, tenant, user, tk, _ := newSymmetryFixture(t, "closefields", "resolved", "met", time.Now().Add(-30*time.Minute))
+
+	w := httptest.NewRecorder()
+	newSymmetryRouter(newSymmetryHandler(client, logger, nil), tenant.ID, user.ID).ServeHTTP(w,
+		httptest.NewRequest(http.MethodPut, fmt.Sprintf("/api/v1/tickets/%d", tk.ID),
+			strings.NewReader(`{"title":"改标题同时关闭","priority":"urgent","status":"closed","version":1}`)))
+	require.Equal(t, http.StatusOK, w.Code, w.Body.String())
+
+	fresh := client.Ticket.GetX(ctx, tk.ID)
+	require.Equal(t, "closed", fresh.Status, "状态必须写入")
+	require.Equal(t, "改标题同时关闭", fresh.Title, "同请求提交的标题不得静默丢弃")
+	require.Equal(t, "urgent", fresh.Priority, "同请求提交的优先级不得静默丢弃")
+}

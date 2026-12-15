@@ -56,6 +56,24 @@ func (s *txCloserStub) CloseTicketWithTxHook(
 	return s.mockRepository.CloseTicket(ctx, ticketID, tenantID)
 }
 
+// UpdateTicketWithTxHook 让替身同时满足 TxTicketLifecycleUpdater：
+// PUT /tickets/:id 的生命周期分派走的是「完整字段集 + hook」这条路，
+// 只实现 TxTicketCloser 会让该入口静默降级成普通更新——正是本用例要防的回归。
+func (s *txCloserStub) UpdateTicketWithTxHook(
+	ctx context.Context, id int, params *UpdateParams, tenantID int, hook TxTicketLifecycleHook,
+) (*Ticket, error) {
+	s.hookCalls++
+	// hook 收到的 *ent.Tx 必须能取出事务 client 传给终止器；此处用零值 Tx
+	// 即可——本用例只断言「事务 client 被传给终止器」。
+	tx := &ent.Tx{}
+	if hook != nil {
+		if err := hook(ctx, tx, &Ticket{ID: id, TenantID: tenantID}); err != nil {
+			return nil, err
+		}
+	}
+	return s.mockRepository.Update(ctx, id, params, tenantID)
+}
+
 // recordingTerminator 实现 TicketWorkflowTerminator。
 type recordingTerminator struct {
 	stub *txCloserStub
