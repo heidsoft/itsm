@@ -565,6 +565,12 @@ func NewApplication() *Application {
 	// 回退到 client 路径造成主表与通知行分离提交。
 	ticketNotificationService.EnableTxOutbox()
 	ticketAutomationRuleService := service.NewTicketAutomationRuleService(client, sugar)
+	// 「智能分配」/「发送通知」两类自动化规则动作依赖注入后才生效：executeActions
+	// 的 auto_assign / send_notification 分支都在 nil 检查之后执行，漏注入时规则保存
+	// 成功、页面显示已启用，却既不分配也不通知且无任何日志（「测试注入 ≠ 生产装配」
+	// 盲区，与 r97 SetEmailService 同构）。这里复用上方已构造的同一实例完成装配。
+	ticketAutomationRuleService.SetAssignmentService(ticketAssignmentService)
+	ticketAutomationRuleService.SetNotificationService(ticketNotificationService)
 	ticketAutomationCommandHandler := service.NewTicketAutomationCommandHandler(ticketAutomationRuleService)
 	if err := commandRegistry.Register(commandbus.CommandExecuteTicketRules, ticketAutomationCommandHandler.Handle); err != nil {
 		sugar.Fatalw("Failed to register ticket automation command handler", "error", err)

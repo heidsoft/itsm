@@ -552,3 +552,20 @@ fix(incident): keep business recovery confirmation retryable)
 - **影响**：运营人员若从独立入口建 CI，会与主链路台账互不相通；本轮补齐的 13 类统一抽象在独立入口不可见。
 - **修复建议**：把 `cmd/cmdb` 的类型清单改为引用主链路 `ciTypeDefinitions()`（或明确标记该入口为 dev-only 并在 UI 隐藏），收敛为单一词表。
 - **验收证据**：待回填（本轮仅登记）。
+
+## QA-0340 — 自动化规则「智能分配 / 发送通知」生产装配遗漏（P1，规则静默失效）
+
+- **影响范围**：工单自动化交付（场景 A 服务台）。前端 `admin/tickets/automation-rules/page.tsx` 把 `auto_assign`（智能分配）、`send_notification`（发送通知）作为可选动作暴露给运营，后端 `TicketAutomationRuleService.executeActions` 对应分支有完整实现，但都包在 `if s.assignmentService != nil` / `if s.notificationService != nil` 内。组合根 `NewApplication` 构造自动化规则服务后从未注入这两个依赖，全仓无生产调用点 → 生产上两字段恒 nil：规则保存成功、页面显示已启用，却既不分配也不通知、无任何日志。
+- **复现步骤**：① `grep -rn '\.SetAssignmentService(\|\.SetNotificationService(' itsm-backend --include=*.go | grep -v _test` → 零命中；② 读 `executeActions` 两分支确认 nil 检查包裹；③ 生产创建一条含 `auto_assign`/`send_notification` 的规则并触发 → 无分配、无通知、无错误。
+- **根因**：组合根装配遗漏，与 r97 `SetEmailService` / SSO `SetSSOService` 同属「测试注入 ≠ 生产装配」盲区——服务级测试自注入 mock 全绿掩盖生产缺口。
+- **涉及代码**：`itsm-backend/internal/bootstrap/app.go`（`NewApplication`）。零 schema/迁移/路由/权限码/API/前端变更。
+- **修复**：在 `NewApplication` 复用已构造的 `ticketAssignmentService`（415 行）与 `ticketNotificationService`（411 行）注入 `ticketAutomationRuleService`（567 行构造），保留 nil 降级语义。
+- **回归用例**：`itsm-backend/internal/bootstrap/automation_rule_assembly_test.go::TestAutomationRuleServicesAreInjectedInNewApplication`（复用 `functionSource` 范式锁定两条注入链）。
+- **验收证据**：红前置源码谓词两注入均 MISSING（精确红）；两路反向中和各自精确红且另一谓词仍绿（判别力独立），`cp`+`cmp` 逐字恢复、哨兵=0；绿后置两注入均 FOUND、变量声明早于使用、作用域正确。详见 `docs/audit/product-audit.md` §17。
+
+## QA-0341 — 事件优先级矩阵服务未装配（P1，待产品确认是否启用）
+
+- **影响范围**：`internal/services/incident_service.go:288-289/717-730` 用 `priorityMatrixService.CalculatePriority(tenantID, impact, urgency)` 由影响度×紧急度算优先级，但 `NewPriorityMatrixService` 全仓无生产调用点、`SetPriorityMatrixService` 无生产调用 → 生产上 `priorityMatrixService==nil`，优先级恒回落默认 `medium`（有显式 priority 时不受影响）。
+- **根因**：与 QA-0340 同族的组合根装配遗漏；但该服务还缺租户矩阵配置来源（`GetMatrix`/`SetMatrix` 走 system_configs），是否启用需产品拍板。
+- **处置**：本轮仅登记不修——启用的话需同时注入服务 + 补全租户矩阵配置 + 回归优先级计算，单独立切片；若产品确认事件优先级恒由显式 priority 指定则关闭为「设计取舍」。
+- **验收证据**：待回填（本轮静态审计登记）。
