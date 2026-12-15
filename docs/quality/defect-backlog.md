@@ -2,7 +2,8 @@
 
 > 每项必须有：ID / 级别 / 影响范围 / 复现 / 根因 / 涉及代码 / 修复 / 回归 / 验收证据。
 > 未验证的修复写「待回填」，不得预写「已通过」。
-> r97 更新：本轮基于 `origin/main@f8442819c`，修复 QA-0338（密码找回邮件服务生产装配遗漏）并登记 QA-0339（重置链接 baseURL 硬编码，需产品拍板）。
+> r97 更新：基于 `origin/main@f8442819c` 修复 QA-0338（密码找回邮件服务生产装配遗漏）并登记 QA-0339。
+> r98 更新：QA-0339 已修（配置化 `PUBLIC_BASE_URL` + 组合根注入 `SetBaseURL`，叠加 r97 分支同 PR #308）。
 > r46 更新：本轮基于 `origin/main@9195502ec`（CI 绿），新增 QA-0312（Agent Learning Plane 发布门禁 TOCTOU）。
 > r51 更新：本轮基于 `origin/main@7bdcd16aa`（CI 绿），新增 QA-0315（告警提升去重记账失败后重投重复建单）。
 > r60 更新：本轮基于 `origin/main@0439958cd2`，新增 QA-0320（问题重开未回写 SLA 权威状态）。
@@ -21,11 +22,11 @@
 - **回归**：`internal/bootstrap/auth_email_wiring_test.go` 2 例（装配链 + 字段映射），红前置精确红、两路反向中和精确红后 `cmp` 逐字恢复、哨兵=0。
 - **验收证据**：`go test ./internal/bootstrap/ ./handlers/auth/` EXIT=0；`go build ./...` EXIT=0；PR 待人工审批合并。浏览器 E2E NOT_RUN（分支未部署、prod 旧镜像，不伪造）。
 
-## QA-0339 — 密码重置邮件链接 baseURL 硬编码 localhost（P1，未修，需产品决策）
+## QA-0339 — 密码重置邮件链接 baseURL 硬编码 localhost（P1，已修，V4.0 r98）
 
 - **影响范围**：即便 QA-0338 完成装配，重置邮件里的链接仍是 `http://localhost:3000/reset-password?token=...`（`handlers/auth/service.go:33` `SetBaseURL` 全仓无生产调用点、`baseURL` 在 `NewService` 硬编码），生产用户点开指向本机，仍无法完成重置。
 - **根因**：缺少生产 URL 配置项与注入；config/config.go 无 PublicBaseURL/FrontendURL 字段，compose/k8s 仅有前端 `NEXT_PUBLIC_*`（构建期 bake），无后端可用的对外域名来源。
-- **修复（待产品拍板）**：新增配置项（如 `PUBLIC_BASE_URL`）或从既有部署域名派生，在 `NewApplication` 注入 `SetBaseURL`；不擅自定域名。未修前不宣称密码找回端到端可用。
+- **修复（r98）**：配置先行——`config` 新增 `PublicBaseURL` + `PUBLIC_BASE_URL` env 覆盖 + 尾部斜杠归一 + 空值回落；各 compose/.env 配好对外地址（prod=`https://itsm.cloudmesh.top`，SaaS 从 `SAAS_DOMAIN` 派生，默认 dev=localhost）。代码侧 `NewApplication` 无条件注入 `SetBaseURL(cfg.PublicBaseURL)`。附带补齐 compose 缺失的 `SMTP_ENABLED` 与 `SMTP_FROM_EMAIL`（否则 r97 注入分支不触发 / From 空致 503）。- **验收**：配置守卫 2 例 + 装配守卫 1 例 + 行为守卫 1 例全绿，反向验证两路精确红、cmp 恢复、哨兵 0。浏览器 E2E NOT_RUN（未部署）。
 
 ## QA-0329 — 工单评分业务拒绝文案被吞成「操作失败」（P2，错误信息不可操作 / 需求 #9）
 
