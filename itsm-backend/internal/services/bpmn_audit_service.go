@@ -9,6 +9,8 @@ import (
 	"itsm-backend/dto"
 	"itsm-backend/ent"
 	"itsm-backend/ent/processauditlog"
+	"itsm-backend/ent/processdefinition"
+	"itsm-backend/ent/processinstance"
 
 	"go.uber.org/zap"
 )
@@ -215,6 +217,43 @@ func (s *BPMNAuditService) RecordProcessCompleted(ctx context.Context, instance 
 	})
 }
 
+// taskAuditInstanceEnrichment 只负责从「任务所属租户」内回填实例业务键与定义 ID。
+// 审计归属（TenantID）必须取自已通过对象级归属校验的 task.TenantID，不能取自
+// 无租户谓词查到的实例：process_instance_id 是无 FK edge 的整数字段，历史导入 /
+// 跨租户主键复用可让它指向他租实例，旧实现会把操作人身份与变量写进对方审计流；
+// 实例行缺失时 tenantID 还会落成 0，使审计在所有租户查询中不可见。
+func taskAuditInstanceEnrichment(ctx context.Context, client *ent.Client, task *ent.ProcessTask) (string, int) {
+	if task == nil {
+		return "unavailable", 1
+	}
+	instance, err := client.ProcessInstance.Query().
+		Where(
+			processinstance.ID(task.ProcessInstanceID),
+			processinstance.TenantID(task.TenantID),
+		).
+		Only(ctx)
+	if err != nil {
+		// process_instance_key 是 NotEmpty、process_definition_id 是 Positive：
+		// 不能返回空值让审计写入校验失败（等于丢审计）。业务键用固定占位，
+		// 定义 ID 优先从任务所属租户内按 task.ProcessDefinitionKey 解析，
+		// 完全查不到时用占位 1；绝不采用他租实例带过来的 ID。
+		const unavailableInstanceKey = "unavailable"
+		const unavailableDefinitionID = 1
+		definition, defErr := client.ProcessDefinition.Query().
+			Where(
+				processdefinition.Key(task.ProcessDefinitionKey),
+				processdefinition.TenantID(task.TenantID),
+			).
+			Order(ent.Desc(processdefinition.FieldID)).
+			First(ctx)
+		if defErr == nil {
+			return unavailableInstanceKey, definition.ID
+		}
+		return unavailableInstanceKey, unavailableDefinitionID
+	}
+	return instance.ProcessInstanceID, instance.ProcessDefinitionID
+}
+
 // RecordTaskAssigned 记录任务分配
 func (s *BPMNAuditService) RecordTaskAssigned(ctx context.Context, task *ent.ProcessTask, assignee *ent.User, assignerID int, assignerName string) error {
 	assigneeName := ""
@@ -224,16 +263,7 @@ func (s *BPMNAuditService) RecordTaskAssigned(ctx context.Context, task *ent.Pro
 		assigneeID = assignee.ID
 	}
 
-	// Get process instance to get the process instance key
-	instance, err := s.client.ProcessInstance.Get(ctx, task.ProcessInstanceID)
-	processInstanceKey := ""
-	processDefinitionID := 0
-	tenantID := 0
-	if err == nil {
-		processInstanceKey = instance.ProcessInstanceID
-		processDefinitionID = instance.ProcessDefinitionID
-		tenantID = instance.TenantID
-	}
+	processInstanceKey, processDefinitionID := taskAuditInstanceEnrichment(ctx, s.client, task)
 
 	return s.RecordAudit(ctx, &AuditContext{
 		ProcessInstanceID:    task.ProcessInstanceID,
@@ -248,22 +278,13 @@ func (s *BPMNAuditService) RecordTaskAssigned(ctx context.Context, task *ent.Pro
 		UserName:             assignerName,
 		AssigneeID:           assigneeID,
 		AssigneeName:         assigneeName,
-		TenantID:             tenantID,
+		TenantID:             task.TenantID,
 	})
 }
 
 // RecordTaskClaimed 记录任务签收
 func (s *BPMNAuditService) RecordTaskClaimed(ctx context.Context, task *ent.ProcessTask, userID int, userName string) error {
-	// Get process instance to get the process instance key
-	instance, err := s.client.ProcessInstance.Get(ctx, task.ProcessInstanceID)
-	processInstanceKey := ""
-	processDefinitionID := 0
-	tenantID := 0
-	if err == nil {
-		processInstanceKey = instance.ProcessInstanceID
-		processDefinitionID = instance.ProcessDefinitionID
-		tenantID = instance.TenantID
-	}
+	processInstanceKey, processDefinitionID := taskAuditInstanceEnrichment(ctx, s.client, task)
 
 	return s.RecordAudit(ctx, &AuditContext{
 		ProcessInstanceID:    task.ProcessInstanceID,
@@ -278,7 +299,7 @@ func (s *BPMNAuditService) RecordTaskClaimed(ctx context.Context, task *ent.Proc
 		UserName:             userName,
 		AssigneeID:           userID,
 		AssigneeName:         userName,
-		TenantID:             tenantID,
+		TenantID:             task.TenantID,
 	})
 }
 
@@ -290,16 +311,7 @@ func (s *BPMNAuditService) RecordTaskCompleted(ctx context.Context, task *ent.Pr
 // RecordTaskCompletedWithClient 在调用方提供的事务客户端内写入任务完成审计。
 // 用于 CompleteTask 事务内保证"任务完成 + 审计"原子性，避免审计丢失。
 func (s *BPMNAuditService) RecordTaskCompletedWithClient(ctx context.Context, client *ent.Client, task *ent.ProcessTask, userID int, userName string, variablesBefore, variablesAfter map[string]interface{}) error {
-	// Get process instance to get the process instance key
-	instance, err := client.ProcessInstance.Get(ctx, task.ProcessInstanceID)
-	processInstanceKey := ""
-	processDefinitionID := 0
-	tenantID := 0
-	if err == nil {
-		processInstanceKey = instance.ProcessInstanceID
-		processDefinitionID = instance.ProcessDefinitionID
-		tenantID = instance.TenantID
-	}
+	processInstanceKey, processDefinitionID := taskAuditInstanceEnrichment(ctx, client, task)
 
 	return s.RecordAuditWithClient(ctx, client, &AuditContext{
 		ProcessInstanceID:    task.ProcessInstanceID,
@@ -314,7 +326,7 @@ func (s *BPMNAuditService) RecordTaskCompletedWithClient(ctx context.Context, cl
 		UserName:             userName,
 		VariablesBefore:      variablesBefore,
 		VariablesAfter:       variablesAfter,
-		TenantID:             tenantID,
+		TenantID:             task.TenantID,
 	})
 }
 

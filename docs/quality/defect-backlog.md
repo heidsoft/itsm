@@ -2,6 +2,17 @@
 
 > 每项必须有：ID / 级别 / 影响范围 / 复现 / 根因 / 涉及代码 / 修复 / 回归 / 验收证据。
 > 未验证的修复写「待回填」，不得预写「已通过」。
+> r96 更新：本轮基于 `origin/main@f8442819c`，新增 QA-0337（BPMN 任务审计跨租户污染）。
+
+## QA-0337 — BPMN 任务审计归属由跨租户实例反推（P1，跨租户审计污染 / 审计丢失）
+
+- **影响范围**：`itsm-backend/internal/services/bpmn_audit_service.go` 的 `RecordTaskAssigned` / `RecordTaskClaimed` / `RecordTaskCompletedWithClient`。三处都用无租户谓词的 `client.ProcessInstance.Get(ctx, task.ProcessInstanceID)` 取实例，并把 `instance.TenantID` 作为审计行的 `TenantID`。`ProcessTask.process_instance_id` 是无 FK edge 的普通整数字段（`ent/schema/process_task.go`），历史导入、跨租户主键复用、数据修复都可能留下指向他租实例的悬空引用；实例行不存在时 `tenantID` 保持 0 仍写审计。后果：A 租户操作人姓名、候选人、流程变量写进 B 租户审计流（跨租户审计污染）；`tenant_id=0` 的审计在所有租户作用域查询中不可见（操作发生但无审计）。属 P0-04 租户隔离 + 需求 8「工单/资产/审批/审计一致性」。
+- **复现步骤**：① 建租户 A/B，在 B 下建运行中的流程实例；② 建 `tenant_id=A`、`process_instance_id=B实例.ID` 的任务（schema 无 FK edge，合法落库）；③ 以 A 租户操作人调用 `RecordTaskClaimed`；④ 修复前审计行 `tenant_id=B`（判别用例实测 2 而非 1），B 租户管理员可见 A 的操作人；⑤ 变体：任务指向不存在的实例，审计行 `tenant_id=0`，任何租户都查不到。
+- **根因**：审计归属取自「被引用的实例」而非「已通过对象级归属校验的任务」。任务侧 `AuthorizeTaskAccess` 已校验 `task.TenantID == 请求租户`，但审计写入另起炉灶、用无租户谓词读实例反推归属，两个权威源不一致。
+- **涉及代码**：仅 `itsm-backend/internal/services/bpmn_audit_service.go`（新增 `taskAuditInstanceEnrichment`，三处 `TenantID` 赋值改为 `task.TenantID`）。零 schema / 迁移 / 路由 / 权限码 / API 契约 / 前端变更。
+- **修复**：实例业务键与定义 ID 只在 `task.TenantID` 内查询（同 tenant 时行为完全不变）；查不到时不写他租键/ID，用 `process_instance_key="unavailable"` 与按任务所属租户解析的定义 ID（再查不到用占位 1）——两者都是 `NotEmpty`/`Positive` 字段，不能返回空值让审计写入校验失败而丢审计。审计 `TenantID` 恒取 `task.TenantID`。
+- **回归用例**：并入既有 `bpmn_process_executor_audit_test.go` 四例——分派/认领/完成三条写入各一例跨租户实例引用（断言审计行落在任务租户、操作人姓名未被改写）；一例同租户正控制（键/定义 ID 正常回填，防「一律置空」假修复）。并入既有文件以不触发 C.6.4 产物面棘轮。
+- **验收证据**：修复前 3 例精确红（`expected 1, actual 2`，正控制绿）；反向注入旧口径（补回无租户谓词的实例查询、审计归属改从实例取，`MATCH_COUNT=3/1`）3 例再红、正控制仍绿；`cp` + `cmp` 逐字恢复（`BYTE_IDENTICAL`，哨兵计数 0）后 4/4 绿。相关三包 `go test -count=1` EXIT=0（96.973s / 2.821s / 5.835s）。详见 `test-coverage-matrix.md` r96 节与 `release-gates.md` r96 记录。
 > r46 更新：本轮基于 `origin/main@9195502ec`（CI 绿），新增 QA-0312（Agent Learning Plane 发布门禁 TOCTOU）。
 > r51 更新：本轮基于 `origin/main@7bdcd16aa`（CI 绿），新增 QA-0315（告警提升去重记账失败后重投重复建单）。
 > r60 更新：本轮基于 `origin/main@0439958cd2`，新增 QA-0320（问题重开未回写 SLA 权威状态）。

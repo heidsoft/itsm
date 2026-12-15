@@ -521,3 +521,18 @@ fix(incident): keep business recovery confirmation retryable)
 | 包级结果 | `go test -p 1 ./handlers/change_review/... -count=1`：修复前 EXIT=1（2 FAIL / 1 PASS）、修复后 EXIT=0（8 存量 + 3 新例全绿）、反向注入 EXIT=1、逐字恢复 EXIT=0 |
 | 静态门禁 | `go build -p 1 -ldflags='-s -w' ./...` EXIT=0；`go vet ./handlers/change_review/...` EXIT=0；pinned gofumpt v0.7.0 三文件零输出；`DOCS_GATE_ARGS=--strict make docs-gate` 8/8 |
 | 未执行 | 全仓 `go test ./...`、真实浏览器 E2E / 场景 A–G / 真实 PG 并发 / 空卷首装复跑 / 升级预检 / 备份恢复：本轮未执行，不标记 Passed |
+
+## 13. r96（QA-0337 BPMN 任务审计跨租户污染）
+
+| 项 | 证据 |
+|:---|:---|
+| 隔离树 / 基线 | `fix/v4-r96-bpmn-audit-tenant` / `origin/main@f8442819c`（未合并、未部署） |
+| 新增用例 | 并入既有 `itsm-backend/internal/services/bpmn_process_executor_audit_test.go`（4 例；不新增 `internal/services` 顶层 `.go`，C.6.4 产物面不增长） |
+| 用例 1–3 | 任务属租户 A、实例属租户 B，分别经 `RecordTaskClaimed` / `RecordTaskAssigned` / `RecordTaskCompletedWithClient` 写审计 → 审计行 `TenantID` 必须是 A，操作人姓名不被改写 |
+| 用例 4（正控制） | 任务与实例同租户 → `process_instance_key` / `process_definition_id` 仍从实例回填，防「一律置空」假修复 |
+| 修复前 | 3 例精确红（`expected: 1, actual: 2`，审计落在 B 租户），正控制绿 |
+| 反向注入 | 恢复旧口径：审计归属改由无租户谓词的实例查询反推（`TenantID` 赋值 `MATCH_COUNT=3`，helper 去租户谓词 `MATCH_COUNT=1`，均可编译）→ 3 例再红、正控制仍绿 |
+| 恢复 | 生产文件 `cp` + `cmp`，`BYTE_IDENTICAL`；探针计数 0 |
+| 包级结果 | `GOMAXPROCS=2 go test -p 1 -count=1 ./internal/services/ ./handlers/bpmn/ ./service/bpmn/` EXIT=0（97.405s / 2.819s / 5.884s） |
+| 静态门禁 | `go build -p 1 -ldflags='-s -w' ./...` EXIT=0；`go vet` 三包 EXIT=0；pinned gofumpt v0.7.0 两文件零输出；`DOCS_GATE_ARGS=--strict make docs-gate` 8/8 |
+| 未执行 | 场景 A–G、Playwright E2E、真实 PG 并发、空卷首装复跑、升级预检、备份恢复、两租户 IDOR 全矩阵：本轮未执行，不标记 Passed |
