@@ -14,6 +14,7 @@ import (
 	"itsm-backend/ent"
 	"itsm-backend/ent/ticket"
 	"itsm-backend/ent/ticketassignmentrule"
+	"itsm-backend/ent/user"
 
 	"go.uber.org/zap"
 )
@@ -37,6 +38,30 @@ func NewTicketAssignmentSmartService(
 		assignmentService: assignmentService,
 		ruleService:       ruleService,
 	}
+}
+
+// validateRuleAssignee 校验规则动作解析出的被指派人是当前租户的激活用户。
+//
+// executeRuleAction 只从规则 actions.value 里取裸用户 ID（管理员可配置、也可能
+// 是历史遗留或被篡改的脏数据），不带归属/激活语义。若不经校验直接写 assignee_id，
+// 会把工单指派给跨租户或已停用账号——API 返回 200 + AssignedTo，但 DB 里是一条
+// 悬空引用：本租处理人看不到、他租账号也查不到这张单，业务闭环断裂（QA-0336）。
+// 校验口径与 ForwardTicket / AssignTicket 的接收人校验保持一致：
+// id > 0 + user.ID + user.TenantIDEQ(tenantID) + user.Active(true)。
+func (s *TicketAssignmentSmartService) validateRuleAssignee(ctx context.Context, tenantID, userID int) error {
+	if userID <= 0 {
+		return common.NewBusinessError(common.ParamErrorCode, "分配规则产出了无效的被指派人", "")
+	}
+	ok, err := s.client.User.Query().
+		Where(user.ID(userID), user.TenantIDEQ(tenantID), user.Active(true)).
+		Exist(ctx)
+	if err != nil {
+		return fmt.Errorf("校验分配规则被指派人失败: %w", err)
+	}
+	if !ok {
+		return common.NewBusinessError(common.ParamErrorCode, "分配规则指向的用户不存在、已停用或不属于当前租户", "")
+	}
+	return nil
 }
 
 // AutoAssign 自动分配工单
@@ -113,6 +138,9 @@ func (s *TicketAssignmentSmartService) AutoAssignWithRule(ctx context.Context, t
 	}
 	if assignedTo == nil {
 		return nil, fmt.Errorf("bound assignment rule matched but produced no assignee")
+	}
+	if err = s.validateRuleAssignee(ctx, tenantID, *assignedTo); err != nil {
+		return nil, err
 	}
 	if _, err = s.client.Ticket.UpdateOneID(ticketID).SetAssigneeID(*assignedTo).Save(ctx); err != nil {
 		return nil, err
@@ -224,6 +252,13 @@ func (s *TicketAssignmentSmartService) tryRuleBasedAssignment(
 			assignedTo, score, err := s.ruleService.executeRuleAction(ctx, rule, ticketEntity)
 			if err != nil {
 				s.logger.Warnw("Failed to execute rule action", "error", err, "rule_id", rule.ID)
+				continue
+			}
+			// 规则动作产出的是裸用户 ID：必须校验其为本租激活用户后才可落库，
+			// 否则跳过该规则，继续匹配下一条/降级到智能分配（QA-0336）。
+			if verr := s.validateRuleAssignee(ctx, tenantID, *assignedTo); verr != nil {
+				s.logger.Warnw("Assignment rule produced invalid assignee, skipping",
+					"error", verr, "rule_id", rule.ID, "assignee_id", *assignedTo)
 				continue
 			}
 

@@ -71,6 +71,9 @@ fix(incident): keep business recovery confirmation retryable)
 
 | B-r54-1 | P2 | **r55 修复 + 判别性回归** | 业务恢复确认白名单手写 `assigned`，与状态机漂移：先落 pending 意图再被生命周期拒绝，同类拒绝两种文案 |
 | QA-0321 | P1 | **r61 修复 + 判别性回归** | 告警提升回写事件-工单关联用旧快照 CAS，冲突后静默丢弃；事件永久无法业务恢复确认，API 却报成功 |
+| QA-0336 | P1 | **r94 修复 + 判别性回归** | 规则自动分派把工单指派给跨租户/已停用用户：API 200 + AssignedTo，DB 落悬空引用，工单闭环断裂；落库前补归属+激活校验 |
+
+| QA-0334 | P1 | **r92 修复 + 判别性回归** | 通知偏好批量保存吞错：HTTP 200 + 部分落库，用户以为保存成功但失败渠道不生效；整批事务回滚 + 带序号错误上抛（待 PR 合入） |
 
 详见 `defect-backlog.md`。
 
@@ -259,6 +262,13 @@ claim-once 去重用例仍绿。
 基于 `origin/main@bd4365515` 隔离树实测：`DELETE /api/v1/cmdb/cis/batch` 曾在一批里只要有一条 retire 失败就整笔回滚、一条未删，却仍把回滚前已 retire 的条数计入 `successCount` 返回 200（API 成功但数据库状态错误）。已改为回滚成功后将 `successCount` 归零，与同文件 `BatchCreateCI`/`BatchUpdateCI` 的回滚语义一致。判别性用例修复前精确红、反向注入再次精确红、逐字恢复后两例全绿；`internal/services` 整包 105.345s 全绿、build/vet/pinned gofumpt 通过。零 schema/迁移/路由/权限码/API 契约/前端变更。Gate 3/5/6 不变，Gate 4 不因本单点转绿。
 
 
+## 4.12 r93（分派规则畸形 actions：保存假成功 + 执行 panic，QA-0335）
+
+- 本轮分支：`fix/v4-r93-scoped-hardening`（隔离 worktree，基于 `origin/main@f8442819c4`，未合并/未部署）。
+- 修复 QA-0335（P1）：`POST /api/v1/tickets/assignment-rules` 把任意 `actions` JSON 原样落库返回 200，但 `executeRuleAction` 对 `value` 的 unchecked type assertion 会在 `round_robin`/`load_balance` 配成标量或数组成员非数字时 panic，`auto-assign` / 规则试运行 / 自动化触发器均变 500 且工单未分派。现写面与执行面共用 `validateAssignmentRuleActions`，畸形配置写面 400/4000 + 可操作文案，历史坏规则执行返回原因不 panic；两个 handler 错误分支改用 `RespondError` 透出领域文案。零 schema / 迁移 / 路由 / 权限码 / API 契约 / 前端变更。
+- 验证：服务层 2 例（4 子例）+ HTTP 层 1 例，修复前精确红（2 处 panic + 200 假成功），反向注入两处校验各 `MATCH_COUNT=1` 再红，`cp`+`cmp` 逐字恢复；affected 两包 `go test` EXIT=0。build / vet / pinned gofumpt / docs-gate 见质量报告。
+- **本轮未执行**：场景 A–G、Playwright E2E、真实 PG 并发、空卷首装复跑、升级预检、备份恢复、两租户 IDOR 全矩阵；Gate 3/4/5/6 不变，总体仍非商业可交付。
+
 ## 4.11 r85（评审组审批人跨租户隔离，QA-0330）
 
 基于 `origin/main@42555c9a` 隔离树实测：`review:REVIEW` / `review:EREVIEW` 审批链步骤此前经评审组解析审批人时，成员行 `user_id`（无 FK edge 的整数字段）在历史脏数据场景下可指向他租用户，而无租户谓词的 `User.Get` 把他租 ID 与姓名注入本租审批链，外租人员成为本租变更的合法审批人；停用成员同样被当成可审批人。已改为查询用户时同时带 `TenantIDEQ` + `Active(true)`，与同文件兜底解析口径一致。判别性两例修复前精确红、反向注入（仅移除租户谓词）再次精确红、逐字恢复全绿；`internal/services` 整包 99.994s 全绿，build/vet/pinned gofumpt 通过。零 schema/迁移/路由/权限码/API 契约/前端变更。Gate 3/5/6 不变，Gate 4 仅补单点读面证据，不因本单点转绿。
@@ -266,6 +276,9 @@ claim-once 去重用例仍绿。
 ## 4.12 r97（资产/许可证关联对象租户边界，QA-0338）
 
 基于 `origin/main@f8442819c` 隔离树实测：资产与许可证写面此前只校验目标行属于当前租户，请求体夹带的 `ciId`/`assignedTo`/`parentAssetId`/`assetId` 直接落库，租户 A 可把资产/许可证指向租户 B 的 CI、用户、父资产或资产，接口仍返回 200（API 成功但数据库状态错误，P0-04 数据边界缺口）。现所有关联 ID 写入前按请求租户查存在性，跨租/不存在/非正整数一律 400 + 可操作文案且零写入，handler 用 `RespondError` 透出领域文案。8 子例回归（6 负向 + 2 正控制）修复前精确红、反向注入再红、逐字恢复后整包 EXIT=0；`go vet` / pinned gofumpt 通过。零 schema/迁移/路由/权限码/API 契约/前端变更。Gate 3/5/6 不变，Gate 4 仅补该写面单点证据，不因本单点转绿。
+## 4.12 r96（BPMN 任务审计跨租户污染，QA-0337）
+
+基于 `origin/main@f8442819c` 隔离树实测：`RecordTaskAssigned` / `RecordTaskClaimed` / `RecordTaskCompletedWithClient` 三条任务级审计写入，原先以无租户谓词的 `ProcessInstance.Get` 结果反推审计归属。任务实例引用是无 FK edge 的整数字段，历史数据可指向他租实例；实测 A 租户操作人审计落在 B 租户（判别用例 `expected 1, actual 2`），实例不存在时还会写成 `tenant_id=0` 导致审计对所有租户不可见。现审计归属恒取已校验归属的 `task.TenantID`，实例键与定义 ID 仅在任务所属租户内解析，查不到时用不泄漏他租信息的占位值且保证审计不因字段校验失败而丢失。四例判别测试（3 红 + 1 正控制）修复前精确红，反向注入 3 例再红，`cp`+`cmp` 逐字恢复后 4/4 绿；三包 go test、build、vet、pinned gofumpt 全绿。零 schema/迁移/路由/权限码/API 契约/前端变更。Gate 3/5/6 不变，Gate 4 仅补该单点写面证据，两租户 IDOR 全矩阵仍未执行，总体仍**未达商业可交付**。
 ## 4.12 r100（通用工单自动分配派给非处理角色致服务台接单 409，QA-0341）
 
 基于 `origin/main@f986c8b3f` 隔离树实测：员工提交通用工单（未选工单类型）时，创建路径在 `configuredType == nil` 仍调用智能分配，且候选池是租户内全部活跃用户（含管理员/终端用户），评分并列时先命中管理员（`assignee_id=1`）；服务台坐席接单命中「工单已分配给其他处理人」409，工单卡在 `new`。已改为通用工单不触发自动分配（保持未分配进入待领取队列，`tier1-support` 默认处理人语义保留），自动分配仅在工单类型显式开启 `AutoAssignEnabled` 时触发，且候选池限定 `agent`/`technician`。3 例判别性回归修复前精确红、两路反向注入再次精确红、逐字恢复后全绿；`internal/services` 等 5 包 EXIT=0，build/vet/pinned gofumpt 通过。零 schema/迁移/路由/权限码/API 契约/前端变更。Gate 3 仅在场景 A 真实浏览器闭环跑通后才转绿，本轮不转绿。

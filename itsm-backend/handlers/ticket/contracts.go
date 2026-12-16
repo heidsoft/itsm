@@ -72,6 +72,21 @@ type TxTicketReopener interface {
 	ReopenTicketWithTxHook(ctx context.Context, ticketID int, version int, tenantID int, status string, hook TxTicketReopenHook) (*Ticket, error)
 }
 
+// TxTicketLifecycleUpdater 在一个事务内按完整 UpdateParams 更新工单并执行 hook。
+// 供 PUT /tickets/:id 的生命周期分派使用：该入口会把 status 与其余字段
+// （title/priority/description/…）一起提交，收敛到状态钩子时必须保全整个字段集，
+// 且 CAS 必须用**客户端提交的 version**（旧 repo.Update 语义），否则 stale 客户端
+// 可静默覆盖别人的写入、或字段被静默丢弃。
+type TxTicketLifecycleUpdater interface {
+	UpdateTicketWithTxHook(ctx context.Context, id int, params *UpdateParams, tenantID int, hook TxTicketLifecycleHook) (*Ticket, error)
+}
+
+// TxTicketLifecycleHook 在工单更新事务内、字段写入之后、提交之前执行。
+// updated 携带仓储写入的权威值（含 ResolvedAt），供 SLA 收口使用。
+// 与 TxTicketResolutionHook 签名相同但语义独立：本钩子承载「完整字段集更新」，
+// 不与 status-only 路径共享类型，避免误用。
+type TxTicketLifecycleHook func(ctx context.Context, tx *ent.Tx, updated *Ticket) error
+
 // TxTicketReopenHook 在重开事务内、状态写入之后、提交之前执行。
 type TxTicketReopenHook func(ctx context.Context, tx *ent.Tx, updated *Ticket) error
 

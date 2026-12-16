@@ -5,6 +5,8 @@ import (
 	"testing"
 	"time"
 
+	"itsm-backend/dto"
+	"itsm-backend/ent"
 	"itsm-backend/ent/enttest"
 
 	"github.com/stretchr/testify/assert"
@@ -555,4 +557,46 @@ func TestTicketAssignmentService_AssignTickets(t *testing.T) {
 		assert.NoError(t, err)
 		assert.Equal(t, testUser.ID, ticket.AssigneeID)
 	}
+}
+
+// QA-0335（P1）：分派规则 actions 是管理员可配置的 JSON。执行侧此前对
+// actionValue / 数组成员做 unchecked type assertion，畸形配置会让 auto-assign
+// 与规则试运行直接 panic（→500），操作员既看不到可操作原因，工单也分派不出去。
+func TestAssignmentRuleMalformedActionsNoPanic(t *testing.T) {
+	svc := NewTicketAssignmentRuleService(nil, zaptest.NewLogger(t).Sugar())
+	ctx := context.Background()
+	for _, tc := range []struct {
+		name    string
+		actions map[string]interface{}
+	}{
+		{"round_robin标量value", map[string]interface{}{"type": "round_robin", "value": float64(7)}},
+		{"user数组value", map[string]interface{}{"type": "user", "value": []interface{}{float64(7)}}},
+		{"round_robin非数字成员", map[string]interface{}{"type": "round_robin", "value": []interface{}{"七"}}},
+		{"未知动作类型", map[string]interface{}{"type": "add_tag", "value": "urgent"}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			var assigned *int
+			var err error
+			require.NotPanics(t, func() {
+				assigned, _, err = svc.executeRuleAction(ctx,
+					&ent.TicketAssignmentRule{Actions: tc.actions}, &ent.Ticket{})
+			}, "malformed rule config must never panic the request goroutine")
+			require.Error(t, err, "malformed actions must be rejected with a usable reason")
+			require.Nil(t, assigned)
+		})
+	}
+}
+
+// 写面也必须先拦下——不能返回 200 把一条永远执行不了的规则存进库。
+func TestCreateAssignmentRuleRejectsMalformedActions(t *testing.T) {
+	client := enttest.Open(t, "sqlite3", testDSN())
+	defer client.Close()
+	svc := NewTicketAssignmentRuleService(client, zaptest.NewLogger(t).Sugar())
+	_, err := svc.CreateAssignmentRule(context.Background(), &dto.CreateAssignmentRuleRequest{
+		Name:       "坏规则",
+		Priority:   1,
+		Conditions: []map[string]interface{}{},
+		Actions:    map[string]interface{}{"type": "round_robin", "value": float64(7)},
+	}, 1)
+	require.Error(t, err, "malformed actions must not be persisted (API 200 false success)")
 }
