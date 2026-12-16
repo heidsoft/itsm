@@ -140,3 +140,9 @@ pending --timeout(scheduler)--> escalated
 - 并行协议：在途 5 个 PR 全卡人工审批（仓库禁自批），再加一个半成品 PR 只会放大交付瓶颈。
 
 本轮交付的是**契约**（解除"需先定契约"这一停滞根因），实现待产品对 §5 拍板后按 §8 切片推进。
+
+---
+
+## 附录：QA-0333 — API 响应 JSON 契约（camelCase）
+
+`Acknowledgement` 结构体是所有回执端点（列表 / 详情 / 确认 / 拒绝）的 HTTP 响应 DTO，其 json tag 属契约一部分：必须与前端 `OnCallAcknowledgement`（`itsm-frontend/src/lib/services/emailIntakeService.ts`）逐字段 camelCase 对齐。新增或修改字段时须同步三处：① 结构体 json tag；② 前端类型；③ `acknowledgement_json_contract_test.go` 的 `wantKeys` / `pascal` 断言。缺 tag 会让 Go 输出 PascalCase，前端读到 undefined，值班回执 UI 退化（V4.0 r102 / QA-0333，见审计报告 §21）。

@@ -673,3 +673,12 @@ fix(incident): keep business recovery confirmation retryable)
 - **涉及代码**：4 个生成文件（纯 import 分组），零 schema/迁移/路由/权限码/API/前端/语义变更。
 - **修复**：`scripts/entgen.sh --apply` 同步 4 文件为生成器原始输出；回退 go.sum 的本地 Go 版本 side effect。未改生成器、未放宽门禁。
 - **验收证据**：红前置 `--check` 4 文件 differ/exit 1（与 CI 逐字一致）；修复后 `--check` 0 文件 differ/exit 0；`gofumpt -l .` 全后端 0 文件；`git diff --check` 干净；build/vet 见审计报告 §19.4。浏览器 E2E / PG NOT_RUN（纯分组变更无运行时行为变化）。详见 `docs/audit/product-audit.md` §19。
+
+## QA-0333 — 值班回执 API 响应缺 json tag，前端读 undefined 致 UI 无法回执（P1）
+
+- **影响范围**：QA-0303 值班回执四个端点（列表 / 详情 / 确认 / 拒绝）的 HTTP 响应；场景 B（告警事件闭环 + 值班回执）UI 不可签字。
+- **复现步骤**：登录后进入值班回执列表，派单目标显示 `#`、值班人显示 `用户#undefined`、状态显示 `—`、操作列无「确认受理」按钮；抓包看 `GET /api/v1/on-call/acknowledgements` 响应为 `{"ID":4,"TargetType":"incident","TargetID":4,...}`（PascalCase），而前端按 camelCase 读取。
+- **根因**：`handlers/on_call/acknowledgement.go` 的 `Acknowledgement` 结构体无 json tag，Go 默认输出 PascalCase；前后端单测都不校验真实 JSON 序列化形态（后端用结构体字段访问、前端用 camelCase mock），只能由 E2E 暴露。
+- **涉及代码**：`handlers/on_call/acknowledgement.go`（+ 新增 `acknowledgement_json_contract_test.go`）。
+- **修复**：给结构体 14 字段补 camelCase json tag（可选字段加 omitempty），与前端 `OnCallAcknowledgement` 类型对齐。零 schema/迁移/路由/权限码/API 契约（字段名集合不变）/前端。
+- **验收证据**：V4.0 r102 已修复。红前置精确红于 PascalCase 键泄漏（真实 JSON 与证据包逐字一致）；反向中和后精确红、`cp`+`cmp` 逐字恢复、哨兵零命中；on_call 整包全绿；swagger 零漂移。详见 `docs/audit/product-audit.md` §21。

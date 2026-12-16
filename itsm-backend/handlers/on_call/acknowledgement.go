@@ -110,21 +110,28 @@ func CanTransitionAck(from, to string) bool {
 // ─── 领域对象 ───────────────────────────────────────────────────────
 
 // Acknowledgement 是一行值班确认回执。
+//
+// JSON tag 是 HTTP 契约的一部分：前端 OnCallAcknowledgement 类型
+// （itsm-frontend/src/lib/services/emailIntakeService.ts）全用 camelCase 读取。
+// 缺少 tag 时 Go 默认输出 PascalCase（ID/TargetType/AssigneeID...），前端
+// 读到 undefined —— 值班回执列表在 UI 上退化为 "#"/"用户#undefined"/"—"
+// 且无「确认受理」按钮（QA-0333 / QA-0305 场景 B）。新增或修改字段必须
+// 同步前端类型与 acknowledgement_json_contract_test.go。
 type Acknowledgement struct {
-	ID            int
-	TenantID      int
-	TargetType    string
-	TargetID      int
-	AssigneeID    int
-	Status        string
-	Version       int
-	Reason        string
-	DecidedAt     *time.Time
-	PolicyVersion string
-	TraceID       string
-	EscalatedTo   *int
-	CreatedAt     time.Time
-	UpdatedAt     time.Time
+	ID            int        `json:"id"`
+	TenantID      int        `json:"tenantId"`
+	TargetType    string     `json:"targetType"`
+	TargetID      int        `json:"targetId"`
+	AssigneeID    int        `json:"assigneeId"`
+	Status        string     `json:"status"`
+	Version       int        `json:"version"`
+	Reason        string     `json:"reason"`
+	DecidedAt     *time.Time `json:"decidedAt,omitempty"`
+	PolicyVersion string     `json:"policyVersion,omitempty"`
+	TraceID       string     `json:"traceId,omitempty"`
+	EscalatedTo   *int       `json:"escalatedTo,omitempty"`
+	CreatedAt     time.Time  `json:"createdAt"`
+	UpdatedAt     time.Time  `json:"updatedAt"`
 }
 
 // AckInput 是创建一条 pending 回执的入参。
