@@ -1,6 +1,11 @@
 /**
  * 工单关联管理面板
- * 提供工单关联的查看、创建、管理功能
+ *
+ * 2026-12-15 codex 审计 T1-01：本面板此前调用 POST|DELETE /tickets/relations
+ * （后端不存在），并按「关系实体」结构渲染 GET /tickets/:id/relations 返回的
+ * dto.TicketResponse[] —— 添加/删除恒 404，列表字段也全不匹配。
+ * 现已收敛到后端真实契约：GET + PATCH /tickets/:id/relations，
+ * 关联语义为「关联工单列表」（relatedIds），不支持 typed relation 实体。
  */
 
 'use client';
@@ -8,7 +13,6 @@
 import React, { useState } from 'react';
 import {
   Card,
-  Tabs,
   List,
   Button,
   Space,
@@ -17,22 +21,18 @@ import {
   Spin,
   Modal,
   Form,
-  Select,
   Input,
   Tooltip,
   Popconfirm,
   Badge,
   message,
 } from 'antd';
-import { Plus, Trash2, Link, AlertCircle, CheckCircle, XCircle, GitBranch, ArrowLeftRight } from 'lucide-react';
+import { Plus, Trash2, Link, GitBranch, ArrowLeftRight } from 'lucide-react';
 import {
   useTicketRelationsQuery,
-  useCreateRelationMutation,
-  useDeleteRelationMutation,
   useRelationStatsQuery,
+  useUpdateTicketAssociationsMutation,
 } from '@/lib/hooks/useTicketRelations';
-import { TicketRelationType } from '@/types/ticket-relations';
-const { TextArea } = Input;
 
 export interface RelationPanelProps {
   ticketId: number;
@@ -48,72 +48,56 @@ export const RelationPanel: React.FC<RelationPanelProps> = ({
   const [modalVisible, setModalVisible] = useState(false);
   const [form] = Form.useForm();
 
-  // Queries
-  const { data: rawRelations, isLoading } = useTicketRelationsQuery(ticketId, {
-    includeDetails: true,
-  });
+  const { data: rawRelations, isLoading } = useTicketRelationsQuery(ticketId);
   const { data: stats } = useRelationStatsQuery(ticketId);
+  const updateMutation = useUpdateTicketAssociationsMutation();
 
-  // Defensive: ensure relations is always an array
+  // 后端 relatedTickets 即当前关联工单全集，PATCH 用同一集合增删。
   const relations = Array.isArray(rawRelations) ? rawRelations : [];
+  const relatedIds = relations.map(r => r.id);
 
-  // Mutations
-  const createMutation = useCreateRelationMutation();
-  const deleteMutation = useDeleteRelationMutation();
-
-  const getRelationTypeLabel = (type: TicketRelationType) => {
-    const labels: Record<TicketRelationType, string> = {
-      [TicketRelationType.PARENT_CHILD]: '父子关系',
-      [TicketRelationType.BLOCKS]: '阻塞',
-      [TicketRelationType.BLOCKED_BY]: '被阻塞',
-      [TicketRelationType.DEPENDS_ON]: '依赖于',
-      [TicketRelationType.RELATES_TO]: '相关',
-      [TicketRelationType.DUPLICATES]: '重复',
-      [TicketRelationType.DUPLICATED_BY]: '被重复',
-      [TicketRelationType.CAUSES]: '导致',
-      [TicketRelationType.CAUSED_BY]: '由...导致',
-      [TicketRelationType.REPLACES]: '替代',
-      [TicketRelationType.REPLACED_BY]: '被替代',
-      [TicketRelationType.SPLITS_FROM]: '分离自',
-      [TicketRelationType.MERGED_INTO]: '合并到',
-    };
-    return labels[type] || type;
+  const submitRelatedIds = async (next: number[], successText: string) => {
+    try {
+      await updateMutation.mutateAsync({ ticketId, relatedIds: next });
+      message.success(successText);
+      return true;
+    } catch {
+      // hook 已统一提示服务端错误
+      return false;
+    }
   };
 
-  const getRelationTypeColor = (type: TicketRelationType) => {
-    const colors: Partial<Record<TicketRelationType, string>> = {
-      [TicketRelationType.PARENT_CHILD]: 'blue',
-      [TicketRelationType.BLOCKS]: 'red',
-      [TicketRelationType.BLOCKED_BY]: 'orange',
-      [TicketRelationType.DEPENDS_ON]: 'purple',
-      [TicketRelationType.RELATES_TO]: 'cyan',
-      [TicketRelationType.DUPLICATES]: 'volcano',
-    };
-    return colors[type] || 'default';
-  };
-
-  const handleCreateRelation = async () => {
+  const handleAddRelation = async () => {
     try {
       const values = await form.validateFields();
-      await createMutation.mutateAsync({
-        sourceTicketId: ticketId,
-        targetTicketId: values.targetTicketId,
-        relationType: values.relationType,
-        description: values.description,
-      });
-      setModalVisible(false);
-      form.resetFields();
-    } catch (error) {
-      message.error('创建关联失败');
+      const targetId = Number(values.targetTicketId);
+      if (!Number.isInteger(targetId) || targetId <= 0) {
+        message.error('请输入有效的工单ID');
+        return;
+      }
+      if (targetId === ticketId) {
+        message.error('工单不能关联自身');
+        return;
+      }
+      if (relatedIds.includes(targetId)) {
+        message.warning('该工单已在关联列表中');
+        return;
+      }
+      const ok = await submitRelatedIds([...relatedIds, targetId], '关联添加成功');
+      if (ok) {
+        setModalVisible(false);
+        form.resetFields();
+      }
+    } catch {
+      // 表单校验失败由 Form 自行提示
     }
   };
 
-  const handleDeleteRelation = async (relationId: string) => {
-    try {
-      await deleteMutation.mutateAsync({ relationId });
-    } catch (error) {
-      message.error('删除关联失败');
-    }
+  const handleRemoveRelation = async (targetId: number) => {
+    await submitRelatedIds(
+      relatedIds.filter(id => id !== targetId),
+      '关联已删除'
+    );
   };
 
   const renderRelationsList = () => {
@@ -125,7 +109,7 @@ export const RelationPanel: React.FC<RelationPanelProps> = ({
       );
     }
 
-    if (!relations || relations.length === 0) {
+    if (relations.length === 0) {
       return (
         <Empty description="暂无关联工单" image={Empty.PRESENTED_IMAGE_SIMPLE}>
           <Button type="primary" icon={<Plus />} onClick={() => setModalVisible(true)}>
@@ -138,92 +122,52 @@ export const RelationPanel: React.FC<RelationPanelProps> = ({
     return (
       <List
         dataSource={relations}
-        renderItem={relation => {
-          const isSource = relation.sourceTicketId === ticketId;
-          const relatedTicket = isSource ? relation.targetTicket : relation.sourceTicket;
-
-          return (
-            <List.Item
-              actions={[
-                <Tooltip key="view" title="查看工单">
-                  <Button
-                    type="link"
-                    size="small"
-                    onClick={() =>
-                      onRelationClick?.(
-                        isSource ? relation.targetTicketId : relation.sourceTicketId
-                      )
-                    }
-                  >
-                    查看
-                  </Button>
-                </Tooltip>,
-                <Popconfirm
-                  key="delete"
-                  title="确认删除此关联？"
-                  onConfirm={() => handleDeleteRelation(relation.id)}
-                  okText="确认"
-                  cancelText="取消"
+        renderItem={relation => (
+          <List.Item
+            actions={[
+              <Tooltip key="view" title="查看工单">
+                <Button
+                  type="link"
+                  size="small"
+                  onClick={() => onRelationClick?.(relation.id)}
                 >
-                  <Button type="link" danger size="small" icon={<Trash2 />}>
-                    删除
-                  </Button>
-                </Popconfirm>,
-              ]}
-            >
-              <List.Item.Meta
-                avatar={
-                  <Tag color={getRelationTypeColor(relation.relationType)}>
-                    {getRelationTypeLabel(relation.relationType)}
-                  </Tag>
-                }
-                title={
-                  <Space>
-                    <span>
-                      #{isSource ? relation.targetTicketNumber : relation.sourceTicketNumber}
-                    </span>
-                    <span>{relatedTicket?.title}</span>
-                    {relatedTicket?.status && <Tag>{relatedTicket.status}</Tag>}
-                  </Space>
-                }
-                description={relation.description}
-              />
-            </List.Item>
-          );
-        }}
+                  查看
+                </Button>
+              </Tooltip>,
+              <Popconfirm
+                key="delete"
+                title="确认删除此关联？"
+                onConfirm={() => handleRemoveRelation(relation.id)}
+                okText="确认"
+                cancelText="取消"
+              >
+                <Button type="link" danger size="small" icon={<Trash2 />}>
+                  删除
+                </Button>
+              </Popconfirm>,
+            ]}
+          >
+            <List.Item.Meta
+              avatar={<Tag color="cyan">相关</Tag>}
+              title={
+                <Space>
+                  <span>#{relation.ticketNumber}</span>
+                  <span>{relation.title}</span>
+                  {relation.status && <Tag>{relation.status}</Tag>}
+                  {relation.parentTicketId ? (
+                    <Tooltip title="该工单有父工单">
+                      <GitBranch size={14} />
+                    </Tooltip>
+                  ) : null}
+                </Space>
+              }
+              description={relation.priority ? `优先级：${relation.priority}` : undefined}
+            />
+          </List.Item>
+        )}
       />
     );
   };
-
-  const tabItems = [
-    {
-      key: 'all',
-      label: (
-        <Badge count={stats?.totalRelations || 0} showZero>
-          <span>全部关联</span>
-        </Badge>
-      ),
-      children: renderRelationsList(),
-    },
-    {
-      key: 'hierarchy',
-      label: (
-        <Badge count={stats?.childrenCount || 0} showZero>
-          <span>父子关系</span>
-        </Badge>
-      ),
-      children: <div>父子关系视图</div>,
-    },
-    {
-      key: 'dependencies',
-      label: (
-        <Badge count={stats?.blockedByCount || 0} showZero>
-          <span>依赖关系</span>
-        </Badge>
-      ),
-      children: <div>依赖关系视图</div>,
-    },
-  ];
 
   return (
     <Card
@@ -231,6 +175,14 @@ export const RelationPanel: React.FC<RelationPanelProps> = ({
         <Space>
           <Link />
           <span>工单关联</span>
+          <Tooltip title="父工单 / 子工单数量">
+            <Space size={4}>
+              <GitBranch size={13} />
+              <span>{stats?.parentCount ?? 0}</span>
+              <ArrowLeftRight size={13} />
+              <span>{stats?.childrenCount ?? 0}</span>
+            </Space>
+          </Tooltip>
           {stats && stats.totalRelations > 0 && <Badge count={stats.totalRelations} showZero />}
         </Space>
       }
@@ -245,38 +197,25 @@ export const RelationPanel: React.FC<RelationPanelProps> = ({
         </Button>
       }
     >
-      <Tabs items={tabItems} />
+      {renderRelationsList()}
 
-      {/* 创建关联模态框 */}
       <Modal
-        title="添加工单关联"
+        title={`添加关联工单（当前工单 #${ticketNumber}）`}
         open={modalVisible}
         onCancel={() => {
           setModalVisible(false);
           form.resetFields();
         }}
-        onOk={handleCreateRelation}
-        confirmLoading={createMutation.isPending}
+        onOk={handleAddRelation}
+        confirmLoading={updateMutation.isPending}
       >
         <Form form={form} layout="vertical">
           <Form.Item
-            label="关联类型"
-            name="relationType"
-            rules={[{ required: true, message: '请选择关联类型' }]}
-          >
-            <Select placeholder="选择关联类型" options={[{ value: TicketRelationType.RELATES_TO, label: "相关" }, { value: TicketRelationType.BLOCKS, label: "阻塞" }, { value: TicketRelationType.DEPENDS_ON, label: "依赖于" }, { value: TicketRelationType.DUPLICATES, label: "重复" }, { value: TicketRelationType.PARENT_CHILD, label: "父子关系" }]} />
-          </Form.Item>
-
-          <Form.Item
-            label="目标工单"
+            label="目标工单ID"
             name="targetTicketId"
             rules={[{ required: true, message: '请输入目标工单ID' }]}
           >
             <Input type="number" placeholder="输入工单ID" addonBefore="#" />
-          </Form.Item>
-
-          <Form.Item label="描述" name="description">
-            <TextArea rows={3} placeholder="添加关联描述（可选）" />
           </Form.Item>
         </Form>
       </Modal>

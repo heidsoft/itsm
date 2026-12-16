@@ -9,6 +9,7 @@ on:
       - 'itsm-backend/**'
       - 'itsm-frontend/**'
       - 'docker-compose.dev.yml'
+      - 'Makefile'
       - 'scripts/smoke-test.sh'
       - '.github/workflows/ga-gate.yml'
   push:
@@ -17,6 +18,7 @@ on:
       - 'itsm-backend/**'
       - 'itsm-frontend/**'
       - 'docker-compose.dev.yml'
+      - 'Makefile'
       - 'scripts/smoke-test.sh'
       - '.github/workflows/ga-gate.yml'
   workflow_dispatch:
@@ -76,24 +78,10 @@ jobs:
       - name: Validate Compose configuration
         run: docker compose --env-file /dev/null -f docker-compose.dev.yml --profile dev config --quiet
 
-      - name: Start core stack
-        run: >-
-          docker compose --env-file /dev/null -f docker-compose.dev.yml --profile dev
-          up -d --build postgres redis itsm-init itsm-backend itsm-frontend
-
-      - name: Wait for backend and frontend
+      - name: Start core stack and verify login and initialization
         run: |
-          for attempt in $(seq 1 60); do
-            backend_status=$(curl -s -o /dev/null -w '%{http_code}' http://localhost:8090/api/v1/health || true)
-            frontend_status=$(curl -s -o /dev/null -w '%{http_code}' http://localhost:3000/api/health || true)
-            if [ "$backend_status" = '200' ] && [ "$frontend_status" = '200' ]; then
-              echo "Core stack ready after ${attempt} attempts"
-              exit 0
-            fi
-            sleep 5
-          done
-          echo '::error::Core stack did not become healthy in time'
-          exit 1
+          make dev-start-docker
+          make dev-health
 
       - name: Run API smoke tests
         run: |

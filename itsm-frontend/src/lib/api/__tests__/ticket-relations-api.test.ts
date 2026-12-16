@@ -45,6 +45,33 @@ describe('TicketRelationsApi', () => {
     });
   });
 
+  describe('updateTicketAssociations', () => {
+    // 2026-12-15 codex 审计 T1-01：后端唯一写面是 PATCH /tickets/:id/relations。
+    // 前端此前的 createRelation/deleteRelation 打 POST|DELETE /tickets/relations → 恒 404。
+    it('should PATCH the real relations endpoint with the full relatedIds set', async () => {
+      const mockPatch = httpClient.patch as jest.Mock;
+      mockPatch.mockResolvedValue({ ticketId: 1, relatedIds: [2, 3] });
+      await TicketRelationsApi.updateTicketAssociations(1, { relatedIds: [2, 3] });
+      expect(mockPatch).toHaveBeenCalledWith('/api/v1/tickets/1/relations', { relatedIds: [2, 3] });
+      expect(mockPost).not.toHaveBeenCalled();
+      expect(mockDelete).not.toHaveBeenCalled();
+    });
+  });
+
+  describe('getTicketRelations normalization', () => {
+    it('should project the backend { relatedTickets } envelope into ticket models', async () => {
+      const ticket = { id: 2, ticketNumber: 'TKT-2', title: '关联工单', status: 'open' };
+      mockGet.mockResolvedValue({
+        parentChain: [],
+        childrenTree: [],
+        relatedTickets: [ticket],
+      });
+      const result = await TicketRelationsApi.getTicketRelations(1);
+      expect(result).toEqual([ticket]);
+      expect(result[0].ticketNumber).toBe('TKT-2');
+    });
+  });
+
   describe('getRelation', () => {
     it('should get relation by id', async () => {
       mockGet.mockResolvedValue({ id: 'r1' });
