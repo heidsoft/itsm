@@ -23,6 +23,28 @@
 > r73 更新：本轮基于 `origin/main@bd4365515`，新增 QA-0323（系统配置批量保存假成功 / 半提交）。
 > r84 更新：本轮基于 `origin/main@42555c9a0`，登记并修复 QA-0326（全非法工作日配置导致 SLA 截止时间无限循环挂死，P0）。
 > r83 更新：本轮基于 `origin/main@42555c9a0`，新增 QA-0329（评分业务拒绝文案被吞成「操作失败」）。
+> r94 更新：本轮基于 `origin/main@f8442819c`，新增 QA-0336（规则自动分派把工单派给跨租户/已停用用户）。
+
+## QA-0336 — 规则自动分派把工单指派给跨租户/停用用户（P1，API 200 但 DB 悬空引用 / P0-01+P0-04）
+
+- **影响范围**：两个生产入口——① 工单创建时按 TicketType 绑定规则自动分派（`ticket_service.go` → `AutoAssignWithRule`）；② `POST /api/v1/tickets/:id/auto-assign`（`ticket_assignment_smart_service.go::tryRuleBasedAssignment`，路由带 `ticket:assign`）。规则 `actions` 的 `type=user` / `round_robin` / `load_balance` 产出裸用户 ID 后直接 `SetAssigneeID` 落库，无归属/激活校验。
+- **复现步骤**：① 租户 A 管理员建规则 `{"type":"user","value":<租户 B 用户 ID>}`（误配或接口篡改）；② 租户 A 建工单触发绑定规则自动分派，或对新工单调 `auto-assign`；③ 修复前返回 200 + `AssignedTo=<租户 B 用户 ID>`，读回 `ticket.assignee_id` 为他租 ID——本租处理人列表查不到该单，他租账号按租户谓词也查不到（悬空引用），SLA 责任人与工作流执行人不一致。④ 规则指向本租已停用用户（`active=false`）时同样落库，工单指派给无法登录账号。
+- **根因**：`executeRuleAction` 只做类型断言与取模，返回裸 ID，不带租户/激活语义；两个调用点信任这个 ID 直接写库。对比 `ForwardTicket`（转发接收人 `user.TenantIDEQ(tenantID)+Active(true)`）与 `AssignTicket`（`getAvailableUsers` 同样双谓词），规则路径是唯一遗漏面。
+- **涉及代码**：`itsm-backend/internal/services/ticket_assignment_smart_service.go`（新增 `validateRuleAssignee`，在 `AutoAssignWithRule` 与 `tryRuleBasedAssignment` 两处写库前调用）。零 schema / 迁移 / 路由 / 权限码 / API 契约 / 前端变更。
+- **修复**：新增 `validateRuleAssignee(ctx, tenantID, userID)`：拒绝 `userID<=0`，并要求 `user.ID + user.TenantIDEQ(tenantID) + user.Active(true)` 命中后再落库，与既有接收人口径一致。绑定规则入口命中即返回领域错误（400/1001「分配规则指向的用户不存在、已停用或不属于当前租户」）；自动分派入口跳过该规则并 `continue` 到下一条/智能分配，记录 Warn 日志，保证整体可用性。
+- **回归用例**：并入既有 `approval_service_auto_assignment_test.go`（避免 C.6.4 产物面增长）的 `TestRuleAutoAssignRejectsForeignAndInactiveAssignee` 四子例：跨租户被指派人拒绝（绑定规则入口）、停用被指派人拒绝（绑定规则入口）、本租激活用户正控制仍落库、跨租户被指派人在 auto-assign 入口被拒并降级。真实 ent + SQLite 内存库（`cache=shared&_fk=1`）。
+- **验收证据**：修复前两入口精确红（「An error is expected but got nil」+ auto-assign 落他租 ID）；反向注入把租户/激活拒绝中和为 `_ = ok`（`MATCH_COUNT=1`，可编译，保留 import 使用）后三子例再精确红；`cp`+`cmp` 逐字恢复后 4/4 全绿。`internal/services` 整包 116.571s ok（另一次 110.992s 因 timer 时序用例在满载下偶发失败，单独重跑 `TestTimerScheduler_ScheduleAndFire` PASS、整包重跑 PASS，非本批引入）、`handlers/assignment_smart` 整包 0.166s ok、vet EXIT=0、pinned gofumpt v0.7.0 两文件零输出、C.6.4 产物面 388=388 不变。
+> r93 更新：本轮基于 `origin/main@f8442819c4`，新增并修复 QA-0335（分派规则畸形 actions 保存假成功 + 执行 panic）。
+
+## QA-0335 — 分派规则畸形 actions：保存 200 假成功 + 执行 panic（P1，API 成功但业务不可用 / 错误信息不可操作）
+
+- **影响范围**：`POST /api/v1/tickets/assignment-rules`（`assignment_rule:write`）、`POST /api/v1/tickets/assignment-rules/test`、`POST /api/v1/tickets/:id/auto-assign`（`ticket:assign`）、工单自动化规则触发路径。管理员可通过 HTTP 提交任意 `actions` JSON，写面无校验即落库返回 200；执行侧 `internal/services/ticket_assignment_rule_service.go::executeRuleAction` 对 `actionValue.([]interface{})` 与 `users[idx].(float64)` 做 unchecked type assertion。把 `round_robin`/`load_balance` 配成标量（如 `{"type":"round_robin","value":7}`），或数组里放字符串，执行即 panic：请求线程被 Recovery 兜成 500，工单没有被分派；规则试运行同样 500，操作员看不到「哪个字段写错了」，只能反复重试或删规则。
+- **复现步骤**：① 以 `assignment_rule:write` 用户 POST `{"name":"坏规则","conditions":[],"actions":{"type":"round_robin","value":7},"isActive":true}` → 修复前 200 + 规则已落库；② 对任意工单 POST `/api/v1/tickets/:id/auto-assign` → panic → 500，工单 `assignee_id` 未变；③ 对历史脏规则 POST `/assignment-rules/test` → 500，无可执行原因。
+- **根因**：写面（`CreateAssignmentRule`/`UpdateAssignmentRule`）把 `map[string]interface{}` 当作不透明 JSON 直存；执行侧假定数组形态且成员必为 float64，两处 unchecked 断言在管理员可配置输入上 panic；handler 错误分支用 `FailWithErr` 丢弃领域文案。
+- **涉及代码**：`itsm-backend/internal/services/ticket_assignment_rule_service.go`（新增 `validateAssignmentRuleActions` / `ruleActionInt` / `ruleActionIntSlice` 单一判据，Create/Update/execute 三处共用；`executeRuleAction` 改 checked conversion）；`itsm-backend/handlers/assignment_smart/handler.go`（Create/Update 错误分支 `FailWithErr` → `RespondError`）。零 schema / 迁移 / 路由 / 权限码 / API 契约 / 前端变更。
+- **修复**：写面先校验再落库——`user` 必须正整数用户 ID，`round_robin`/`load_balance` 必须非空正整数 ID 数组，`type` 必须为三种受控值；执行面对历史坏配置复用同一校验，返回带字段指引的 400/4000 领域错误，试运行 reason 可见，不再 panic。数值转换兼容 JSON `float64` 与 Go 侧 `int`/`json.Number`，拒绝小数（避免静默截断责任人）。
+- **回归用例**：`internal/services/ticket_assignment_service_test.go` 的 `TestAssignmentRuleMalformedActionsNoPanic`（4 子例：标量 value / user 数组 / 字符串成员 / 未知 type）与 `TestCreateAssignmentRuleRejectsMalformedActions`；`handlers/assignment_smart/rule_lifecycle_http_test.go` 的 `TestAssignmentRuleMalformedActionsHttpHonesty`（写面 400/4000 + 文案含 value；历史坏规则试运行 200 且 reason 指明动作配置错误）。
+- **验收证据**：修复前服务层精确红（2 子例 `interface conversion ... not float64/[]interface{}` panic，另 1 例「期望 error 得到 nil」），HTTP 层修复前 200 把坏规则落库；反向注入移除写面与执行面两处校验（各 `MATCH_COUNT=1`、可编译）后两层精确红，`cp`+`cmp` 逐字恢复后 affected 两包全绿（`internal/services` 101.757s / `handlers/assignment_smart` 0.234s）；`go build -p 1 -ldflags='-s -w' ./...`、`go vet`、pinned gofumpt v0.7.0、docs-gate --strict 结果见 `test-coverage-matrix.md` §9。
 > r99 更新：本轮基于 `origin/main@f8442819c4`，新增 QA-0340（事件通用更新绕过解决/关闭/重开专用动作，SLA 与 BPMN 副作用失联）。
 
 ## QA-0340 — 事件通用更新绕过解决/关闭/重开专用动作（P1，API 200 但 SLA/BPMN/审计副作用失联）
@@ -65,6 +87,19 @@
 - **影响范围**：即便 QA-0338 完成装配，重置邮件里的链接仍是 `http://localhost:3000/reset-password?token=...`（`handlers/auth/service.go:33` `SetBaseURL` 全仓无生产调用点、`baseURL` 在 `NewService` 硬编码），生产用户点开指向本机，仍无法完成重置。
 - **根因**：缺少生产 URL 配置项与注入；config/config.go 无 PublicBaseURL/FrontendURL 字段，compose/k8s 仅有前端 `NEXT_PUBLIC_*`（构建期 bake），无后端可用的对外域名来源。
 - **修复（r98）**：配置先行——`config` 新增 `PublicBaseURL` + `PUBLIC_BASE_URL` env 覆盖 + 尾部斜杠归一 + 空值回落；各 compose/.env 配好对外地址（prod=`https://itsm.cloudmesh.top`，SaaS 从 `SAAS_DOMAIN` 派生，默认 dev=localhost）。代码侧 `NewApplication` 无条件注入 `SetBaseURL(cfg.PublicBaseURL)`。附带补齐 compose 缺失的 `SMTP_ENABLED` 与 `SMTP_FROM_EMAIL`（否则 r97 注入分支不触发 / From 空致 503）。- **验收**：配置守卫 2 例 + 装配守卫 1 例 + 行为守卫 1 例全绿，反向验证两路精确红、cmp 恢复、哨兵 0。浏览器 E2E NOT_RUN（未部署）。
+
+> r92 更新：本轮基于 `origin/main@ae55ad674`（CI 27 success / 1 skipped），新增 QA-0334（通知偏好批量保存吞错、HTTP 200 假成功 / 半提交，P1）。
+
+## QA-0334 — 通知偏好批量保存吞错、HTTP 200 假成功且半提交（P1）
+
+- **严重程度**：P1（API 成功但数据库状态错误；通知渠道配置与界面不一致，直接影响 SLA 升级通知是否送达）。
+- **影响范围**：`PUT /api/v1/notification-preferences`（`router/common_system_routes.go:214`，`notification:write`）→ `handlers/notification/handler.go::BulkUpdatePreferences` → `preferenceService.BulkUpdatePreferences`。批量设置某事件类型的邮件/站内/短信/推送开关时，任一条写入失败（DB 抖动、约束、超时）旧实现只打 Warn 日志后 `continue`，handler 用 `nil` error 回 200 且结果数组只含成功项。用户看不到失败信号；失败渠道随后按旧偏好投递或漏投，SLA 告警/审批提醒链路失真，重试又对已落库项重复写入。
+- **复现步骤**：① 租户 A 用户 u1；② 批量请求 `[{eventType:ticket_created},{eventType:ticket_assigned}]`；③ 在第二条 `NotificationPreference.Create` 注入失败；④ 修复前返回 `err=nil`、响应仅 1 项、HTTP 200；⑤ 读库 `ticket_created` 已落库、`ticket_assigned` 不存在。更新分支变体：第一条已存在的 `ticket_created.email_enabled=true` 被改成 false、第二条失败 → 修复后旧值应保留 true。
+- **根因**：`BulkUpdatePreferences` 逐条调用单条写入、捕获错误后 `continue`，既不上抛也无事务边界，且逐条用根客户端独立提交。
+- **涉及代码**：`itsm-backend/handlers/notification/preference_service.go`（抽出 `createOrUpdatePreferenceWithClient`（`client *ent.Client` 承载查询/更新/创建），`BulkUpdatePreferences` 单事务 + `tx.Client()` + fail-fast）；`handlers/notification/handler.go`、路由、DTO 未改（Service 的 fail-closed 保证 200 响应诚实）。零 schema / 迁移 / 路由 / 权限码 / API 契约 / 前端变更。
+- **修复**：整批一个 `s.client.Tx(ctx)`，`defer tx.Rollback()`（Commit 后 no-op）；任一条错误带 `第 N 条（事件类型）` 上抛，全部成功才 `Commit`。与 `handlers/systemconfig.BatchUpdateSystemConfigs`（QA-0323/r73）及事务连接归属纪律（QA-0301/r25）同口径。
+- **回归用例**：`handlers/notification/preference_bulk_atomicity_test.go` 三例——① 创建分支部分失败：必须报错、不得返回部分数据、错误文案含 `ticket_assigned`、库中零行；② 正控制：全成功 2 条全部落库；③ 更新分支部分失败：第一条的旧值 `email_enabled=true` 必须回滚保留。全部使用真实 ent + SQLite 内存库（`cache=shared&_fk=1`，真实租户/用户 FK）+ ent hook 确定性故障注入。
+- **验收证据**：修复前 2 例精确红（`Expected error ... but got nil`）、正控制绿；反向注入恢复 `continue` 吞错（`MATCH_COUNT=1`，可编译）两例再精确红；`cp` + `cmp` 逐字恢复后三例与整包（含既有 15 例）全绿。`go vet` / pinned gofumpt v0.7.0 / `go build -p 1 -ldflags='-s -w' ./...` / docs-gate --strict 8/8 均通过。详见 `test-coverage-matrix.md` §r92。
 
 ## QA-0329 — 工单评分业务拒绝文案被吞成「操作失败」（P2，错误信息不可操作 / 需求 #9）
 
@@ -564,6 +599,31 @@ fix(incident): keep business recovery confirmation retryable)
 - **修复建议**：把 `cmd/cmdb` 的类型清单改为引用主链路 `ciTypeDefinitions()`（或明确标记该入口为 dev-only 并在 UI 隐藏），收敛为单一词表。
 - **验收证据**：待回填（本轮仅登记）。
 
+## QA-0336 — 工单生命周期第三入口缺 SLA / BPMN 收敛（路径不对称，P1）
+
+- **影响范围**：`PUT /api/v1/tickets/:id`（`handlers/ticket/service.go` 的 `Service.Update`）。该端点把 `status` 字段随表单一起提交，因此「解决 / 重开 / 关闭」三个业务动作在这里有**第二个可达入口**。工单生命周期共四条写入口，其余三条已与权威事实同生共死：
+
+  | 入口 | 解决→SLA收口 | 重开→SLA复原 | 关闭→BPMN终止 |
+  |:--|:--:|:--:|:--:|
+  | `POST /tickets/:id/resolve` | ✅ | — | — |
+  | `POST /tickets/:id/close` | — | — | ✅ |
+  | `PUT /tickets/:id/status` | ✅ | ✅ | ✅ |
+  | `POST /tickets/workflow/reopen` | — | ✅ | — |
+  | **`PUT /tickets/:id`** | ❌ | ❌ | ❌ |
+
+  三处失联：
+  1. **重开**（`resolved → open/in_progress`）：`sla_states` 停留 `met|breached` 且 `resolved_at` 非空 → `FindOverdueAggregateIDs` 只扫 `status=active`，该工单**永久退出逾期列表与看板分母**；下一次解决还会被 `RecordResolutionInTx` 的「已 resolved 幂等早退」吞掉（`service/sla/store.go:348`），SLA 计时彻底失联。
+  2. **解决**（`→ resolved`）：`sla_states` 停留 `active`，解决后的工单仍被逾期扫描当作未解决计入分母。
+  3. **关闭**（`→ closed`）：BPMN 流程实例不终止、遗留待办不取消——**F1 同构形态**（`ebc01a701` 修过 `/close` 与 `/status` 两个入口，本入口被漏掉），表现为「工单已关闭却不断冒出新待办」。
+
+  属「API 200 但数据库状态错误 / 权威事实与业务事实分叉」，直接卡死场景 A（企业 IT 服务台）的 SLA 与流程闭环。
+- **复现步骤**：① 造 `status=resolved` 且 `sla_states.status=met` + `resolved_at` 非空、解决截止时间已过的工单；② `PUT /api/v1/tickets/:id` body `{"status":"open","version":<v>}` → 200，工单变 `open`；③ 读回 `sla_states` → 仍 `met` + `resolved_at` 非空；④ `FindOverdueAggregateIDs` → 该工单**不在**列表中；⑤ 再次 `PUT {"status":"resolved"}` → `RecordResolutionInTx` 因 `resolved_at` 非空**早退**，SLA 永不收口。关闭路径同理：`PUT {"status":"closed"}` 后 BPMN 实例仍 `running`、待办仍可完成。
+- **根因**：收敛点虽落在 service 层（对），但**分派逻辑只覆盖「专用状态入口」**（`ResolveTicket` / `CloseTicket` / `UpdateStatus` / `workflow/reopen`），通用更新入口 `Update` 自带 `status` 字段却未走分派。逐个 handler 补必漏——与 r59/r45 的判据同构：**「同一业务动作的多条路径必须对称」**。
+- **现网可达性**：非理论死路径。`itsm-frontend/src/components/ticket/TicketDetail.tsx:1325` 编辑表单含 `status` 字段 → `TicketApi.updateTicket` → `PUT /api/v1/tickets/:id`；`itsm-frontend/src/components/ticket/TicketKanban.tsx:196` 看板拖拽 → `updateTicket(ticket.id, { status: newStatus })` → 同一端点。
+- **修复**：`handlers/ticket/service.go` 新增 `applyUpdate`，把 `Update` 的写面按「本次是否改变工单状态」分派到与其它入口**同一条**收敛路径——`→ closed` 走 `closeWithWorkflowTermination`（拿事务 client 终止 BPMN 实例）；`→ resolved` 走 `ResolveTicketWithTxHook` + `slaResolutionHook`（SLA 收口与状态写入同事务）；`→ open/in_progress` 且属重开走 `ReopenTicketWithTxHook` + `ReopenTx`（SLA 复原与状态写入同事务）；状态未变或其余状态回落普通 `repo.Update`。零 schema / 迁移 / 路由 / 权限码 / API 契约 / 前端变更。
+- **回归**：`handlers/ticket/update_sla_symmetry_test.go` 4 例——重开后清 `resolved_at`、回 `active`、**重新进入逾期扫描分母**（闭环断言）；解决后写入 `resolved_at`、退出 `active`、**不再出现在逾期列表**（闭环断言）；SLA hook 失败时整笔状态写入回滚（不留「工单已 resolved 但 SLA 仍 active」的半截事实）；写 closed 必须经事务钩子并终止 BPMN 实例、终止器拿到**事务 client**（F1 同构锁）。
+- **r95b 补强（Codex 自动评审两发现，均成立）**：① **生命周期分派丢弃同请求提交的其它字段**——r95 的 `applyUpdate` 分派到三个 **status-only** 钩子，它们各自构造只含 `Status`/`Version`（解决时另加 `Resolution`）的新 params，同请求提交的 title/description/priority/assignee/category/formFields 全部被丢弃而 API 返回 200（假成功）；现网载荷=详情页编辑表单（`TicketDetail.tsx` 的 status 下拉与 title/priority 同表单提交）。② **丢失客户端 version，stale 写入被静默放行**——r95 三个分派分支都传 `current.Version`（服务端刚读到的版本），CAS 永远命中，而旧 `repo.Update` 用 `params.Version` 会返回 409；分派等于把乐观锁从「客户端版本」降级成「无条件覆盖」，过期客户端可覆盖别人刚做的生命周期决策。**修复**：新增窄契约 `TxTicketLifecycleUpdater`（`UpdateTicketWithTxHook`）+ `TxTicketLifecycleHook`，由 `EntRepository` 走底层 `TransactionalUpdater.UpdateWithTxHook` 携带**完整 UpdateParams** 与**客户端 version**，在同一事务内既写全部字段又执行 SLA/流程钩子；`applyUpdate` 三个分支统一改走它。**回归**：新增三例——解决分支字段保全（标题+优先级+解决方案全部落库且 SLA 收口语义不变）、关闭分支字段保全、stale version 解决写入必须 409 且状态不得被推进。三路反向验证（退回普通更新 / 模拟 status-only 丢字段 / 放行 stale version）各自精确红在对应断言，`cp`+`cmp` 逐字恢复，哨兵=0。零 schema/迁移/路由/权限码/API/前端。补强后的不变式：**同一业务动作的每条路径，必须在同一事务里写入「客户端提交的完整字段集 + 客户端提交的 version」，并在该事务内完成权威副作用。** 详见 `docs/audit/product-audit.md` §16。
+- **验收证据**：**V4.0 r95 已修复（r95b 补强），待 PR 审批**。四例红前置精确红于「重开后必须清除 SLA 权威解决时间戳」「解决后必须写入 SLA 权威解决时间戳」「hook 失败不得返回成功」；三路反向注入（中和 closed 分支 / 中和 resolved 分支 / 中和重开分支）各自精确红在对应断言，`cp`+`cmp` 逐字恢复，哨兵=0。`handlers/ticket` 整包 1.5s 全绿；`internal/services` 101s / `internal/layering` / `service/sla` 全绿；`go build ./...` EXIT=0、vet 通过、gofumpt 零命中。详见 `docs/audit/product-audit.md` §15。
 ## QA-0340 — 自动化规则「智能分配 / 发送通知」生产装配遗漏（P1，规则静默失效）
 
 - **影响范围**：工单自动化交付（场景 A 服务台）。前端 `admin/tickets/automation-rules/page.tsx` 把 `auto_assign`（智能分配）、`send_notification`（发送通知）作为可选动作暴露给运营，后端 `TicketAutomationRuleService.executeActions` 对应分支有完整实现，但都包在 `if s.assignmentService != nil` / `if s.notificationService != nil` 内。组合根 `NewApplication` 构造自动化规则服务后从未注入这两个依赖，全仓无生产调用点 → 生产上两字段恒 nil：规则保存成功、页面显示已启用，却既不分配也不通知、无任何日志。

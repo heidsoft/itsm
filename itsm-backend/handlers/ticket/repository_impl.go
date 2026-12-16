@@ -515,6 +515,29 @@ func (r *EntRepository) CloseTicket(ctx context.Context, id int, tenantID int) (
 	return r.toDomain(t), nil
 }
 
+// UpdateTicketWithTxHook 在一个事务内按完整 UpdateParams 更新工单并执行 hook。
+// 供 PUT /tickets/:id 的生命周期分派使用：保全同请求提交的全部字段
+// （title/priority/description/…随 status 一起），CAS 用客户端提交的 version。
+func (r *EntRepository) UpdateTicketWithTxHook(
+	ctx context.Context, id int, params *UpdateParams, tenantID int, hook TxTicketLifecycleHook,
+) (*Ticket, error) {
+	updater, ok := r.repo.(ticket.TransactionalUpdater)
+	if !ok {
+		return nil, ErrTxCloserUnavailable
+	}
+	updated, err := updater.UpdateWithTxHook(ctx, id, toRepoUpdateParams(params), tenantID,
+		func(tx *ent.Tx, t *ticket.Ticket) error {
+			if hook == nil {
+				return nil
+			}
+			return hook(ctx, tx, r.toDomain(t))
+		})
+	if err != nil {
+		return nil, err
+	}
+	return r.toDomain(updated), nil
+}
+
 // CloseTicketWithTxHook 以 CAS 把工单置为 closed，并在同一事务内执行 hook。
 //
 // 走底层 TransactionalUpdater（repository/ticket 已具备），而不是自己开事务：

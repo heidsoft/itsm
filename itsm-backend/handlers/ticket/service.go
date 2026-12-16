@@ -264,11 +264,113 @@ func (s *Service) Update(ctx context.Context, tenantID int, id int, params *Upda
 		}
 	}
 
-	updated, err := s.repo.Update(ctx, id, params, tenantID)
+	updated, err := s.applyUpdate(ctx, current, params, tenantID, actorID)
 	if err != nil {
 		return nil, fmt.Errorf("update ticket: %w", err)
 	}
 	return updated, nil
+}
+
+// applyUpdate 是 Update 的写面执行者：按「本次是否改变了工单状态」分派到
+// 与其它生命周期入口**同一条**收敛路径。
+//
+// 为什么必须分派而不是一律 repo.Update：本入口（PUT /api/v1/tickets/:id）会把
+// status 字段随表单一起提交，前端详情页编辑表单（TicketDetail → TicketApi.updateTicket）
+// 与看板拖拽（TicketKanban.handleStatusChange）都在用它。因此「解决 / 重开 / 关闭」
+// 三个业务动作在这里有第二个可达入口。此前该入口只改工单行，权威事实全部失联：
+//
+//   - 重开（resolved → open/in_progress）：sla_states 停留 met/breached 且
+//     resolved_at 非空 → FindOverdueAggregateIDs 只扫 status=active，该工单永久退出
+//     逾期列表与看板分母；下一次解决还会被 RecordResolutionInTx 的「已 resolved
+//     幂等早退」吞掉，SLA 计时彻底失联。
+//   - 解决（→ resolved）：sla_states 停留 active，解决后的工单仍被逾期扫描
+//     当作未解决计入分母。
+//   - 关闭（→ closed）：BPMN 流程实例不被终止、遗留待办不被取消——这正是 F1
+//     （「工单已关闭却不断冒出新待办」）的同构形态，ebc01a701 修过
+//     /close 与 /status 两个入口，本入口被漏掉。
+//
+// 不变式：**同一业务动作的多条路径必须对称**。收敛点落在 service 层而不是
+// 某个 handler，因为写 status 的入口不止一个，逐个补必漏。
+//
+// 状态未变化时直接回落普通 Update：普通字段（标题 / 优先级 / 分类等）的更新
+// 不需要事务钩子，走轻量路径即可。
+func (s *Service) applyUpdate(
+	ctx context.Context, current *Ticket, params *UpdateParams, tenantID int, actorID int,
+) (*Ticket, error) {
+	if params.Status == nil || *params.Status == current.Status {
+		return s.repo.Update(ctx, current.ID, params, tenantID)
+	}
+
+	// 生命周期分派统一走 TxTicketLifecycleUpdater：保全同请求提交的全部字段，
+	// 且 CAS 用客户端提交的 version（与旧 repo.Update 同语义）——
+	// status-only 钩子会丢弃 title/priority 等字段，传 current.Version 会让
+	// stale 客户端静默覆盖别人的写入。
+	updater, supportsHook := s.repo.(TxTicketLifecycleUpdater)
+	if !supportsHook {
+		s.logger.Warnw("工单生命周期更新缺少事务钩子能力，回落普通更新（SLA/流程不收口）",
+			"ticket_id", current.ID, "tenant_id", tenantID, "status", *params.Status)
+		return s.repo.Update(ctx, current.ID, params, tenantID)
+	}
+
+	switch {
+	case *params.Status == common.TicketStatusClosed:
+		// 关闭：字段写入与「终止关联 BPMN 流程实例」同事务（与 UpdateStatus(closed)、
+		// CloseTicket 同源）。
+		return updater.UpdateTicketWithTxHook(ctx, current.ID, params, tenantID,
+			func(ctx context.Context, txc *ent.Tx, updated *Ticket) error {
+				return s.terminateWorkflowTx(ctx, txc, updated, tenantID, actorID, "工单更新为关闭")
+			})
+	case *params.Status == common.TicketStatusResolved:
+		// 解决：字段写入与 SLA 收口同事务（与 /resolve、UpdateStatus(resolved) 同源）。
+		recorder, hasRecorder := s.slaMonitor.(TicketSLAResolutionRecorder)
+		if hasRecorder {
+			if params.Resolution == nil && current.Resolution != nil {
+				// 客户端未重新提交解决方案时保留既有值，与 status-only 钩子行为一致。
+				params.Resolution = current.Resolution
+			}
+			return updater.UpdateTicketWithTxHook(ctx, current.ID, params, tenantID,
+				func(ctx context.Context, tx *ent.Tx, updated *Ticket) error {
+					at := time.Now()
+					if updated.ResolvedAt != nil {
+						at = *updated.ResolvedAt
+					}
+					return recorder.RecordResolutionTx(ctx, tx, tenantID, current.ID, at)
+				})
+		}
+		s.logger.Warnw("工单更新未回写 SLA：组装根未注入 TicketSLAResolutionRecorder，sla_states 会停留在 active",
+			"ticket_id", current.ID, "tenant_id", tenantID)
+	case isTicketReopen(current.Status, *params.Status):
+		// 重开：字段写入与 SLA 重新激活同事务（与 UpdateStatus(open)、
+		// /tickets/workflow/reopen 同源）。
+		recorder, hasRecorder := s.slaMonitor.(TicketSLAReopenRecorder)
+		if hasRecorder {
+			return updater.UpdateTicketWithTxHook(ctx, current.ID, params, tenantID,
+				func(ctx context.Context, tx *ent.Tx, _ *Ticket) error {
+					return recorder.ReopenTx(ctx, tx, tenantID, current.ID)
+				})
+		}
+		s.logger.Warnw("工单重开未回写 SLA：缺少事务重开记录器，sla_states 会停留在已收口状态",
+			"ticket_id", current.ID, "tenant_id", tenantID, "status", *params.Status)
+	}
+
+	// 其余状态（new / assigned / pending / cancelled / rejected / approved）
+	// 不涉及 SLA 收口与流程终止，走普通更新（同样带完整字段与客户端 version）。
+	return s.repo.Update(ctx, current.ID, params, tenantID)
+}
+
+// terminateWorkflowTx 在已开启的事务内终止关联流程实例；未接线终止器时
+// 显式告警（不静默），回落语义与 closeWithWorkflowTermination 一致。
+func (s *Service) terminateWorkflowTx(
+	ctx context.Context, txc *ent.Tx, updated *Ticket, tenantID, actorID int, reason string,
+) error {
+	if s.terminator == nil {
+		s.logger.Warnw("工单关闭未触发流程收口：组装根未注入 TicketWorkflowTerminator，"+
+			"工单已置 closed 但关联 BPMN 实例可能仍在运行（F1 分叉）",
+			"ticket_id", updated.ID, "tenant_id", tenantID)
+		return nil
+	}
+	// 把事务 client 原样交给终止器：它必须在这同一个事务里读写流程实例表。
+	return s.terminator.TerminateTicketWorkflowTx(ctx, txc.Client(), tenantID, actorID, updated.ID, reason)
 }
 
 // dropUnchangedUpdateParams 把与当前值相同的字段置空，只让真正的变化落库。

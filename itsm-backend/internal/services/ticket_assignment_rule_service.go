@@ -2,9 +2,12 @@ package service
 
 import (
 	"context"
+	"encoding/json"
 	"fmt"
+	"math"
 	"time"
 
+	"itsm-backend/common"
 	"itsm-backend/dto"
 	"itsm-backend/ent"
 	"itsm-backend/ent/ticket"
@@ -25,6 +28,69 @@ var (
 	ErrAssignmentRuleNotFound = dto.ErrAssignmentRuleNotFound
 	ErrTestTicketNotFound     = dto.ErrTestTicketNotFound
 )
+
+// QA-0335：actions 是管理员经 HTTP 直接提交的 JSON，必须是可执行的固定形态。
+// 写面校验与执行侧共用这一份判据，避免「保存 200、执行 panic」与两处口径漂移。
+func validateAssignmentRuleActions(actions map[string]interface{}) error {
+	const hint = "请修正规则动作配置后重试"
+	actionType, _ := actions["type"].(string)
+	value, exists := actions["value"]
+	if !exists {
+		return common.NewValidationError("分派规则动作配置无效：缺少 value；"+hint, nil)
+	}
+	switch actionType {
+	case "user":
+		if id, ok := ruleActionInt(value); !ok || id <= 0 {
+			return common.NewValidationError("分派规则动作配置无效：value 必须是正整数用户 ID；"+hint, nil)
+		}
+	case "round_robin", "load_balance":
+		ids, ok := ruleActionIntSlice(value)
+		if !ok || len(ids) == 0 {
+			return common.NewValidationError("分派规则动作配置无效：value 必须是非空的用户 ID 数组（如 [12,34]）；"+hint, nil)
+		}
+	default:
+		return common.NewValidationError("分派规则动作配置无效：type 必须是 user / round_robin / load_balance 之一；"+hint, nil)
+	}
+	return nil
+}
+
+// ruleActionInt 接受 JSON 解码出来的 float64 与 Go 侧直接构造的 int，
+// 同时拒绝小数（会静默截断工单责任人）与 JSON.Number 形式的脏值。
+func ruleActionInt(value interface{}) (int, bool) {
+	switch v := value.(type) {
+	case float64:
+		if math.IsNaN(v) || math.IsInf(v, 0) || v != math.Trunc(v) {
+			return 0, false
+		}
+		return int(v), true
+	case int:
+		return v, true
+	case json.Number:
+		n, err := v.Int64()
+		if err != nil {
+			return 0, false
+		}
+		return int(n), true
+	default:
+		return 0, false
+	}
+}
+
+func ruleActionIntSlice(value interface{}) ([]int, bool) {
+	raw, ok := value.([]interface{})
+	if !ok {
+		return nil, false
+	}
+	ids := make([]int, 0, len(raw))
+	for _, item := range raw {
+		id, ok := ruleActionInt(item)
+		if !ok || id <= 0 {
+			return nil, false
+		}
+		ids = append(ids, id)
+	}
+	return ids, true
+}
 
 type TicketAssignmentRuleService struct {
 	client *ent.Client
@@ -85,6 +151,9 @@ func (s *TicketAssignmentRuleService) CreateAssignmentRule(
 	req *dto.CreateAssignmentRuleRequest,
 	tenantID int,
 ) (*dto.AssignmentRuleResponse, error) {
+	if err := validateAssignmentRuleActions(req.Actions); err != nil {
+		return nil, err
+	}
 	rule, err := s.client.TicketAssignmentRule.Create().
 		SetName(req.Name).
 		SetNillableDescription(&req.Description).
@@ -125,6 +194,9 @@ func (s *TicketAssignmentRuleService) UpdateAssignmentRule(
 		updateQuery.SetConditions(req.Conditions)
 	}
 	if req.Actions != nil {
+		if err := validateAssignmentRuleActions(req.Actions); err != nil {
+			return nil, err
+		}
 		updateQuery.SetActions(req.Actions)
 	}
 	if req.IsActive != nil {
@@ -297,38 +369,29 @@ func (s *TicketAssignmentRuleService) executeRuleAction(
 	rule *ent.TicketAssignmentRule,
 	ticketEntity *ent.Ticket,
 ) (*int, float64, error) {
+	// 历史库里可能已有写面校验引入之前的坏配置：这里再校验一次，
+	// 让试运行/自动分派返回可操作原因，而不是 panic 终止请求（QA-0335）。
+	if err := validateAssignmentRuleActions(rule.Actions); err != nil {
+		return nil, 0, err
+	}
 	actionType, _ := rule.Actions["type"].(string)
 	actionValue := rule.Actions["value"]
 
 	switch actionType {
 	case "user":
-		// 直接分配给指定用户
-		userID, ok := actionValue.(float64)
-		if !ok {
-			return nil, 0, fmt.Errorf("invalid user ID")
-		}
-		uid := int(userID)
+		uid, _ := ruleActionInt(actionValue)
 		return &uid, 1.0, nil
 	case "round_robin":
-		// 轮询分配
-		if len(actionValue.([]interface{})) == 0 {
-			return nil, 0, fmt.Errorf("no users for round_robin")
-		}
-		users := actionValue.([]interface{})
-		// 简单实现：使用 ExecutionCount 取模
+		users, _ := ruleActionIntSlice(actionValue)
+		// 轮询分配：以规则执行次数取模；写入侧已保证非空且全为正整数。
 		idx := rule.ExecutionCount % len(users)
-		uid := int(users[idx].(float64))
+		uid := users[idx]
 		return &uid, 1.0, nil
 	case "load_balance":
-		// 负载均衡分配
-		// 简单实现：随机选择一个（实际应查询用户当前负载）
-		if len(actionValue.([]interface{})) == 0 {
-			return nil, 0, fmt.Errorf("no users for load_balance")
-		}
-		users := actionValue.([]interface{})
-		// 模拟负载均衡，实际应查询 Ticket 表统计 assigned_to
+		users, _ := ruleActionIntSlice(actionValue)
+		// 模拟负载均衡：以时间取模（实际应查询用户当前负载）。
 		idx := time.Now().Unix() % int64(len(users))
-		uid := int(users[idx].(float64))
+		uid := users[idx]
 		return &uid, 1.0, nil
 	default:
 		return nil, 0, fmt.Errorf("unknown action type: %s", actionType)

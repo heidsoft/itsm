@@ -154,6 +154,10 @@ tenant-audit-strict: ## 门禁：基线之外新增无租户写语句链即失�
 	@echo "$(BLUE)扫描无租户谓词的写语句链（基线外新增即失败）...$(NC)"
 	@cd itsm-backend && go run ./cmd/tenant-write-audit -baseline scripts/tenant-write-audit-baseline.txt -strict
 
+tenant-idor-matrix: ## 门禁（Gate 4）：两租户 IDOR 负向矩阵，跑全部跨租户 HTTP 用例并留证；任一 FAIL/SKIP 即失败
+	@echo "$(BLUE)运行两租户 IDOR 负向矩阵...$(NC)"
+	@bash scripts/acceptance/tenant-idor-matrix.sh
+
 fresh-install-gate: ## 空卷首装门禁：postgres+redis+itsm-init 全新安装，断言迁移入账/流程模板已部署/绑定零悬空（GATE_BUILD=0 复用镜像，GATE_KEEP=1 保留现场）
 	@echo "$(BLUE)运行空卷首装门禁...$(NC)"
 	@bash scripts/fresh-install-gate.sh
