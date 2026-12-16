@@ -695,8 +695,9 @@ func (s *IncidentService) UpdateIncident(ctx context.Context, id int, req *dto.U
 		)
 	}
 
-	// 如果要更新状态，验证状态转换是否合法
-	if req.Status != nil {
+	// 如果要更新状态，验证状态转换是否合法。状态未变化（编辑表单原样回传当前状态）
+	// 视为普通字段更新，不参与状态机与生命周期动作校验。
+	if req.Status != nil && *req.Status != currentIncident.Status {
 		// 验证状态转换
 		if !isValidIncidentStatusTransition(currentIncident.Status, *req.Status) {
 			return nil, fmt.Errorf("invalid status transition from '%s' to '%s'", currentIncident.Status, *req.Status)
@@ -704,6 +705,12 @@ func (s *IncidentService) UpdateIncident(ctx context.Context, id int, req *dto.U
 		// 解决与关闭必须走专用动作，确保解决说明、关闭备注和审计事件不可被通用更新绕过。
 		if *req.Status == common.IncidentStatusResolved || *req.Status == common.IncidentStatusClosed {
 			return nil, fmt.Errorf("use the dedicated resolve or close action for this status transition")
+		}
+		// 离开已解决/已关闭状态是重开动作：专用动作在事务内回写 SLA 权威状态
+		// （ReopenInTx）并写重开审计事件；通用更新只清业务时间戳，会把 sla_states
+		// 留在 met/breached，导致重开后的超期事件永久退出逾期扫描（QA-0340 同构面）。
+		if currentIncident.Status == common.IncidentStatusResolved || currentIncident.Status == common.IncidentStatusClosed {
+			return nil, fmt.Errorf("use the dedicated reopen action for this status transition")
 		}
 	}
 	if req.AssigneeID != nil {
@@ -748,22 +755,10 @@ func (s *IncidentService) UpdateIncident(ctx context.Context, id int, req *dto.U
 	if req.Description != nil {
 		updateQuery.SetDescription(*req.Description)
 	}
+	// 状态时间戳（resolved_at/closed_at）只由专用生命周期动作写入：本入口已拒绝
+	// 解决/关闭/重开转换，这里不再原地改写时间戳，避免「状态未变但时间被刷新」。
 	if req.Status != nil {
 		updateQuery.SetStatus(*req.Status)
-		// 如果状态变更为resolved，设置解决时间
-		if *req.Status == common.IncidentStatusResolved {
-			now := time.Now()
-			updateQuery.SetResolvedAt(now)
-			updateQuery.ClearClosedAt()
-		}
-		// 如果状态变更为closed，设置关闭时间
-		if *req.Status == common.IncidentStatusClosed {
-			now := time.Now()
-			updateQuery.SetClosedAt(now)
-		}
-		if *req.Status == common.IncidentStatusInProgress && currentIncident.Status == common.IncidentStatusResolved {
-			updateQuery.ClearResolvedAt().ClearClosedAt()
-		}
 	}
 	if priority != nil {
 		updateQuery.SetPriority(*priority)

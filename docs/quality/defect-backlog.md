@@ -11,6 +11,22 @@
 > r73 更新：本轮基于 `origin/main@bd4365515`，新增 QA-0323（系统配置批量保存假成功 / 半提交）。
 > r84 更新：本轮基于 `origin/main@42555c9a0`，登记并修复 QA-0326（全非法工作日配置导致 SLA 截止时间无限循环挂死，P0）。
 > r83 更新：本轮基于 `origin/main@42555c9a0`，新增 QA-0329（评分业务拒绝文案被吞成「操作失败」）。
+> r99 更新：本轮基于 `origin/main@f8442819c4`，新增 QA-0340（事件通用更新绕过解决/关闭/重开专用动作，SLA 与 BPMN 副作用失联）。
+
+## QA-0340 — 事件通用更新绕过解决/关闭/重开专用动作（P1，API 200 但 SLA/BPMN/审计副作用失联）
+
+- **影响范围**：`PUT /api/v1/incidents/:id` 与 `PUT /api/v1/incidents/:id/status`（共用 `handlers/incident/handler.go::Update` → `handlers/incident/service.go::updateIncident`）。该入口把 `status` 随表单一起写库，是事件生命周期动作的第二条可达入口：
+  - `→ resolved`：无「解决方案」必填校验，不写 `RecordResolutionInTx`（SLA 停留 `active`，解决后的事件仍被逾期扫描计入分母），不写 `resolution` 审计事件，不推进 BPMN 待办（`advanceIncidentWorkflow`）；
+  - `→ closed`：无「关闭说明」必填校验，不写 `closure` 事件、不推进 BPMN；
+  - `resolved/closed → in_progress`：绕过专用重开动作，`ReopenInTx` 不回写，`sla_states` 停留 `met/breached` 且 `resolved_at` 非空 → 重开后的超期事件永久退出逾期扫描（与 QA-0311/QA-0318 同构）；
+  - 附带数据污染：编辑已解决事件时表单原样回传 `status=resolved`，旧逻辑无条件 `ResolvedAt = now`，把首次解决时间重写为当前时间，MTTR 与 SLA 报表失真。
+  生产服务 `internal/services/incident_service.go::UpdateIncident` 早有「解决/关闭必须走专用动作」守卫，但 HTTP 路径走的是 `handlers/incident` 自有的 `updateIncident`（直接 `repo.Update`），守卫被整条绕过。
+- **复现步骤**：① 造 `status=in_progress` 事件并绑定 `sla_states.status=active`；② `PUT /api/v1/incidents/:id` body `{"status":"resolved"}` → 修复前 200，事件变 `resolved`、`resolved_at` 写入，但无 `resolution` 事件、`sla_states` 仍 `active`；③ `{"status":"closed"}` 同理；④ 对 `resolved` 事件（`sla_states.status=met` + `resolved_at` 非空）发 `{"status":"in_progress"}` → 200 且 SLA 仍 `met`；⑤ 对 `resolved` 事件发 `{"status":"resolved","title":"改标题"}` → 200 且 `resolved_at` 被刷新为当前时间。
+- **根因**：同一业务动作存在多条写入口，HTTP 通用更新入口自带 `status` 字段却未接入生命周期领域用例的约束；守卫只落在其中一条路径上。与 QA-0336（工单 `PUT /tickets/:id` 失联 SLA/BPMN）同构——**收敛点必须覆盖所有能写该状态的入口**。
+- **涉及代码**：`itsm-backend/handlers/incident/service.go`（`updateIncident` + 新增 `rejectLifecycleStatusViaUpdate`，移除无条件 `ResolvedAt`/`ClosedAt` 写入）；`itsm-backend/internal/services/incident_service.go`（`UpdateIncident` 补「重开必须走专用动作」、同状态视为普通更新、不再原地改写状态时间戳）。零 schema / 迁移 / 路由 / 权限码 / API 契约 / 前端变更。
+- **修复**：通用入口在写入前拒绝三类转换并返回 `409/4090` 可操作文案（「解决事件请使用『解决事件』操作并填写解决方案…」「关闭事件请使用『关闭事件』操作…」「已解决或已关闭的事件请使用『重新打开』操作…」），请求零写入、不推进 version、不写审计事件；状态未变化（编辑表单回传当前状态）视为普通字段更新，不触发状态机也不改写时间戳。专用动作 `/resolve`、`/close`、`/reopen` 仍是唯一生命周期执行者（必填凭据 + SLA 回写 + BPMN 推进 + 专用事件）。
+- **回归用例**：`handlers/incident/update_contract_test.go::TestUpdateGenericEntryCannotBypassIncidentLifecycle`（5 子例：resolve 409 零写入且 SLA 不变、close 409 零写入、reopen 409 且 SLA 不变、同状态编辑保留 `resolved_at`、专用 `/resolve` 正控制回写 SLA）；`internal/services/incident_service_test.go` 补 2 子例（生产服务重开拒绝、同状态不重写解决时间）。
+- **验收证据**：修复前 4 例精确红（200 + 状态被改写 / `resolved_at` 被刷新）+ 正控制绿；反向注入 4 路（中和 HTTP 守卫 / 恢复 HTTP 时间戳写入 / 中和生产重开守卫 / 去掉生产同状态跳过）各自精确红在对应断言，`cp`+`cmp` 逐字恢复；`handlers/incident` 整包 6.6s、`internal/services` 整包 116.1s 全绿；vet / pinned gofumpt v0.7.0 / `go build ./...` / docs-gate --strict 全过。
 
 ## QA-0338 — 密码找回邮件服务生产装配遗漏，生产恒返 503（P1，商业交付 / 账号自助）
 

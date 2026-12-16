@@ -773,6 +773,61 @@ func TestIncidentService_UpdateIncident_StatusTransition(t *testing.T) {
 		require.Error(t, err)
 		assert.Contains(t, err.Error(), "invalid status transition")
 	})
+
+	t.Run("重开 resolved 事件必须走专用动作", func(t *testing.T) {
+		incidentEntity, err := client.Incident.Create().
+			SetTitle("Status Test 5").
+			SetDescription("Test description").
+			SetStatus("resolved").
+			SetPriority("medium").
+			SetSeverity("medium").
+			SetIncidentNumber("INC-ST-005").
+			SetReporterID(testUser.ID).
+			SetTenantID(testTenant.ID).
+			SetResolvedAt(time.Now()).
+			SetDetectedAt(time.Now()).
+			Save(ctx)
+		require.NoError(t, err)
+
+		newStatus := "in_progress"
+		_, err = service.UpdateIncident(ctx, incidentEntity.ID, &dto.UpdateIncidentRequest{
+			Status:  &newStatus,
+			Version: 0,
+		}, testTenant.ID)
+		require.Error(t, err, "通用更新不得绕过专用重开动作（SLA 回写会失联）")
+		assert.Contains(t, err.Error(), "dedicated reopen action")
+	})
+
+	t.Run("状态未变化不重写解决时间", func(t *testing.T) {
+		resolvedAt := time.Date(2026, 11, 1, 8, 0, 0, 0, time.UTC)
+		incidentEntity, err := client.Incident.Create().
+			SetTitle("Status Test 6").
+			SetDescription("Test description").
+			SetStatus("resolved").
+			SetPriority("medium").
+			SetSeverity("medium").
+			SetIncidentNumber("INC-ST-006").
+			SetReporterID(testUser.ID).
+			SetTenantID(testTenant.ID).
+			SetResolvedAt(resolvedAt).
+			SetDetectedAt(time.Now()).
+			Save(ctx)
+		require.NoError(t, err)
+
+		sameStatus := "resolved"
+		newTitle := "改标题保留解决时间"
+		_, err = service.UpdateIncident(ctx, incidentEntity.ID, &dto.UpdateIncidentRequest{
+			Title:   &newTitle,
+			Status:  &sameStatus,
+			Version: 0,
+		}, testTenant.ID)
+		require.NoError(t, err)
+
+		stored, err := client.Incident.Get(ctx, incidentEntity.ID)
+		require.NoError(t, err)
+		assert.True(t, stored.ResolvedAt.Equal(resolvedAt), "状态未变化的更新不得重写 resolved_at")
+		assert.Equal(t, newTitle, stored.Title)
+	})
 }
 
 func TestIncidentService_DedicatedLifecyclePersistsAuditAndTimestamps(t *testing.T) {
