@@ -147,6 +147,44 @@ func decodeEnvelope(t *testing.T, w *httptest.ResponseRecorder) envelope {
 	return env
 }
 
+// QA-0335（P1）：管理员可把任意 JSON 存进规则 actions，但执行侧只认三种
+// 固定形态且用 unchecked type assertion。写面必须 400 + 可操作文案，
+// 历史脏规则在试运行/自动分派时必须返回错误原因而不是 panic→500。
+func TestAssignmentRuleMalformedActionsHttpHonesty(t *testing.T) {
+	fx := newFixture(t)
+	ctx := context.Background()
+	base := "/api/v1/tickets/assignment-rules"
+
+	w := fx.do(t, http.MethodPost, base, fx.userA,
+		`{"name":"畸形规则","priority":10,"conditions":[],"actions":{"type":"round_robin","value":7},"isActive":true}`)
+	require.Equal(t, http.StatusBadRequest, w.Code, "body=%s", w.Body.String())
+	env := decodeEnvelope(t, w)
+	require.Equal(t, 4000, env.Code, "body=%s", w.Body.String())
+	require.Contains(t, env.Message, "value", "message=%s", env.Message)
+
+	// 历史已落库的坏配置：试运行不得 panic/500，必须把原因回给操作员。
+	legacy := fx.client.TicketAssignmentRule.Create().
+		SetName("历史坏规则").SetPriority(20).
+		SetActions(map[string]interface{}{"type": "user", "value": []interface{}{float64(fx.userA.ID)}}).
+		SetIsActive(true).SetTenantID(fx.tenantA.ID).SaveX(ctx)
+	var testW *httptest.ResponseRecorder
+	require.NotPanics(t, func() {
+		testW = fx.do(t, http.MethodPost, base+"/test", fx.userA,
+			fmt.Sprintf(`{"ruleId":%d,"ticketId":%d}`, legacy.ID, fx.ticketA.ID))
+	}, "legacy malformed rule must not panic the HTTP handler")
+	require.Equal(t, http.StatusOK, testW.Code, "body=%s", testW.Body.String())
+	require.Contains(t, decodeEnvelope(t, testW).Message, "success")
+	var outcome struct {
+		Data struct {
+			Matched bool   `json:"matched"`
+			Reason  string `json:"reason"`
+		} `json:"data"`
+	}
+	require.NoError(t, json.Unmarshal(testW.Body.Bytes(), &outcome))
+	require.True(t, outcome.Data.Matched)
+	require.Contains(t, outcome.Data.Reason, "动作配置", "reason=%s", outcome.Data.Reason)
+}
+
 func TestAssignmentRuleLifecycle(t *testing.T) {
 	fx := newFixture(t)
 	base := "/api/v1/tickets/assignment-rules"
