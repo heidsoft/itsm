@@ -1,4 +1,8 @@
 ## [Unreleased]
+
+- 工单详情按实际流程权限展示操作，状态加载失败可重试。审批使用本人当前级别的 `pendingApprovalId`，被拒或失败时保留意见，取消直接改状态的回退。服务端拒绝越级审批，驳回后停止后续审批，并对待审记录做条件更新。
+- 首页和登录页移除固定开发密码提示，指引用户使用初始化时设置的管理员密码。
+
 - **Fix（变更单受指人跨租户 / 停用写入，V4.0 r102 / QA-0342）**：`POST /api/v1/changes/:id/assign` 把请求体 `assigneeId` 原样写入 `change.assignee_id`——该字段是无 FK edge 的裸整数，change 域此前对受指人无任何同租户/在职校验（ticket / incident / problem 三域均有 `validateAssignee`）。后果：变更单（含风险快照 / 实施与回滚方案）可被静默指派给别家租户员工（跨租户身份泄漏），或指派给已停用账号使变更永久悬空，而 API 返回 200。现 `UpdateChange`（AssignChange 与编辑入口共用的唯一写漏斗）在受指人实际变化时校验其属于当前租户且 `active=true`，查询失败 fail-closed；未变化的历史值（如后来停用的老受理人）不阻断无关字段编辑。零 schema / 迁移 / 路由 / 权限码 / API 契约 / 前端变更。4 例判别性回归（跨租拒绝 / 停用拒绝 / 本租在职放行 / 受指人未变化放行），修复前 2 精确红 + 2 正控制绿；反向注入关闭守卫后 2 负例再精确红、正控制仍绿，`cmp` 逐字恢复、哨兵零命中。
 - **Fix（工单自动化规则生产装配遗漏 / 商业功能静默失效，V4.0 r99 / QA-0340）**：前端自动化规则页把「智能分配」（auto_assign）与「发送通知」（send_notification）作为可选动作暴露，后端 executeActions 两分支也有完整实现，但都在 nil 检查之后执行；组合根 NewApplication 构造 TicketAutomationRuleService 后从未调用 SetAssignmentService / SetNotificationService，生产上两依赖恒 nil——规则保存成功、页面显示已启用，却既不分配也不通知且无任何日志。与 r97 SetEmailService 同属「测试注入 ≠ 生产装配」盲区（服务级测试自注入 mock 全绿掩盖）。现复用已构造的 ticketAssignmentService / ticketNotificationService 完成注入，保留 nil 降级语义。装配守卫 1 例（复用 functionSource 范式锁定两条注入链），红前置精确红、两路反向中和各自精确红且判别力独立、cmp 逐字恢复、哨兵零命中。零 schema/迁移/路由/权限码/API 契约/前端变更。
 

@@ -41,6 +41,15 @@ jest.mock('@/lib/api/ticket-api', () => ({
   },
 }));
 
+jest.mock('@/lib/api/ticket-workflow-state-api', () => ({
+  TicketWorkflowStateApi: {
+    tryGetWorkflowState: jest.fn().mockResolvedValue({
+      ticketId: 17, canApprove: true, pendingApprovalId: 21,
+      availableActions: ['approve', 'approve_reject'],
+    }),
+  },
+}));
+
 jest.mock('@/lib/api/ticket-approval-api', () => ({
   TicketApprovalApi: {
     getApprovalChain: jest.fn().mockResolvedValue([]),

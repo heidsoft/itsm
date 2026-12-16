@@ -11,6 +11,7 @@ import { useParams } from 'next/navigation';
 import { TicketApi, type EscalateTicketRequest, type TicketConfigurationItem, type TicketSLAInfo } from '@/lib/api/ticket-api';
 import { TicketStatus, TicketPriority } from '@/constants/taxonomy';
 import { TicketApprovalApi } from '@/lib/api/ticket-approval-api';
+import type { TicketWorkflowState } from '@/types/ticket-workflow';
 import { TicketWorkflowStateApi } from '@/lib/api/ticket-workflow-state-api';
 import { TicketTypeApi } from '@/lib/api/ticketTypeApi';
 import type { Ticket } from '@/lib/api/api-config';
@@ -235,7 +236,11 @@ const TicketDetail: React.FC<{ id?: string }> = ({ id: propId }) => {
   // 流程流转动作（接单 / 解决 / 关闭）由后端 state-v2 的 availableActions 驱动。
   // 只按权限码渲染会让「工单状态已推进、流程节点没动」的动作继续亮着；
   // 接口不可用时按 fail-closed 隐藏新动作，不猜状态机。
-  const [workflowActions, setWorkflowActions] = useState<string[]>([]);
+  // undefined 表示请求中，null 表示读取失败。正常的空动作列表无需重试。
+  const [workflowState, setWorkflowState] = useState<TicketWorkflowState | null>();
+  const workflowActions: readonly string[] = workflowState?.availableActions ?? [];
+  const workflowInFlight = useRef(false);
+  const approvalInFlight = useRef(false);
   const [workflowActionSeq, setWorkflowActionSeq] = useState(0);
   const [workflowActionModal, setWorkflowActionModal] = useState<'resolve' | 'close' | null>(null);
   const [workflowActionBusy, setWorkflowActionBusy] = useState(false);
@@ -285,9 +290,9 @@ const TicketDetail: React.FC<{ id?: string }> = ({ id: propId }) => {
   // 批准/拒绝、抄送是「对这张工单的动作」，后端分别挂在 ticket:approve 与 ticket:assign；
   // workflow:write 的目录语义是流程定义管理（含发布流程模板），一线角色不持它，
   // 此前用它门控会让坐席看得到按钮却必然 403。
-  // 审批优先走 BPMN 桥（ticket:approve），无审批链时兜底 PUT /tickets/:id/status
-  // （ticket:update），因此两个码任一命中即为可操作。
-  const canApproveTicket = hasPermission(PERM.ticket.approve) || canUpdateTicket;
+  const pendingApprovalId = workflowState?.pendingApprovalId;
+  const canApproveTicket = hasPermission(PERM.ticket.approve) && !isRequester && !isTicketFinal &&
+    workflowState?.canApprove === true && !!pendingApprovalId;
   // 审批链面板读取 /tickets/approval/records（后端 approval:read）；
   // 只持 ticket:approve 的一线角色能审批但读不了审批链，展示该页签只会得到 403。
   const canViewApprovals = hasPermission(PERM.approval.read);
@@ -295,8 +300,8 @@ const TicketDetail: React.FC<{ id?: string }> = ({ id: propId }) => {
   // /tickets/workflow/accept|resolve|close 各自的 RequirePermission 权限码；
   // 与后端路由闸门保持一致，避免出现「看得到、点下去必然 403」的按钮。
   const canAcceptTicket = canAssignTicket;
-  const canResolveTicket = hasPermission(PERM.ticket.resolve) || canUpdateTicket;
-  const canCloseTicket = hasPermission(PERM.ticket.close) || canUpdateTicket;
+  const canResolveTicket = hasPermission(PERM.ticket.resolve);
+  const canCloseTicket = hasPermission(PERM.ticket.close);
   const hasAnyTicketAction =
     canApproveTicket ||
     canAssignTicket ||
@@ -395,7 +400,9 @@ const TicketDetail: React.FC<{ id?: string }> = ({ id: propId }) => {
     setCis([]);
     setCisLoading(false);
     setFormFieldLabels({});
-    setWorkflowActions([]);
+    setWorkflowState(undefined);
+    setWorkflowActionModal(null);
+    setApprovalModalVisible(false);
     setError(null);
   }, [ticketKey]);
 
@@ -407,16 +414,13 @@ const TicketDetail: React.FC<{ id?: string }> = ({ id: propId }) => {
 
   // 每次动作成功后重新拉一次状态机：按钮与流程节点共用后端这一个事实源。
   useEffect(() => {
-    if (!resolvedTicketId) {
-      setWorkflowActions([]);
-      return;
-    }
+    setWorkflowState(undefined);
+    if (!resolvedTicketId) return;
     let cancelled = false;
     TicketWorkflowStateApi.tryGetWorkflowState(resolvedTicketId).then(state => {
       if (!cancelled) {
-        setWorkflowActions(
-          Array.isArray(state?.availableActions) ? state!.availableActions.map(String) : []
-        );
+        setWorkflowState(state?.ticketId === resolvedTicketId && Array.isArray(state.availableActions)
+          ? state : null);
       }
     });
     return () => {
@@ -466,52 +470,29 @@ const TicketDetail: React.FC<{ id?: string }> = ({ id: propId }) => {
 
   // 用户列表由 useUserListQuery 内部处理挂载与缓存。
 
-  // 真正提交审批/驳回：通过 TicketApprovalApi 找到当前用户的待审批记录，
-  // 调 /api/v1/tickets/workflow/approve（其内部触发 BPMN bridge）。
-  // 找不到 pending approval 时回退到旧 updateTicketStatus（简化模式兜底）。
+  // 审批记录由当前用户的 state-v2 提供。失败时保留意见，不另走状态更新。
   const handleApprovalSubmit = async (values: { comment?: string }) => {
     const isApprove = approvalAction === 'approve';
+    if (!resolvedTicketId || !canApproveTicket || !pendingApprovalId || approvalInFlight.current ||
+        !workflowActions.includes(isApprove ? 'approve' : 'approve_reject')) return;
+    approvalInFlight.current = true;
+    const seq = detailSeqRef.current;
     const setBusy = isApprove ? setApproving : setRejecting;
     setBusy(true);
     try {
-      let submitted = false;
-      try {
-        const recRes = await TicketApprovalApi.getApprovalRecords({
-          ticketId: resolvedTicketId!,
-          page: 1,
-          pageSize: BACKEND_MAX_PAGE_SIZE,
-        });
-        const myPending = (recRes.items || []).find(
-          (r) =>
-            r.status === 'pending' &&
-            currentUser?.id != null &&
-            r.approverId === currentUser.id,
-        );
-        if (myPending) {
-          await TicketApprovalApi.submitApproval({
-            ticketId: resolvedTicketId!,
-            approvalId: myPending.id,
-            action: approvalAction,
-            comment: values.comment || '',
-          });
-          submitted = true;
-        }
-      } catch (e) {
-        console.warn('approval submit via bridge failed, fallback to status update', e);
-      }
-      if (!submitted) {
-        // 兜底：未发现审批链（例如简单审批工单），保留旧行为以不阻塞用户。
-        await TicketApi.updateTicketStatus(
-          resolvedTicketId!,
-          isApprove ? TicketStatus.APPROVED : TicketStatus.REJECTED
-        );
-      }
+      await TicketApprovalApi.submitApproval({
+        ticketId: resolvedTicketId,
+        approvalId: pendingApprovalId,
+        action: approvalAction,
+        comment: values.comment?.trim() ?? '',
+      });
+      if (seq !== detailSeqRef.current) return;
       antMessage.success(
         isApprove ? t('ticketDetail.approveSuccess') : t('ticketDetail.rejectSuccess'),
       );
       setApprovalModalVisible(false);
       approvalForm.resetFields();
-      fetchTicket();
+      refreshWorkflowState();
     } catch (error) {
       handleError(
         error,
@@ -519,6 +500,7 @@ const TicketDetail: React.FC<{ id?: string }> = ({ id: propId }) => {
         isApprove ? t('ticketDetail.approveFailed') : t('ticketDetail.rejectFailed'),
       );
     } finally {
+      approvalInFlight.current = false;
       setBusy(false);
     }
   };
@@ -606,20 +588,26 @@ const TicketDetail: React.FC<{ id?: string }> = ({ id: propId }) => {
   // 工单主链路动作统一走 /tickets/workflow/*：工单状态、流转记录与 BPMN 待办
   // 在同一事务里提交。动作成功后重新取一次状态机，按钮与流程节点始终同源。
   const refreshWorkflowState = () => {
+    setWorkflowState(undefined);
     fetchTicket();
     setWorkflowActionSeq(v => v + 1);
   };
 
   const handleAcceptTicket = async () => {
-    if (!resolvedTicketId) return;
+    if (!resolvedTicketId || workflowInFlight.current || !canAcceptTicket ||
+        !workflowActions.includes('accept')) return;
+    workflowInFlight.current = true;
+    const seq = detailSeqRef.current;
     setWorkflowActionBusy(true);
     try {
       await TicketApi.acceptTicket(resolvedTicketId);
+      if (seq !== detailSeqRef.current) return;
       antMessage.success('接单成功，流程已推进');
       refreshWorkflowState();
     } catch (error) {
       handleError(error, 'acceptTicket', '接单失败');
     } finally {
+      workflowInFlight.current = false;
       setWorkflowActionBusy(false);
     }
   };
@@ -630,7 +618,11 @@ const TicketDetail: React.FC<{ id?: string }> = ({ id: propId }) => {
   };
 
   const handleWorkflowActionSubmit = async (values: { note?: string }) => {
-    if (!resolvedTicketId || !workflowActionModal) return;
+    if (!resolvedTicketId || !workflowActionModal || workflowInFlight.current ||
+        !workflowActions.includes(workflowActionModal) ||
+        !(workflowActionModal === 'resolve' ? canResolveTicket : canCloseTicket)) return;
+    workflowInFlight.current = true;
+    const seq = detailSeqRef.current;
     setWorkflowActionBusy(true);
     try {
       if (workflowActionModal === 'resolve') {
@@ -641,6 +633,7 @@ const TicketDetail: React.FC<{ id?: string }> = ({ id: propId }) => {
       } else {
         await TicketApi.closeTicketWorkflow(resolvedTicketId, { closeNotes: values.note ?? '' });
       }
+      if (seq !== detailSeqRef.current) return;
       antMessage.success(
         workflowActionModal === 'resolve' ? '工单已解决，流程已推进' : '工单已关闭，流程已结束'
       );
@@ -649,6 +642,7 @@ const TicketDetail: React.FC<{ id?: string }> = ({ id: propId }) => {
     } catch (error) {
       handleError(error, 'ticketWorkflowAction', '操作失败');
     } finally {
+      workflowInFlight.current = false;
       setWorkflowActionBusy(false);
     }
   };
@@ -1019,32 +1013,37 @@ const TicketDetail: React.FC<{ id?: string }> = ({ id: propId }) => {
             </Card>
           )}
 
+          {workflowState === null && !isTicketFinal &&
+            (canAcceptTicket || canResolveTicket || canCloseTicket || hasPermission(PERM.ticket.approve)) && (
+              <Alert
+                type="warning"
+                showIcon
+                title={t('ticketDetail.workflowUnavailable')}
+                action={
+                  <Button size="small" onClick={() => setWorkflowActionSeq(value => value + 1)}>
+                    {t('ticketDetail.retryWorkflow')}
+                  </Button>
+                }
+              />
+            )}
           {hasAnyTicketAction && (
             <Space>
-              {canApproveTicket && (
+              {canApproveTicket && workflowActions.includes('approve') && (
                 <Button
                   type="primary"
                   icon={<Check size={16} />}
                   onClick={handleApprove}
                   loading={approving}
-                  disabled={isRequester || isTicketFinal}
-                  title={
-                    isRequester ? t('ticketDetail.cannotApproveOwnTicket') : isTicketFinal ? t('ticketDetail.ticketFinalNoAction') : ''
-                  }
                 >
                   {t('ticketDetail.approve')}
                 </Button>
               )}
-              {canApproveTicket && (
+              {canApproveTicket && workflowActions.includes('approve_reject') && (
                 <Button
                   danger
                   icon={<XIcon size={16} />}
                   onClick={handleReject}
                   loading={rejecting}
-                  disabled={isRequester || isTicketFinal}
-                  title={
-                    isRequester ? t('ticketDetail.cannotApproveOwnTicket') : isTicketFinal ? t('ticketDetail.ticketFinalNoAction') : ''
-                  }
                 >
                   {t('ticketDetail.reject')}
                 </Button>
@@ -1161,7 +1160,7 @@ const TicketDetail: React.FC<{ id?: string }> = ({ id: propId }) => {
               label={workflowActionModal === 'resolve' ? '解决方案 / 工作记录' : '关闭说明（可选）'}
               rules={
                 workflowActionModal === 'resolve'
-                  ? [{ required: true, message: '请填写解决方案' }]
+                  ? [{ required: true, whitespace: true, message: '请填写解决方案' }]
                   : []
               }
             >
@@ -1389,9 +1388,10 @@ const TicketDetail: React.FC<{ id?: string }> = ({ id: propId }) => {
               rules={[
                 {
                   required: approvalAction === 'reject',
+                  whitespace: approvalAction === 'reject',
                   message:
                     approvalAction === 'reject'
-                      ? t('ticketDetail.assigneeRequired') || '请填写驳回原因'
+                      ? t('ticketDetail.rejectReason')
                       : undefined,
                 },
               ]}
@@ -1400,8 +1400,8 @@ const TicketDetail: React.FC<{ id?: string }> = ({ id: propId }) => {
                 rows={3}
                 placeholder={
                   approvalAction === 'approve'
-                    ? t('ticketDetail.assignRemarkPlaceholder') || '请输入审批意见（可选）'
-                    : t('ticketDetail.ccRemarkPlaceholder') || '请输入驳回原因'
+                    ? t('ticketDetail.approvalComment')
+                    : t('ticketDetail.rejectReason')
                 }
                 maxLength={500}
                 showCount

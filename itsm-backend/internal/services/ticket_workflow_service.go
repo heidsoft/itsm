@@ -595,6 +595,15 @@ func bpmnTicketUnbound() error {
 		"工单未绑定 BPMN 流程实例，请确认流程模板绑定与流程是否已启动", "")
 }
 
+// 后续级别的待审记录可能在驳回或结单后保留，不能再消费。
+func ticketApprovalEnded(status string) bool {
+	switch status {
+	case "rejected", "closed", "cancelled":
+		return true
+	}
+	return false
+}
+
 // ApproveTicket 审批工单（事务保护，保证审批记录更新、工单状态变更与流转记录的原子性）
 func (s *TicketWorkflowService) ApproveTicket(ctx context.Context, req *dto.ApproveTicketRequest, userID, tenantID int) error {
 	s.logger.Infow("Approving ticket", "ticket_id", req.TicketID, "action", req.Action, "user_id", userID)
@@ -624,6 +633,22 @@ func (s *TicketWorkflowService) ApproveTicket(ctx context.Context, req *dto.Appr
 
 	if approval.ApproverID != userID {
 		return common.NewBusinessError(common.ForbiddenCode, "无权限审批该记录", "")
+	}
+
+	if ticketApprovalEnded(tk.Status) {
+		return common.NewBusinessError(common.ConflictCode, "工单审批已结束，请刷新工单", "")
+	}
+
+	// 与状态查询使用相同的当前级别定义，同级会签不互相阻塞。
+	earlierPending, err := s.client.TicketApproval.Query().Where(
+		ticketapproval.TenantID(tenantID), ticketapproval.TicketID(req.TicketID),
+		ticketapproval.Status(string(dto.ApprovalStatusPending)), ticketapproval.LevelLT(approval.Level),
+	).Exist(ctx)
+	if err != nil {
+		return fmt.Errorf("查询审批级别失败: %w", err)
+	}
+	if earlierPending {
+		return common.NewBusinessError(common.ConflictCode, "上一级审批尚未完成，请刷新工单", "")
 	}
 
 	approvalLevel := approval.Level
@@ -787,35 +812,9 @@ func (s *TicketWorkflowService) approveTicketLegacy(
 		bpmnHandled = handled
 	}
 
-	updateBuilder := txClient.TicketApproval.UpdateOneID(req.ApprovalID).
-		SetStatus(newApprovalStatus).
-		SetAction(req.Action).
-		SetComment(req.Comment).
-		SetProcessedAt(time.Now())
-
-	if req.DelegateToUserID != nil {
-		updateBuilder.SetDelegateToUserID(*req.DelegateToUserID)
-	}
-
-	err = updateBuilder.Exec(ctx)
-	if err != nil {
-		txErr = fmt.Errorf("failed to update approval: %w", err)
+	txErr = s.syncTicketApprovalTx(ctx, txClient, req, userID, tenantID, approval, newApprovalStatus)
+	if txErr != nil {
 		return txErr
-	}
-
-	if req.Action == "delegate" && req.DelegateToUserID != nil {
-		_, err = txClient.TicketApproval.Create().
-			SetTicketID(req.TicketID).
-			SetLevel(approval.Level).
-			SetLevelName(approval.LevelName).
-			SetApproverID(*req.DelegateToUserID).
-			SetStatus(string(dto.ApprovalStatusPending)).
-			SetTenantID(tenantID).
-			Save(ctx)
-		if err != nil {
-			txErr = fmt.Errorf("创建委派审批记录失败: %w", err)
-			return txErr
-		}
 	}
 
 	if req.Action == "approve" {
@@ -843,18 +842,6 @@ func (s *TicketWorkflowService) approveTicketLegacy(
 			Save(ctx)
 		if err != nil {
 			txErr = fmt.Errorf("更新工单状态为已拒绝失败: %w", err)
-			return txErr
-		}
-
-		_, err = txClient.TicketApproval.Update().
-			Where(ticketapproval.TicketID(req.TicketID),
-				ticketapproval.TenantID(tenantID),
-				ticketapproval.Status(string(dto.ApprovalStatusPending)),
-				ticketapproval.IDNEQ(req.ApprovalID)).
-			SetStatus(string(dto.ApprovalStatusCancelled)).
-			Save(ctx)
-		if err != nil {
-			txErr = fmt.Errorf("取消其他待审批记录失败: %w", err)
 			return txErr
 		}
 	}
@@ -893,7 +880,7 @@ func (s *TicketWorkflowService) approveTicketLegacy(
 	return txErr
 }
 
-// syncTicketApprovalTx 更新 TicketApproval 记录为读模型（BPMN 优先模式下保留向后兼容）。
+// 两种审批模式共享同一条件写入。并发请求只有一个可以消费待审记录。
 func (s *TicketWorkflowService) syncTicketApprovalTx(
 	ctx context.Context,
 	txClient *ent.Client,
@@ -902,7 +889,11 @@ func (s *TicketWorkflowService) syncTicketApprovalTx(
 	approval *ent.TicketApproval,
 	newApprovalStatus string,
 ) error {
-	updateBuilder := txClient.TicketApproval.UpdateOneID(req.ApprovalID).
+	updateBuilder := txClient.TicketApproval.Update().Where(
+		ticketapproval.ID(req.ApprovalID), ticketapproval.TicketID(req.TicketID),
+		ticketapproval.TenantID(tenantID), ticketapproval.ApproverID(userID),
+		ticketapproval.Level(approval.Level), ticketapproval.Status(string(dto.ApprovalStatusPending)),
+	).
 		SetStatus(newApprovalStatus).
 		SetAction(req.Action).
 		SetComment(req.Comment).
@@ -912,8 +903,12 @@ func (s *TicketWorkflowService) syncTicketApprovalTx(
 		updateBuilder.SetDelegateToUserID(*req.DelegateToUserID)
 	}
 
-	if err := updateBuilder.Exec(ctx); err != nil {
+	affected, err := updateBuilder.Save(ctx)
+	if err != nil {
 		return fmt.Errorf("failed to update approval: %w", err)
+	}
+	if affected != 1 {
+		return common.NewBusinessError(common.ConflictCode, "审批记录已变更，请刷新工单", "")
 	}
 
 	if req.Action == "delegate" && req.DelegateToUserID != nil {
@@ -1272,10 +1267,10 @@ func (s *TicketWorkflowService) GetTicketWorkflowState(ctx context.Context, tick
 	// 查询审批信息
 	approvals, err := s.client.TicketApproval.Query().
 		Where(ticketapproval.TicketID(ticketID), ticketapproval.TenantID(tenantID)).
-		Order(ent.Asc(ticketapproval.FieldLevel)).
+		Order(ent.Asc(ticketapproval.FieldLevel), ent.Asc(ticketapproval.FieldID)).
 		All(ctx)
 	if err != nil {
-		s.logger.Warnw("Failed to query approval status", "error", err)
+		return nil, fmt.Errorf("查询工单审批状态失败: %w", err)
 	}
 
 	var approvalStatus *dto.ApprovalStatus
@@ -1311,6 +1306,16 @@ func (s *TicketWorkflowService) GetTicketWorkflowState(ctx context.Context, tick
 		if allApproved {
 			st := dto.ApprovalStatus(string(dto.ApprovalStatusApproved))
 			approvalStatus = &st
+		}
+	}
+
+	if ticketApprovalEnded(tk.Status) {
+		currentLevel = nil
+		if tk.Status == "rejected" {
+			rejected := dto.ApprovalStatusRejected
+			approvalStatus = &rejected
+		} else if approvalStatus != nil && *approvalStatus == dto.ApprovalStatusPending {
+			approvalStatus = nil
 		}
 	}
 
@@ -1361,6 +1366,7 @@ func (s *TicketWorkflowService) GetTicketWorkflowState(ctx context.Context, tick
 		for _, a := range approvals {
 			if a.Level == currentLevelVal(state) && a.ApproverID == userID && a.Status == string(dto.ApprovalStatusPending) {
 				state.CanApprove = true
+				state.PendingApprovalID = &a.ID
 				state.AvailableActions = append(state.AvailableActions,
 					dto.WorkflowActionApprove,
 					dto.WorkflowActionApproveReject)

@@ -10,6 +10,8 @@
 
 ### 2026-12-16 已落地
 
+- 工单详情按权限和流程动作展示入口，审批绑定本人当前级别的待办。真实路由回归 `TestTicketApprovalOwnershipRoutes` 覆盖申请人、其他审批人及跨租户访问，前端 `TicketDetailWorkflowActions.test.tsx` 覆盖失败保留意见与状态重试。
+
 - 本地 Docker 首装默认只启动数据库、缓存、初始化、后端和前端。开发启动与 GA 集成门禁共用登录页、同源 `/api/v1/readyz` 检查。失败场景见 `scripts/__tests__/dev-ready.test.js`。
 
 ### 当前未发布改进（2026-12-04 复核：本段条目已随 v1.6.61 / v1.6.72 发布，仅作历史对照）
