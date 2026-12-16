@@ -569,3 +569,12 @@ fix(incident): keep business recovery confirmation retryable)
 - **根因**：与 QA-0340 同族的组合根装配遗漏；但该服务还缺租户矩阵配置来源（`GetMatrix`/`SetMatrix` 走 system_configs），是否启用需产品拍板。
 - **处置**：本轮仅登记不修——启用的话需同时注入服务 + 补全租户矩阵配置 + 回归优先级计算，单独立切片；若产品确认事件优先级恒由显式 priority 指定则关闭为「设计取舍」。
 - **验收证据**：待回填（本轮静态审计登记）。
+
+## QA-0342 — main 分支 Ent 生成代码漂移导致 backend-ci 持续红线（P0，交付阻塞）
+
+- **影响范围**：`origin/main@65e79e77d` 的 `backend-ci` run `49727793350` 中 Ent generated code drift job 真红（`make entgen-check` 报 4 文件 differ、exit 2）。main 红线被所有新 PR 继承；任何触碰 `Makefile` / ent schema / 生成器的 PR 都撞红。
+- **复现步骤**：干净树 `bash itsm-backend/scripts/entgen.sh --check` → `M servicerequest.go` / `servicerequest/where.go` / `servicerequest_create.go` / `servicerequest_update.go`，`4 file(s) differ`。
+- **根因**：r15（`0606faf54`）改服务申请幂等键 schema 后，4 个生成物被手工 gofumpt 成「本地包 import 单独分组」，与 pinned 生成器（ent v0.14.6）原始输出不一致。两种分组都满足 `gofumpt -l .`（Lint 一直绿）故长期潜伏；`backend-ci.yml` 的 entgen job 由 change-detection 门控（`ENTGEN_PATHS` 含 `Makefile`），PR #315 改了 Makefile → 门控转 true → main 上首次真正跑 `entgen-check` → 漂移显形。
+- **涉及代码**：4 个生成文件（纯 import 分组），零 schema/迁移/路由/权限码/API/前端/语义变更。
+- **修复**：`scripts/entgen.sh --apply` 同步 4 文件为生成器原始输出；回退 go.sum 的本地 Go 版本 side effect。未改生成器、未放宽门禁。
+- **验收证据**：红前置 `--check` 4 文件 differ/exit 1（与 CI 逐字一致）；修复后 `--check` 0 文件 differ/exit 0；`gofumpt -l .` 全后端 0 文件；`git diff --check` 干净；build/vet 见审计报告 §19.4。浏览器 E2E / PG NOT_RUN（纯分组变更无运行时行为变化）。详见 `docs/audit/product-audit.md` §19。

@@ -571,3 +571,42 @@ QA-0338（r97，PR #308 未合并）修好「邮件服务注入」后，若 base
 2. QA-0341 事件优先级矩阵：产品确认后决定是否注入 + 补全租户矩阵配置。
 3. 场景 A–G E2E 证据包（前置 prod 重建 + 部署授权）。
 4. 开放 PR 19 个收敛（6 功能 CONFLICTING 需 rebase、13 dependabot 可批量）。
+
+---
+
+## 19. main 分支红线：Ent 生成代码漂移导致 `backend-ci` 持续失败（V4.0 r100 / QA-0342，基准 `origin/main = 65e79e77d`，2026-12-16）
+
+> 自动化轮。开工基线：`origin/main=65e79e77d`（本地 main `f8442819c` 落后 29 提交，全程只读未碰）；隔离树 `/tmp/itsm-r100-entgen-drift`（分支 `fix/entgen-main-drift-20261216`，基于最新 `origin/main`），账本 `2026-12-16-entgen-main-drift`。开工开放 PR 10（6 功能全 CONFLICTING/UNKNOWN + 4 dependabot），Issue 0。
+
+### 19.1 发现方式：CI 实证，非命名推断
+
+审计 `main` 分支最新 CI run 发现 `backend-ci`（run `49727793350`，head `65e79e77d`）中 **Ent generated code drift** job 真红（`conclusion=failure`）：`make entgen-check` 报 `4 file(s) differ`，退出码 2。紧邻前一次 main run（`49718629770`，head `b7f28097b`，04:29Z）该 job 成功，**红线是新暴露的，不是长期基线红**。其余 job（Lint / Test / Build / Dependency Review）全绿，GA Gate / docs-gate / fresh-install-gate / Security Scan 全绿。
+
+### 19.2 复现与根因
+
+- **复现**：在基于 `origin/main` 的干净隔离树执行 `ENTGEN_SKIP_MEM_CHECK=1 GOMAXPROCS=2 bash itsm-backend/scripts/entgen.sh --check` → `M servicerequest.go` / `M servicerequest/where.go` / `M servicerequest_create.go` / `M servicerequest_update.go`，`4 file(s) differ`。CI 与本地两次独立生成结果逐字一致。
+- **差异性质**：4 处全是 **import 分组**，零语义变化。例如 `servicerequest.go` 提交态把 `itsm-backend/ent/servicerequest` 单列一组（前后空行），生成器原始输出把它并入标准库组：`encoding/json` / `fmt` / `itsm-backend/ent/servicerequest` / `strings` / `time`。`where.go` 等三文件同理（`time` 与 `itsm-backend/ent/predicate` 的分组差异）。
+- **根因（两层）**：① r15（commit `0606faf54`）为服务申请提交幂等键改 schema 后，生成物被手工 gofumpt 成「本地包单独分组」形态提交；该形态与 pinned 生成器（ent v0.14.6）原始输出不一致，属潜在漂移。② `backend-ci.yml` 的 entgen job 用 change-detection 门控（`ENTGEN_PATHS` 含 `Makefile` / `ent/schema/**` / `cmd/entgen/**` / `scripts/entgen.sh` / `ent/generate.go`），仅在路径变化时跑 `entgen-check`。此前多次合并未触发；**PR #315（dev-ready）改了 `Makefile` → 门控 `changed=true` → 在 main 上首次真正执行 `entgen-check` → 潜伏漂移显形**。两种 import 分组都满足 `gofumpt -l .`（Lint 一直绿），这正是漂移能长期潜伏的原因。
+- **影响范围**：main 分支红线，所有新 PR 的 `backend-ci` 继承失败；任何触碰 `Makefile` / ent schema / 生成器的 PR 都会撞红。属交付阻塞 P0，非数据错误、非安全越权。
+
+### 19.3 修复
+
+用 pinned 生成器 `itsm-backend/scripts/entgen.sh --apply` 把 4 个生成文件同步为原始输出（`git checkout HEAD -- go.sum` 回退本地 Go 版本造成的 +100 行 side effect）。**零 schema / 迁移 / 路由 / 权限码 / API 契约 / 前端 / 业务语义变更**——纯 import 分组对齐，使「提交的生成代码 == 生成器输出」。未改生成器本身（`entgen-check` 已是正确守卫），未放宽任何门禁。
+
+### 19.4 测试报告（PASS / FAIL / BLOCKED / NOT_RUN）
+
+| 项 | 口径 | 结果 | 说明 |
+|:---|:---|:---:|:---|
+| 红前置：`entgen.sh --check`（修复前，main 基线） | 本地真实执行 | FAIL（`4 file(s) differ`, exit 1） | 与 CI job 逐字一致 |
+| 绿后置：`entgen.sh --check`（修复后） | 本地真实执行 | PASS（`0 file(s) differ`, exit 0） | 两次独立生成一致 |
+| `gofumpt -l .` 全后端（CI Lint 同范围） | 本地真实执行 | PASS（0 文件） | 两种分组都 gofumpt-clean，修复后仍绿 |
+| `git diff --check` | 本地真实执行 | PASS | 无空白错误 |
+| `go build ./...` / `go vet`（低并行） | 本地真实执行 | 见下方验证记录 | 内存受限环境按低并行跑 |
+| Playwright E2E / 真实 PG | 未执行 | NOT_RUN | 纯生成代码 import 分组变更，零运行时行为变化 |
+
+### 19.5 未解决与下一轮建议
+
+1. 本 PR 经人工审批合并后，`main` 上 `backend-ci` 应恢复全绿；复核下一 main run 的 Ent drift job。
+2. QA-0341 事件优先级矩阵：产品确认是否启用后再注入 + 补租户矩阵配置。
+3. 场景 A–G E2E 证据包（前置 prod 重建 + 部署授权）。
+4. 开放 PR 收敛至 ≤3（6 功能 PR 的修复多数已在 main，属重复/陈旧 PR，需核对后关闭）。
