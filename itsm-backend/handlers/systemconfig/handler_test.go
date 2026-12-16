@@ -5,10 +5,12 @@ import (
 	"encoding/json"
 	"net/http"
 	"net/http/httptest"
+	"strconv"
 	"testing"
 
 	_ "github.com/mattn/go-sqlite3"
 
+	"itsm-backend/common"
 	"itsm-backend/ent/enttest"
 	"itsm-backend/middleware"
 
@@ -173,4 +175,33 @@ func TestHandler_MissingTenantContext(t *testing.T) {
 	w := httptest.NewRecorder()
 	r.ServeHTTP(w, req)
 	assert.Equal(t, http.StatusUnauthorized, w.Code, "缺租户上下文应 401（旧契约 UnauthorizedCode）")
+}
+
+func TestConfigPasswordIsWriteOnlyAndMetadataSurvivesBatch(t *testing.T) {
+	r := setupTestHandler(t)
+	call := func(method, path, body string) any {
+		req := httptest.NewRequest(method, "/api/v1/system-configs"+path, bytes.NewBufferString(body))
+		req.Header.Set("Content-Type", "application/json")
+		w := httptest.NewRecorder()
+		r.ServeHTTP(w, req)
+		require.Equal(t, http.StatusOK, w.Code)
+		var result common.Response
+		require.NoError(t, json.Unmarshal(w.Body.Bytes(), &result))
+		require.Zero(t, result.Code)
+		assert.NotContains(t, w.Body.String(), "private-marker")
+		return result.Data
+	}
+	call("GET", "?pageSize=100", "")
+	original := call("GET", "/key/systemName", "").(map[string]any)
+	require.NotEmpty(t, original["description"])
+	rows := call("PUT", "/batch", `[{"key":"smtpPassword","value":"private-marker"},{"key":"systemName","value":"New name"}]`).([]any)
+	updated := rows[1].(map[string]any)
+	assert.Equal(t, "New name", updated["value"])
+	assert.Equal(t, original["description"], updated["description"])
+	assert.Equal(t, original["valueType"], updated["valueType"])
+	id := "/" + strconv.Itoa(int(rows[0].(map[string]any)["id"].(float64)))
+	call("GET", "?pageSize=100", "")
+	call("GET", "/key/smtpPassword", "")
+	call("GET", id, "")
+	call("PUT", id, `{"value":"private-marker-2"}`)
 }

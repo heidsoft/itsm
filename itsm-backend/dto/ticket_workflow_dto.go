@@ -97,6 +97,7 @@ type TicketWorkflowState struct {
 	CanWithdraw          bool                   `json:"canWithdraw"`
 	CanForward           bool                   `json:"canForward"`
 	CanCC                bool                   `json:"canCc"`
+	PendingApprovalID    *int                   `json:"pendingApprovalId,omitempty"`
 	CanApprove           bool                   `json:"canApprove"`
 	CanResolve           bool                   `json:"canResolve"`
 	CanClose             bool                   `json:"canClose"`

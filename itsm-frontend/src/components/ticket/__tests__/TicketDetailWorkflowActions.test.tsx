@@ -9,6 +9,8 @@ import { render, screen, waitFor, fireEvent } from '@testing-library/react';
 import { App } from 'antd';
 import TicketDetail from '../TicketDetail';
 
+const mockSubmitApproval = jest.fn();
+const mockUpdateStatus = jest.fn();
 const mockGetTicket = jest.fn();
 const mockTryGetWorkflowState = jest.fn();
 const mockAcceptTicket = jest.fn();
@@ -35,7 +37,7 @@ jest.mock('@/lib/api/ticket-api', () => ({
     ccTicket: jest.fn().mockResolvedValue(undefined),
     deleteTicket: jest.fn().mockResolvedValue(undefined),
     updateTicket: jest.fn().mockResolvedValue(undefined),
-    updateTicketStatus: jest.fn().mockResolvedValue(undefined),
+    updateTicketStatus: (...args: unknown[]) => mockUpdateStatus(...args),
     acceptTicket: (...args: unknown[]) => mockAcceptTicket(...args),
     resolveTicketWorkflow: (...args: unknown[]) => mockResolveTicketWorkflow(...args),
     closeTicketWorkflow: (...args: unknown[]) => mockCloseTicketWorkflow(...args),
@@ -52,6 +54,7 @@ jest.mock('@/lib/api/ticket-workflow-state-api', () => ({
 
 jest.mock('@/lib/api/ticket-approval-api', () => ({
   TicketApprovalApi: {
+    submitApproval: (...args: unknown[]) => mockSubmitApproval(...args),
     getApprovalChain: jest.fn().mockResolvedValue([]),
     getApprovalRecords: jest.fn().mockResolvedValue({ items: [], total: 0 }),
     approve: jest.fn().mockResolvedValue(undefined),
@@ -125,7 +128,7 @@ async function renderDetail(actions: string[], permissions = ALL_PERMISSIONS) {
     createdAt: '2026-09-11T22:50:50Z',
     updatedAt: '2026-09-11T22:50:50Z',
   });
-  mockTryGetWorkflowState.mockResolvedValue({ availableActions: actions });
+  mockTryGetWorkflowState.mockResolvedValue({ ticketId: 17, availableActions: actions });
   mockAcceptTicket.mockResolvedValue({ message: 'ok' });
   mockResolveTicketWorkflow.mockResolvedValue({ message: 'ok' });
   mockCloseTicketWorkflow.mockResolvedValue({ message: 'ok' });
@@ -169,6 +172,53 @@ describe('TicketDetail 流程动作门控', () => {
   it('无 ticket:update/resolve 时不给出解决按钮（与后端 RequirePermission 对齐）', async () => {
     await renderDetail(['resolve'], ['ticket:read', 'ticket:assign']);
     expect(screen.queryByRole('button', { name: /解\s*决/ })).toBeNull();
+  });
+
+  it('只有编辑权限不能操作流程或审批', async () => {
+    await renderDetail(['resolve', 'close', 'approve'], ['ticket:read', 'ticket:update']);
+    expect(screen.queryByRole('button', { name: /解\s*决|关\s*闭/ })).toBeNull();
+    expect(screen.queryByText('ticketDetail.approve')).toBeNull();
+  });
+
+  it('读取流转状态失败时可重试，恢复后才显示可执行动作', async () => {
+    mockTryGetWorkflowState.mockResolvedValueOnce(null);
+    await renderDetail(['accept']);
+    fireEvent.click(await screen.findByText('ticketDetail.retryWorkflow'));
+    expect(await screen.findByRole('button', { name: /接\s*单/ })).toBeVisible();
+    expect(mockTryGetWorkflowState).toHaveBeenCalledTimes(2);
+  });
+
+  it('审批失败时保留审批意见，禁止回退到直接修改工单状态', async () => {
+    mockTryGetWorkflowState.mockResolvedValueOnce({
+      ticketId: 17, availableActions: ['approve', 'approve_reject'], canApprove: true, pendingApprovalId: 81,
+    });
+    mockSubmitApproval.mockRejectedValueOnce(new Error('审批已处理'));
+    await renderDetail([], ['ticket:read', 'ticket:approve']);
+    fireEvent.click(await screen.findByText('ticketDetail.approve'));
+    const dialog = await screen.findByRole('dialog');
+    fireEvent.change(dialog.querySelector('textarea')!, { target: { value: '确认' } });
+    fireEvent.click(screen.getByText('ticketDetail.confirmApprove'));
+    await waitFor(() => expect(mockSubmitApproval).toHaveBeenCalledWith({
+      ticketId: 17, approvalId: 81, action: 'approve', comment: '确认',
+    }));
+    expect(mockUpdateStatus).not.toHaveBeenCalled();
+    expect(dialog).toBeInTheDocument();
+    expect(dialog.querySelector('textarea')).toHaveValue('确认');
+  });
+
+  it('审批成功后重新读取待办，移除已完成的审批操作', async () => {
+    mockTryGetWorkflowState.mockResolvedValueOnce({
+      ticketId: 17, availableActions: ['approve'], canApprove: true, pendingApprovalId: 81,
+    });
+    mockSubmitApproval.mockResolvedValueOnce({ message: 'ok' });
+    await renderDetail([], ['ticket:read', 'ticket:approve']);
+    fireEvent.click(await screen.findByText('ticketDetail.approve'));
+    const dialog = await screen.findByRole('dialog');
+    fireEvent.change(dialog.querySelector('textarea')!, { target: { value: '确认' } });
+    fireEvent.click(screen.getByText('ticketDetail.confirmApprove'));
+    await waitFor(() => expect(mockTryGetWorkflowState).toHaveBeenCalledTimes(2));
+    expect(mockSubmitApproval).toHaveBeenCalledTimes(1);
+    expect(screen.queryByText('ticketDetail.approve')).toBeNull();
   });
 
   it('点接单调用 /tickets/workflow/accept 并重新拉取状态机', async () => {

@@ -67,6 +67,7 @@ export interface TicketWorkflowState {
   canForward: boolean;
   canCC: boolean;
   canApprove: boolean;
+  pendingApprovalId?: number;
   canResolve: boolean;
   canClose: boolean;
   availableActions: TicketWorkflowAction[];

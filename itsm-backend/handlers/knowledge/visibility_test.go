@@ -90,7 +90,7 @@ func (f *visibilityFixture) readerCtx() context.Context {
 
 func (f *visibilityFixture) titles(t *testing.T, ctx context.Context) []string {
 	t.Helper()
-	articles, _, err := f.svc.ListArticles(ctx, f.tenantID, 1, 20, "", "", "")
+	articles, _, err := f.svc.ListArticles(ctx, f.tenantID, 1, 20, ArticleFilter{})
 	require.NoError(t, err)
 	titles := make([]string, 0, len(articles))
 	for _, a := range articles {
@@ -104,19 +104,19 @@ func (f *visibilityFixture) titles(t *testing.T, ctx context.Context) []string {
 func TestKnowledgeVisibility_ListHidesRestrictedCategory(t *testing.T) {
 	f := newVisibilityFixture(t)
 
-	articles, total, err := f.svc.ListArticles(f.readerCtx(), f.tenantID, 1, 1, "", "", "")
+	articles, total, err := f.svc.ListArticles(f.readerCtx(), f.tenantID, 1, 1, ArticleFilter{})
 	require.NoError(t, err)
 	require.Equal(t, 2, total, "受限分类不得计入 total")
 	require.Len(t, articles, 1)
 
-	_, filteredTotal, err := f.svc.ListArticles(f.readerCtx(), f.tenantID, 1, 20, "", "", "")
+	_, filteredTotal, err := f.svc.ListArticles(f.readerCtx(), f.tenantID, 1, 20, ArticleFilter{})
 	require.NoError(t, err)
 	require.Equal(t, 2, filteredTotal)
 
 	assert.NotContains(t, f.titles(t, f.readerCtx()), "2026 年薪酬结构调整方案")
 
 	// 显式按受限分类过滤也不能绕过
-	_, categoryTotal, err := f.svc.ListArticles(f.readerCtx(), f.tenantID, 1, 20, f.restrictName, "", "")
+	_, categoryTotal, err := f.svc.ListArticles(f.readerCtx(), f.tenantID, 1, 20, ArticleFilter{Category: f.restrictName})
 	require.NoError(t, err)
 	assert.Zero(t, categoryTotal)
 }
@@ -125,7 +125,7 @@ func TestKnowledgeVisibility_AuthorReadsOwnRestrictedArticle(t *testing.T) {
 	f := newVisibilityFixture(t)
 
 	authorCtx := knowledgeaccess.WithViewer(f.ctx, knowledgeaccess.Viewer{UserID: f.authorID, Role: "end_user"})
-	_, total, err := f.svc.ListArticles(authorCtx, f.tenantID, 1, 20, "", "", "")
+	_, total, err := f.svc.ListArticles(authorCtx, f.tenantID, 1, 20, ArticleFilter{})
 	require.NoError(t, err)
 	assert.Equal(t, 3, total, "作者豁免必须让本人看到自己写的受限文章")
 
@@ -254,7 +254,7 @@ func TestKnowledgeVisibility_FailsClosedWhenGuardCannotQueryPermissions(t *testi
 	f := newVisibilityFixture(t)
 	f.svc.SetKnowledgeGuard(knowledgeaccess.NewGuard(nil, zaptest.NewLogger(t).Sugar()))
 
-	_, _, err := f.svc.ListArticles(f.readerCtx(), f.tenantID, 1, 20, "", "", "")
+	_, _, err := f.svc.ListArticles(f.readerCtx(), f.tenantID, 1, 20, ArticleFilter{})
 	require.Error(t, err)
 
 	_, err = f.svc.GetCategories(f.readerCtx(), f.tenantID)
@@ -275,7 +275,7 @@ func TestKnowledgeVisibility_DenyAllSentinelOnlyAllowsUncategorized(t *testing.T
 	f := newVisibilityFixture(t)
 
 	repo := NewEntRepository(f.client)
-	articles, total, err := repo.List(f.ctx, f.tenantID, 1, 20, "", "", "", Visibility{
+	articles, total, err := repo.List(f.ctx, f.tenantID, 1, 20, ArticleFilter{}, Visibility{
 		DeniedCategories: []string{knowledgeaccess.DenyAllSentinel},
 	})
 	require.NoError(t, err)

@@ -3,8 +3,10 @@ package bpmn
 import (
 	"context"
 	"encoding/json"
+	"fmt"
 	"net/http"
 	"net/http/httptest"
+	"strings"
 	"testing"
 	"time"
 
@@ -138,4 +140,42 @@ func TestCloneProcessDefinition_DefaultUsesLatest(t *testing.T) {
 		Where(processdefinition.Key("export-clone-result"), processdefinition.TenantID(1)).Only(context.Background())
 	require.NoError(t, err)
 	assert.Contains(t, string(created.BpmnXML), "NEW-VERSION-MARKER")
+}
+
+func TestDesignerVersionConfiguration(t *testing.T) {
+	f := newExportCloneFixture(t)
+	path := "/api/v1/bpmn/process-definitions/" + f.key + "?version="
+	call := func(method, version, body string) *httptest.ResponseRecorder {
+		req := httptest.NewRequest(method, path+version, strings.NewReader(body))
+		req.Header.Set("Content-Type", "application/json")
+		w := httptest.NewRecorder()
+		f.router.ServeHTTP(w, req)
+		return w
+	}
+	for _, method := range []string{"PUT", "GET"} {
+		data := decodeExportData(t, call(method, "1.0.0", `{"approvalConfig":{"requireApproval":true,"approvalType":"parallel","approvers":[]},"slaConfig":{"responseTimeHours":6}}`))
+		require.Equal(t, "1.0.0", data["version"])
+		require.Equal(t, map[string]any{"requireApproval": true, "approvalType": "parallel", "approvers": []any{}}, data["approvalConfig"])
+		require.Equal(t, map[string]any{"responseTimeHours": float64(6)}, data["slaConfig"])
+	}
+	newer := decodeExportData(t, call("GET", "1.1.0", ""))
+	require.Nil(t, newer["approvalConfig"])
+	require.Nil(t, newer["slaConfig"])
+	ctx := context.Background()
+	own := f.client.Tenant.Create().SetName("own").SetCode("own").SetDomain("own.test").SaveX(ctx)
+	other := f.client.Tenant.Create().SetName("other").SetCode("other").SetDomain("other.test").SaveX(ctx)
+	require.Equal(t, 1, own.ID)
+	foreign := f.client.User.Create().SetTenantID(other.ID).SetUsername("other").SetEmail("other@example.test").SetPasswordHash("fixture").SetName("Other").SetActive(true).SaveX(context.Background())
+	bad := call("PUT", "1.0.0", fmt.Sprintf(`{"approvalConfig":{"approvers":[%d]}}`, foreign.ID))
+	require.Equal(t, http.StatusBadRequest, bad.Code, bad.Body.String())
+	var failure struct{ Code int }
+	require.NoError(t, json.Unmarshal(bad.Body.Bytes(), &failure))
+	require.NotZero(t, failure.Code)
+	require.NotContains(t, bad.Body.String(), "other@example.test")
+	require.Equal(t, "parallel", decodeExportData(t, call("GET", "1.0.0", ""))["approvalConfig"].(map[string]any)["approvalType"])
+	local := f.client.User.Create().SetTenantID(own.ID).SetUsername("local").SetEmail("local@example.test").SetPasswordHash("fixture").SetName("Local").SetActive(true).SaveX(ctx)
+	decodeExportData(t, call("PUT", "1.0.0", fmt.Sprintf(`{"approvalConfig":{"requireApproval":false,"approvalType":"single","approvers":[%d]}}`, local.ID)))
+	saved := decodeExportData(t, call("GET", "1.0.0", ""))["approvalConfig"].(map[string]any)
+	require.Equal(t, []any{float64(local.ID)}, saved["approvers"])
+	require.Equal(t, false, saved["requireApproval"])
 }

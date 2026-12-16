@@ -510,6 +510,8 @@ export interface CreateWorkflowRequest {
   departmentId?: number;
   bpmnXml?: string;
   publish?: boolean;
+  approvalConfig?: ApprovalConfig;
+  slaConfig?: SLAConfig;
 }
 
 /**

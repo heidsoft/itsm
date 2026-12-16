@@ -11,10 +11,12 @@ import { History, AlertTriangle, CheckCircle, XCircle, Bug, GitCompare } from 'l
 import { WorkflowAPI } from '@/lib/api/workflow-api';
 import { BPMNAIApi } from '@/lib/api/bpmn-ai-api';
 import { UserApi } from '@/lib/api/user-api';
-import { BACKEND_MAX_PAGE_SIZE } from '@/lib/api/pagination';
+import { loadDirectory } from '@/lib/api/load-directory';
+import { usePermissions } from '@/lib/hooks/use-permissions';
+import { PERM } from '@/lib/permissions';
 import { RoleAPI } from '@/lib/api/role-api';
 import { GroupAPI } from '@/lib/api/group-api';
-import { ApiRequestError, httpClient } from '@/lib/api/http-client';
+import { ApiRequestError } from '@/lib/api/http-client';
 import { useI18n } from '@/lib/i18n/useI18n';
 
 import { WorkflowDesignerContext } from './WorkflowContext';
@@ -60,6 +62,10 @@ interface WorkflowDesignerProps {
 // 内部组件
 function WorkflowDesignerInner({ workflowId }: { workflowId?: string }) {
   const router = useRouter();
+  const { hasPermission } = usePermissions();
+  const canReadUsers = hasPermission(PERM.user.read);
+  const canReadRoles = hasPermission(PERM.role.read);
+  const canReadGroups = hasPermission(PERM.group.read);
   const searchParams = useSearchParams();
   const { message, modal } = App.useApp();
   const { t, language } = useI18n();
@@ -105,10 +111,9 @@ function WorkflowDesignerInner({ workflowId }: { workflowId?: string }) {
   // 期间按钮的 deploying/saving 仍为 false，双击会触发两次发布。
   const deployInFlightRef = useRef(false);
   // 切换流程时，前一次的加载慢响应可能后到覆盖新流程的数据。
-  // 三条加载链路各自独立计数，避免彼此 ++ 导致对方响应被误判过期。
+  // 定义与版本列表各自独立计数，避免彼此 ++ 导致对方响应被误判过期。
   const workflowSeqRef = useRef(0);
   const workflowVersionsSeqRef = useRef(0);
-  const workflowConfigSeqRef = useRef(0);
 
   // 版本对比相关状态
   const [showVersionCompare, setShowVersionCompare] = useState(false);
@@ -172,8 +177,8 @@ function WorkflowDesignerInner({ workflowId }: { workflowId?: string }) {
   const loadUserList = async () => {
     setLoadingUsers(true);
     try {
-      const response = await UserApi.getUsers({ page: 1, pageSize: BACKEND_MAX_PAGE_SIZE });
-      const users = (response.items || []).map(u => ({
+      const entries = await loadDirectory((page, pageSize) => UserApi.getUsers({ page, pageSize }));
+      const users = entries.map(u => ({
         id: u.id,
         name: u.name || u.username || t('workflow.designer.unknownUser'),
         username: u.username,
@@ -191,8 +196,8 @@ function WorkflowDesignerInner({ workflowId }: { workflowId?: string }) {
   const loadRoleList = async () => {
     setLoadingRoles(true);
     try {
-      const response = await RoleAPI.getRoles({ page: 1, pageSize: 100 });
-      const roles = response.items.map(r => ({
+      const entries = await loadDirectory((page, pageSize) => RoleAPI.getRoles({ page, pageSize }));
+      const roles = entries.map(r => ({
         id: r.id,
         name: r.name || r.code || t('workflow.designer.unknownRole'),
         code: r.code ?? '',
@@ -210,10 +215,8 @@ function WorkflowDesignerInner({ workflowId }: { workflowId?: string }) {
   const loadGroupList = async () => {
     setLoadingGroups(true);
     try {
-      const tenantId = httpClient.getTenantId();
-      if (!tenantId) throw new Error('缺少有效租户上下文');
-      const response = await GroupAPI.getGroups({ page: 1, pageSize: 100, tenantId });
-      const groups = (response.items || []).map((g: any) => ({
+      const entries = await loadDirectory((page, pageSize) => GroupAPI.getGroups({ page, pageSize }));
+      const groups = entries.map(g => ({
         id: g.id,
         name: g.name || t('workflow.designer.unnamedGroup'),
         description: g.description,
@@ -229,12 +232,12 @@ function WorkflowDesignerInner({ workflowId }: { workflowId?: string }) {
   };
 
   // 加载工作流
-  const loadWorkflow = async (id: string) => {
+  const loadWorkflow = async (id: string, version?: string) => {
     if (id === 'new' || !id) return;
     const seq = ++workflowSeqRef.current;
 
     try {
-      const response = (await WorkflowAPI.getProcessDefinition(id)) as any;
+      const response = (await WorkflowAPI.getProcessDefinition(id, version)) as any;
       if (seq !== workflowSeqRef.current) return;
 
       if (!response || (!response.key && !response.id && !response.name)) {
@@ -281,9 +284,11 @@ function WorkflowDesignerInner({ workflowId }: { workflowId?: string }) {
         updatedAt: response.updatedAt || new Date().toISOString(),
         createdBy: t('workflow.designer.system'),
         tags: [],
-        approvalConfig: approvalConfig,
+        approvalConfig: response.approvalConfig ?? {
+          requireApproval: true, approvalType: 'sequential', approvers: [], autoApproveRoles: [], escalationRules: [],
+        },
         variables: [],
-        slaConfig: {
+        slaConfig: response.slaConfig ?? {
           responseTimeHours: 24,
           resolutionTimeHours: 72,
           businessHoursOnly: true,
@@ -299,8 +304,10 @@ function WorkflowDesignerInner({ workflowId }: { workflowId?: string }) {
         router.push('/admin/workflows');
         return;
       }
+      setApprovalConfig(workflowData.approvalConfig!);
       setWorkflow(workflowData);
       setCurrentXML(xmlContent);
+      setHasChanges(false);
     } catch (error) {
       if (seq !== workflowSeqRef.current) return;
       console.error('加载工作流失败:', error);
@@ -342,60 +349,46 @@ function WorkflowDesignerInner({ workflowId }: { workflowId?: string }) {
     [t, message]
   );
 
-  // 加载工作流配置
-  const loadWorkflowConfig = async (key: string) => {
-    const seq = ++workflowConfigSeqRef.current;
-    try {
-      const response = (await WorkflowAPI.getProcessDefinition(key)) as any;
-      if (seq !== workflowConfigSeqRef.current) return;
-      if (response) {
-        setApprovalConfig({
-          requireApproval: response.requireApproval ?? true,
-          approvalType: response.approvalType || 'sequential',
-          approvers: response.approvers || [],
-          autoApproveRoles: response.autoApproveRoles || [],
-          escalationRules: response.escalationRules || [],
-        });
-
-        const slaConfig = response.slaConfig;
-        if (slaConfig) {
-          // 必须用函数式更新：本函数与 loadWorkflow 在同一 effect 内并发调用，
-          // 闭包里的 workflow 恒为初始值 null，条件 `slaConfig && workflow` 永不成立，
-          // 导致 SLA 面板永远是硬编码默认值，后端配置从不回填。
-          setWorkflow(prev => (prev ? { ...prev, slaConfig } : prev));
-        }
-      }
-    } catch (error) {
-      console.error('加载工作流配置失败:', error);
-    }
-  };
-
   // 初始化加载
   useEffect(() => {
-    loadUserList();
-    loadRoleList();
-    loadGroupList();
-  }, []);
+    if (canReadUsers) void loadUserList();
+    if (canReadRoles) void loadRoleList();
+    if (canReadGroups) void loadGroupList();
+  }, [canReadUsers, canReadRoles, canReadGroups]);
 
-  // 根据 ID 加载工作流
+  // 仅当流程或版本变化时重新加载。路由对象变化不应覆盖编辑中的画布。
+  const requestedId = workflowId || searchParams?.get('id');
+  const requestedVersion = searchParams?.get('version') || undefined;
   useEffect(() => {
-    const id = workflowId || searchParams?.get('id');
+    const id = requestedId;
     if (id && id !== 'new') {
-      loadWorkflow(id);
+      setWorkflow(null);
+      setCurrentXML('');
+      loadWorkflow(id, requestedVersion);
       loadWorkflowVersions(id);
-      loadWorkflowConfig(id);
-    } else if (!id) {
+    } else {
       setShowNewWorkflowModal(true);
     }
-  }, [workflowId, searchParams]);
+    return () => {
+      workflowSeqRef.current++;
+      workflowVersionsSeqRef.current++;
+    };
+  }, [requestedId, requestedVersion]);
 
   // 更新工作流
   const updateWorkflow = (updates: Partial<WorkflowDefinition>) => {
     setWorkflow(prev => (prev ? { ...prev, ...updates } : null));
   };
 
+  const updateApproval = (config: ApprovalConfig) => {
+    setApprovalConfig(config);
+    updateWorkflow({ approvalConfig: config });
+    setHasChanges(true);
+  };
+
   // 更新 SLA 配置
   const updateSLAConfig = (config: Partial<NonNullable<WorkflowDefinition['slaConfig']>>) => {
+    setHasChanges(true);
     setWorkflow(prev =>
       prev
         ? {
@@ -512,7 +505,7 @@ function WorkflowDesignerInner({ workflowId }: { workflowId?: string }) {
 
   // 保存工作流
   const handleSave = async () => {
-    if (!workflow) return;
+    if (!workflow || saving || deploying) return;
 
     const xml = await resolveLiveXml();
     if (!xml) return;
@@ -552,6 +545,8 @@ function WorkflowDesignerInner({ workflowId }: { workflowId?: string }) {
           category: workflow.category,
           type: workflow.category,
           bpmnXml: xml,
+          approvalConfig,
+          slaConfig: workflow.slaConfig,
         } as any)) as any;
 
 		updateWorkflow({
@@ -672,6 +667,8 @@ function WorkflowDesignerInner({ workflowId }: { workflowId?: string }) {
           description: workflow.description || '',
           category: workflow.category || 'general',
           bpmnXml: xml,
+          approvalConfig,
+          slaConfig: workflow.slaConfig,
           code: `process_${Date.now()}`,
           type: workflow.category || 'general',
         };
@@ -738,17 +735,18 @@ function WorkflowDesignerInner({ workflowId }: { workflowId?: string }) {
   };
 
   const handleSwitchVersion = async (versionId: string) => {
-    try {
-      const version = workflowVersions.find(v => v.id === versionId);
-      if (version) {
-        setCurrentXML(version.xml);
-        updateWorkflow({ version: version.version });
-        message.success(t('workflow.designer.versionSwitched', { version: version.version }));
-      }
-    } catch (error) {
-      console.error('切换版本失败:', error);
-      message.error(t('workflow.designer.switchVersionFailed'));
-    }
+    const selected = workflowVersions.find(v => v.id === versionId);
+    if (!workflow || !selected || selected.version === workflow.version || saving || deploying) return;
+    if (hasChanges && !await modal.confirm({
+      title: `切换到 v${selected.version}？`,
+      content: '切换会丢弃当前版本尚未保存的修改。',
+      okText: '切换版本', cancelText: '继续编辑',
+    })) return;
+    const params = new URLSearchParams(searchParams?.toString());
+    params.set('id', workflow.id);
+    params.set('version', selected.version);
+    params.delete('key');
+    router.replace(`/workflow/designer?${params.toString()}`);
   };
 
   // 创建版本
@@ -959,7 +957,7 @@ function WorkflowDesignerInner({ workflowId }: { workflowId?: string }) {
                     mode="versions"
                     workflow={workflow}
                     approvalConfig={approvalConfig}
-                    setApprovalConfig={setApprovalConfig}
+                    setApprovalConfig={updateApproval}
                     workflowVersions={workflowVersions}
                     userList={userList}
                     roleList={roleList}
@@ -981,7 +979,7 @@ function WorkflowDesignerInner({ workflowId }: { workflowId?: string }) {
                     mode="config"
                     workflow={workflow}
                     approvalConfig={approvalConfig}
-                    setApprovalConfig={setApprovalConfig}
+                    setApprovalConfig={updateApproval}
                     workflowVersions={workflowVersions}
                     userList={userList}
                     roleList={roleList}
@@ -1096,6 +1094,7 @@ function WorkflowDesignerInner({ workflowId }: { workflowId?: string }) {
             }
           }}
           onSelectTemplate={templateWorkflow => {
+            if (templateWorkflow.approvalConfig) setApprovalConfig(templateWorkflow.approvalConfig);
             setWorkflow(templateWorkflow);
             setCurrentXML(templateWorkflow.xml);
             setShowNewWorkflowModal(false);
@@ -1142,10 +1141,8 @@ function WorkflowDesignerInner({ workflowId }: { workflowId?: string }) {
           onSave={async () => {
             try {
               const values = await form.validateFields();
-              updateWorkflow({
-                approvalConfig: values.approvalConfig,
-                slaConfig: values.slaConfig,
-              });
+              if (values.approvalConfig) updateApproval({ ...approvalConfig, ...values.approvalConfig });
+              if (values.slaConfig) updateSLAConfig(values.slaConfig);
               message.success(t('workflow.designer.settingsSaved'));
               setShowSettingsModal(false);
             } catch (error) {

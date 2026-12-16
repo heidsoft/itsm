@@ -120,7 +120,7 @@ export interface UpdateTenantRequest {
 
 export interface GetTenantsParams {
   page?: number;
-  size?: number;
+  pageSize?: number;
   status?: string;
   type?: string;
   search?: string;
@@ -388,6 +388,7 @@ export interface SystemConfigListResponse {
 export interface UpdateSystemConfigRequest {
   key: string;
   value: string;
+  valueType?: string;
   description?: string;
 }
 

@@ -380,7 +380,7 @@ func (s *Service) ListProblemKnowledge(ctx context.Context, tenantID, problemID 
 		return nil, err
 	}
 	if s.kbRepo == nil {
-		return []*knowledge.Article{}, nil
+		return nil, common.NewBusinessError(common.ServiceUnavailableCode, "知识沉淀能力未装配", "")
 	}
 	articles, err := s.kbRepo.ListBySourceProblem(ctx, tenantID, problemID)
 	if err != nil {

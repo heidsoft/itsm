@@ -1065,7 +1065,7 @@ export default function ApprovalsCenterPage() {
                   label: (
                     <span className="flex items-center gap-2">
                       <FileText /> {t('approvalCenter.tabServiceApprovals')}
-                      <Badge count={overviewStates.service.items.length} showZero={false} />
+                      <Badge count={overviewStates.service.error ? undefined : overviewStates.service.total} overflowCount={9999} showZero={false} />
                     </span>
                   ),
                   children: (
@@ -1085,7 +1085,7 @@ export default function ApprovalsCenterPage() {
                   label: (
                     <span className="flex items-center gap-2">
                       <BookOpen /> {t('approvalCenter.tabKnowledgeReviews')}
-                      <Badge count={overviewStates.knowledge.items.length} showZero={false} />
+                      <Badge count={overviewStates.knowledge.error ? undefined : overviewStates.knowledge.total} overflowCount={9999} showZero={false} />
                     </span>
                   ),
                   children: (

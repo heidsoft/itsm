@@ -1062,3 +1062,18 @@ describe('WorkflowApi', () => {
     });
   });
 });
+
+it('设计器读写同一版本，审批人数字 ID 往返且不提交自动审批策略', async () => {
+  (httpClient.get as jest.Mock).mockResolvedValueOnce({
+    key: 'flow', version: '1.0.1', approvalConfig: { requireApproval: false, approvalType: 'parallel', approvers: [45] },
+    slaConfig: { responseTimeHours: 5 },
+  });
+  const data = await WorkflowApi.getProcessDefinition('flow', '1.0.1');
+  expect(httpClient.get).toHaveBeenLastCalledWith('/api/v1/bpmn/process-definitions/flow?version=1.0.1');
+  expect(data.approvalConfig?.approvers).toEqual(['45']);
+  await WorkflowApi.updateWorkflow('flow', data, '1.0.1');
+  expect(httpClient.put).toHaveBeenLastCalledWith('/api/v1/bpmn/process-definitions/flow?version=1.0.1', expect.objectContaining({
+    approvalConfig: {requireApproval:false,approvalType:'parallel',approvers:[45]},
+    slaConfig: {responseTimeHours:5},
+  }));
+});

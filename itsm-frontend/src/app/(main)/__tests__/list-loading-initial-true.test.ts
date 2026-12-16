@@ -172,7 +172,7 @@ const listFlagCases: ListFlagCase[] = [
   },
   {
     file: 'app/(main)/knowledge/reviews/page.tsx',
-    declaration: 'useState(true)',
+    declaration: 'queue.isPending || queue.isFetching',
     forbidden: ['useState(false)'],
   },
   {
@@ -298,7 +298,7 @@ const listFlagCases: ListFlagCase[] = [
   },
   {
     file: 'app/(main)/service-catalog/approvals/page.tsx',
-    declaration: 'useState(true)',
+    declaration: 'queue.isPending || queue.isFetching',
     forbidden: ['useState(false)'],
   },
   {

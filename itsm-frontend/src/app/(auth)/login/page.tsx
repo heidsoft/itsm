@@ -207,15 +207,15 @@ function LoginForm() {
         <Text className='!text-gray-500 !text-sm'>{t('auth.login.subtitle')}</Text>
       </div>
 
-      {/* 默认账号提示：开发环境使用 admin/admin123，生产环境必须修改 */}
       {process.env.NODE_ENV === 'development' && (
         <Alert
           title={t('auth.login.devAccountTitle')}
           description={
             <span>
               {t('auth.login.devAccountUsername')}
-              <strong>admin</strong> · {t('auth.login.devAccountPassword')}
-              <strong>admin123</strong>
+              <strong>admin</strong>
+              <br />
+              {t('auth.login.devAccountSetupHint')} <code>ADMIN_PASSWORD</code>
               <br />
               {t('auth.login.devAccountWarning')}
             </span>

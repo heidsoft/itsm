@@ -39,9 +39,9 @@ describe('待办映射纯函数', () => {
 
   it('知识审核：只保留 under_review，过滤掉已通过/草稿', () => {
     const rows = mapKnowledgeItems([
-      { id: 1, title: '待审文章', reviewStatus: 'under_review', authorName: '李四' },
-      { id: 2, title: '已过文章', reviewStatus: 'approved', authorName: '王五' },
-      { id: 3, title: '草稿', reviewStatus: 'draft', authorName: '赵六' },
+      { id: 1, title: '待审文章', reviewStatus: 'under_review', author: '李四' },
+      { id: 2, title: '已过文章', reviewStatus: 'approved', author: '王五' },
+      { id: 3, title: '草稿', reviewStatus: 'draft', author: '赵六' },
     ]);
     expect(rows).toHaveLength(1);
     expect(rows[0]).toMatchObject({ title: '待审文章', subtitle: '李四', status: 'under_review' });
@@ -95,4 +95,11 @@ describe('ApprovalOverviewTable', () => {
       aiTool: '/ai/approval',
     });
   });
+});
+
+it('知识队列第二页保留分页直达审核页', () => {
+  render(<ApprovalOverviewTable domain="knowledge" statusLabel={statusLabel} labels={labels}
+    onRetry={jest.fn()} state={{ loading: false, error: false, page: 2, total: 105,
+      items: mapKnowledgeItems([{ id: 12, title: '待审文章', reviewStatus: 'under_review' }]) }} />);
+  expect(screen.getByText('待审文章').closest('a')).toHaveAttribute('href', '/knowledge/reviews?page=2&pageSize=10');
 });

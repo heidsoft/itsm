@@ -1,7 +1,10 @@
 package knowledge
 
 import (
-	"strings"
+	"errors"
+	"io"
+	"itsm-backend/dto"
+	"time"
 
 	"itsm-backend/common"
 	"itsm-backend/common/handlerctx"
@@ -11,7 +14,8 @@ import (
 
 // reviewRequest 是评审动作的请求体。
 type reviewRequest struct {
-	Comment string `json:"comment"`
+	Comment           string     `json:"comment"`
+	ExpectedUpdatedAt *time.Time `json:"expectedUpdatedAt"`
 }
 
 // reviewResponder 抽出的公共执行逻辑。
@@ -43,32 +47,13 @@ func (h *Handler) reviewHandler(action string) gin.HandlerFunc {
 
 		var req reviewRequest
 		// 允许空 body：submit/withdraw 无需意见。只有解析失败才算参数错误。
-		if err := c.ShouldBindJSON(&req); err != nil && !strings.Contains(err.Error(), "EOF") {
+		if err := c.ShouldBindJSON(&req); err != nil && !errors.Is(err, io.EOF) {
 			common.ParamErrorWithErr(c, err, "请求参数错误")
 			return
 		}
 
 		ctx := h.requestContext(c)
-		var (
-			article *Article
-			err     error
-		)
-		switch action {
-		case ReviewActionSubmit:
-			article, err = h.svc.SubmitReview(ctx, id, tenantID, operatorID, req.Comment)
-		case ReviewActionApprove:
-			article, err = h.svc.ApproveReview(ctx, id, tenantID, operatorID, req.Comment)
-		case ReviewActionReject:
-			article, err = h.svc.RejectReview(ctx, id, tenantID, operatorID, req.Comment)
-		case ReviewActionWithdraw:
-			article, err = h.svc.WithdrawReview(ctx, id, tenantID, operatorID, req.Comment)
-		case ReviewActionRepubish:
-			article, err = h.svc.RepublishReview(ctx, id, tenantID, operatorID, req.Comment)
-		default:
-			common.Fail(c, common.NotImplementedCode, "未实现的评审动作: "+action)
-			return
-		}
-
+		article, err := h.svc.applyReview(ctx, id, tenantID, operatorID, action, req.Comment, req.ExpectedUpdatedAt)
 		if err != nil {
 			// 状态机拒绝（当前状态不允许）由 service 返回 409 型错误，
 			// RespondError 负责映射，不要在此吞成 500。
@@ -76,7 +61,11 @@ func (h *Handler) reviewHandler(action string) gin.HandlerFunc {
 			return
 		}
 
-		common.Success(c, article)
+		common.Success(c, dto.KnowledgeArticleReviewResult{
+			KnowledgeArticleResponse: h.toArticleDTO(article),
+			AuthorID:                 article.AuthorID, AuthorName: article.AuthorName, ReviewerID: article.ReviewerID,
+			ReviewedAt: article.ReviewedAt, ReviewComment: article.ReviewComment,
+		})
 	}
 }
 
@@ -87,8 +76,8 @@ func (h *Handler) reviewHandler(action string) gin.HandlerFunc {
 // @Accept json
 // @Produce json
 // @Param id path int true "文章ID"
-// @Param body body object false "{comment?: string}"
-// @Success 200 {object} common.Response{data=dto.KnowledgeArticleResponse}
+// @Param body body object false "{comment?: string, expectedUpdatedAt?: RFC3339}"
+// @Success 200 {object} common.Response{data=dto.KnowledgeArticleReviewResult}
 // @Failure 400 "参数错误"
 // @Failure 404 "文章不存在"
 // @Failure 409 "状态机拒绝"
@@ -104,8 +93,8 @@ func (h *Handler) SubmitReview(c *gin.Context) { h.reviewHandler(ReviewActionSub
 // @Accept json
 // @Produce json
 // @Param id path int true "文章ID"
-// @Param body body object false "{comment?: string}"
-// @Success 200 {object} common.Response{data=dto.KnowledgeArticleResponse}
+// @Param body body object false "{comment?: string, expectedUpdatedAt?: RFC3339}"
+// @Success 200 {object} common.Response{data=dto.KnowledgeArticleReviewResult}
 // @Failure 400 "参数错误"
 // @Failure 403 "非评审人"
 // @Failure 409 "状态机拒绝"
@@ -121,8 +110,8 @@ func (h *Handler) ApproveReview(c *gin.Context) { h.reviewHandler(ReviewActionAp
 // @Accept json
 // @Produce json
 // @Param id path int true "文章ID"
-// @Param body body object true "{comment: string(必填)}"
-// @Success 200 {object} common.Response{data=dto.KnowledgeArticleResponse}
+// @Param body body object true "{comment: string(必填), expectedUpdatedAt?: RFC3339}"
+// @Success 200 {object} common.Response{data=dto.KnowledgeArticleReviewResult}
 // @Failure 400 "缺少驳回理由"
 // @Failure 403 "非评审人"
 // @Failure 409 "状态机拒绝"
@@ -138,8 +127,8 @@ func (h *Handler) RejectReview(c *gin.Context) { h.reviewHandler(ReviewActionRej
 // @Accept json
 // @Produce json
 // @Param id path int true "文章ID"
-// @Param body body object false "{comment?: string}"
-// @Success 200 {object} common.Response{data=dto.KnowledgeArticleResponse}
+// @Param body body object false "{comment?: string, expectedUpdatedAt?: RFC3339}"
+// @Success 200 {object} common.Response{data=dto.KnowledgeArticleReviewResult}
 // @Failure 400 "参数错误"
 // @Failure 404 "文章不存在"
 // @Failure 409 "状态机拒绝"
@@ -155,8 +144,8 @@ func (h *Handler) WithdrawReview(c *gin.Context) { h.reviewHandler(ReviewActionW
 // @Accept json
 // @Produce json
 // @Param id path int true "文章ID"
-// @Param body body object false "{comment?: string}"
-// @Success 200 {object} common.Response{data=dto.KnowledgeArticleResponse}
+// @Param body body object false "{comment?: string, expectedUpdatedAt?: RFC3339}"
+// @Success 200 {object} common.Response{data=dto.KnowledgeArticleReviewResult}
 // @Failure 400 "参数错误"
 // @Failure 404 "文章不存在"
 // @Failure 409 "状态机拒绝"

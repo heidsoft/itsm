@@ -9,7 +9,7 @@ import {
   Row,
   Col,
   Select,
-  Input,
+  InputNumber,
   Checkbox,
   Button,
   Timeline,
@@ -95,28 +95,6 @@ export default function WorkflowProperties({
     });
   };
 
-  // 自动审批角色变更（控件已禁用；保留以备后续接后端后启用）
-  // const handleAutoApproveRolesChange = (value: string[]) => {
-  //   setApprovalConfig({
-  //     ...approvalConfig,
-  //     autoApproveRoles: value,
-  //   });
-  // };
-
-  // 响应时间变更
-  const handleResponseTimeChange = (value: string) => {
-    onUpdateSLA?.({
-      responseTimeHours: parseInt(value) || 24,
-    });
-  };
-
-  // 解决时间变更
-  const handleResolutionTimeChange = (value: string) => {
-    onUpdateSLA?.({
-      resolutionTimeHours: parseInt(value) || 72,
-    });
-  };
-
   // 仅工作时间变更
   const handleBusinessHoursChange = (checked: boolean) => {
     onUpdateSLA?.({
@@ -157,20 +135,15 @@ export default function WorkflowProperties({
           {workflowVersions.length === 0 ? (
             <Empty description="暂无版本记录" />
           ) : (
-            <Timeline className="mt-4">
-              {workflowVersions.map((version: WorkflowVersion) => (
-                <Timeline.Item
-                  key={version.id}
-                  dot={
-                    <Badge
-                      status={version.status === 'active' ? 'success' : 'default'}
-                      text={version.status === 'active' ? '当前' : ''}
-                    />
-                  }
-                >
+            <Timeline className="mt-4" items={workflowVersions.map((version: WorkflowVersion) => ({
+              key: version.id,
+              icon: <Badge status={version.status === 'active' ? 'success' : 'default'} />,
+              content: (
                   <div className="flex justify-between items-center ml-2">
                     <div>
                       <Text strong>版本 {version.version}</Text>
+                      {version.status === 'active' && <Tag color="green">已启用</Tag>}
+                      {String(workflow?.version) === version.version && <Tag color="blue">正在编辑</Tag>}
                       <div className="text-sm text-gray-500 mt-1">{version.changeLog}</div>
                       <div className="text-xs text-gray-400 mt-1">
                         {formatDateTime(version.createdAt)} - {version.createdBy}
@@ -192,7 +165,7 @@ export default function WorkflowProperties({
                       >
                         查看
                       </Button>
-                      {version.status !== 'active' && (
+                      {String(workflow?.version) !== version.version && (
                         <Button
                           size="small"
                           type="primary"
@@ -203,9 +176,8 @@ export default function WorkflowProperties({
                       )}
                     </Space>
                   </div>
-                </Timeline.Item>
-              ))}
-            </Timeline>
+              ),
+            }))} />
           )}
         </Card>
       </div>
@@ -222,6 +194,7 @@ export default function WorkflowProperties({
             className="h-full rounded-lg shadow-sm border border-gray-200"
           >
             <div className="space-y-6">
+              <Text type="secondary">流程级设置随版本保存。任务分派以画布中的用户任务配置为准。</Text>
               {/* 审批类型 */}
               <div>
                 <Text strong className="block mb-2">
@@ -303,11 +276,15 @@ export default function WorkflowProperties({
                 <Text strong className="block mb-2">
                   响应时间
                 </Text>
-                <Input
-                  type="number"
+                <InputNumber
+                  aria-label="响应时间（小时）"
+                  min={1}
+                  precision={0}
                   suffix="小时"
                   value={workflow?.slaConfig?.responseTimeHours}
-                  onChange={e => handleResponseTimeChange(e.target.value)}
+                  onChange={value => {
+                    if (value !== null && value >= 1) onUpdateSLA?.({ responseTimeHours: value });
+                  }}
                 />
               </div>
 
@@ -316,11 +293,15 @@ export default function WorkflowProperties({
                 <Text strong className="block mb-2">
                   解决时间
                 </Text>
-                <Input
-                  type="number"
+                <InputNumber
+                  aria-label="解决时间（小时）"
+                  min={1}
+                  precision={0}
                   suffix="小时"
                   value={workflow?.slaConfig?.resolutionTimeHours}
-                  onChange={e => handleResolutionTimeChange(e.target.value)}
+                  onChange={value => {
+                    if (value !== null && value >= 1) onUpdateSLA?.({ resolutionTimeHours: value });
+                  }}
                 />
               </div>
 

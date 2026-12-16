@@ -282,3 +282,7 @@ claim-once 去重用例仍绿。
 ## 4.12 r100（通用工单自动分配派给非处理角色致服务台接单 409，QA-0341）
 
 基于 `origin/main@f986c8b3f` 隔离树实测：员工提交通用工单（未选工单类型）时，创建路径在 `configuredType == nil` 仍调用智能分配，且候选池是租户内全部活跃用户（含管理员/终端用户），评分并列时先命中管理员（`assignee_id=1`）；服务台坐席接单命中「工单已分配给其他处理人」409，工单卡在 `new`。已改为通用工单不触发自动分配（保持未分配进入待领取队列，`tier1-support` 默认处理人语义保留），自动分配仅在工单类型显式开启 `AutoAssignEnabled` 时触发，且候选池限定 `agent`/`technician`。3 例判别性回归修复前精确红、两路反向注入再次精确红、逐字恢复后全绿；`internal/services` 等 5 包 EXIT=0，build/vet/pinned gofumpt 通过。零 schema/迁移/路由/权限码/API 契约/前端变更。Gate 3 仅在场景 A 真实浏览器闭环跑通后才转绿，本轮不转绿。
+
+## 4.13 r102（变更单受指人跨租户 / 停用写入，QA-0342）
+
+基于 `origin/main@65e79e77d` 隔离树实测：`POST /changes/:id/assign` 把请求体 `assigneeId` 原样写入无 FK 的 `change.assignee_id`，变更域无同租户 / 在职校验（三域已有），导致含风险与回滚方案的变更可被静默指给他租员工或停用账号而 API 200。现 `UpdateChange` 在受指人变化时校验同租户 + 在职，查询失败 fail-closed，未变化历史值不阻断普通编辑。4 例判别回归修复前 2 精确红 + 2 正控制绿、反向注入再精确红、`cp`+`cmp` 逐字恢复后整包 5.562s EXIT=0；build/vet/pinned gofumpt 见质量报告。零 schema/迁移/路由/权限码/API 契约/前端变更。Gate 3/5/6 不变；Gate 4 补单点写面（受指人），两租户 IDOR 全矩阵仍待执行。

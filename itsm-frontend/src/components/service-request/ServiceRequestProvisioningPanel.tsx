@@ -2,7 +2,7 @@
 
 // 我的请求与管理端详情共用一份交付入口，避免两套 UI 各自漂移。
 
-import React, { useCallback, useEffect, useState } from 'react';
+import React, { useCallback, useEffect, useRef, useState } from 'react';
 import {
   Alert,
   App,
@@ -51,6 +51,7 @@ interface ServiceRequestProvisioningPanelProps {
    * ECS 交付任务（prod 实测 O1）。
    */
   catalogServiceType?: string;
+  manualDeliveryTarget?: 'provisioning' | 'delivered';
   /** 动作完成后回调，让详情页重新读取服务请求状态。 */
   onChanged?: () => void | Promise<void>;
 }
@@ -63,6 +64,7 @@ const ServiceRequestProvisioningPanel: React.FC<ServiceRequestProvisioningPanelP
   requestId,
   status,
   catalogServiceType,
+  manualDeliveryTarget,
   onChanged,
 }) => {
   const { message } = App.useApp();
@@ -80,11 +82,31 @@ const ServiceRequestProvisioningPanel: React.FC<ServiceRequestProvisioningPanelP
   const [resolving, setResolving] = useState(false);
 
   const visible = DELIVERY_STATUSES.has(status);
-  // 目录项是否支持自动云资源交付。
-  // 目录项类型缺失时（历史数据 / 后端未下发）按「支持」处理，保持旧行为不倒退；
-  // 明确是 custom 等人工履约类型时，不展示「启动交付 / 自动创建云资源」。
-  const autoDeliverySupported =
-    !catalogServiceType || AUTO_DELIVERY_SERVICE_TYPES.has(catalogServiceType.toLowerCase());
+  const autoDeliverySupported = AUTO_DELIVERY_SERVICE_TYPES.has(catalogServiceType?.toLowerCase() ?? '');
+  const manual = catalogServiceType === 'custom';
+  const canDeliver = manual && hasPermission(PERM.service_request.write) && !!manualDeliveryTarget;
+  const [confirming, setConfirming] = useState(false);
+  const [saving, setSaving] = useState(false);
+  const delivering = useRef(false);
+  const finish = manualDeliveryTarget === 'delivered';
+  const actionLabel = finish ? '确认已交付' : '开始人工履约';
+
+  const submitDelivery = async () => {
+    if (!canDeliver || !manualDeliveryTarget || delivering.current) return;
+    delivering.current = true;
+    setSaving(true);
+    try {
+      await serviceRequestAPI.updateServiceRequestStatus(requestId, manualDeliveryTarget);
+      setConfirming(false);
+      message.success(finish ? '服务请求已交付' : '已开始人工履约');
+      await onChanged?.();
+    } catch (error) {
+      message.error(error instanceof Error ? error.message : '履约状态更新失败，请刷新后重试');
+    } finally {
+      delivering.current = false;
+      setSaving(false);
+    }
+  };
 
   const loadTasks = useCallback(async () => {
     try {
@@ -104,9 +126,9 @@ const ServiceRequestProvisioningPanel: React.FC<ServiceRequestProvisioningPanelP
   }, [loadTasks, onChanged]);
 
   useEffect(() => {
-    if (!visible) return;
-    loadTasks();
-  }, [visible, status, loadTasks]);
+    if (!visible || (manual && status !== 'failed')) return;
+    void loadTasks();
+  }, [visible, manual, status, loadTasks]);
 
   const handleStartProvisioning = async () => {
     try {
@@ -182,6 +204,35 @@ const ServiceRequestProvisioningPanel: React.FC<ServiceRequestProvisioningPanelP
   };
 
   if (!visible) return null;
+  if (manual && status !== 'failed') {
+    const done = status === 'delivered';
+    return (
+      <Space orientation="vertical" className="w-full">
+        <Alert
+          type={done ? 'success' : 'info'}
+          showIcon
+          title={done ? '人工服务已交付' : status === 'provisioning' ? '人工履约中' : '等待人工履约'}
+          description={done ? undefined : '由服务台在实际办理后确认交付，此操作不会自动创建云资源。'}
+        />
+        {canDeliver && !done && (
+          <Button type="primary" onClick={() => setConfirming(true)}>{actionLabel}</Button>
+        )}
+        <Modal
+          title={`${actionLabel} · 服务请求 #${requestId}`}
+          open={confirming && canDeliver}
+          okText={actionLabel}
+          confirmLoading={saving}
+          cancelButtonProps={{ disabled: saving }}
+          onCancel={() => { if (!delivering.current) setConfirming(false); }}
+          onOk={submitDelivery}
+        >
+          {finish
+            ? '请确认已实际提供申请的服务。交付后将结束履约计时并推进流程，不能撤销。'
+            : '确认开始办理此请求？开始后申请人将无法直接取消。'}
+        </Modal>
+      </Space>
+    );
+  }
 
   const renderActions = (task: ProvisioningTask) => {
     if (!canProvision) return '-';
@@ -261,8 +312,8 @@ const ServiceRequestProvisioningPanel: React.FC<ServiceRequestProvisioningPanelP
         <>
           <Title level={4}>交付操作</Title>
           <Alert
-            title='审批已全部通过'
-            description='该服务为人工履约项，不涉及云资源自动创建，请由服务台按流程处理'
+            title='请核对交付方式'
+            description='未识别到可用的交付方式，请联系服务台检查目录配置。'
             type='info'
             showIcon
           />

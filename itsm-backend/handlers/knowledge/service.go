@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"sort"
 	"strings"
+	"time"
 
 	"go.uber.org/zap"
 	"itsm-backend/common"
@@ -97,27 +98,27 @@ func (s *Service) filterReadable(ctx context.Context, tenantID int, articles []*
 // 因此复核动作不可能夹带未经审校的内容改动。
 // SubmitReview 作者提交文章送审。
 func (s *Service) SubmitReview(ctx context.Context, articleID, tenantID, operatorID int, comment string) (*Article, error) {
-	return s.applyReview(ctx, articleID, tenantID, operatorID, ReviewActionSubmit, comment)
+	return s.applyReview(ctx, articleID, tenantID, operatorID, ReviewActionSubmit, comment, nil)
 }
 
 // ApproveReview 评审人通过。
 func (s *Service) ApproveReview(ctx context.Context, articleID, tenantID, reviewerID int, comment string) (*Article, error) {
-	return s.applyReview(ctx, articleID, tenantID, reviewerID, ReviewActionApprove, comment)
+	return s.applyReview(ctx, articleID, tenantID, reviewerID, ReviewActionApprove, comment, nil)
 }
 
 // RejectReview 评审人驳回。必须给理由（ReviewRequiresComment）。
 func (s *Service) RejectReview(ctx context.Context, articleID, tenantID, reviewerID int, comment string) (*Article, error) {
-	return s.applyReview(ctx, articleID, tenantID, reviewerID, ReviewActionReject, comment)
+	return s.applyReview(ctx, articleID, tenantID, reviewerID, ReviewActionReject, comment, nil)
 }
 
 // WithdrawReview 作者撤回送审。
 func (s *Service) WithdrawReview(ctx context.Context, articleID, tenantID, operatorID int, comment string) (*Article, error) {
-	return s.applyReview(ctx, articleID, tenantID, operatorID, ReviewActionWithdraw, comment)
+	return s.applyReview(ctx, articleID, tenantID, operatorID, ReviewActionWithdraw, comment, nil)
 }
 
 // RepublishReview 已通过内容被修改后重新送审。
 func (s *Service) RepublishReview(ctx context.Context, articleID, tenantID, operatorID int, comment string) (*Article, error) {
-	return s.applyReview(ctx, articleID, tenantID, operatorID, ReviewActionRepubish, comment)
+	return s.applyReview(ctx, articleID, tenantID, operatorID, ReviewActionRepubish, comment, nil)
 }
 
 // applyReview 执行一次评审动作的统一入口：校验动作合法性、强制意见、
@@ -127,7 +128,7 @@ func (s *Service) RepublishReview(ctx context.Context, articleID, tenantID, oper
 // 等于没有评审——这是知识库可信度最容易塌陷的方式，代码层必须挡住。
 func (s *Service) applyReview(
 	ctx context.Context, articleID, tenantID, operatorID int,
-	action, comment string,
+	action, comment string, expectedUpdatedAt *time.Time,
 ) (*Article, error) {
 	if !IsReviewAction(action) {
 		return nil, common.NewValidationError("未知的评审动作: "+action, nil)
@@ -151,12 +152,15 @@ func (s *Service) applyReview(
 		}
 	}
 
+	if expectedUpdatedAt != nil && !current.UpdatedAt.Equal(*expectedUpdatedAt) {
+		return nil, ErrReviewTransition
+	}
 	toStatus, err := nextReviewStatus(action, current.ReviewStatus)
 	if err != nil {
 		return nil, err
 	}
 
-	updated, err := s.repo.TransitionReview(ctx, articleID, tenantID, operatorID, action, toStatus, comment)
+	updated, err := s.repo.TransitionReview(ctx, current, operatorID, action, toStatus, comment)
 	if err != nil {
 		return nil, err
 	}
@@ -318,12 +322,15 @@ func (s *Service) GetArticle(ctx context.Context, id int, tenantID int) (*Articl
 	return s.ensureArticleReadable(ctx, id, tenantID)
 }
 
-func (s *Service) ListArticles(ctx context.Context, tenantID int, page, size int, category, search, status string) ([]*Article, int, error) {
+func (s *Service) ListArticles(ctx context.Context, tenantID int, page, size int, filter ArticleFilter) ([]*Article, int, error) {
+	if filter.ReviewStatus != "" && NormalizeReviewStatus(filter.ReviewStatus) != filter.ReviewStatus {
+		return nil, 0, common.NewBusinessError(common.ParamErrorCode, "无效的评审状态", "")
+	}
 	vis, err := s.visibilityFor(ctx, tenantID)
 	if err != nil {
 		return nil, 0, err
 	}
-	return s.repo.List(ctx, tenantID, page, size, category, search, status, vis)
+	return s.repo.List(ctx, tenantID, page, size, filter, vis)
 }
 
 func (s *Service) UpdateArticle(ctx context.Context, a *Article) (*Article, error) {
@@ -504,7 +511,7 @@ func (s *Service) SearchArticles(ctx context.Context, tenantID int, query string
 
 	// No RAG service: fall back to the same list path so classification
 	// visibility is enforced here too, not only inside the RAG service.
-	articles, _, err := s.ListArticles(ctx, tenantID, 1, limit, category, query, "published")
+	articles, _, err := s.ListArticles(ctx, tenantID, 1, limit, ArticleFilter{Category: category, Search: query, Status: "published"})
 	if err != nil {
 		return nil, err
 	}

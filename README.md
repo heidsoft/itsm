@@ -21,6 +21,8 @@
 
 [简体中文](./README.md) · [English](./README.en.md)
 
+[快速启动](#快速开始) · [创建第一张工单](#创建第一张工单) · [验证管理功能](#验证管理功能) · [升级指南](./UPGRADE.md)
+
 </div>
 
 ## 社区信号
@@ -55,6 +57,9 @@
   - [环境要求](#环境要求)
   - [使用 Docker 启动开发环境](#使用-docker-启动开发环境)
   - [验证启动结果](#验证启动结果)
+  - [创建第一张工单](#创建第一张工单)
+  - [验证管理功能](#验证管理功能)
+  - [验证审批与人工交付](#验证审批与人工交付)
   - [本机热更新开发](#本机热更新开发)
   - [可选 AI 与监控组件](#可选-ai-与监控组件)
 - [使用示例](#使用示例)
@@ -101,20 +106,20 @@
 
 | 能力域 | 状态 | 说明 |
 |:---|:---:|:---|
-| 工单与事件 | 可用 | 状态流转、分派、SLA、BPMN 绑定、租户隔离已完整。工作台保留领域原始状态，按生命周期阶段筛选列表及总数（见 `TestQueryPhaseFilterSkipsDomainsWithoutMatchingStatuses`） |
+| 工单与事件 | 可用 | 状态流转、分派、SLA、BPMN 绑定、租户隔离已完整。工作台保留领域原始状态，按生命周期阶段筛选列表及总数（见 `TestQueryPhaseFilterSkipsDomainsWithoutMatchingStatuses`）。审批限定本人当前级别的待办（见 `TestTicketApprovalOwnershipRoutes`） |
 | 工单类型与动态表单 | 可用 | 自定义字段、表单 Preset、Workflow/SLA 绑定 |
 | 变更管理 | 可用 | 风险评估、审批链、回滚清单、PIR；提交门禁已收口（关键 CI/开放事件强制 high 风险等级 + 窗口冲突拦截）；审批主链路已原子化，会签/阈值/多级链在审批端点真实生效（未达阈值返回 pending），终态流转与审批链收口同事务；实施结果可如实记录（失败入口 + 失败/回滚原因必填并落 `outcomeNote`，PIR 仅对 completed/rolled_back/failed 开放）；失败可回退可验证——回滚清单逐项确认（done/skipped/failed + 备注/确认人/时间），未确认完所有步骤不许标记已回滚，实施开始后清单锁定；支持按创建人所属部门匹配已部署的 BPMN 流程 |
-| 问题与 Known Error | 可用 | 根因分析、临时方案、关联事件、SLA（与工单/事件同一引擎）、评论、知识沉淀 |
-| 服务目录与请求 | 预览 | 目录管理、请求审批、服务任务；审批由 BPMN 唯一编排（三级审批网关 + 审批计划变量），免审批目录项直接履约；审批入口按当前节点审批人集合门控，非本级审批人看不到审批按钮；交付链路已收口「失败即终态」——执行权原子领取（重复执行 409 不再二次交付）、失败可重试（尝试次数封顶 5 次）、可人工判定并留痕；交付已接阿里云 ECS 真实 Provider（租户凭据库 `secret://` 引用，未配置即失败关闭），目前仅覆盖 ECS，中途失败的回滚补偿尚未实现 |
-| CMDB | 可用 | CI 类型、配置项、关系、拓扑、影响分析 |
+| 问题与 Known Error | 可用 | 根因分析、临时方案、关联事件、SLA（与工单/事件同一引擎）、评论、知识沉淀及评审结果回显（见 `TestProblemKnowledgeRouteContract`） |
+| 服务目录与请求 | 预览 | 目录管理、请求审批、服务任务，审批队列支持跨页处理，人工服务支持开始履约和确认交付（见 `ServiceQueue.test.tsx`、`TestManualDeliveryDetailAndStatus`）；审批由 BPMN 唯一编排（三级审批网关 + 审批计划变量），免审批目录项直接履约；审批入口按当前节点审批人集合门控，非本级审批人看不到审批按钮；交付链路已收口「失败即终态」——执行权原子领取（重复执行 409 不再二次交付）、失败可重试（尝试次数封顶 5 次）、可人工判定并留痕；交付已接阿里云 ECS 真实 Provider（租户凭据库 `secret://` 引用，未配置即失败关闭），目前仅覆盖 ECS，中途失败的回滚补偿尚未实现 |
+| CMDB | 可用 | CI 类型、配置项、关系、拓扑、影响分析。关系页支持服务端搜索根配置项（见 `relationships-search.test.tsx`） |
 | CMDB 云发现 | 预览 | 阿里云/腾讯云/AWS/火山引擎/K8s 五类资源自动发现，差异落云资源后按云服务类型回写配置项（表外类型显式跳过、必填属性凑不齐时转人工补全、资源失联只标同步滞后不改生命周期）；覆盖水位线：中断 scope 断点续扫、缺失判定按窗口水位线（补采不误退役）、连续失败自动重置；主流云 API 无修改时间过滤，增量体现为覆盖进度推进；真实账号验收待做 |
-| BPMN 与审批 | 预览 | 流程定义、实例、任务、变量、执行历史；审批是 BPMN 唯一编排（业务侧无直批通道），三级审批网关 + 审批计划变量驱动，会签/阈值/多级链在审批端点真实生效；审批资格由后端判定并随响应下发，前端据此决定是否渲染审批入口，越权者拿不到可点击的审批按钮 |
+| BPMN 与审批 | 预览 | 多版本定义、按版本读写人工审批配置与 SLA（见 `TestDesignerVersionConfiguration`）、实例、任务、变量、执行历史；审批是 BPMN 唯一编排（业务侧无直批通道），三级审批网关 + 审批计划变量驱动，会签/阈值/多级链在审批端点真实生效；审批资格由后端判定并随响应下发，前端据此决定是否渲染审批入口，越权者拿不到可点击的审批按钮 |
 | SLA | 可用 | 策略、截止时间、预警、违规统计 |
-| 知识与 RAG | 预览 | 文章管理、关键词/向量检索、问答降级、问题→知识沉淀（`POST /problems/:id/knowledge`，草稿进评审流）、发布门禁（未过评审不可发布，通过即入检索、驳回即出检索） |
+| 知识与 RAG | 预览 | 文章管理、评审分页与版本冲突保护（见 `TestStaleReviewCannotPublishOrAppendHistory`）、关键词/向量检索、问答降级、问题→知识沉淀（`POST /problems/:id/knowledge`，草稿进评审流）、发布门禁（未过评审不可发布，通过即入检索、驳回即出检索） |
 | AI 辅助 | 预览 | LLM Gateway、分诊、摘要、RAG |
 | 通知与连接器 | 预览 | 站内通知、投递审计、渠道诊断（通知已达可用）；飞书/企微/钉钉连接器均已实现（预览，部署就绪由 READY 环境变量申报） |
 | 应用市场与扩展交付 | 可用 | 商品目录、版本行与上下架；连接器与技能是可交付类型，技能安装按版本行 `skill://<技能码>` 激活本进程已注册的运行时技能，装不上即 `status=failed` 并给出可用技能码而不是假成功；`POST /marketplace/items/:id/upgrade` 承担升级与回滚（目标版本可点名、更旧即回滚、升级前按目标版本复核依赖、运行态起不来保持原版本），界面侧以弹窗列出该商品已发布版本供选择并写明「从 vX 变更为 vY」后二次确认，换版本会重新装载运行态；`auto_upgrade` 是可生效的显式开关并由 worker 周期执行；`GET /marketplace/dependency-status` 逐条复核存量安装的前置依赖，缺版本声明的存量商品单列 `declaration_missing` 不并入健康；**插件（plugin）暂不交付**——平台没有宿主运行时，安装/升级返回 `501`、上架返回 `400`；技能随发布分发，制品仓库/签名校验/沙箱执行尚未实现 |
-| RBAC/多租户 | 可用 | 角色权限、Endpoint ACL、租户隔离、审计日志 |
+| RBAC/多租户 | 可用 | 角色权限、独立只读权限目录、部门操作权限、租户分页与筛选、Endpoint ACL、租户隔离、审计日志（见 `admin-access-flows.test.tsx`、`TestTenantAdminListHonorsFiltersAndPagination`） |
 | 报表与运营 | 预览 | SLA 与事件局部指标、Dashboard；管理者统一视图 `GET /reports/service-quality` 单请求聚合 KPI/SLA/满意度/趋势与工单/问题/变更统计（行级 tenant/own 口径），报表中心顶部总览已接入，窗口 30/60/90 天可切换 |
 
 > **成熟度说明**：**可用** = 核心功能完整，可进入生产验收；**预览** = 功能已实现但仍在打磨，生产使用前请评估限制条件。详细限制和验收要点见各模块文档。
@@ -125,24 +130,29 @@
 
 ### 环境要求
 
-- Docker Desktop 或Docker Engine，使用 Compose v2.24 及以上版本
-- Git
+- Docker Desktop 或 Docker Engine，使用 Compose v2.24 及以上版本
+- 使用 Git 克隆，或[下载 main 分支 ZIP](https://github.com/heidsoft/itsm/archive/refs/heads/main.zip) 后解压。
 - 建议至少 4 核 CPU、8 GB 内存。首次构建建议预留 20 GB 磁盘空间，并确认 Docker 数据目录和宿主机都有余量。
 
 ### 使用 Docker 启动开发环境
 
-以下是本地开发与生产部署的入口。请**不要**直接执行不带 `-f` 的 `docker compose up`——
-仓库根目录没有默认的 `docker-compose.yml`：
+本地试用选择 `docker-compose.dev.yml`。默认启动 PostgreSQL、Redis、一次性初始化服务、后端和前端。AI、对象存储和监控组件可按需启用。
 
 | 文件 | 用途 |
 |:---|:---|
 | `docker-compose.dev.yml` | 本地开发。核心服务默认启动；`--profile ai` 加 Guidance 和 Ollama，`--profile storage` 加 MinIO，`--profile monitoring` 加 Prometheus + Grafana |
 | `docker-compose.prod.yml` | 生产部署。需要 `.env.prod`，包含 nginx 与后台 worker |
 
+**获取源码**。使用 ZIP 时，解压后进入包含 `Makefile` 和 `docker-compose.dev.yml` 的目录，跳过下面的克隆命令。
+
 ```bash
 git clone https://github.com/heidsoft/itsm.git
 cd itsm
+```
 
+**启动服务**。在项目根目录执行以下命令。
+
+```bash
 make dev-start-docker
 ```
 
@@ -152,7 +162,7 @@ make dev-start-docker
 docker compose -f docker-compose.dev.yml up -d --build --wait --wait-timeout 420
 ```
 
-命令会等待登录页和数据库初始化就绪。成功后打开[登录页](http://localhost:3000/login)。开发端口仅绑定 127.0.0.1。端口占用时，在根目录 `.env` 中按需设置下表变量，每行一项，例如 `DEV_REDIS_PORT=16379`。启动失败时运行 `make dev-status` 和 `make dev-logs` 排查。`itsm-init` 是一次性初始化容器，退出码 0 表示正常完成。
+命令会等待登录页和数据库初始化就绪。本地端口仅绑定 `127.0.0.1`，以下地址使用默认端口。
 
 | 服务 | 地址 |
 |:---|:---|
@@ -163,7 +173,7 @@ docker compose -f docker-compose.dev.yml up -d --build --wait --wait-timeout 420
 | Swagger | <http://localhost:8090/swagger/index.html> |
 | MinIO Console (`storage`) | <http://localhost:9001> |
 
-开发环境默认登录：
+**首次登录**。打开 [本地登录页](http://localhost:3000/login)，使用本地开发账号。
 
 ```text
 用户名：admin
@@ -171,6 +181,54 @@ docker compose -f docker-compose.dev.yml up -d --build --wait --wait-timeout 420
 ```
 
 该账号只用于本地开发，口令是 `docker-compose.dev.yml` 中 `ADMIN_PASSWORD` 的默认值；若你在 `.env` 里自定义了 `ADMIN_PASSWORD`，首次初始化会使用该值。已有数据卷的密码不会随配置修改而重置。生产环境的管理员密码由 `.env.prod` 中的 `ADMIN_PASSWORD` 决定（初始化容器 `itsm-init` 首次启动时写入），请以你自己的 `.env.prod` 为准，不要使用任何文档示例密码。任何可被其他人访问的部署都必须先修改管理员密码、`JWT_SECRET`、数据库、Redis 和对象存储凭据。
+
+### 验证启动结果
+
+```bash
+make dev-status
+make dev-health
+```
+
+健康检查会从前端容器访问登录页和同源 API。看到 `OK /login + /api/v1/readyz` 表示两项检查都通过。没有 Make 时，可执行以下命令。
+
+```bash
+docker compose -f docker-compose.dev.yml ps -a
+docker compose -f docker-compose.dev.yml exec -T itsm-frontend node scripts/dev-ready.mjs
+```
+
+| 现象 | 处理方式 |
+|:---|:---|
+| `itsm-init` 显示 `Exited (0)` | 初始化已完成。它只运行一次，其他四个服务应保持运行。 |
+| 启动超时或健康检查失败 | 用 `make dev-logs` 查看日志，按 Ctrl+C 退出日志跟踪。修复原因后重新执行启动命令。 |
+| 端口被占用 | 在根目录 `.env` 中修改上表对应端口并重新启动。例如设置 `DEV_FRONTEND_PORT=3100` 后访问 `http://localhost:3100/login`。 |
+| 登录后列表为空 | 新装环境只创建基础配置。可以直接建单，也可以按下文导入演示数据。 |
+
+日常停止使用 `make dev-stop-docker`，下次启动保留数据。**`make dev-clean` 会删除本地数据库和对象存储数据**，仅在确认需要重置环境时使用。
+
+### 创建第一张工单
+
+1. 用开发管理员账号登录，打开[创建工单](http://localhost:3000/tickets/create)，填写标题和描述后提交。
+2. 记录工单编号，在详情页依次执行「接单」「解决」「关闭」，按提示填写处理结果和关闭说明。
+3. 刷新详情，确认同一编号的工单仍显示「已关闭」。如果已配置自动分派或审批，先检查当前处理人和待办，再由对应账号继续。
+
+这条路径适合单人试用，不需要预先导入演示数据。多人流程见[验证审批与人工交付](#验证审批与人工交付)。
+
+### 验证管理功能
+
+- **工作流**。在「工作流管理」选择具体版本，打开设计器，保存后重新打开同一版本核对审批人和 SLA。实际任务分派仍按 BPMN 节点配置执行。批量删除确认框逐项列出流程标识和版本。
+- **CMDB**。在「CI 关系管理」输入名称、资产标签或序列号，选择根配置项。搜索只改变候选，选中后才切换关系视图。相同名称可通过 ID 区分。
+- **系统与组织**。配置页只提交修改过的字段。SMTP 密码留空保留原值。查看部门负责人需要用户读取权限，新增、编辑、删除部门分别由后端独立授权。
+- **角色与租户**。仅具备权限目录读取权时可查权限码，查看角色授权还需 `role:read`。租户总数对应当前筛选，状态统计只计算本页。普通租户管理员只能查询本租户。
+
+工作流、部门负责人和系统配置目录每次最多读取 50 页，每页 100 条。超出限制时页面会提示加载失败，避免用不完整数据生成选项或统计。
+
+### 验证审批与人工交付
+
+新装环境的管理员账号可以建单。多人评审需要独立账号。请在本地测试环境创建测试用户，分别登录验证以下流程。
+
+1. **问题转知识**。在问题详情补充根因或解决方案，打开「知识沉淀」并生成草稿。点击「查看」并提交评审。由另一名有知识读写权限的用户打开「知识审核」批准。重新打开问题详情，应显示「已发布」。作者不能自审。
+2. **服务请求审批**。默认三级审批依次需要主管（`manager`）、IT 管理员（`it_admin`）和安全管理员（`security_admin`）。为每一级配置申请人以外的在职审批人。自定义流程按实际审批链配置。提交需要审批的服务后，由各级审批人打开「目录审批」核对申请理由并批准。
+3. **人工交付**。选择类型为 `custom` 的服务。审批结束后，由具备请求写权限且可查看该请求的服务台处理人或管理员打开「服务请求」详情，点击「开始人工履约」。实际办妥后再点击「确认已交付」。申请人可在「我的请求」查看结果。交付确认不可撤回。
 
 ### （可选）填充演示数据（需本机 Go）
 
@@ -183,28 +241,6 @@ make dev-seed-demo   # 幂等，可重复执行
 
 演示数据使用 `INC-DEMO-xxxx` / `PRB-DEMO-xxxx` / `CHG-DEMO-xxxx` 固定编号，
 覆盖事件生命周期各状态（new → escalated → closed）。生产部署**不会**预置这些虚构记录。
-
-### 验证启动结果
-
-```bash
-make dev-status
-make dev-health
-
-curl -f http://localhost:3000/api/v1/readyz
-```
-
-查看日志和停止环境：
-
-```bash
-make dev-logs
-make dev-stop-docker
-```
-
-清理数据卷会删除本地数据库和对象存储数据：
-
-```bash
-make dev-clean
-```
 
 ### 本机热更新开发
 

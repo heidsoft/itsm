@@ -5,7 +5,6 @@ import (
 	"time"
 
 	"itsm-backend/ent"
-	"itsm-backend/ent/schema"
 )
 
 // 批次 3 第 4 步：BPMN 引擎 / 流程定义 / 实例 / 任务 / 版本组的共享值类型与
@@ -20,6 +19,14 @@ import (
 // ---------------------------------------------------------------------------
 // 流程定义
 
+// DesignerApprovalConfig 只开放设计器可编辑的人工审批字段。
+// 自动放行与升级策略不随普通画布保存而改写。
+type DesignerApprovalConfig struct {
+	RequireApproval bool   `json:"requireApproval"`
+	ApprovalType    string `json:"approvalType" binding:"omitempty,oneof=sequential single parallel conditional"`
+	Approvers       []int  `json:"approvers"`
+}
+
 type CreateProcessDefinitionRequest struct {
 	Key              string                 `json:"key" binding:"required"`
 	Name             string                 `json:"name" binding:"required"`
@@ -27,12 +34,12 @@ type CreateProcessDefinitionRequest struct {
 	Category         string                 `json:"category"`
 	BPMNXML          string                 `json:"bpmnXml" binding:"required"`
 	ProcessVariables map[string]interface{} `json:"processVariables"`
-	// ApprovalConfig 流程级审批配置（auto_approve_roles 等），与设计器「流程配置」页签对应，
+	// ApprovalConfig 流程级人工审批配置，与设计器「流程配置」页签对应，
 	// 必须随创建/更新写入对应的 DB 列，否则前端保存会静默丢失。
-	ApprovalConfig *schema.ApprovalConfig `json:"approvalConfig"`
-	SLAConfig      map[string]interface{} `json:"slaConfig"`
-	TenantID       int                    `json:"tenantId" binding:"required"`
-	Publish        bool                   `json:"publish"`
+	ApprovalConfig *DesignerApprovalConfig `json:"approvalConfig"`
+	SLAConfig      map[string]interface{}  `json:"slaConfig"`
+	TenantID       int                     `json:"tenantId" binding:"required"`
+	Publish        bool                    `json:"publish"`
 }
 
 type UpdateProcessDefinitionRequest struct {
@@ -42,9 +49,9 @@ type UpdateProcessDefinitionRequest struct {
 	BPMNXML          string                 `json:"bpmnXml"`
 	ProcessVariables map[string]interface{} `json:"processVariables"`
 	IsActive         *bool                  `json:"isActive"`
-	// ApprovalConfig 非 nil 时整体替换流程级审批配置（读改写由前端负责）。
-	ApprovalConfig *schema.ApprovalConfig `json:"approvalConfig"`
-	SLAConfig      map[string]interface{} `json:"slaConfig"`
+	// ApprovalConfig 只更新设计器管理的字段，保留运行时策略。
+	ApprovalConfig *DesignerApprovalConfig `json:"approvalConfig"`
+	SLAConfig      map[string]interface{}  `json:"slaConfig"`
 	// CandidateDefinition is the AI-generated business contract. It is kept
 	// alongside the BPMN draft so publishing can enforce the same safety gate
 	// after a human edits the diagram.

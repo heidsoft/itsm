@@ -425,3 +425,38 @@ func TestGetTenant_CrossTenantForbidden(t *testing.T) {
 	assert.Equal(t, http.StatusForbidden, w.Code)
 	m.AssertNotCalled(t, "GetTenant", mock.Anything, mock.Anything)
 }
+
+func TestTenantAdminListHonorsFiltersAndPagination(t *testing.T) {
+	for _, tc := range []struct {
+		query       string
+		total, page int
+	}{
+		{"search=other-company", 0, 1}, {"status=suspended", 0, 1}, {"type=msp_provider", 0, 1}, {"page=2", 1, 2},
+	} {
+		t.Run(tc.query, func(t *testing.T) {
+			m := &mockTenantService{}
+			h := newTenantHandler(m)
+			own := sampleTenant()
+			own.ID = 2
+			own.Status = "active"
+			own.Type = "standard"
+			m.On("GetTenant", mock.Anything, 2).Return(own, nil).Once()
+
+			w, c := doJSONAs(h, http.MethodGet, "/api/v1/tenants?"+tc.query, "", "admin", 2)
+			h.ListTenants(c)
+			require.Equal(t, 200, w.Code)
+			var res struct {
+				Code int
+				Data dto.TenantListResponse
+			}
+			require.NoError(t, json.Unmarshal(w.Body.Bytes(), &res))
+			require.Zero(t, res.Code)
+			require.NotNil(t, res.Data.Items)
+			require.Empty(t, res.Data.Items)
+			require.Equal(t, tc.total, res.Data.Total)
+			require.Equal(t, tc.page, res.Data.Page)
+			m.AssertNotCalled(t, "ListTenants", mock.Anything, mock.Anything)
+			m.AssertExpectations(t)
+		})
+	}
+}

@@ -25,6 +25,7 @@ export interface ServiceRequest {
    * 决定是否渲染「通过/拒绝」按钮——只按状态渲染会让越权者看到必然失败的入口。
    */
   canApprove?: boolean;
+  manualDeliveryTarget?: 'provisioning' | 'delivered';
   version: number;
   processorId?: number;
   approvedAt?: string;

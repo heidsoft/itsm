@@ -445,10 +445,12 @@ func TestTenantService_ListTenants_Search(t *testing.T) {
 	defer client.Close()
 
 	// 创建租户
+	domain := "branch.example.test"
 	req1 := &dto.CreateTenantRequest{
-		Name: "科技公司",
-		Code: "TECH-CO",
-		Type: "standard",
+		Domain: &domain,
+		Name:   "科技公司",
+		Code:   "TECH-CO",
+		Type:   "standard",
 	}
 	_, err := service.CreateTenant(ctx, req1)
 	require.NoError(t, err)
@@ -473,6 +475,12 @@ func TestTenantService_ListTenants_Search(t *testing.T) {
 	assert.Equal(t, 1, total)
 	assert.Len(t, tenants, 1)
 	assert.Equal(t, "科技公司", tenants[0].Name)
+	req.Search = "branch.example"
+	matches, n, err := service.ListTenants(ctx, req)
+	require.NoError(t, err)
+	require.Equal(t, 1, n)
+	require.Len(t, matches, 1)
+	require.Equal(t, domain, matches[0].Domain)
 }
 
 // ==================== 更新租户测试 ====================

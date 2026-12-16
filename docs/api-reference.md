@@ -601,6 +601,10 @@ Content-Type: application/json
 
 ### 工单流转操作
 
+`GET /tickets/{id}/workflow/state` 和 `GET /tickets/{id}/workflow/state-v2` 需要 `ticket:read`。仅当本人是当前级别的待审人且非申请人时，响应的 `data` 才包含整数 `pendingApprovalId`。同级有多条本人待审记录时返回 ID 最小的一条。操作前还须检查 `availableActions` 和 `ticket:approve` 权限。
+
+通过或驳回当前审批均可提交到 `POST /tickets/workflow/approve`，请求体包含 `ticketId`、`approvalId`（取自 `pendingApprovalId`）、`action`（`approve` 或 `reject`）和 `comment`。工单已驳回、关闭或取消，前级仍在待审，或并发写入时记录已变更，返回 HTTP 409。客户端应刷新状态，禁止通过直接修改工单状态替代审批。
+
 ```http
 POST /tickets/workflow/accept
 POST /tickets/workflow/reject
@@ -1377,6 +1381,17 @@ Authorization: Bearer <accessToken>
 - 工单不存在或跨租户 `200` + `found=false`（消息「工单不存在或不属于该租户」），不暴露 ID 可枚举信号；未认证 `401`。
 - 回归见 `itsm-backend/handlers/sla/compliance_unbound_test.go`（未绑定 / 单侧绑定两态）、`compliance_violation_test.go`（违规落库与幂等）。
 
+### 服务请求人工履约
+
+`GET /service-requests/{id}` 对可见的 `custom` 类型请求按操作人资格和当前状态返回可选字段 `manualDeliveryTarget`。未提供该字段时隐藏人工履约入口。客户端还需检查 `service_request:write`。
+
+| 当前状态 | manualDeliveryTarget | 含义 |
+|---|---|---|
+| `security_approved` | `provisioning` | 开始办理 |
+| `provisioning` | `delivered` | 确认已实际交付，进入终态 |
+
+`PUT /service-requests/{id}/status` 用请求体 `{"status":"provisioning"}` 或 `{"status":"delivered"}` 提交。接口校验写权限、操作人及合法迁移。越级交付返回 HTTP 409，重复提交当前状态不会重写办理时间或重复推进流程。确认前应核对服务请求编号及交付结果。
+
 ### 交付任务失败恢复
 
 ```http
@@ -1386,7 +1401,7 @@ Authorization: Bearer <accessToken>
 Content-Type: application/json
 ```
 
-权限码均为 `service_request:write`——交付会真实创建云资源，读权限不携带这种副作用。
+两个任务操作均需 `service_request:provision` 权限。
 
 `retry` 请求体 `{reason?}`（可选，记录在命令 payload 的 `retryReason` 里，便于区分自动重试与人工重试）：
 
@@ -1986,9 +2001,15 @@ Authorization: Bearer <accessToken>
 Query Parameters:
 - page: 页码
 - pageSize: 每页数量
-- categoryId: 分类过滤
+- category: 分类名称
 - search: 搜索关键词
+- status: draft 或 published
+- reviewStatus: draft、under_review、approved 或 rejected
 ```
+
+`status` 筛选是否已发布，`reviewStatus` 筛选评审阶段。两者可以组合。不支持的非空评审阶段返回 HTTP 400、业务码 1001。筛选条件与租户、分类可见性一起在统计及分页之前生效。按创建时间降序、ID 降序排列。列表项的 `isAuthor` 表示当前访问者是否为作者，作者不得批准或驳回自己的文章。
+
+`GET /problems/{id}/knowledge` 的关联文章同样提供 `reviewStatus`、`isPublished` 和可选的 `publishedVersion`。知识仓储未配置时返回 HTTP 503，跨租户问题返回 HTTP 404。
 
 ### 获取知识文章详情
 
@@ -2065,6 +2086,8 @@ Authorization: Bearer <accessToken>
 ```
 
 ### 发布与评审（发布门禁）
+
+评审动作请求体支持可选的 `expectedUpdatedAt`。请原样传回列表或详情中的 `updatedAt`（RFC 3339，保留小数秒精度）。文章已变更时返回 HTTP 409、业务码 4090，客户端应重新读取正文再决策。旧客户端省略该字段时仍检查服务端读取到写入之间的并发冲突。成功响应包含文章详情字段及原有评审信息。
 
 知识文章的对外可见性不是独立开关，而是评审结果的投影（`review_status → is_published`）。
 发布端点对未通过评审的文章返回 `409 / 4090`，不再接受直接发布草稿——
@@ -2427,6 +2450,24 @@ DELETE /api/v1/change-review/members/{id}          # 需要 change:write
 - 列表内部会按租户谓词读用户详情；历史脏数据（成员行指向他租用户）在列表中静默跳过。
 
 ## 工作流接口
+
+### BPMN 设计器与版本
+
+`GET /api/v1/bpmn/process-definitions/{key}?version=1.0.0` 返回指定版本。不传版本时读取最新版。列表省略配置和 XML 内容。复制指定版本使用 `POST /api/v1/bpmn/process-definitions/{key}/clone?version=1.0.0`。
+
+新建、更新和发布流程定义时，可在请求体提供 `approvalConfig` 和 `slaConfig`。例如，更新已有草稿可以提交以下请求。
+
+```http
+PUT /api/v1/bpmn/process-definitions/example?version=1.0.0
+Content-Type: application/json
+
+{
+  "approvalConfig": {"requireApproval": true, "approvalType": "parallel", "approvers": []},
+  "slaConfig": {"responseTimeHours": 4, "resolutionTimeHours": 24}
+}
+```
+
+提交 `approvalConfig` 时整体替换这三个设计器字段。审批人使用不重复的数字用户 ID，非本租户或已停用的用户返回 HTTP 400。省略整个配置对象则保留原值。自动审批与升级策略由服务端保留。流程级配置不代替 BPMN 用户任务的候选人或候选组。
 
 ### BPMN 流程实例寻址键（`/api/v1/bpmn/process-instances/{id}` 家族）
 
@@ -4487,6 +4528,8 @@ Authorization: Bearer <accessToken>
 
 ## 租户管理接口
 
+`GET /tenants?page=1&pageSize=10&search=example` 需要 `tenant:read`，支持 `status`、`type` 过滤和名称、编码、域名搜索。页长默认 10，最大 100。普通租户管理员只在本租户内筛选。页码超出结果范围时 `items` 为 `[]`，`total` 仍为过滤后的可见总数。
+
 ### 创建租户
 
 创建租户与产品基线安装命令在同一事务中提交：命令入队失败会连同租户创建一起回滚，
@@ -4543,6 +4586,8 @@ Authorization: Bearer <accessToken>
 
 ## 系统配置接口
 
+读取需要 `system_config:read`，更新需要 `system_config:write`。列表、详情和更新回执中 `smtpPassword` 的 `value` 固定为空字符串。保留密码时请省略该项。更新已有配置时省略 `value`、`valueType` 或 `description` 会保留对应值，显式空字符串表示清空。批量更新请求体是数组，任一写入失败则整批回滚。
+
 ### 获取系统配置列表
 
 ```http
@@ -4583,18 +4628,10 @@ PUT /system-configs/batch
 Authorization: Bearer <accessToken>
 Content-Type: application/json
 
-{
-  "configs": [
-    {
-      "key": "config1",
-      "value": "value1"
-    },
-    {
-      "key": "config2",
-      "value": "value2"
-    }
-  ]
-}
+[
+  {"key": "systemName", "value": "企业服务台"},
+  {"key": "sessionTimeout", "value": "60"}
+]
 ```
 
 ### 获取系统运行状态

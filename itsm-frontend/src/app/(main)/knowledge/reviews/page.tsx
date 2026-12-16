@@ -1,6 +1,6 @@
 'use client';
 
-import React, { useState, useEffect, useCallback } from 'react';
+import React, { useState, useRef, Suspense } from 'react';
 import {
   Card,
   Table,
@@ -14,39 +14,29 @@ import {
   Divider,
   Empty,
   Typography,
-  Tabs,
+  Alert,
+  Spin,
 } from 'antd';
-import { Pencil, Eye, Clock, MessageSquare, AlertCircle, CheckCircle, XCircle } from 'lucide-react';
-import { useRouter } from 'next/navigation';
+import { Eye, Clock, AlertCircle, CheckCircle, XCircle } from 'lucide-react';
+import { useSearchParams } from 'next/navigation';
+import { useQueryClient } from '@tanstack/react-query';
+import {
+  useApprovalScope,
+  useKnowledgeQueue,
+  useQueuePagination,
+  useClampQueuePage,
+} from '@/lib/hooks/use-approval-queues';
+import { usePermissions } from '@/lib/hooks/use-permissions';
+import { PERM } from '@/lib/permissions';
+import { ApiRequestError } from '@/lib/api/http-client';
 import { PageContainer } from '@/components/layout/PageContainer';
 import { SafeContent } from '@/components/common/SafeContent';
 import { KnowledgeBaseApi } from '@/lib/api/knowledge-base-api';
-import { ArticleStatus } from '@/types/knowledge-base';
-import type { ReviewArticleRequest } from '@/types/knowledge-base';
-
-// 本地定义的类型以匹配API响应
-interface ArticleItem {
-  id: number | string;
-  title: string;
-  content: string;
-  summary?: string;
-  category?: string;
-  tags?: string[];
-  /** 后端 review_status 的真实值（draft/under_review/approved/rejected） */
-  reviewStatus?: KnowledgeReviewStatus;
-  /** 对外可见投影，由 reviewStatus 派生 */
-  isPublished?: boolean;
-  author?: string;
-  authorName?: string;
-  authorId?: number;
-  submittedAt?: string;
-  createdAt?: string;
-  updatedAt?: string;
-}
-import { useI18n } from '@/lib/i18n/useI18n';
 import dayjs from 'dayjs';
 import type { ColumnsType } from 'antd/es/table';
 import { KnowledgeReviewStatus } from '@/types/knowledge-base';
+
+type ArticleItem = Awaited<ReturnType<typeof KnowledgeBaseApi.getArticles>>['items'][number];
 
 const { Text, Paragraph } = Typography;
 
@@ -67,18 +57,46 @@ const isPendingReview = (reviewStatus?: string): boolean =>
   reviewStatus === KnowledgeReviewStatus.UNDER_REVIEW;
 
 export default function KnowledgeReviewListPage() {
-  const router = useRouter();
-  const { t } = useI18n();
-  const { message } = App.useApp();
+  return (
+    <Suspense fallback={<Spin />}>
+      <ReviewQueue />
+    </Suspense>
+  );
+}
 
-  // 列表初值必须为 true：mount 必定发起首次拉取，初值 false 会让首帧直接渲染
-  // 「暂没有待审核的文章」的空态（Table 分支根本不渲染）。
-  const [listLoading, setListLoading] = useState(true);
-  const [articles, setArticles] = useState<ArticleItem[]>([]);
-  const [total, setTotal] = useState(0);
-  const [page, setPage] = useState(1);
-  const [pageSize, setPageSize] = useState(10);
-  const [statusFilter, setStatusFilter] = useState<string | undefined>(undefined);
+function ReviewQueue() {
+  const scope = useApprovalScope();
+  if (!scope[0] || !scope[1])
+    return <Alert type='warning' title='请登录并选择租户后查看评审队列' />;
+  return <ScopedQueue key={scope.join('/')} tenantId={scope[0]} actorId={scope[1]} />;
+}
+
+function ScopedQueue({
+  tenantId,
+  actorId,
+}: {
+  tenantId?: number | string;
+  actorId?: number | string;
+}) {
+  const { message } = App.useApp();
+  const { hasPermission } = usePermissions();
+  const canWrite = hasPermission(PERM.knowledge.write);
+  const canReview = (article: ArticleItem | null) =>
+    canWrite && article?.isAuthor === false && isPendingReview(article.reviewStatus);
+  const params = useSearchParams();
+  const requested = params.get('reviewStatus');
+  const statusFilter =
+    Object.values(KnowledgeReviewStatus).find(v => v === requested) ??
+    KnowledgeReviewStatus.UNDER_REVIEW;
+  const { page, pageSize, changePage } = useQueuePagination();
+  const client = useQueryClient();
+  const queueKey = ['knowledge-reviews', tenantId, actorId] as const;
+  const queue = useKnowledgeQueue(page, pageSize, statusFilter);
+  const articles = queue.data?.items ?? [];
+  const total = queue.data?.total ?? 0;
+  const listLoading = queue.isPending || queue.isFetching;
+  useClampQueuePage(page, pageSize, listLoading || queue.isError ? undefined : total, changePage);
+
   const [detailModalVisible, setDetailModalVisible] = useState(false);
   const [reviewModalVisible, setReviewModalVisible] = useState(false);
   const [selectedArticle, setSelectedArticle] = useState<ArticleItem | null>(null);
@@ -86,64 +104,52 @@ export default function KnowledgeReviewListPage() {
   const [reviewComment, setReviewComment] = useState('');
   const [submitting, setSubmitting] = useState(false);
 
-  const fetchArticles = useCallback(async () => {
-    setListLoading(true);
-    try {
-      const response = await KnowledgeBaseApi.getArticles({
-        page,
-        pageSize,
-        status: statusFilter as unknown as ArticleStatus,
-      });
-      // 过滤出待审核的文章（兼容下划线/驼峰两种历史取值）
-      const items = (response.items ?? []) as unknown as ArticleItem[];
-      // 用真实 reviewStatus 过滤，不再读不存在的 a.status。
-      const pendingReview = items.filter(a => isPendingReview(a.reviewStatus));
-
-      if (isPendingReview(statusFilter) || !statusFilter) {
-        setArticles(pendingReview);
-        setTotal(pendingReview.length);
-      } else {
-        setArticles(items);
-        setTotal(response.total || 0);
-      }
-    } catch (error) {
-      console.error('Failed to fetch articles:', error);
-      message.error('获取文章列表失败');
-    } finally {
-      setListLoading(false);
-    }
-  }, [page, pageSize, statusFilter]);
-
-  useEffect(() => {
-    fetchArticles();
-  }, [fetchArticles]);
-
+  const inFlight = useRef(false);
   const handleReview = async () => {
-    if (!selectedArticle) return;
+    if (!selectedArticle || !canReview(selectedArticle) || inFlight.current) return;
+    if (!selectedArticle.updatedAt) {
+      message.error('文章缺少版本信息，请刷新列表');
+      return;
+    }
+    const comment = reviewComment.trim();
+    if (reviewAction === 'reject' && !comment) {
+      message.error('驳回必须填写评审意见');
+      return;
+    }
+    inFlight.current = true;
     setSubmitting(true);
     try {
-      // 驳回必须给理由：后端 ReviewRequiresComment 会拒绝空意见，
-      // 前端先拦一道给出明确提示，而不是等一次 400。
-      if (reviewAction === 'reject' && !reviewComment.trim()) {
-        message.error('驳回必须填写评审意见');
-        return;
-      }
-
       const id = String(selectedArticle.id);
       // 此前调用的 /review/decision 后端从未注册（断链），改为按动作打真实端点。
       if (reviewAction === 'approve') {
-        await KnowledgeBaseApi.approveReview(id, reviewComment || undefined);
+        await KnowledgeBaseApi.approveReview(id, comment || undefined, selectedArticle.updatedAt);
       } else {
-        await KnowledgeBaseApi.rejectReview(id, reviewComment);
+        await KnowledgeBaseApi.rejectReview(id, comment, selectedArticle.updatedAt);
       }
       message.success(reviewAction === 'approve' ? '已批准并发布' : '已驳回');
       setReviewModalVisible(false);
       setSelectedArticle(null);
       setReviewComment('');
-      fetchArticles();
+      await Promise.all([
+        client.invalidateQueries({ queryKey: queueKey }),
+        client.invalidateQueries({ queryKey: ['problem-knowledge', tenantId, actorId] }),
+      ]);
     } catch (error: unknown) {
-      message.error((error instanceof Error ? error.message : undefined) || '操作失败');
+      if (error instanceof ApiRequestError && error.status === 409) {
+        message.warning('文章或评审状态已变化，请重新查看后再评审');
+        setReviewModalVisible(false);
+        setSelectedArticle(null);
+        setReviewComment('');
+        await client.invalidateQueries({ queryKey: queueKey });
+      } else {
+        message.error(
+          error instanceof ApiRequestError && error.status === 403
+            ? '无权评审这篇文章'
+            : '评审提交失败，意见已保留，请重试'
+        );
+      }
     } finally {
+      inFlight.current = false;
       setSubmitting(false);
     }
   };
@@ -166,7 +172,7 @@ export default function KnowledgeReviewListPage() {
         <div>
           <Text strong>{title}</Text>
           {record.summary && (
-            <Paragraph type="secondary" ellipsis={{ rows: 1 }} className="text-xs mt-1">
+            <Paragraph type='secondary' ellipsis={{ rows: 1 }} className='text-xs mt-1'>
               {record.summary}
             </Paragraph>
           )}
@@ -181,8 +187,8 @@ export default function KnowledgeReviewListPage() {
     },
     {
       title: '作者',
-      dataIndex: 'authorName',
-      key: 'authorName',
+      dataIndex: 'author',
+      key: 'author',
       width: 120,
     },
     {
@@ -193,9 +199,9 @@ export default function KnowledgeReviewListPage() {
       render: (reviewStatus: string) => getStatusTag(reviewStatus),
     },
     {
-      title: '最近评审时间',
-      dataIndex: 'reviewedAt',
-      key: 'reviewedAt',
+      title: '更新时间',
+      dataIndex: 'updatedAt',
+      key: 'updatedAt',
       width: 180,
       render: (date: string) => (date ? dayjs(date).format('YYYY-MM-DD HH:mm') : '-'),
     },
@@ -206,7 +212,7 @@ export default function KnowledgeReviewListPage() {
       render: (_, record) => (
         <Space>
           <Button
-            type="link"
+            type='link'
             icon={<Eye />}
             onClick={() => {
               setSelectedArticle(record);
@@ -215,10 +221,13 @@ export default function KnowledgeReviewListPage() {
           >
             查看
           </Button>
-          {isPendingReview(record.reviewStatus) && (
+          {record.isAuthor && isPendingReview(record.reviewStatus) && (
+            <Text type='secondary'>等待他人评审</Text>
+          )}
+          {canReview(record) && (
             <>
               <Button
-                type="link"
+                type='link'
                 icon={<CheckCircle />}
                 onClick={() => {
                   setSelectedArticle(record);
@@ -229,7 +238,7 @@ export default function KnowledgeReviewListPage() {
                 批准
               </Button>
               <Button
-                type="link"
+                type='link'
                 danger
                 icon={<XCircle />}
                 onClick={() => {
@@ -247,37 +256,47 @@ export default function KnowledgeReviewListPage() {
     },
   ];
 
-  const statusOptions: Array<{ value: KnowledgeReviewStatus | string; label: string }> = [
+  const statusOptions: Array<{ value: KnowledgeReviewStatus; label: string }> = [
     { value: KnowledgeReviewStatus.UNDER_REVIEW, label: '待审核' },
     { value: KnowledgeReviewStatus.APPROVED, label: '已通过' },
     { value: KnowledgeReviewStatus.REJECTED, label: '已驳回' },
     { value: KnowledgeReviewStatus.DRAFT, label: '草稿' },
-    { value: 'rejected', label: '已拒绝' },
-    { value: ArticleStatus.DRAFT, label: '草稿' },
   ];
 
   return (
-    <PageContainer title="知识库审核" description="审核待发布的知识文章">
-      <Card className="shadow-sm rounded-lg">
-        <div className="mb-4">
+    <PageContainer title='知识库审核' description='审核待发布的知识文章'>
+      <Card className='shadow-sm rounded-lg'>
+        <div className='mb-4'>
           <Space wrap>
             <Select
-              placeholder="状态筛选"
+              placeholder='状态筛选'
               value={statusFilter}
-              onChange={setStatusFilter}
-              allowClear
+              aria-label='评审状态'
+              onChange={value => changePage(1, pageSize, value)}
               options={statusOptions}
               style={{ width: 150 }}
             />
-            <Button onClick={fetchArticles}>刷新</Button>
+            <Button onClick={() => void queue.refetch()} loading={queue.isFetching}>
+              刷新
+            </Button>
           </Space>
         </div>
 
-        {articles.length > 0 || listLoading ? (
+        {queue.isError ? (
+          <Alert
+            type='error'
+            showIcon
+            title={
+              queue.error instanceof ApiRequestError && queue.error.status === 403
+                ? '没有查看知识文章的权限'
+                : '无法读取评审列表，请刷新重试'
+            }
+          />
+        ) : articles.length > 0 || listLoading ? (
           <Table
             columns={columns}
             dataSource={articles}
-            rowKey="id"
+            rowKey='id'
             loading={listLoading}
             pagination={{
               current: page,
@@ -287,8 +306,7 @@ export default function KnowledgeReviewListPage() {
               showQuickJumper: true,
               showTotal: total => `共 ${total} 条记录`,
               onChange: (p, ps) => {
-                setPage(p);
-                setPageSize(ps);
+                changePage(ps === pageSize ? p : 1, ps);
               },
             }}
           />
@@ -306,23 +324,22 @@ export default function KnowledgeReviewListPage() {
 
       {/* 文章详情弹窗 */}
       <Modal
-        title="文章详情"
+        title='文章详情'
         open={detailModalVisible}
         onCancel={() => {
           setDetailModalVisible(false);
           setSelectedArticle(null);
         }}
         footer={[
-          <Button key="close" onClick={() => setDetailModalVisible(false)}>
+          <Button key='close' onClick={() => setDetailModalVisible(false)}>
             关闭
           </Button>,
-          isPendingReview(selectedArticle?.reviewStatus) && (
+          canReview(selectedArticle) && (
             <Button
-              key="reject"
+              key='reject'
               danger
               onClick={() => {
                 setDetailModalVisible(false);
-                setSelectedArticle(selectedArticle);
                 setReviewAction('reject');
                 setReviewModalVisible(true);
               }}
@@ -330,13 +347,12 @@ export default function KnowledgeReviewListPage() {
               拒绝
             </Button>
           ),
-          isPendingReview(selectedArticle?.reviewStatus) && (
+          canReview(selectedArticle) && (
             <Button
-              key="approve"
-              type="primary"
+              key='approve'
+              type='primary'
               onClick={() => {
                 setDetailModalVisible(false);
-                setSelectedArticle(selectedArticle);
                 setReviewAction('approve');
                 setReviewModalVisible(true);
               }}
@@ -349,20 +365,18 @@ export default function KnowledgeReviewListPage() {
       >
         {selectedArticle && (
           <div>
-            <Descriptions column={2} bordered size="small">
-              <Descriptions.Item label="标题" span={2}>
+            <Descriptions column={2} bordered size='small'>
+              <Descriptions.Item label='标题' span={2}>
                 {selectedArticle.title}
               </Descriptions.Item>
-              <Descriptions.Item label="分类">{selectedArticle.category || '-'}</Descriptions.Item>
-              <Descriptions.Item label="评审状态">
+              <Descriptions.Item label='分类'>{selectedArticle.category || '-'}</Descriptions.Item>
+              <Descriptions.Item label='评审状态'>
                 {getStatusTag(selectedArticle.reviewStatus ?? KnowledgeReviewStatus.DRAFT)}
               </Descriptions.Item>
-              <Descriptions.Item label="作者">
-                {selectedArticle.authorName || selectedArticle.author || '-'}
-              </Descriptions.Item>
-              <Descriptions.Item label="提交时间">
-                {selectedArticle.submittedAt
-                  ? dayjs(selectedArticle.submittedAt).format('YYYY-MM-DD HH:mm')
+              <Descriptions.Item label='作者'>{selectedArticle.author || '-'}</Descriptions.Item>
+              <Descriptions.Item label='更新时间'>
+                {selectedArticle.updatedAt
+                  ? dayjs(selectedArticle.updatedAt).format('YYYY-MM-DD HH:mm')
                   : '-'}
               </Descriptions.Item>
             </Descriptions>
@@ -378,12 +392,9 @@ export default function KnowledgeReviewListPage() {
               <>
                 <Divider>内容预览</Divider>
                 <SafeContent
-                  className="prose max-w-none"
+                  className='prose max-w-none'
                   sanitizeHtml
-                  content={
-                    selectedArticle.content.substring(0, 500) +
-                    (selectedArticle.content.length > 500 ? '...' : '')
-                  }
+                  content={selectedArticle.content}
                 />
               </>
             )}
@@ -406,35 +417,38 @@ export default function KnowledgeReviewListPage() {
       <Modal
         title={
           <Space>
-            <AlertCircle
-              style={{ color: reviewAction === 'approve' ? '#52c41a' : '#ff4d4f' }}
-            />
+            <AlertCircle style={{ color: reviewAction === 'approve' ? '#52c41a' : '#ff4d4f' }} />
             {reviewAction === 'approve' ? '批准发布' : '拒绝发布'}
           </Space>
         }
         open={reviewModalVisible}
         onOk={handleReview}
+        cancelButtonProps={{ disabled: submitting }}
         onCancel={() => {
+          if (inFlight.current) return;
           setReviewModalVisible(false);
           setSelectedArticle(null);
           setReviewComment('');
         }}
         okText={reviewAction === 'approve' ? '批准' : '拒绝'}
         okButtonProps={{ danger: reviewAction === 'reject', loading: submitting }}
-        cancelText="取消"
+        cancelText='取消'
       >
-        <div className="py-4">
-          <p className="mb-4">
+        <div className='py-4'>
+          <div className='max-h-72 overflow-auto mb-4 border border-gray-200 rounded p-3'>
+            <SafeContent sanitizeHtml content={selectedArticle?.content ?? ''} />
+          </div>
+          <p className='mb-4'>
             确定要{reviewAction === 'approve' ? '批准' : '拒绝'}发布文章 &quot;
             <Text strong>{selectedArticle?.title}</Text>&quot; 吗？
           </p>
           <div>
-            <Text type="secondary" className="mb-2 block">
-              审核意见（可选）：
+            <Text type='secondary' className='mb-2 block'>
+              {reviewAction === 'reject' ? '驳回意见（必填）' : '评审意见（可选）'}
             </Text>
             <textarea
-              className="w-full border rounded p-2 min-h-[80px]"
-              placeholder="请输入审核意见..."
+              className='w-full border rounded p-2 min-h-[80px]'
+              placeholder='请输入审核意见...'
               value={reviewComment}
               onChange={e => setReviewComment(e.target.value)}
             />

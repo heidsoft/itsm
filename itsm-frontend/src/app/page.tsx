@@ -243,26 +243,22 @@ export default function HomePage() {
                 <div className="text-gray-500 mb-1"># 进入项目目录</div>
 				<div className="text-green-400 mb-3">$ cd itsm</div>
 				<div className="text-gray-500 mb-1"># 启动本地开发环境</div>
-				<div className="text-green-400 mb-3">$ cp .env.dev.example .env</div>
 				<div className="text-green-400 mb-3">$ make dev-start-docker</div>
                 <div className="text-gray-500 mb-1"># 访问应用</div>
-                <div className="text-blue-400">$ open http://localhost:3000</div>
+                <div className="text-blue-400">$ open http://localhost:3000/login</div>
               </div>
             </div>
 
             <div className="mt-6 flex items-start gap-3 bg-blue-50 border border-blue-100 rounded-lg p-4">
               <CheckCircle2 className="w-5 h-5 text-blue-600 flex-shrink-0 mt-0.5" />
               <div className="text-sm text-blue-800">
-                {/* 公开落地页对未认证访客可见：演示凭据只在本地开发构建里出现。
-                    与登录页 (auth)/login/page.tsx 使用同一套 NODE_ENV 门控；生产口径按
-                    README 与 docker-compose.prod.yml：管理员由 itsm-init 依 .env.prod 的
-                    ADMIN_PASSWORD 创建，bootstrap token 是可选流程（默认未启用），不是默认模型。 */}
                 {process.env.NODE_ENV === 'development' ? (
                   <>
-                    <p className="font-medium mb-1">本地开发默认账户</p>
+                    <p className="font-medium mb-1">本地开发登录</p>
                     <p>
-                      仅本地开发环境可使用 <code className="bg-blue-100 px-1.5 py-0.5 rounded text-blue-900">admin</code> /{' '}
-                      <code className="bg-blue-100 px-1.5 py-0.5 rounded text-blue-900">admin123</code>。请勿在任何可被其他人访问的部署中保留该账号。
+                      初始账号为 <code>admin</code>。默认密码见 README 的「快速开始」。
+                      如已自定义，请使用首次初始化时设置的 <code>ADMIN_PASSWORD</code>。
+                      修改 .env 不会重置已有账号的密码。
                     </p>
                   </>
                 ) : (

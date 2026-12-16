@@ -150,3 +150,29 @@ describe('WorkflowProperties 版本「查看」与「切换到此版本」必须
     expect(onSwitchVersion).toHaveBeenCalledWith('v2');
   });
 });
+
+it('清空 SLA 输入不写入默认值，提交的小时数为数字', async () => {
+  const onUpdateSLA = jest.fn();
+  const user = userEvent.setup();
+  render(<WorkflowProperties {...baseProps} mode="config" onUpdateSLA={onUpdateSLA} />);
+  const field = screen.getByLabelText('响应时间（小时）');
+  await user.type(field, '6');
+  expect(onUpdateSLA).toHaveBeenLastCalledWith({ responseTimeHours: 6 });
+  await user.clear(field);
+  expect(onUpdateSLA).toHaveBeenCalledTimes(1);
+});
+
+it('编辑历史版本时可以切回已启用的版本', async () => {
+  const onSwitchVersion = jest.fn();
+  render(
+    <WorkflowProperties
+      {...baseProps}
+      workflow={{ id: 'wf1', version: '1' } as never}
+      onSwitchVersion={onSwitchVersion}
+    />
+  );
+  expect(screen.getByText('正在编辑').parentElement).toHaveTextContent('版本 1');
+  expect(screen.getByText('已启用').parentElement).toHaveTextContent('版本 2');
+  await userEvent.click(screen.getByRole('button', { name: /切换到此版本/ }));
+  expect(onSwitchVersion).toHaveBeenCalledWith('v2');
+});

@@ -406,3 +406,55 @@ func TestApproveTicket_LegacyUnboundFallsBackToCounting(t *testing.T) {
 	require.NoError(t, err)
 	assert.Zero(t, decisionCount)
 }
+
+func TestApproveTicketRequiresCurrentLevelAndPendingRecord(t *testing.T) {
+	t.Setenv("ITSM_APPROVAL_BPMN_FIRST", "false")
+	client := newApprovalBridgeTestClient(t, "ticket_approval_level_guard")
+	tenantID, actorID := setupBridgeTenantAndActor(t, client, "approval-level")
+	svc := NewTicketWorkflowService(client, zaptest.NewLogger(t).Sugar())
+	ctx := context.Background()
+	tk, first := createBridgeTestTicketWithApproval(t, client, tenantID, actorID, "level")
+	second, err := client.TicketApproval.Create().SetTenantID(tenantID).SetTicketID(tk.ID).
+		SetLevel(2).SetLevelName("二级审批").SetApproverID(actorID).SetStatus("pending").Save(ctx)
+	require.NoError(t, err)
+	req := &dto.ApproveTicketRequest{TicketID: tk.ID, ApprovalID: second.ID, Action: "approve"}
+	var conflict *common.BusinessError
+	require.ErrorAs(t, svc.ApproveTicket(ctx, req, actorID, tenantID), &conflict)
+	require.Equal(t, common.ConflictCode, conflict.Code)
+	require.Zero(t, client.TicketWorkflowRecord.Query().CountX(ctx))
+	require.Equal(t, "pending", client.TicketApproval.GetX(ctx, second.ID).Status)
+	req.ApprovalID = first.ID
+	require.NoError(t, svc.ApproveTicket(ctx, req, actorID, tenantID))
+	// 模拟旧请求已经读到 pending，写入前另一请求已提交。
+	req.Action = "reject"
+	err = svc.syncTicketApprovalTx(ctx, client, req, actorID, tenantID, first, "rejected")
+	require.ErrorAs(t, err, &conflict)
+	require.Equal(t, common.ConflictCode, conflict.Code)
+	require.Equal(t, "approved", client.TicketApproval.GetX(ctx, first.ID).Status)
+	require.Equal(t, "pending", client.TicketApproval.GetX(ctx, second.ID).Status)
+	require.Equal(t, 1, client.TicketWorkflowRecord.Query().CountX(ctx))
+}
+
+func TestApproveTicketRejectStopsLaterLevels(t *testing.T) {
+	t.Setenv("ITSM_APPROVAL_BPMN_FIRST", "false")
+	client := newApprovalBridgeTestClient(t, "ticket_rejected_guard")
+	tenantID, actorID := setupBridgeTenantAndActor(t, client, "approval-reject")
+	svc := NewTicketWorkflowService(client, zaptest.NewLogger(t).Sugar())
+	ctx := context.Background()
+	tk, first := createBridgeTestTicketWithApproval(t, client, tenantID, actorID, "reject")
+	second := client.TicketApproval.Create().SetTenantID(tenantID).SetTicketID(tk.ID).
+		SetLevel(2).SetLevelName("二级审批").SetApproverID(actorID).SetStatus("pending").SaveX(ctx)
+	req := &dto.ApproveTicketRequest{TicketID: tk.ID, ApprovalID: first.ID, Action: "reject", Comment: "信息不全"}
+	require.NoError(t, svc.ApproveTicket(ctx, req, actorID, tenantID))
+	state, err := svc.GetTicketWorkflowStateV2(ctx, tk.ID, actorID, tenantID)
+	require.NoError(t, err)
+	assert.False(t, state.CanApprove)
+	assert.Nil(t, state.PendingApprovalID)
+	assert.Equal(t, dto.ApprovalStatusRejected, *state.ApprovalStatus)
+	req.ApprovalID, req.Action = second.ID, "approve"
+	var conflict *common.BusinessError
+	require.ErrorAs(t, svc.ApproveTicket(ctx, req, actorID, tenantID), &conflict)
+	require.Equal(t, common.ConflictCode, conflict.Code)
+	require.Equal(t, "rejected", client.Ticket.GetX(ctx, tk.ID).Status)
+	require.Equal(t, 1, client.TicketWorkflowRecord.Query().CountX(ctx))
+}

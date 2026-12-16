@@ -90,25 +90,42 @@ func TestTicketApprovalOwnershipRoutes(t *testing.T) {
 			body := fmt.Sprintf(`{"ticketId":%d,"approvalId":%d,"action":"approve","reason":"review","comment":"review"}`, ticket.ID, approval.ID)
 			token, err := middleware.GenerateAccessToken(tc.actor.userID, tc.actor.username, "super_admin", tc.actor.tenantID, ticketCCListSecret, time.Hour)
 			require.NoError(t, err)
-			if tc.actor.userID == tenant.admin.userID && tc.endpoint == "approve" {
+			if !tc.bound {
 				stateReq := httptest.NewRequest(http.MethodGet, fmt.Sprintf("/api/v1/tickets/%d/workflow/state-v2", ticket.ID), nil)
 				stateReq.Header.Set("Authorization", "Bearer "+token)
 				stateResponse := httptest.NewRecorder()
 				router.ServeHTTP(stateResponse, stateReq)
-				require.Equal(t, http.StatusOK, stateResponse.Code, stateResponse.Body.String())
 				var stateEnvelope rawEnvelope
 				require.NoError(t, json.Unmarshal(stateResponse.Body.Bytes(), &stateEnvelope))
-				require.Zero(t, stateEnvelope.Code)
-				var state struct {
-					TicketID         int      `json:"ticketId"`
-					CanApprove       bool     `json:"canApprove"`
-					AvailableActions []string `json:"availableActions"`
+				require.NotContains(t, stateResponse.Body.String(), "passwordHash")
+				require.NotContains(t, stateResponse.Body.String(), "tenant_id")
+				if tc.actor.tenantID != tenant.tenantID {
+					require.Equal(t, http.StatusNotFound, stateResponse.Code)
+					require.Equal(t, common.NotFoundCode, stateEnvelope.Code)
+					require.NotContains(t, stateResponse.Body.String(), "pendingApprovalId")
+				} else {
+					require.Equal(t, http.StatusOK, stateResponse.Code, stateResponse.Body.String())
+					require.Zero(t, stateEnvelope.Code)
+					var state struct {
+						TicketID          int      `json:"ticketId"`
+						PendingApprovalID *int     `json:"pendingApprovalId"`
+						CanApprove        bool     `json:"canApprove"`
+						AvailableActions  []string `json:"availableActions"`
+					}
+					require.NoError(t, json.Unmarshal(stateEnvelope.Data, &state))
+					require.Equal(t, ticket.ID, state.TicketID)
+					if tc.actor.userID == tc.assignee.userID && tc.actor.userID != ticket.RequesterID {
+						require.True(t, state.CanApprove)
+						require.Equal(t, &approval.ID, state.PendingApprovalID)
+						require.Contains(t, state.AvailableActions, "approve")
+						require.Contains(t, state.AvailableActions, "approve_reject")
+					} else {
+						require.False(t, state.CanApprove)
+						require.NotContains(t, string(stateEnvelope.Data), "pendingApprovalId")
+						require.NotContains(t, state.AvailableActions, "approve")
+						require.NotContains(t, state.AvailableActions, "approve_reject")
+					}
 				}
-				require.NoError(t, json.Unmarshal(stateEnvelope.Data, &state))
-				require.Equal(t, ticket.ID, state.TicketID)
-				require.False(t, state.CanApprove)
-				require.NotContains(t, state.AvailableActions, "approve")
-				require.NotContains(t, state.AvailableActions, "approve_reject")
 			}
 			req := httptest.NewRequest(http.MethodPost, "/api/v1/tickets/workflow/"+tc.endpoint, strings.NewReader(body))
 			req.Header.Set("Content-Type", "application/json")

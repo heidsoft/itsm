@@ -23,7 +23,7 @@ describe('TenantAPI', () => {
     it('should get tenants with params', async () => {
       const expected = { tenants: [], total: 0 };
       mockGet.mockResolvedValue(expected);
-      const res = await TenantAPI.getTenants({ page: 1, pageSize: 10 } as any);
+      const res = await TenantAPI.getTenants({ page: 1, pageSize: 10 });
       expect(mockGet).toHaveBeenCalledWith('/api/v1/tenants', { page: 1, pageSize: 10 });
       expect(res).toEqual(expected);
     });

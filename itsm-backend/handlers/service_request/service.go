@@ -1348,6 +1348,10 @@ func (s *Service) UpdateStatus(ctx context.Context, id, tenantID, actorID int, a
 	} else if !isServiceRequestOperator(actorRole) {
 		return common.NewForbiddenError("Only service operators can update fulfillment status")
 	}
+	// 重复确认不能重写时间或再次推进 SLA 和流程。
+	if req.Status == status {
+		return nil
+	}
 	// 手工置为已交付必须有交付证据：有交付任务的申请须存在一条 succeeded 任务，
 	// 否则 operator 可以凭空制造「已交付」并污染 SLA resolution 与 BPMN 交付节点
 	// （delivered 是不可逆终态，无法事后纠错）。零任务的人工履约形态不受影响。
@@ -1473,6 +1477,20 @@ func isServiceRequestAdmin(role string) bool {
 func isServiceRequestOperator(role string) bool {
 	role = strings.ToLower(strings.TrimSpace(role))
 	return isServiceRequestAdmin(role) || role == RoleAgent || role == RoleTechnician
+}
+
+// manualDeliveryTarget 仅为明确的人工服务给出下一步，未知类型不推断交付方式。
+func manualDeliveryTarget(status, catalogType, actorRole string) string {
+	if catalogType != "custom" || !isServiceRequestOperator(actorRole) {
+		return ""
+	}
+	switch status {
+	case SRStatusSecurityApproved:
+		return SRStatusProvisioning
+	case SRStatusProvisioning:
+		return SRStatusDelivered
+	}
+	return ""
 }
 
 func isValidServiceRequestOperationalTransition(current, next string) bool {

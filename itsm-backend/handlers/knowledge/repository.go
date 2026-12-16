@@ -11,13 +11,21 @@ type Visibility struct {
 	ViewerUserID     int
 }
 
+// ArticleFilter 将发布状态与评审阶段分开，二者可独立或组合查询。
+type ArticleFilter struct {
+	Category     string
+	Search       string
+	Status       string
+	ReviewStatus string
+}
+
 // Repository interface for Knowledge domain
 type Repository interface {
 	Create(ctx context.Context, a *Article) (*Article, error)
 	Get(ctx context.Context, id int, tenantID int) (*Article, error)
 	// List 的可见性过滤在 SQL 层完成：先过滤再分页，total 才代表
 	// 当前访问者真正能看到的条数；先分页后过滤会让分页语义失真。
-	List(ctx context.Context, tenantID int, page, size int, category, search, status string, vis Visibility) ([]*Article, int, error)
+	List(ctx context.Context, tenantID int, page, size int, filter ArticleFilter, vis Visibility) ([]*Article, int, error)
 	Update(ctx context.Context, a *Article) (*Article, error)
 	// PublishWithPointer 发布文章并建立「线上版本」指针：同事务内为即将上线的
 	// 正文落版本快照、把 published_version 指向它、翻 is_published。
@@ -38,7 +46,7 @@ type Repository interface {
 	// 为什么不放 service：状态流转必须与流水写入在**同一事务**里，
 	// 否则会出现「状态已改但审计没记」或反之的可追溯性缺口。
 	// toStatus 传空串表示不动 review_status（仅记流水），用于纯审计场景。
-	TransitionReview(ctx context.Context, id, tenantID, operatorID int, action, toStatus, comment string) (*Article, error)
+	TransitionReview(ctx context.Context, expected *Article, operatorID int, action, toStatus, comment string) (*Article, error)
 	// ListReviews 返回文章的评审历史，时间倒序。
 	ListReviews(ctx context.Context, articleID, tenantID, page, pageSize int) ([]*ReviewRecord, int, error)
 	// ListVersions 返回文章的版本快照，按版本号倒序（最新在前）。

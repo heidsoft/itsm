@@ -44,18 +44,7 @@ func (h *Handler) ListConfigs(c *gin.Context) {
 
 	configResponses := make([]dto.SystemConfigResponse, len(configs))
 	for i, cfg := range configs {
-		configResponses[i] = dto.SystemConfigResponse{
-			ID:          cfg.ID,
-			Key:         cfg.Key,
-			Value:       cfg.Value,
-			ValueType:   cfg.ValueType,
-			Category:    cfg.Category,
-			Description: cfg.Description,
-			CreatedBy:   cfg.CreatedBy,
-			TenantID:    cfg.TenantID,
-			CreatedAt:   cfg.CreatedAt,
-			UpdatedAt:   cfg.UpdatedAt,
-		}
+		configResponses[i] = dto.ToSystemConfigResponse(cfg)
 	}
 
 	common.Success(c, dto.SystemConfigListResponse{
@@ -86,18 +75,7 @@ func (h *Handler) GetConfig(c *gin.Context) {
 		return
 	}
 
-	common.Success(c, dto.SystemConfigResponse{
-		ID:          config.ID,
-		Key:         config.Key,
-		Value:       config.Value,
-		ValueType:   config.ValueType,
-		Category:    config.Category,
-		Description: config.Description,
-		CreatedBy:   config.CreatedBy,
-		TenantID:    config.TenantID,
-		CreatedAt:   config.CreatedAt,
-		UpdatedAt:   config.UpdatedAt,
-	})
+	common.Success(c, dto.ToSystemConfigResponse(config))
 }
 
 // GetConfigByKey 根据key获取配置
@@ -115,18 +93,7 @@ func (h *Handler) GetConfigByKey(c *gin.Context) {
 		return
 	}
 
-	common.Success(c, dto.SystemConfigResponse{
-		ID:          config.ID,
-		Key:         config.Key,
-		Value:       config.Value,
-		ValueType:   config.ValueType,
-		Category:    config.Category,
-		Description: config.Description,
-		CreatedBy:   config.CreatedBy,
-		TenantID:    config.TenantID,
-		CreatedAt:   config.CreatedAt,
-		UpdatedAt:   config.UpdatedAt,
-	})
+	common.Success(c, dto.ToSystemConfigResponse(config))
 }
 
 // UpdateConfig 更新配置
@@ -154,18 +121,7 @@ func (h *Handler) UpdateConfig(c *gin.Context) {
 		return
 	}
 
-	common.Success(c, dto.SystemConfigResponse{
-		ID:          config.ID,
-		Key:         config.Key,
-		Value:       config.Value,
-		ValueType:   config.ValueType,
-		Category:    config.Category,
-		Description: config.Description,
-		CreatedBy:   config.CreatedBy,
-		TenantID:    config.TenantID,
-		CreatedAt:   config.CreatedAt,
-		UpdatedAt:   config.UpdatedAt,
-	})
+	common.Success(c, dto.ToSystemConfigResponse(config))
 }
 
 // BatchUpdateConfigs 批量更新配置
@@ -189,18 +145,7 @@ func (h *Handler) BatchUpdateConfigs(c *gin.Context) {
 
 	configResponses := make([]dto.SystemConfigResponse, len(configs))
 	for i, cfg := range configs {
-		configResponses[i] = dto.SystemConfigResponse{
-			ID:          cfg.ID,
-			Key:         cfg.Key,
-			Value:       cfg.Value,
-			ValueType:   cfg.ValueType,
-			Category:    cfg.Category,
-			Description: cfg.Description,
-			CreatedBy:   cfg.CreatedBy,
-			TenantID:    cfg.TenantID,
-			CreatedAt:   cfg.CreatedAt,
-			UpdatedAt:   cfg.UpdatedAt,
-		}
+		configResponses[i] = dto.ToSystemConfigResponse(cfg)
 	}
 
 	common.Success(c, configResponses)

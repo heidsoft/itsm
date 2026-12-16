@@ -1,5 +1,8 @@
 'use client';
 
+import { usePermissions } from '@/lib/hooks/use-permissions';
+import { PERM } from '@/lib/permissions';
+
 import {
   Building2,
   AlertCircle,
@@ -41,6 +44,7 @@ import {
   DatePicker,
   Drawer,
   Descriptions,
+  Alert,
 } from 'antd';
 import type { ColumnsType } from 'antd/es/table';
 import { TenantAPI } from '@/lib/api/tenant-api';
@@ -54,7 +58,6 @@ import {
 } from '@/lib/tenant/tenant-display';
 
 const { Title, Text } = Typography;
-
 
 const getTenantStatusConfig = (t: TranslatorFn) => ({
   active: {
@@ -70,7 +73,6 @@ const getTenantStatusConfig = (t: TranslatorFn) => ({
   expired: { label: t('tenants.statusLabels.expired'), color: 'error', icon: AlertCircle },
   deleted: { label: t('tenants.statusLabels.deleted'), color: 'default', icon: AlertCircle },
 });
-
 
 type TenantStatusKey = 'active' | 'suspended' | 'expired' | 'deleted';
 
@@ -92,7 +94,13 @@ type TenantFormValues = {
 };
 
 export default function TenantManagement() {
-  const { message } = App.useApp();
+  const { message, modal } = App.useApp();
+  const { hasPermission } = usePermissions();
+  const canWrite = hasPermission(PERM.tenant.write);
+  const canReplay = hasPermission(PERM.system.write);
+  const [listFailed, setListFailed] = useState(false);
+  const [pageSize, setPageSize] = useState(10);
+  const [pageNumber, setPageNumber] = useState(1);
   const { t } = useI18n();
   const TENANT_STATUS = getTenantStatusConfig(t);
   // 显式标注类型：getTenantTypeConfig 返回 Record<string, ...>，标注成
@@ -124,12 +132,19 @@ export default function TenantManagement() {
     expired: 0,
   });
 
+  const filter = JSON.stringify([debouncedSearchTerm, statusFilter, typeFilter]);
+  const previousFilter = useRef(filter);
+  const page = previousFilter.current === filter ? pageNumber : 1;
+
   // 加载租户数据
   const loadTenants = async () => {
     const seq = ++loadSeqRef.current;
     setListLoading(true);
+    setListFailed(false);
     try {
       const response = await TenantAPI.getTenants({
+        page,
+        pageSize,
         search: debouncedSearchTerm || undefined,
         status: statusFilter !== 'all' ? statusFilter : undefined,
         type: typeFilter !== 'all' ? typeFilter : undefined,
@@ -139,12 +154,16 @@ export default function TenantManagement() {
 
       // 不再 `as Tenant[]` 强转：接口返回的就是 TenantListResponse.items，
       // 强转正是此前「类型与真实响应不一致却无人发现」的根源（缺陷 O8）。
+      if (!response.items.length && page > 1) {
+        setPageNumber(Math.max(1, Math.ceil(response.total / pageSize)));
+        return;
+      }
       setTenants(response.items);
       // 后台串行补齐当前页初始化状态：不阻塞表格渲染，单元格按需点亮
       void loadInitStatusesFor(response.items);
 
       // 计算统计数据
-      const total = response.items.length;
+      const total = response.total;
       const active = response.items.filter(
         (item: { status: string }) => item.status === 'active'
       ).length;
@@ -163,7 +182,7 @@ export default function TenantManagement() {
       });
     } catch (error) {
       if (seq !== loadSeqRef.current) return;
-      message.error(t('tenants.loadFailed'));
+      setListFailed(true);
     } finally {
       if (seq === loadSeqRef.current) setListLoading(false);
     }
@@ -171,19 +190,38 @@ export default function TenantManagement() {
 
   // 初始化加载数据
   useEffect(() => {
-    loadTenants();
-  }, [debouncedSearchTerm, statusFilter, typeFilter]);
+    previousFilter.current = filter;
+    setPageNumber(page);
+    void loadTenants();
+    return () => {
+      loadSeqRef.current += 1;
+    };
+  }, [filter, page, pageSize]);
 
   // 处理保存租户
   const handleSaveTenant = async () => {
+    if (!canWrite || actionLoading) return;
     setActionLoading(true);
     try {
       const values = (await form.validateFields()) as TenantFormValues;
+      const changedStatus = !!selectedTenant && values.status !== selectedTenant.status;
+      if (
+        changedStatus &&
+        values.status !== 'active' &&
+        !(await modal.confirm({
+          title: `确认更改租户「${selectedTenant.name}」的状态？`,
+          content: `更改后租户 ${selectedTenant.code} 下的用户可能无法使用服务。`,
+          okText: '确认更改',
+          cancelText: '取消',
+          okButtonProps: { danger: true },
+        }))
+      )
+        return;
       const payload = {
         name: values.name,
         domain: values.domain,
         type: values.type,
-        status: values.status,
+        status: selectedTenant && !changedStatus ? undefined : values.status,
         expiresAt: values.expiresAt ? values.expiresAt.toISOString() : undefined,
       };
 
@@ -237,6 +275,18 @@ export default function TenantManagement() {
   };
 
   const handleChangeTenantStatus = async (tenant: Tenant, status: TenantStatusKey) => {
+    if (!canWrite || actionLoading) return;
+    if (
+      status === 'suspended' &&
+      !(await modal.confirm({
+        title: `暂停租户「${tenant.name}」？`,
+        content: `租户 ${tenant.code} 下的用户将无法正常使用服务。`,
+        okText: '确认暂停',
+        cancelText: '取消',
+        okButtonProps: { danger: true },
+      }))
+    )
+      return;
     setActionLoading(true);
     try {
       await TenantAPI.updateTenant(tenant.id, { status });
@@ -276,9 +326,18 @@ export default function TenantManagement() {
 
   const handleReplayInstallation = async () => {
     const entry = initDrawerTenant ? initStatuses[initDrawerTenant.id] : undefined;
-    if (!entry || typeof entry === 'string' || !entry.commandId) {
+    if (!canReplay || replaying || !entry || typeof entry === 'string' || !entry.commandId) {
       return;
     }
+    if (
+      !(await modal.confirm({
+        title: `重试「${initDrawerTenant?.name}」的初始化？`,
+        content: '系统将使用原命令重试安装租户基线配置。',
+        okText: '重试安装',
+        cancelText: '取消',
+      }))
+    )
+      return;
     setReplaying(true);
     try {
       await TenantAPI.replayInitializationCommand(entry.commandId);
@@ -298,13 +357,13 @@ export default function TenantManagement() {
       key: 'info',
       width: 200,
       render: (_: unknown, record: Tenant) => (
-        <div className="flex items-center">
-          <div className="flex-shrink-0 h-10 w-10 rounded-full bg-blue-100 flex items-center justify-center">
-            <Building2 className="h-5 w-5 text-blue-600" />
+        <div className='flex items-center'>
+          <div className='flex-shrink-0 h-10 w-10 rounded-full bg-blue-100 flex items-center justify-center'>
+            <Building2 className='h-5 w-5 text-blue-600' />
           </div>
-          <div className="ml-4">
-            <div className="text-sm font-medium text-gray-900">{record.name}</div>
-            <div className="text-sm text-gray-500">
+          <div className='ml-4'>
+            <div className='text-sm font-medium text-gray-900'>{record.name}</div>
+            <div className='text-sm text-gray-500'>
               {record.code} • {record.domain || ''}
             </div>
           </div>
@@ -316,11 +375,11 @@ export default function TenantManagement() {
       key: 'type-status',
       width: 120,
       render: (_: unknown, record: Tenant) => (
-        <div className="space-y-1">
+        <div className='space-y-1'>
           <Tag color={resolveTenantType(TENANT_TYPES, record.type).color}>
             {resolveTenantType(TENANT_TYPES, record.type).label}
           </Tag>
-          <div className="flex items-center">
+          <div className='flex items-center'>
             <Tag color={TENANT_STATUS[record.status]?.color || 'default'}>
               {TENANT_STATUS[record.status]?.label || record.status}
             </Tag>
@@ -333,14 +392,14 @@ export default function TenantManagement() {
       key: 'usage',
       width: 130,
       render: (_: unknown, record: Tenant) => (
-        <div className="space-y-1">
-          <div className="flex items-center">
-            <Users className="w-4 h-4 mr-1 text-gray-400" />
+        <div className='space-y-1'>
+          <div className='flex items-center'>
+            <Users className='w-4 h-4 mr-1 text-gray-400' />
             <span>
               {record.userCount ?? '—'} {t('tenants.usage.users')}
             </span>
           </div>
-          <div className="text-xs text-gray-500">
+          <div className='text-xs text-gray-500'>
             {record.ticketCount ?? '—'} {t('tenants.usage.tickets')}
           </div>
         </div>
@@ -352,8 +411,8 @@ export default function TenantManagement() {
       dataIndex: 'expiresAt',
       width: 150,
       render: (expiresAt: string) => (
-        <div className="flex items-center">
-          <Calendar className="w-4 h-4 mr-1 text-gray-400" />
+        <div className='flex items-center'>
+          <Calendar className='w-4 h-4 mr-1 text-gray-400' />
           {formatDateTime(expiresAt) || t('tenants.usage.none')}
         </div>
       ),
@@ -365,29 +424,31 @@ export default function TenantManagement() {
       render: (_: unknown, record: Tenant) => {
         const entry = initStatuses[record.id];
         if (entry === 'loading') {
-          return <Text type="secondary">{t('tenants.initialization.querying')}</Text>;
+          return <Text type='secondary'>{t('tenants.initialization.querying')}</Text>;
         }
         if (entry === 'error') {
           return (
-            <Button type="link" size="small" onClick={() => void loadInitStatus(record.id)}>
+            <Button type='link' size='small' onClick={() => void loadInitStatus(record.id)}>
               {t('tenants.initialization.retry')}
             </Button>
           );
         }
         if (!entry) {
           return (
-            <Button type="link" size="small" onClick={() => void openInitDrawer(record)}>
+            <Button type='link' size='small' onClick={() => void openInitDrawer(record)}>
               {t('tenants.initialization.query')}
             </Button>
           );
         }
         const failed = entry.components.filter(item => !item.verified);
         return (
-          <div className="space-y-1">
+          <div className='space-y-1'>
             <Tag color={entry.ready ? 'success' : 'error'}>
-              {entry.ready ? t('tenants.initialization.baselineReady') : t('tenants.initialization.itemsNotReady', { count: failed.length })}
+              {entry.ready
+                ? t('tenants.initialization.baselineReady')
+                : t('tenants.initialization.itemsNotReady', { count: failed.length })}
             </Tag>
-            <Button type="link" size="small" onClick={() => void openInitDrawer(record)}>
+            <Button type='link' size='small' onClick={() => void openInitDrawer(record)}>
               {t('tenants.initialization.details')}
             </Button>
           </div>
@@ -399,119 +460,139 @@ export default function TenantManagement() {
       key: 'actions',
       width: 120,
       render: (_: unknown, record: Tenant) => (
-        <Space size="small">
-          <Tooltip title={t('tenants.actions.edit')}>
-            <Button
-              aria-label={t('tenants.actions.edit')}
-              type="text"
-              icon={<Edit className="w-4 h-4" />}
-              onClick={() => openTenantModal(record)}
-            />
-          </Tooltip>
-          <Tooltip title={t('tenants.actions.view')}>
-            <Button
-              aria-label={t('tenants.actions.view')}
-              type="text"
-              icon={<Eye className="w-4 h-4" />}
-              onClick={() => openTenantModal(record, true)}
-            />
-          </Tooltip>
-          {record.status === 'active' ? (
-            record.code === 'default' ? (
-              <Tooltip title={t('tenants.actions.cannotPauseDefault')}>
-                <Button aria-label={t('tenants.actions.cannotPauseDefault')} type="text" disabled icon={<PauseCircle className="w-4 h-4" />} />
-              </Tooltip>
-            ) : (
-              <Tooltip title={t('tenants.actions.pause')}>
-                <Button
-                  aria-label={t('tenants.actions.pause')}
-                  type="text"
-                  icon={<PauseCircle className="w-4 h-4" />}
-                  onClick={() => handleChangeTenantStatus(record, 'suspended')}
-                />
-              </Tooltip>
-            )
-          ) : (
-            <Tooltip title={t('tenants.actions.resume')}>
+        <Space size='small'>
+          {canWrite && (
+            <Tooltip title={t('tenants.actions.edit')}>
               <Button
-                aria-label={t('tenants.actions.resume')}
-                type="text"
-                icon={<PlayCircle className="w-4 h-4" />}
-                onClick={() => handleChangeTenantStatus(record, 'active')}
+                aria-label={t('tenants.actions.edit')}
+                type='text'
+                icon={<Edit className='w-4 h-4' />}
+                onClick={() => openTenantModal(record)}
               />
             </Tooltip>
           )}
-          {record.code === 'default' ? (
-            <Tooltip title={t('tenants.actions.cannotDeleteDefault')}>
-              <Button aria-label={t('tenants.actions.cannotDeleteDefault')} type="text" danger disabled icon={<Trash2 className="w-4 h-4" />} />
-            </Tooltip>
-          ) : (
-            <Popconfirm
-              title={t('tenants.confirmDelete')}
-              description={t('tenants.deleteWarning')}
-              onConfirm={() => handleDeleteTenant(record.id)}
-              okText={t('common.confirm')}
-              cancelText={t('common.cancel')}
-            >
-              <Tooltip title={t('tenants.actions.delete')}>
-                <Button aria-label={t('tenants.actions.delete')} type="text" danger icon={<Trash2 className="w-4 h-4" />} />
+          <Tooltip title={t('tenants.actions.view')}>
+            <Button
+              aria-label={t('tenants.actions.view')}
+              type='text'
+              icon={<Eye className='w-4 h-4' />}
+              onClick={() => openTenantModal(record, true)}
+            />
+          </Tooltip>
+          {canWrite &&
+            (record.status === 'active' ? (
+              record.code === 'default' ? (
+                <Tooltip title={t('tenants.actions.cannotPauseDefault')}>
+                  <Button
+                    aria-label={t('tenants.actions.cannotPauseDefault')}
+                    type='text'
+                    disabled
+                    icon={<PauseCircle className='w-4 h-4' />}
+                  />
+                </Tooltip>
+              ) : (
+                <Tooltip title={t('tenants.actions.pause')}>
+                  <Button
+                    aria-label={t('tenants.actions.pause')}
+                    type='text'
+                    icon={<PauseCircle className='w-4 h-4' />}
+                    onClick={() => handleChangeTenantStatus(record, 'suspended')}
+                  />
+                </Tooltip>
+              )
+            ) : (
+              <Tooltip title={t('tenants.actions.resume')}>
+                <Button
+                  aria-label={t('tenants.actions.resume')}
+                  type='text'
+                  icon={<PlayCircle className='w-4 h-4' />}
+                  onClick={() => handleChangeTenantStatus(record, 'active')}
+                />
               </Tooltip>
-            </Popconfirm>
-          )}
+            ))}
+          {canWrite &&
+            (record.code === 'default' ? (
+              <Tooltip title={t('tenants.actions.cannotDeleteDefault')}>
+                <Button
+                  aria-label={t('tenants.actions.cannotDeleteDefault')}
+                  type='text'
+                  danger
+                  disabled
+                  icon={<Trash2 className='w-4 h-4' />}
+                />
+              </Tooltip>
+            ) : (
+              <Popconfirm
+                title={t('tenants.confirmDelete')}
+                description={`${record.name}（${record.code}） — ${t('tenants.deleteWarning')}`}
+                onConfirm={() => handleDeleteTenant(record.id)}
+                okText={t('common.confirm')}
+                cancelText={t('common.cancel')}
+              >
+                <Tooltip title={t('tenants.actions.delete')}>
+                  <Button
+                    aria-label={t('tenants.actions.delete')}
+                    type='text'
+                    danger
+                    icon={<Trash2 className='w-4 h-4' />}
+                  />
+                </Tooltip>
+              </Popconfirm>
+            ))}
         </Space>
       ),
     },
   ];
 
   return (
-    <div className="space-y-6">
+    <div className='space-y-6'>
       <div>
-        <Title level={2} className="!mb-2">
-          <Building2 className="inline-block w-6 h-6 mr-2" />
+        <Title level={2} className='!mb-2'>
+          <Building2 className='inline-block w-6 h-6 mr-2' />
           {t('tenants.title')}
         </Title>
-        <Text type="secondary">{t('tenants.description')}</Text>
+        <Text type='secondary'>{t('tenants.description')}</Text>
       </div>
 
       {/* 统计卡片 */}
       {/* 统计卡片必须门控：还没拉到数据时渲染成「租户总数 0」会被误读成「没有租户」 */}
-      {!listLoading && (
+      {!listLoading && !listFailed && (
         <Row gutter={[16, 16]}>
           <Col xs={24} sm={12} lg={6}>
-            <Card className="enterprise-card">
+            <Card className='enterprise-card'>
               <Statistic
                 title={t('tenants.totalTenants')}
                 value={stats.total}
-                prefix={<Building2 className="w-5 h-5" />}
+                prefix={<Building2 className='w-5 h-5' />}
               />
             </Card>
           </Col>
           <Col xs={24} sm={12} lg={6}>
-            <Card className="enterprise-card">
+            <Card className='enterprise-card'>
               <Statistic
-                title={t('tenants.activeTenants')}
+                title={`${t('tenants.activeTenants')}（本页）`}
                 value={stats.active}
-                prefix={<CheckCircle className="w-5 h-5" />}
+                prefix={<CheckCircle className='w-5 h-5' />}
                 styles={{ content: { color: '#52c41a' } }}
               />
             </Card>
           </Col>
           <Col xs={24} sm={12} lg={6}>
-            <Card className="enterprise-card">
+            <Card className='enterprise-card'>
               <Statistic
-                title={t('tenants.suspendedTenants')}
+                title={`${t('tenants.suspendedTenants')}（本页）`}
                 value={stats.suspended}
-                prefix={<AlertCircle className="w-5 h-5" />}
+                prefix={<AlertCircle className='w-5 h-5' />}
                 styles={{ content: { color: '#faad14' } }}
               />
             </Card>
           </Col>
           <Col xs={24} sm={12} lg={6}>
-            <Card className="enterprise-card">
+            <Card className='enterprise-card'>
               <Statistic
-                title={t('tenants.expiredTenants')}
+                title={`${t('tenants.expiredTenants')}（本页）`}
                 value={stats.expired}
-                prefix={<Clock className="w-5 h-5" />}
+                prefix={<Clock className='w-5 h-5' />}
                 styles={{ content: { color: '#1890ff' } }}
               />
             </Card>
@@ -521,11 +602,11 @@ export default function TenantManagement() {
 
       {/* 搜索和过滤 */}
       <Card>
-        <Row gutter={[16, 16]} align="middle">
+        <Row gutter={[16, 16]} align='middle'>
           <Col xs={24} md={12} lg={8}>
             <Input
               placeholder={t('tenants.searchPlaceholder')}
-              prefix={<Search className="w-4 h-4 text-gray-400" />}
+              prefix={<Search className='w-4 h-4 text-gray-400' />}
               value={searchTerm}
               onChange={e => setSearchTerm(e.target.value)}
               allowClear
@@ -562,52 +643,68 @@ export default function TenantManagement() {
               ]}
             />
           </Col>
-          <Col xs={24} md={4} lg={8} className="text-right">
-            <Button
-              type="primary"
-              icon={<Plus className="w-4 h-4" />}
-              onClick={() => {
-                openTenantModal(null);
-              }}
-            >
-              {t('tenants.create')}
-            </Button>
+          <Col xs={24} md={4} lg={8} className='text-right'>
+            {canWrite && (
+              <Button
+                type='primary'
+                icon={<Plus className='w-4 h-4' />}
+                onClick={() => {
+                  openTenantModal(null);
+                }}
+              >
+                {t('tenants.create')}
+              </Button>
+            )}
           </Col>
         </Row>
       </Card>
 
       {/* 租户列表 */}
-      <Card className="enterprise-card">
-        <Table<Tenant>
-          columns={columns}
-          dataSource={tenants}
-          rowKey="id"
-          loading={listLoading}
-          scroll={{ x: 920 }}
-          pagination={{
-            total: tenants.length,
-            pageSize: 10,
-            showSizeChanger: true,
-            showQuickJumper: true,
-            showTotal: total => t('tenants.pagination.total', { total }),
-          }}
-          className="enterprise-table"
-        />
+      <Card className='enterprise-card'>
+        {listFailed ? (
+          <Alert
+            type='error'
+            title={t('tenants.loadFailed')}
+            action={<Button onClick={loadTenants}>重试</Button>}
+          />
+        ) : (
+          <Table<Tenant>
+            columns={columns}
+            dataSource={tenants}
+            rowKey='id'
+            loading={listLoading}
+            scroll={{ x: 920 }}
+            pagination={{
+              total: stats.total,
+              current: page,
+              pageSize,
+              onChange: (next, size) => {
+                setPageNumber(size === pageSize ? next : 1);
+                setPageSize(size);
+              },
+              showSizeChanger: true,
+              showQuickJumper: true,
+              showTotal: total => t('tenants.pagination.total', { total }),
+            }}
+            className='enterprise-table'
+          />
+        )}
       </Card>
 
       {/* 产品基线安装状态抽屉 */}
       <Drawer
-        title={initDrawerTenant ? t('tenants.initialization.drawerTitleWithTenant', { name: initDrawerTenant.name }) : t('tenants.initialization.drawerTitle')}
+        title={
+          initDrawerTenant
+            ? t('tenants.initialization.drawerTitleWithTenant', { name: initDrawerTenant.name })
+            : t('tenants.initialization.drawerTitle')
+        }
         open={Boolean(initDrawerTenant)}
         onClose={() => setInitDrawerTenant(null)}
-        width={560}
+        size={560}
         extra={
           initDrawerTenant ? (
             <Space>
-              <Button
-                size="small"
-                onClick={() => void loadInitStatus(initDrawerTenant.id)}
-              >
+              <Button size='small' onClick={() => void loadInitStatus(initDrawerTenant.id)}>
                 {t('tenants.initialization.refresh')}
               </Button>
               {(() => {
@@ -617,10 +714,10 @@ export default function TenantManagement() {
                   typeof entry !== 'string' &&
                   entry.commandId !== undefined &&
                   entry.commandStatus === 'dead_letter';
-                return replayable ? (
+                return canReplay && replayable ? (
                   <Button
-                    size="small"
-                    type="primary"
+                    size='small'
+                    type='primary'
                     loading={replaying}
                     onClick={() => void handleReplayInstallation()}
                   >
@@ -635,37 +732,45 @@ export default function TenantManagement() {
         {(() => {
           const entry = initDrawerTenant ? initStatuses[initDrawerTenant.id] : undefined;
           if (!entry) {
-            return <Text type="secondary">{t('tenants.initialization.notQueried')}</Text>;
+            return <Text type='secondary'>{t('tenants.initialization.notQueried')}</Text>;
           }
           if (entry === 'loading') {
-            return <Text type="secondary">{t('tenants.initialization.querying')}</Text>;
+            return <Text type='secondary'>{t('tenants.initialization.querying')}</Text>;
           }
           if (entry === 'error') {
-            return <Text type="danger">{t('tenants.initialization.queryFailed')}</Text>;
+            return <Text type='danger'>{t('tenants.initialization.queryFailed')}</Text>;
           }
           return (
-            <div className="space-y-4">
-              <Descriptions column={1} size="small" bordered>
+            <div className='space-y-4'>
+              <Descriptions column={1} size='small' bordered>
                 <Descriptions.Item label={t('tenants.initialization.baselineReadyLabel')}>
-                  <Tag color={entry.ready ? 'success' : 'error'}>{entry.ready ? t('tenants.initialization.yes') : t('tenants.initialization.no')}</Tag>
+                  <Tag color={entry.ready ? 'success' : 'error'}>
+                    {entry.ready ? t('tenants.initialization.yes') : t('tenants.initialization.no')}
+                  </Tag>
                 </Descriptions.Item>
                 <Descriptions.Item label={t('tenants.initialization.installCommand')}>
                   {entry.commandStatus}
-                  {entry.commandAttempts > 0 ? t('tenants.initialization.attemptCount', { count: entry.commandAttempts }) : ''}
+                  {entry.commandAttempts > 0
+                    ? t('tenants.initialization.attemptCount', { count: entry.commandAttempts })
+                    : ''}
                 </Descriptions.Item>
-                <Descriptions.Item label={t('tenants.initialization.templateVersion')}>{entry.templateVersion}</Descriptions.Item>
+                <Descriptions.Item label={t('tenants.initialization.templateVersion')}>
+                  {entry.templateVersion}
+                </Descriptions.Item>
                 {entry.recordedVersion ? (
-                  <Descriptions.Item label={t('tenants.initialization.recordedVersion')}>{entry.recordedVersion}</Descriptions.Item>
+                  <Descriptions.Item label={t('tenants.initialization.recordedVersion')}>
+                    {entry.recordedVersion}
+                  </Descriptions.Item>
                 ) : null}
                 {entry.commandError ? (
                   <Descriptions.Item label={t('tenants.initialization.commandError')}>
-                    <Text type="danger">{entry.commandError}</Text>
+                    <Text type='danger'>{entry.commandError}</Text>
                   </Descriptions.Item>
                 ) : null}
               </Descriptions>
               <Table<{ component: string; verified: boolean; error?: string }>
-                rowKey="component"
-                size="small"
+                rowKey='component'
+                size='small'
                 pagination={false}
                 dataSource={entry.components}
                 columns={[
@@ -675,7 +780,11 @@ export default function TenantManagement() {
                     dataIndex: 'verified',
                     width: 90,
                     render: (verified: boolean) => (
-                      <Tag color={verified ? 'success' : 'error'}>{verified ? t('tenants.initialization.ready') : t('tenants.initialization.notReady')}</Tag>
+                      <Tag color={verified ? 'success' : 'error'}>
+                        {verified
+                          ? t('tenants.initialization.ready')
+                          : t('tenants.initialization.notReady')}
+                      </Tag>
                     ),
                   },
                   {
@@ -696,12 +805,12 @@ export default function TenantManagement() {
           <span>
             {selectedTenant ? (
               <>
-                <Edit className="w-4 h-4 mr-2" />
+                <Edit className='w-4 h-4 mr-2' />
                 {viewOnly ? t('tenants.view') : t('tenants.edit')}
               </>
             ) : (
               <>
-                <Plus className="w-4 h-4 mr-2" />
+                <Plus className='w-4 h-4 mr-2' />
                 {t('tenants.create')}
               </>
             )}
@@ -723,7 +832,7 @@ export default function TenantManagement() {
           viewOnly
             ? [
                 <Button
-                  key="close"
+                  key='close'
                   onClick={() => {
                     setShowModal(false);
                     setSelectedTenant(null);
@@ -737,10 +846,16 @@ export default function TenantManagement() {
             : undefined
         }
       >
-        <Form form={form} layout="vertical" className="mt-4" disabled={viewOnly} initialValues={{ type: 'standard', status: 'active' }}>
+        <Form
+          form={form}
+          layout='vertical'
+          className='mt-4'
+          disabled={viewOnly}
+          initialValues={{ type: 'standard', status: 'active' }}
+        >
           <Form.Item
             label={t('tenants.tenantName')}
-            name="name"
+            name='name'
             rules={[{ required: true, message: t('tenants.form.nameRequired') }]}
           >
             <Input placeholder={t('tenants.form.namePlaceholder')} />
@@ -748,7 +863,7 @@ export default function TenantManagement() {
 
           <Form.Item
             label={t('tenants.tenantCode')}
-            name="code"
+            name='code'
             rules={[
               { required: true, message: t('tenants.form.codeRequired') },
               {
@@ -757,13 +872,10 @@ export default function TenantManagement() {
               },
             ]}
           >
-            <Input
-              disabled={!!selectedTenant}
-              placeholder={t('tenants.form.codePlaceholder')}
-            />
+            <Input disabled={!!selectedTenant} placeholder={t('tenants.form.codePlaceholder')} />
           </Form.Item>
 
-          <Form.Item label={t('tenants.domain')} name="domain">
+          <Form.Item label={t('tenants.domain')} name='domain'>
             <Input placeholder={t('tenants.form.domainPlaceholder')} />
           </Form.Item>
 
@@ -771,37 +883,55 @@ export default function TenantManagement() {
             <Col span={12}>
               <Form.Item
                 label={t('tenants.tenantType')}
-                name="type"
+                name='type'
                 rules={[{ required: true, message: t('tenants.form.typeRequired') }]}
               >
-                <Select placeholder={t('tenants.form.typePlaceholder')} options={[
-                  { value: 'standard', label: t('tenants.typeLabels.standard') },
-                  { value: 'internal', label: t('tenants.typeLabels.internal') },
-                  { value: 'saas_customer', label: t('tenants.typeLabels.saasCustomer') },
-                  { value: 'msp_provider', label: t('tenants.typeLabels.mspProvider') },
-                  { value: 'msp_customer', label: t('tenants.typeLabels.mspCustomer') },
-                ]} />
+                <Select
+                  placeholder={t('tenants.form.typePlaceholder')}
+                  options={[
+                    { value: 'standard', label: t('tenants.typeLabels.standard') },
+                    { value: 'internal', label: t('tenants.typeLabels.internal') },
+                    { value: 'saas_customer', label: t('tenants.typeLabels.saasCustomer') },
+                    { value: 'msp_provider', label: t('tenants.typeLabels.mspProvider') },
+                    { value: 'msp_customer', label: t('tenants.typeLabels.mspCustomer') },
+                  ]}
+                />
               </Form.Item>
             </Col>
 
             <Col span={12}>
               <Form.Item
                 label={t('tenants.status')}
-                name="status"
+                name='status'
                 rules={[{ required: true, message: t('tenants.form.statusRequired') }]}
               >
-                <Select placeholder={t('tenants.form.statusPlaceholder')} options={[
-                  { value: 'active', label: t('tenants.statusLabels.active') },
-                  { value: 'suspended', label: t('tenants.statusLabels.suspended') },
-                  { value: 'expired', label: t('tenants.statusLabels.expired') },
-                  { value: 'deleted', label: t('tenants.statusLabels.deleted') },
-                ]} />
+                <Select
+                  disabled={selectedTenant?.code === 'default'}
+                  placeholder={t('tenants.form.statusPlaceholder')}
+                  options={[
+                    { value: 'active', label: t('tenants.statusLabels.active') },
+                    { value: 'suspended', label: t('tenants.statusLabels.suspended') },
+                    { value: 'expired', label: t('tenants.statusLabels.expired') },
+                    ...(selectedTenant?.status === 'deleted'
+                      ? [
+                          {
+                            value: 'deleted',
+                            disabled: true,
+                            label: t('tenants.statusLabels.deleted'),
+                          },
+                        ]
+                      : []),
+                  ]}
+                />
               </Form.Item>
             </Col>
           </Row>
 
-          <Form.Item label={t('tenants.expiresAt')} name="expiresAt">
-            <DatePicker style={{ width: '100%' }} placeholder={t('tenants.form.expiresAtPlaceholder')} />
+          <Form.Item label={t('tenants.expiresAt')} name='expiresAt'>
+            <DatePicker
+              style={{ width: '100%' }}
+              placeholder={t('tenants.form.expiresAtPlaceholder')}
+            />
           </Form.Item>
         </Form>
       </Modal>

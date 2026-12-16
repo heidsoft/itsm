@@ -78,7 +78,8 @@ func (h *Handler) toArticleDTO(a *Article) *dto.KnowledgeArticleResponse {
 		AuthorityLevel:     a.AuthorityLevel,
 		Freshness:          h.describeFreshness(a),
 
-		SourceProblemID: a.SourceProblemID,
+		SourceProblemID:  a.SourceProblemID,
+		PublishedVersion: a.PublishedVersion,
 	}
 }
 
@@ -238,6 +239,7 @@ func (h *Handler) GetArticle(c *gin.Context) {
 // @Param category query string false "分类筛选"
 // @Param search query string false "关键字"
 // @Param status query string false "状态筛选(draft|published)"
+// @Param reviewStatus query string false "评审阶段(draft|under_review|approved|rejected)"
 // @Success 200 {object} common.Response "data 含 items/total/page/pageSize/totalPages"
 // @Failure 401 "上下文缺失"
 // @Failure 500 "后端故障"
@@ -262,16 +264,20 @@ func (h *Handler) ListArticles(c *gin.Context) {
 		return
 	}
 
-	list, total, err := h.svc.ListArticles(h.requestContext(c), tenantID, pg.Page, pg.PageSize, category, search, status)
+	list, total, err := h.svc.ListArticles(h.requestContext(c), tenantID, pg.Page, pg.PageSize, ArticleFilter{Category: category, Search: search, Status: status, ReviewStatus: c.Query("reviewStatus")})
 	if err != nil {
 		common.FailWithErr(c, err, "操作失败")
 		return
 	}
 
 	// 空列表必须是 []，不能是 null：前端列表页直接 map 渲染
-	dtos := make([]dto.KnowledgeArticleResponse, 0, len(list))
+	dtos := make([]dto.KnowledgeArticleListItem, 0, len(list))
+	viewerID := c.GetInt("user_id")
 	for _, item := range list {
-		dtos = append(dtos, *h.toArticleDTO(item))
+		dtos = append(dtos, dto.KnowledgeArticleListItem{
+			KnowledgeArticleResponse: *h.toArticleDTO(item),
+			IsAuthor:                 viewerID > 0 && viewerID == item.AuthorID,
+		})
 	}
 
 	// 标准信封：data.items + total/page/pageSize/totalPages
@@ -732,7 +738,7 @@ func (h *Handler) GetRecommendations(c *gin.Context) {
 	}
 
 	limit := 5
-	articles, _, err := h.svc.ListArticles(h.requestContext(c), tenantID, 1, limit, "", "", "published")
+	articles, _, err := h.svc.ListArticles(h.requestContext(c), tenantID, 1, limit, ArticleFilter{Status: "published"})
 	if err != nil {
 		common.FailWithErr(c, err, "获取推荐文章失败")
 		return
@@ -769,7 +775,7 @@ func (h *Handler) GetRecentArticles(c *gin.Context) {
 	}
 
 	limit := 10
-	articles, _, err := h.svc.ListArticles(h.requestContext(c), tenantID, 1, limit, "", "", "published")
+	articles, _, err := h.svc.ListArticles(h.requestContext(c), tenantID, 1, limit, ArticleFilter{Status: "published"})
 	if err != nil {
 		common.FailWithErr(c, err, "获取最近文章失败")
 		return

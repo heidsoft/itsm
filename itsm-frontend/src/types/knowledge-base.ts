@@ -86,18 +86,9 @@ export interface KnowledgeArticle {
   //
   // 权威来源是 reviewStatus，取值 draft/under_review/approved/rejected。
   //
-  // 为什么与上面的 status 并存：status 是前端自造的枚举，后端文章实体上
-  // **并不存在** status 字段（只有 is_published 布尔）。历史代码把
-  // status 当成"待审核/已发布"用，导致 knowledge/reviews 页面永远筛不出数据。
-  // reviewStatus 是真实落库的字段，新代码请一律用它判断评审阶段；
-  // status 仅保留给仍依赖它的旧组件。
+  // 发布状态与评审阶段独立，下架后仍可能保留通过记录。
   reviewStatus?: KnowledgeReviewStatus;
-  // reviewerId/reviewedAt/reviewComment 只在本文（KnowledgeArticle）声明一次。
-  // 相邻的 ReviewArticleRequest 面向旧的 review/decision 断链端点，
-  // 字段同名但语义不同（那边是请求入参、类型也不同），不要合并。
-
-  // isPublished 是「对外可见」的布尔投影，由 reviewStatus 派生但语义不同：
-  // 评审通过才为 true，检索面（RAG / 搜索）只看它。
+  publishedVersion?: number;
   isPublished?: boolean;
 
   // 媒体
@@ -140,6 +131,7 @@ export interface KnowledgeArticle {
   reviewerId?: number;
   reviewerName?: string;
   reviewComment?: string;
+  lastReviewedAt?: string;
   reviewedAt?: Date;
 
   // 时间戳：后端返回 RFC3339 字符串
@@ -522,17 +514,10 @@ export interface PublishArticleRequest {
 }
 
 /**
- * 审核文章请求
- */
-export interface ReviewArticleRequest {
-  action: 'approve' | 'reject';
-  comment?: string;
-}
-
-/**
  * 文章查询
  */
 export interface ArticleQuery {
+  reviewStatus?: KnowledgeReviewStatus;
   categoryId?: string;
   status?: ArticleStatus;
   visibility?: ArticleVisibility;

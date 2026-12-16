@@ -318,6 +318,8 @@ const ServiceRequestDetail: React.FC = () => {
             <ServiceRequestProvisioningPanel
               requestId={requestId}
               status={request.status}
+              key={requestId}
+              manualDeliveryTarget={request.manualDeliveryTarget}
               catalogServiceType={request.catalog?.serviceType}
               onChanged={loadDetail}
             />

@@ -1140,3 +1140,43 @@ func TestGoldenJourney_ServiceRequestApprovedProvisionedAndDelivered(t *testing.
 	deleteResp := srDoReq(t, r, "DELETE", "/api/v1/service-requests/"+strconv.Itoa(id), nil)
 	assert.EqualValues(t, common.ConflictCode, deleteResp.Code)
 }
+
+func TestManualDeliveryDetailAndStatus(t *testing.T) {
+	r, client, tenantID, actorID, catID := srSetup(t)
+	ctx := context.Background()
+	client.ServiceCatalog.UpdateOneID(catID).SetRequiresApproval(false).SetServiceType("custom").ExecX(ctx)
+	id := srCreateOne(t, r, catID)
+	path := "/api/v1/service-requests/" + strconv.Itoa(id)
+	status, resp := srDoHTTPReq(t, r, "GET", path, nil)
+	require.Equal(t, http.StatusOK, status)
+	require.Zero(t, resp.Code)
+	require.NotContains(t, resp.Data, "manualDeliveryTarget")
+	status, _ = srDoHTTPReq(t, r, "PUT", path+"/status", map[string]string{"status": "provisioning"})
+	require.Equal(t, http.StatusForbidden, status)
+
+	h := NewHandler(newTestService(NewEntRepository(client), service_catalog.NewEntRepository(client), cmdb.NewEntRepository(client), client, zaptest.NewLogger(t).Sugar(), nil))
+	operator := gin.New()
+	operator.Use(_srAuthRole(tenantID, actorID, "agent", "IT"))
+	operator.GET("/api/v1/service-requests/:id", h.Get)
+	operator.PUT("/api/v1/service-requests/:id/status", h.UpdateStatus)
+	status, _ = srDoHTTPReq(t, operator, "PUT", path+"/status", map[string]string{"status": "delivered"})
+	require.Equal(t, http.StatusConflict, status)
+	for _, next := range []string{"provisioning", "delivered"} {
+		status, resp = srDoHTTPReq(t, operator, "GET", path, nil)
+		require.Equal(t, http.StatusOK, status)
+		require.Zero(t, resp.Code)
+		require.Equal(t, next, resp.Data.(map[string]interface{})["manualDeliveryTarget"])
+		require.NotContains(t, srStr(resp), "passwordHash")
+		status, resp = srDoHTTPReq(t, operator, "PUT", path+"/status", map[string]string{"status": next})
+		require.Equal(t, http.StatusOK, status, srStr(resp))
+		require.Zero(t, resp.Code)
+		require.Equal(t, next, resp.Data.(map[string]interface{})["status"])
+	}
+	before := client.ServiceRequest.GetX(ctx, id)
+	status, resp = srDoHTTPReq(t, operator, "PUT", path+"/status", map[string]string{"status": "delivered"})
+	require.Equal(t, http.StatusOK, status)
+	require.Zero(t, resp.Code)
+	require.Equal(t, before.Version, client.ServiceRequest.GetX(ctx, id).Version)
+	require.Empty(t, manualDeliveryTarget("security_approved", "vm", "agent"))
+	require.Empty(t, manualDeliveryTarget("security_approved", "", "agent"))
+}

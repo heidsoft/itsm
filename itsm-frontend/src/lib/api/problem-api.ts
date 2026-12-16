@@ -3,6 +3,7 @@
  * 兼容旧代码使用
  */
 
+import type { ReviewStatus } from '@/constants/knowledge';
 import { httpClient } from './http-client';
 
 // ==================== 问题趋势相关类型 ====================
@@ -259,6 +260,8 @@ export interface ProblemKnowledgeArticle {
   category: string;
   /** draft / published——沉淀产物恒为 draft，发布须过知识评审流 */
   status: string;
+  reviewStatus: ReviewStatus;
+  isPublished: boolean;
   tags: string[];
   sourceProblemId?: number;
   createdAt: string;

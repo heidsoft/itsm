@@ -153,7 +153,7 @@ func (h *Handler) CreateTenant(c *gin.Context) {
 // @Tags 租户管理
 // @Produce json
 // @Param page query int false "页码" default(1)
-// @Param pageSize query int false "页长" default(20)
+// @Param pageSize query int false "页长" default(10)
 // @Success 200 {object} common.Response{data=dto.TenantListResponse}
 // @Failure 403 {object} common.Response "缺少 tenant:read 权限"
 // @Failure 500 {object} common.Response "后端故障"
@@ -397,18 +397,17 @@ func (h *Handler) listTenants(c *gin.Context) {
 		// 非平台超管只能看到本租户：租户列表带他租户的计费/套餐等经营元数据，
 		// 列表读面必须与 GetTenant 同一口径收口（2026-12-05 多租户实测泄漏）。
 		callerTenantID := c.GetInt("tenant_id")
+		if callerTenantID <= 0 {
+			common.Forbidden(c, "缺少租户上下文")
+			return
+		}
 		own, err := h.svc.GetTenant(ctx, callerTenantID)
 		if err != nil {
 			h.logger.Errorf("获取本租户失败: %v", err)
 			common.FailWithErr(c, err, "操作失败")
 			return
 		}
-		tenants = []*ent.Tenant{own}
-		total = 1
-		req.Page = 1
-		if req.PageSize <= 0 {
-			req.PageSize = 1
-		}
+		tenants, total = ownTenantPage(own, &req)
 	}
 
 	tenantResponses := make([]dto.TenantResponse, len(tenants))
@@ -425,7 +424,11 @@ func (h *Handler) listTenants(c *gin.Context) {
 	// 资源使用读数（缺陷 O8）。聚合失败**不**让列表整体失败——租户管理页
 	// 的核心价值是租户本身，统计数字缺失不应把页面打空；此时字段保持 nil
 	// （前端显示「—」而非 0），并在日志留痕。
-	usage, usageErr := h.svc.TenantUsageStats(ctx, tenantIDs)
+	var usage map[int]dto.TenantUsageStat
+	var usageErr error
+	if len(tenantIDs) > 0 {
+		usage, usageErr = h.svc.TenantUsageStats(ctx, tenantIDs)
+	}
 	if usageErr != nil {
 		h.logger.Warnw("聚合租户资源使用失败，响应不含统计读数", "error", usageErr)
 	}

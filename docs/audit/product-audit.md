@@ -725,6 +725,74 @@ QA-0338（r97，PR #308 未合并）修好「邮件服务注入」后，若 base
 
 ---
 
+## 20. 全量代码审计复核（V4.0 r101，基准 `origin/main = 4bfe7b0eb`，2026-12-17）
+
+> 自动化轮（本任务书第 1 次系统性审计交付）。开工基线 `origin/main=4bfe7b0eb19c`（比本地 main `f8442819c` 新 66 提交，含 #307/#310 合并）；本地 main 全程只读未碰，隔离树 `/private/tmp/itsm-r101-20261216`（detached `origin/main`），账本 `2026-12-17-r101-audit`。开工开放 PR=1（#316，r102 变更单受指人跨租校验）、开放 Issue=0。仓库 CI 最新 main run（49824441471 等 8 条）全部 `success`。
+
+### 20.1 审计方法（遵守「不虚构、不采信文档声明」）
+
+所有结论回 `origin/main` 代码核验（`git show origin/main:<path>` / 隔离树实读 `grep`/`sed`），不读主树工作区（主树带 21 项并行 WIP + HEAD 落后 66 提交，读它必得反向结论）。按任务书第 1 节九大方向 + 第 2 节架构问题清单逐项扫描，并对台账中仍标「未修/待回填」的线索逐条回代码验证真值。
+
+### 20.2 九大方向与架构问题清单核验结论
+
+| # | 方向 | 本轮核验结论 | 代码锚点（origin/main） |
+|:--|:---|:---|:---|
+| 1 | 前后端目录 / 模块边界 | 符合目标架构 | `handlers/<domain>/` 垂直切片；`controller/` 已删；`service/` 顶层 0 `.go` |
+| 2 | Ent / Migration / Seed / Repository / Service / Handler 职责 | 纪律固化 | 142 schema 手写 DSL；禁跑 generate；迁移走 `migrations/*.sql`；`EnableWorkflowOutbox()` 在 ticket/incident/release/SR 四域均已在 `app.go` 生产装配 |
+| 3 | Next.js 路由 / API Client / 权限 | 服务端授权为主 | `RequirePermission` + `rbac_precheck_gen.go` 生成守卫；前端 catalog 同源派生 |
+| 4 | 工单 / 工作流状态机 | 十值对齐 + CAS + 四写入口对称 | r95/r95b 已合 main；`PUT /tickets/:id` 自带 status 已走收敛分派 |
+| 5 | 租户 / 组织 / 角色 / 菜单 | 统一授权入口 | `AuthorizeResourceForRole`+`WithRoles`；写 Hook + 读 SQL 谓词；handler 租户均取 `c.GetInt("tenant_id")`，`json:"tenantId"` 全为响应 DTO 回显，无写请求绑定 |
+| 6 | CMDB 统一模型 | 统一 CI 抽象已落地 | 13 类基线 + 5 类内置属性模板（r86/r90 已合 main）；`CIType.attributeSchema` 为前端权威来源 |
+| 7 | 初始化 / 升级 / 默认数据 | 幂等 + 门禁 | `20261118_mcp_read_permission.sql` 空库 RAISE 已修并入库 + `fresh_install_mcp_read_permission_test.go` + `fresh-install-gate.sh` |
+| 8 | 测试 / CI / 容器 | 分层体系齐备 | Go 单测 / PG 集成守卫 / RBAC 矩阵 / Playwright E2E 骨架均在工作流；本轮 main 8 条 CI run 全绿 |
+| 9 | AI Agent / LLM / 工具 / 审批 | 治理链闭合 | `RevalidateApprovedTool` + 三 Gate + PolicyVersion + HITL 禁自批 + 执行前重判；邮件受理发件人身份用 `SourceOrganization` 邮箱/域名白名单精确匹配 + 歧义拒绝，未认证发件人强制 ManualReview（fail-closed） |
+
+**架构问题清单逐项排除**：Handler 直连 DB（否，仓储分层）、业务分散（否，域内 service）、前后端枚举不一致（否，十值同源）、权限仅前端（否，服务端 RequirePermission）、重复租户过滤（否，统一 Hook + SQL）、事务边界不清（否，r19 源状态谓词 + CAS）、工单/流程分别更新（否，Outbox + 同事务）、Ent 全量生成（否，手写 DSL + 增量门禁）、迁移与初始化耦合（否，分离）、错误结构不统一（否，平台五键信封）、缺领域事件/Outbox（否，四域 Outbox 装配）、AI 绕过权限（否，工具白名单 + 重判）——本轮逐项回代码核验，均不成立。
+
+### 20.3 P0 / P1 / P2 开放清单与修复依赖关系（本轮真实状态）
+
+| 级别 | ID | 状态 | 依赖 / 阻塞 | 证据 |
+|:---|:---|:---|:---|:---|
+| **P0（开放）** | — | **0 项** | — | QA-0303(#282)/QA-0326(#287)/QA-0342-entgen(#317) 逐项核实已合入 main；本轮审计未发现新的可独立验收 P0 |
+| P1（待批，非缺陷） | QA-0342-change（#316） | 代码已交付、CI 全绿、MERGEABLE | **卡人工审批**（REVIEW_REQUIRED，仓库禁自批） | 变更单受指人跨租/停用校验；`gh pr checks 316` 28 项全 pass |
+| P1（待产品决策） | QA-0341 | 未修 | 产品确认「事件优先级是否由 impact×urgency 自动计算」 | 前端 `incidents/create/page.tsx` impact/urgency/priority **均 required**，用户已显式指定 priority → 矩阵服务未装配不产生错误结果，属设计取舍；若启用需注入服务 + 补租户矩阵配置，另起切片 |
+| P1（交付证据） | QA-0305 | 未闭合 | 前置 prod 重建 + 部署授权 | 场景 A–G E2E 证据包；本轮分支未部署，NOT_RUN |
+| P1（流程） | QA-0304 | 长期开放 | 并行会话纪律 | 主树 WIP 污染提交快照，靠隔离树 + 账本规避 |
+| P2 | AUDIT-004 | 未修 | 低优先级 | `cmd/cmdb/main.go` 第二套 CI 类型词表与主链路命名不同，独立 dev 入口 |
+
+### 20.4 本轮未做代码修改的理由（遵循任务书约束）
+
+任务书第 1 节要求「不能为了满足任务而虚构问题」，第 9 节要求「每轮只选一个具备明确验收标准的纵向切片」「禁止未经验证直接开发大量新模块」。本轮逐项核验后：
+
+1. 历史台账中仍标「未修/待回填」的条目（QA-0311/0316/0317/0318/0319/0308/0307/QA-0336 等）**均已回代码确认修复已合入 main**（`ReopenIncident`/`recordReopenOnSLAInTx` 同事务 SLA 回写、`AcceptTicket` 首响保护、评分 CAS 幂等等均有实现与测试）。
+2. 唯一开放的 QA-0341 需产品拍板（前端已强制用户手填 priority，矩阵自动计算非既定契约），**不属可独立验收的确定缺陷**，按任务书不得擅自开发。
+3. 唯一开放 PR #316 已是上一轮（r102）完成的完整切片，CI 全绿待人工审批；仓库禁自批、任务书禁未授权合并，遵守不动。
+
+因此本轮定位为**真实审计复核轮**：产出真实 P0/P1 清单与依赖关系，更新审计报告事实基线至最新 main，不制造无依据的代码改动。
+
+### 20.5 测试报告（PASS / FAIL / BLOCKED / NOT_RUN）
+
+| 项 | 口径 | 结果 | 说明 |
+|:---|:---|:---:|:---|
+| main 最新 CI（8 条 run） | GitHub Actions 真实结论 | PASS | 49824441471 等全部 `success`，无真红 |
+| 架构问题清单 12 项 | 回 `origin/main` 代码核验 | PASS | 逐项不成立，见 20.2 |
+| 台账开放项真值复核（10+ 条） | 回代码核验 | PASS | 「未修」声明多数过时，实际已修 |
+| QA-0341 前端影响面 | 隔离树实读 | PASS | impact/urgency/priority 均 required，属产品决策 |
+| 本轮代码改动 | — | NOT_RUN | 无新 P0，未虚构修改 |
+| E2E / PG 集成 / 浏览器取证 | — | NOT_RUN | 分支未部署、无 PG DSN、无部署授权，如实标注 |
+
+### 20.6 未解决问题与下一轮建议
+
+1. **最优先（唯一交付阻塞）**：PR #316 人工审批合并（CI 全绿、MERGEABLE；仓库禁自批）。
+2. QA-0341 产品拍板：确认事件优先级是否启用 impact×urgency 自动计算；若启用则注入 `SetPriorityMatrixService` + 补租户矩阵配置 + 回归，另起独立切片。
+3. QA-0305 场景 A–G E2E 证据包：前置 prod 重建 + 部署授权，本自动化无授权不执行。
+4. AUDIT-004：将 `cmd/cmdb` 类型词表收敛到主链路，或标记 dev-only 隐藏。
+5. 开放 PR 收敛至 ≤3（当前 1 个，符合红线）。
+
+**交付边界**：本轮零业务代码改动、零 schema / 迁移 / 路由 / 权限码 / API 契约 / 前端变更；仅更新本审计报告事实基线。未合并 PR、未部署、未打 tag、未执行破坏性迁移。
+
+---
+
 ## 21. 值班回执 API JSON 契约 camelCase 断裂（V4.0 r102 / QA-0333，基准 `origin/main = 4bfe7b0eb`，2026-12-17）
 
 > 自动化轮。开工基线 `origin/main=4bfe7b0eb19c`（本地 main 落后 66 提交、21 项并行 WIP，全程只读未碰）；隔离树 `/private/tmp/itsm-r102-qa0333-json-contract`，账本 `2026-12-17-r102-qa0333`。开工开放 PR 2（#318 审计文档 / #316 变更单受指人，均卡人工审批）、Issue 0。main 最新 6 条 CI run 全 success，P0 开放=0。
