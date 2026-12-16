@@ -373,6 +373,7 @@ fix(incident): keep business recovery confirmation retryable)
 - Docker 开发环境支持克隆后直接运行 `make dev-start-docker`。启动和健康检查验证登录页与同源 API 初始化状态，依赖复制失败会阻止启动。开发端口仅绑定本机，前后端、PostgreSQL 和 Redis 的宿主端口均可配置。MinIO 和 Guidance 分别移至 `storage`、`ai` 配置，已有用户如需这些服务请显式启用。
 
 - **Fix（main 分支 Ent 生成代码漂移 / backend-ci 持续红线，V4.0 r100 / QA-0342）**：r15 改服务申请提交幂等键 schema 后，`servicerequest.go` / `servicerequest/where.go` / `servicerequest_create.go` / `servicerequest_update.go` 四个生成物被手工 gofumpt 成「本地包 import 单独分组」，与 pinned 生成器（ent v0.14.6）原始输出不一致；两种分组都满足 `gofumpt -l .`（Lint 一直绿）故长期潜伏。`backend-ci.yml` 的 entgen job 由 change-detection 门控（`ENTGEN_PATHS` 含 `Makefile`），PR #315 改 Makefile 后门控转 true，在 main 上首次真正执行 `entgen-check` → `4 file(s) differ` / exit 2 → main 红线，被所有 PR 继承。现用 `scripts/entgen.sh --apply` 将四文件同步为生成器原始输出（纯 import 分组、零语义变化），回退 go.sum 的本地 Go 版本 side effect。修复后 `--check` 报 `0 file(s) differ` / exit 0，`gofumpt -l .` 全后端 0 文件。零 schema/迁移/路由/权限码/API 契约/前端/业务语义变更，未改生成器、未放宽门禁。
+- **Fix（值班回执 API JSON 契约 camelCase 断裂 / 场景 B UI 无法回执，V4.0 r102 / QA-0333）**：`Acknowledgement` 结构体此前无 json tag，Go 默认输出 PascalCase（`{"ID":4,"TargetType":"incident",...}`），而前端 `OnCallAcknowledgement` 全用 camelCase 读取——值班回执列表派单目标显示 `#`、值班人 `用户#undefined`、状态 `—`、操作列无「确认受理」按钮，值班人无法从 UI 完成 QA-0303 回执，场景 B 商业验收不可签字；后端结构体字段访问与前端 camelCase mock 都不校验真实 JSON 序列化形态，故只能由 E2E 暴露。现给结构体 14 字段补 camelCase json tag（可选字段 omitempty），与前端类型对齐。契约测试直接 `json.Marshal` 断言 camelCase 键齐全且零 PascalCase 泄漏，红前置精确红（真实输出与证据包逐字一致）、反向中和后精确红、`cmp` 逐字恢复、哨兵零命中、on_call 整包全绿。零 schema/迁移/路由/权限码/API 契约（字段名集合不变）/前端/swagger 变更。
 
 ## [1.6.73] - 2026-12-08
 
