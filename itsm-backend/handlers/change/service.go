@@ -18,6 +18,7 @@ import (
 	"itsm-backend/ent/configurationitem"
 	"itsm-backend/ent/incident"
 	"itsm-backend/ent/processapprovaldecision"
+	entuser "itsm-backend/ent/user"
 	"itsm-backend/internal/datascope"
 
 	"go.uber.org/zap"
@@ -162,6 +163,40 @@ func (s *Service) validateAffectedCIs(ctx context.Context, c *Change) error {
 	return nil
 }
 
+// validateAssignee 校验受指人属于当前租户且在职（QA-0342）。
+//
+// 与 ticket/incident/problem 三域的 ValidateAssignee 同一口径：查询带
+// TenantIDEQ + ActiveEQ(true)，查询失败 fail-closed。仅在 requested 与 stored
+// 不同（或首次指派、stored 为 nil）时才校验——避免历史脏数据/后来停用的老受理人
+// 让无关字段编辑永久失败。entClient 为 nil 属 legacy/单测装配，跳过校验。
+func (s *Service) validateAssignee(ctx context.Context, requested, stored *int, tenantID int) error {
+	if requested == nil || *requested <= 0 {
+		// 清空/不指定受理人是合法状态，不触发校验。
+		return nil
+	}
+	if stored != nil && *stored == *requested {
+		return nil
+	}
+	if s.entClient == nil {
+		return nil
+	}
+	ok, err := s.entClient.User.Query().
+		Where(entuser.ID(*requested), entuser.TenantIDEQ(tenantID), entuser.ActiveEQ(true)).
+		Exist(ctx)
+	if err != nil {
+		s.logger.Errorw("validateAssignee: 查询受指人失败，拒绝写入",
+			"error", err, "tenant_id", tenantID, "assignee_id", *requested)
+		return common.NewBusinessError(common.ConflictCode,
+			"处理人校验失败，请稍后重试", err.Error())
+	}
+	if !ok {
+		return common.NewValidationError(
+			fmt.Sprintf("处理人 %d 不存在、不属于当前租户或已停用，请刷新人员列表后重新选择", *requested),
+			nil)
+	}
+	return nil
+}
+
 func (s *Service) GetChange(ctx context.Context, id int, tenantID int) (*Change, error) {
 	return s.repo.Get(ctx, id, tenantID)
 }
@@ -208,6 +243,16 @@ func (s *Service) UpdateChange(ctx context.Context, c *Change, actorID int, acto
 	// 受影响 CI 变更同样要校验租户归属：更新路径会 replace 整个关联表，
 	// 不校验等于从「创建时能不能塞」变成「更新时能不能换一批塞」。
 	if err := s.validateAffectedCIs(ctx, c); err != nil {
+		return nil, err
+	}
+
+	// 受指人校验（QA-0342）：assignee_id 是无 FK edge 的裸整数，AssignChange
+	// 把请求体 ID 原样写入。与 ticket/incident/problem 三域同口径——受指人必须
+	// 属于当前租户且在职，否则变更单（含方案/回滚计划）可被静默指给别家租户员工，
+	// 或指派给已停用账号使变更永久悬空。仅在受指人确实变化时校验：未变化的历史
+	// 值（如后来停用的老受理人）不阻断无关字段编辑。entClient 缺省属 legacy/单测
+	// 装配，生产恒非 nil（组合根注入）。
+	if err := s.validateAssignee(ctx, c.AssigneeID, existing.AssigneeID, c.TenantID); err != nil {
 		return nil, err
 	}
 
