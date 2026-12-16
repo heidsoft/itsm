@@ -1602,3 +1602,110 @@ func TestTicketService_CreateTicket_SingleBPMNInstance(t *testing.T) {
 	require.NoError(t, err)
 	assert.Equal(t, 0, len(approvalInstances), "Expected zero ProcessInstances with businessKey approval:<id>")
 }
+
+// QA-0341 回归锁：新工单创建不得被通用智能分配派给「不可处置工单」的角色。
+//
+// 旧实现：CreateTicket 在 configuredType==nil 时也调用智能分配；候选池是租户内
+// 全部活跃用户（含管理员、终端用户），评分并列时按主键先命中管理员。结果是员工
+// 提交的工单 assignee_id 被写成管理员，服务台坐席点「接单」命中
+// 「工单已分配给其他处理人」409，工单永远停在 new，P0-01 服务台闭环阻断。
+func newAutoAssignRoleFixture(t *testing.T) (*ent.Client, context.Context, *ent.Tenant, *ent.User, *ent.User, *ent.User, *TicketService) {
+	t.Helper()
+	client := enttest.Open(t, "sqlite3", testDSN())
+	t.Cleanup(func() { client.Close() })
+	ctx := context.Background()
+	logger := zaptest.NewLogger(t).Sugar()
+
+	tenant, err := client.Tenant.Create().
+		SetName("自动分配候选池").SetCode("autoassign-role").SetDomain("autoassign.role").SetStatus("active").
+		Save(ctx)
+	require.NoError(t, err)
+	// 管理员先落库（最小 ID）：旧实现评分并列时按主键顺序先命中它。
+	admin, err := client.User.Create().
+		SetUsername("autoassign_admin").SetEmail("admin@autoassign.role").SetName("系统管理员").
+		SetPasswordHash("hash").SetRole("admin").SetActive(true).SetTenantID(tenant.ID).Save(ctx)
+	require.NoError(t, err)
+	requester, err := client.User.Create().
+		SetUsername("autoassign_requester").SetEmail("requester@autoassign.role").SetName("报障员工").
+		SetPasswordHash("hash").SetRole("end_user").SetActive(true).SetTenantID(tenant.ID).Save(ctx)
+	require.NoError(t, err)
+	agent, err := client.User.Create().
+		SetUsername("autoassign_agent").SetEmail("agent@autoassign.role").SetName("服务台坐席").
+		SetPasswordHash("hash").SetRole("agent").SetActive(true).SetTenantID(tenant.ID).Save(ctx)
+	require.NoError(t, err)
+
+	svc := NewTicketServiceForTest(client, logger)
+	svc.assignmentSmartService = NewTicketAssignmentSmartService(
+		client, logger, NewTicketAssignmentService(client, logger), NewTicketAssignmentRuleService(client, logger),
+	)
+	return client, ctx, tenant, admin, requester, agent, svc
+}
+
+// 未配置工单类型的通用工单必须保持未分配，进入服务台「待领取」队列。
+func TestCreateTicketWithoutTypeLeavesUnassignedForServiceDeskQueue(t *testing.T) {
+	client, ctx, tenant, admin, requester, _, svc := newAutoAssignRoleFixture(t)
+
+	created, err := svc.CreateTicket(ctx, &dto.CreateTicketRequest{
+		Title: "未配置类型的员工报障", Description: "VPN 无法连接", Priority: "medium",
+		Type: "incident", RequesterID: requester.ID,
+	}, tenant.ID)
+	require.NoError(t, err)
+
+	stored, err := client.Ticket.Get(ctx, created.ID)
+	require.NoError(t, err)
+	assert.Zero(t, stored.AssigneeID,
+		"未配置工单类型的工单应保持未分配进入待领取队列，实际被派给 userID=%d（管理员=%d）",
+		stored.AssigneeID, admin.ID)
+}
+
+// 工单类型显式开启自动分配（无绑定规则）时，候选池只允许一线坐席/二线技术员。
+func TestAutoAssignCandidatePoolExcludesNonHandlingRoles(t *testing.T) {
+	client, ctx, tenant, admin, requester, agent, svc := newAutoAssignRoleFixture(t)
+	technician, err := client.User.Create().
+		SetUsername("autoassign_technician").SetEmail("technician@autoassign.role").SetName("二线技术员").
+		SetPasswordHash("hash").SetRole("technician").SetActive(true).SetTenantID(tenant.ID).Save(ctx)
+	require.NoError(t, err)
+
+	typeService := NewTicketTypeService(client, zaptest.NewLogger(t).Sugar())
+	ticketType, err := typeService.CreateTicketType(ctx, &dto.CreateTicketTypeRequest{
+		Code: "autoassign_enabled", Name: "开启自动分配的类型", DefaultPriority: "medium", AutoAssignEnabled: true,
+	}, tenant.ID, requester.ID)
+	require.NoError(t, err)
+	// 兜底断言：类型确实处于开启状态，避免 fixture 写错导致用例假绿。
+	reloadedType, err := client.TicketType.Get(ctx, ticketType.ID)
+	require.NoError(t, err)
+	require.True(t, reloadedType.AutoAssignEnabled)
+
+	created, err := svc.CreateTicket(ctx, &dto.CreateTicketRequest{
+		Title: "开启自动分配的类型工单", Description: "必须只派给可处置角色", Priority: "medium",
+		Type: "incident", RequesterID: requester.ID, TicketTypeID: &ticketType.ID,
+	}, tenant.ID)
+	require.NoError(t, err)
+
+	stored, err := client.Ticket.Get(ctx, created.ID)
+	require.NoError(t, err)
+	require.NotZero(t, stored.AssigneeID, "开启自动分配且存在可处置角色时必须完成分配")
+	assert.Contains(t, []int{agent.ID, technician.ID}, stored.AssigneeID,
+		"自动分配候选池只能是 agent/technician，实际 userID=%d（管理员=%d，申请人=%d）",
+		stored.AssigneeID, admin.ID, requester.ID)
+}
+
+// 端到端（服务层）：员工建单 → 服务台坐席接单必须成功，而不是 409 卡在 new。
+func TestServiceDeskCanAcceptUntypedTicketCreatedByEmployee(t *testing.T) {
+	client, ctx, tenant, admin, requester, agent, svc := newAutoAssignRoleFixture(t)
+	workflowSvc := NewTicketWorkflowService(client, zaptest.NewLogger(t).Sugar())
+
+	created, err := svc.CreateTicket(ctx, &dto.CreateTicketRequest{
+		Title: "员工报障后服务台接单", Description: "办公网 VPN 无法连接", Priority: "medium",
+		Type: "incident", RequesterID: requester.ID,
+	}, tenant.ID)
+	require.NoError(t, err)
+
+	err = workflowSvc.AcceptTicket(ctx, &dto.AcceptTicketRequest{TicketID: created.ID}, agent.ID, tenant.ID)
+	require.NoError(t, err, "服务台坐席接单不得被自动分配产生的他人归属拒绝（管理员=%d）", admin.ID)
+
+	stored, err := client.Ticket.Get(ctx, created.ID)
+	require.NoError(t, err)
+	assert.Equal(t, "in_progress", stored.Status)
+	assert.Equal(t, agent.ID, stored.AssigneeID)
+}

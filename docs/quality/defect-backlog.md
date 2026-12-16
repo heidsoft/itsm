@@ -4,6 +4,7 @@
 > 未验证的修复写「待回填」，不得预写「已通过」。
 > r97 更新：基于 `origin/main@f8442819c` 修复 QA-0338（密码找回邮件服务生产装配遗漏）并登记 QA-0339。
 > r98 更新：QA-0339 已修（配置化 `PUBLIC_BASE_URL` + 组合根注入 `SetBaseURL`，叠加 r97 分支同 PR #308）。
+> r100 更新：基于 `origin/main@f986c8b3f` 修复 QA-0341（通用工单自动分配派给管理员，服务台接单 409 阻断）。
 > r46 更新：本轮基于 `origin/main@9195502ec`（CI 绿），新增 QA-0312（Agent Learning Plane 发布门禁 TOCTOU）。
 > r51 更新：本轮基于 `origin/main@7bdcd16aa`（CI 绿），新增 QA-0315（告警提升去重记账失败后重投重复建单）。
 > r60 更新：本轮基于 `origin/main@0439958cd2`，新增 QA-0320（问题重开未回写 SLA 权威状态）。
@@ -27,6 +28,16 @@
 - **修复**：通用入口在写入前拒绝三类转换并返回 `409/4090` 可操作文案（「解决事件请使用『解决事件』操作并填写解决方案…」「关闭事件请使用『关闭事件』操作…」「已解决或已关闭的事件请使用『重新打开』操作…」），请求零写入、不推进 version、不写审计事件；状态未变化（编辑表单回传当前状态）视为普通字段更新，不触发状态机也不改写时间戳。专用动作 `/resolve`、`/close`、`/reopen` 仍是唯一生命周期执行者（必填凭据 + SLA 回写 + BPMN 推进 + 专用事件）。
 - **回归用例**：`handlers/incident/update_contract_test.go::TestUpdateGenericEntryCannotBypassIncidentLifecycle`（5 子例：resolve 409 零写入且 SLA 不变、close 409 零写入、reopen 409 且 SLA 不变、同状态编辑保留 `resolved_at`、专用 `/resolve` 正控制回写 SLA）；`internal/services/incident_service_test.go` 补 2 子例（生产服务重开拒绝、同状态不重写解决时间）。
 - **验收证据**：修复前 4 例精确红（200 + 状态被改写 / `resolved_at` 被刷新）+ 正控制绿；反向注入 4 路（中和 HTTP 守卫 / 恢复 HTTP 时间戳写入 / 中和生产重开守卫 / 去掉生产同状态跳过）各自精确红在对应断言，`cp`+`cmp` 逐字恢复；`handlers/incident` 整包 6.6s、`internal/services` 整包 116.1s 全绿；vet / pinned gofumpt v0.7.0 / `go build ./...` / docs-gate --strict 全过。
+
+## QA-0341 — 通用工单创建即被自动派给管理员，服务台接单 409 卡单（P0，P0-01 服务台闭环阻断）
+
+- **影响范围**：P0-01「员工创建工单 → 服务台接单 → 指派工程师 → 工程师处理 → 用户确认 → 关闭」。全新安装后员工在 `/tickets/create` 提交通用工单（不选工单类型），`POST /api/v1/tickets` 返回 `assigneeId=1`（系统管理员）；服务台坐席打开详情点「接单」→ `POST /api/v1/tickets/workflow/accept` 返回 `409/4090 工单已分配给其他处理人，请刷新后查看最新分配`，工单状态停在 `new`、BPMN 停在「任务分配」，闭环第一步即中断。浏览器 E2E 实测复现（工单 #2，`assigneeId=1`）。
+- **复现步骤**：① 全新一次性栈，租户内存在管理员（最小 ID）、end_user、agent；② 员工浏览器登录 → `/tickets/create` 提交工单；③ 读回工单 `assigneeId=1`、`assigneeName=系统管理员`；④ 服务台坐席浏览器打开工单点「接单」→ 409，状态仍 `new`。
+- **根因**：① `TicketService.CreateTicket`（`internal/services/ticket_service.go`）在 `configuredType == nil` 时也调用 `assignmentSmartService.AutoAssign`，绕过「未分配进入服务台待领取队列」与 `tier1-support` 组默认处理人语义；② `TicketAssignmentService.getAvailableUsers`（`internal/services/ticket_assignment_service.go`）查询租户内**全部**活跃用户（无角色过滤），评分并列时按主键先命中管理员（id=1）；③ `AcceptTicket` 的「已分配给其他处理人」冲突校验本身正确，是上游错误分配把合法接单人挡在门外。
+- **涉及代码**：`itsm-backend/internal/services/ticket_service.go`（创建时自动分配触发条件）、`itsm-backend/internal/services/ticket_assignment_service.go`（自动分配候选池角色过滤）。零 schema/迁移/路由/权限码/API 契约/前端变更。
+- **修复**：① 自动分配仅在 `configuredType != nil && configuredType.AutoAssignEnabled` 时触发（绑定规则优先，否则智能分配）；通用工单保持未分配进入待领取队列；② `getAvailableUsers` 在 `AutoAssign=true` 时候选池限定 `agent`/`technician`（`domain/role` 单一词表），推荐列表口径不变。
+- **回归用例**：`internal/services/ticket_service_test.go`（并入既有文件）3 例——`TestCreateTicketWithoutTypeLeavesUnassignedForServiceDeskQueue`（未配置类型工单 `assignee_id=0`）、`TestAutoAssignCandidatePoolExcludesNonHandlingRoles`（类型开启自动分配时只派给 agent/technician）、`TestServiceDeskCanAcceptUntypedTicketCreatedByEmployee`（员工建单 → 坐席接单成功、状态 `in_progress`、处理人=坐席）。
+- **验收证据**：修复前 3 例精确红（`assignee_id=1` 管理员 / 派给管理员 / 接单 409）；两路反向注入（恢复 `configuredType == nil` 触发条件、移除角色过滤）各精确红；`cp`+`cmp` 逐字恢复后 3 例全绿；`go test ./internal/services ./handlers/ticket ./handlers/assignment_smart ./handlers/ticket_workflow ./router` 全绿（EXIT=0）；`go build ./...` EXIT=0；`go vet ./internal/services` EXIT=0；pinned gofumpt v0.7.0 零输出。浏览器 E2E 场景 A 修复后复跑结果以 r98 证据包为准，未跑通前不标记 Passed。
 
 ## QA-0338 — 密码找回邮件服务生产装配遗漏，生产恒返 503（P1，商业交付 / 账号自助）
 
