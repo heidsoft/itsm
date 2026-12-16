@@ -202,12 +202,11 @@ verify-scripts: ## 校验 scripts 下全部 shell 脚本语法
 # ========================
 
 dev-health: ## 开发环境健康检查
-	@curl -s -o /dev/null -w "backend:  HTTP %{http_code}\n" --max-time 5 http://localhost:8090/api/v1/health || echo "backend:  down"
-	@curl -s -o /dev/null -w "frontend: HTTP %{http_code}\n" --max-time 5 http://localhost:3000 || echo "frontend: down"
+	@docker compose -f docker-compose.dev.yml exec -T itsm-frontend node scripts/dev-ready.mjs
 
 dev-stop-docker: dev-stop ## 停止 Docker 开发环境（dev-stop 别名）
 dev-clean: dev-reset ## 清理开发数据卷（dev-reset 别名：删除本地数据库与对象存储数据）
-dev-start-local: dev-backend-local ## 本机热更新开发（DB/Redis/MinIO 走容器，Go/Next 本地运行）
+dev-start-local: dev-backend-local ## 本机热更新开发（DB/Redis 走容器，Go/Next 本地运行）
 dev-stop-local: ## 停止本地开发进程说明
 	@echo "本地 Go/Next 进程为前台运行：在对应终端按 Ctrl-C 停止；停容器请执行 make dev-stop"
 
@@ -220,11 +219,11 @@ health: ## 健康检查
 # 开发环境优化命令
 # ========================
 
-dev-start-docker: ## 启动优化后的Docker开发环境（启用BuildKit + 前端持久化缓存）
-	@echo "$(BLUE)启动Docker开发环境（优化模式）...$(NC)"
-	@DOCKER_BUILDKIT=1 docker compose -f docker-compose.dev.yml up -d
-	@echo "$(GREEN)优化：BuildKit缓存 + .next持久化已启用$(NC)"
-	@echo "$(GREEN)提示：前端代码变更会自动热重载，但建议重启时执行 dev-rebuild 清理缓存$(NC)"
+dev-start-docker: ## 启动 Docker 开发环境并等待登录页和数据库初始化就绪
+	@DOCKER_BUILDKIT=1 docker compose -f docker-compose.dev.yml up -d --build --wait --wait-timeout 420 || { \
+		echo "启动失败，请运行 make dev-status 和 make dev-logs 检查失败的服务"; exit 1; }
+	@address=$$(docker compose -f docker-compose.dev.yml port itsm-frontend 3000) && \
+		echo "ITSM 已就绪，请访问 http://localhost:$${address##*:}/login （账号 admin）"
 
 dev-rebuild: ## 重建开发环境镜像（启用BuildKit缓存）
 	@echo "$(BLUE)重建开发环境（保留缓存）...$(NC)"
@@ -232,30 +231,31 @@ dev-rebuild: ## 重建开发环境镜像（启用BuildKit缓存）
 	@docker compose -f docker-compose.dev.yml up -d itsm-backend itsm-frontend
 	@echo "$(GREEN)重建完成$(NC)"
 
-dev-backend-local: ## 本地直接运行后端（编译产物），仅容器提供DB/Redis/Minio
-	@echo "$(BLUE)启动本地后端模式（DB/Redis/Minio走容器）...$(NC)"
-	@docker compose -f docker-compose.dev.yml up -d postgres redis minio itsm-init
+dev-backend-local: ## 本地直接运行后端（编译产物），仅容器提供DB/Redis
+	@echo "$(BLUE)启动本地后端模式（DB/Redis走容器）...$(NC)"
+	@docker compose -f docker-compose.dev.yml up -d postgres redis itsm-init
 	@echo "$(BLUE)等待DB就绪...$(NC)"
 	@sleep 3
-	@echo "$(BLUE)请在另一个终端运行：cd itsm-backend && go run ./cmd/server$(NC)"
+	@echo "$(BLUE)请在另一个终端运行：cd itsm-backend && go run .$(NC)"
 	@echo "$(GREEN)后端监听 localhost:8090$(NC)"
 	@echo "$(GREEN)前端：cd itsm-frontend && npm run dev$(NC)"
 
 dev-stop: ## 停止开发环境
 	@echo "$(BLUE)停止开发环境...$(NC)"
-	docker compose -f docker-compose.dev.yml down
+	docker compose -f docker-compose.dev.yml --profile "*" down
 	@echo "$(GREEN)停止完成$(NC)"
 
 dev-logs: ## 查看开发环境日志
 	docker compose -f docker-compose.dev.yml logs -f
 
 dev-status: ## 显示开发环境状态
-	docker compose -f docker-compose.dev.yml ps
+	docker compose -f docker-compose.dev.yml --profile "*" ps -a
 
 dev-reset: ## 重置开发环境（清除所有数据）
 	@echo "$(RED)警告：将删除所有开发数据！$(NC)"
-	@read -p "确认? (y/N) " -n 1 -r; echo; if [[ ! $$REPLY =~ ^[Yy]$$ ]]; then exit 1; fi
-	docker compose -f docker-compose.dev.yml down -v
+	@printf "确认删除本地开发卷和前端缓存？(y/N) "; \
+		read -r answer && { [ "$$answer" = y ] || [ "$$answer" = Y ]; } || exit 1
+	docker compose -f docker-compose.dev.yml --profile "*" down -v
 	rm -rf itsm-frontend/.next
 	@echo "$(GREEN)重置完成，执行 make dev-start-docker 重新启动$(NC)"
 
@@ -264,14 +264,19 @@ dev-frontend-only: ## 仅启动前端开发服务器（需要后端已运行）
 	cd itsm-frontend && npm run dev
 
 dev-seed-demo: ## 播种演示数据（事件/问题/变更/知识库），幂等可重复执行
-	@echo "$(BLUE)连接开发数据库（localhost:55432）播种演示数据...$(NC)"
-	cd itsm-backend && \
-		DB_HOST="$${DB_HOST:-localhost}" DB_PORT="$${DB_PORT:-55432}" \
+	@echo "$(BLUE)连接开发数据库播种演示数据...$(NC)"
+	@port="$$DB_PORT"; \
+		if [ -z "$$port" ]; then \
+			address=$$(docker compose -f docker-compose.dev.yml port postgres 5432) || exit 1; \
+			port=$${address##*:}; \
+		fi; \
+		cd itsm-backend && \
+		DB_HOST="$${DB_HOST:-127.0.0.1}" DB_PORT="$$port" \
 		DB_USER="$${DB_USER:-itsm_user}" DB_PASSWORD="$${DB_PASSWORD:-dev123}" \
 		DB_NAME="$${DB_NAME:-itsm}" \
 		ITSM_SEED_CONFIG=config/seed/demo.json \
 		$(GO) run -tags seed_demo .
-	@echo "$(GREEN)完成：使用 admin / admin123 登录即可查看演示数据$(NC)"
+	@echo "$(GREEN)完成：使用已有管理员账号登录查看演示数据$(NC)"
 
 entgen: ## 重新生成 ent 代码（隔离暂存 + 差分同步，失败不写 ent/）
 	@bash itsm-backend/scripts/entgen.sh

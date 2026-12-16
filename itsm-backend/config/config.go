@@ -28,6 +28,10 @@ type Config struct {
 	RLS            RLSConfig            `mapstructure:"rls"`
 	CloudDiscovery CloudDiscoveryConfig `mapstructure:"cloud_discovery"`
 	CloudSignal    CloudSignalConfig    `mapstructure:"cloud_signal"`
+	// PublicBaseURL 是密码重置邮件等对外链接使用的前端源站地址。
+	// 生产由 PUBLIC_BASE_URL 注入（如 https://itsm.cloudmesh.top），
+	// 默认 localhost:3000 仅供本地二进制直跑；不注入会让用户点开指向本机。
+	PublicBaseURL string `mapstructure:"public_base_url"`
 }
 
 // CloudSignalConfig 控制云信号（CloudMonitor 告警 / 云安全中心漏洞）的后台同步。
@@ -268,6 +272,7 @@ func LoadConfig() (*Config, error) {
 	viper.Set("deployment", rawConfig["deployment"])
 	viper.Set("cloud_discovery", rawConfig["cloud_discovery"])
 	viper.Set("cloud_signal", rawConfig["cloud_signal"])
+	viper.Set("public_base_url", rawConfig["public_base_url"])
 
 	// 重新绑定到 Config 结构
 	var config Config
@@ -334,6 +339,12 @@ func LoadConfig() (*Config, error) {
 	config.SMTP.Password = getEnvWithDefault("SMTP_PASSWORD", config.SMTP.Password)
 	config.SMTP.FromEmail = getEnvWithDefault("SMTP_FROM_EMAIL", config.SMTP.FromEmail)
 	config.SMTP.FromName = getEnvWithDefault("SMTP_FROM_NAME", config.SMTP.FromName)
+
+	// 对外 base URL（密码重置邮件链接）。去尾部斜杠避免生成 //reset-password。
+	config.PublicBaseURL = strings.TrimRight(getEnvWithDefault("PUBLIC_BASE_URL", config.PublicBaseURL), "/")
+	if config.PublicBaseURL == "" {
+		config.PublicBaseURL = "http://localhost:3000"
+	}
 
 	return &config, nil
 }

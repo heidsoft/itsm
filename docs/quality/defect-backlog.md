@@ -2,6 +2,9 @@
 
 > 每项必须有：ID / 级别 / 影响范围 / 复现 / 根因 / 涉及代码 / 修复 / 回归 / 验收证据。
 > 未验证的修复写「待回填」，不得预写「已通过」。
+> r97 更新：基于 `origin/main@f8442819c` 修复 QA-0338（密码找回邮件服务生产装配遗漏）并登记 QA-0339。
+> r98 更新：QA-0339 已修（配置化 `PUBLIC_BASE_URL` + 组合根注入 `SetBaseURL`，叠加 r97 分支同 PR #308）。
+> r100 更新：基于 `origin/main@f986c8b3f` 修复 QA-0341（通用工单自动分配派给管理员，服务台接单 409 阻断）。
 > r46 更新：本轮基于 `origin/main@9195502ec`（CI 绿），新增 QA-0312（Agent Learning Plane 发布门禁 TOCTOU）。
 > r51 更新：本轮基于 `origin/main@7bdcd16aa`（CI 绿），新增 QA-0315（告警提升去重记账失败后重投重复建单）。
 > r60 更新：本轮基于 `origin/main@0439958cd2`，新增 QA-0320（问题重开未回写 SLA 权威状态）。
@@ -9,6 +12,48 @@
 > r73 更新：本轮基于 `origin/main@bd4365515`，新增 QA-0323（系统配置批量保存假成功 / 半提交）。
 > r84 更新：本轮基于 `origin/main@42555c9a0`，登记并修复 QA-0326（全非法工作日配置导致 SLA 截止时间无限循环挂死，P0）。
 > r83 更新：本轮基于 `origin/main@42555c9a0`，新增 QA-0329（评分业务拒绝文案被吞成「操作失败」）。
+> r99 更新：本轮基于 `origin/main@f8442819c4`，新增 QA-0340（事件通用更新绕过解决/关闭/重开专用动作，SLA 与 BPMN 副作用失联）。
+
+## QA-0340 — 事件通用更新绕过解决/关闭/重开专用动作（P1，API 200 但 SLA/BPMN/审计副作用失联）
+
+- **影响范围**：`PUT /api/v1/incidents/:id` 与 `PUT /api/v1/incidents/:id/status`（共用 `handlers/incident/handler.go::Update` → `handlers/incident/service.go::updateIncident`）。该入口把 `status` 随表单一起写库，是事件生命周期动作的第二条可达入口：
+  - `→ resolved`：无「解决方案」必填校验，不写 `RecordResolutionInTx`（SLA 停留 `active`，解决后的事件仍被逾期扫描计入分母），不写 `resolution` 审计事件，不推进 BPMN 待办（`advanceIncidentWorkflow`）；
+  - `→ closed`：无「关闭说明」必填校验，不写 `closure` 事件、不推进 BPMN；
+  - `resolved/closed → in_progress`：绕过专用重开动作，`ReopenInTx` 不回写，`sla_states` 停留 `met/breached` 且 `resolved_at` 非空 → 重开后的超期事件永久退出逾期扫描（与 QA-0311/QA-0318 同构）；
+  - 附带数据污染：编辑已解决事件时表单原样回传 `status=resolved`，旧逻辑无条件 `ResolvedAt = now`，把首次解决时间重写为当前时间，MTTR 与 SLA 报表失真。
+  生产服务 `internal/services/incident_service.go::UpdateIncident` 早有「解决/关闭必须走专用动作」守卫，但 HTTP 路径走的是 `handlers/incident` 自有的 `updateIncident`（直接 `repo.Update`），守卫被整条绕过。
+- **复现步骤**：① 造 `status=in_progress` 事件并绑定 `sla_states.status=active`；② `PUT /api/v1/incidents/:id` body `{"status":"resolved"}` → 修复前 200，事件变 `resolved`、`resolved_at` 写入，但无 `resolution` 事件、`sla_states` 仍 `active`；③ `{"status":"closed"}` 同理；④ 对 `resolved` 事件（`sla_states.status=met` + `resolved_at` 非空）发 `{"status":"in_progress"}` → 200 且 SLA 仍 `met`；⑤ 对 `resolved` 事件发 `{"status":"resolved","title":"改标题"}` → 200 且 `resolved_at` 被刷新为当前时间。
+- **根因**：同一业务动作存在多条写入口，HTTP 通用更新入口自带 `status` 字段却未接入生命周期领域用例的约束；守卫只落在其中一条路径上。与 QA-0336（工单 `PUT /tickets/:id` 失联 SLA/BPMN）同构——**收敛点必须覆盖所有能写该状态的入口**。
+- **涉及代码**：`itsm-backend/handlers/incident/service.go`（`updateIncident` + 新增 `rejectLifecycleStatusViaUpdate`，移除无条件 `ResolvedAt`/`ClosedAt` 写入）；`itsm-backend/internal/services/incident_service.go`（`UpdateIncident` 补「重开必须走专用动作」、同状态视为普通更新、不再原地改写状态时间戳）。零 schema / 迁移 / 路由 / 权限码 / API 契约 / 前端变更。
+- **修复**：通用入口在写入前拒绝三类转换并返回 `409/4090` 可操作文案（「解决事件请使用『解决事件』操作并填写解决方案…」「关闭事件请使用『关闭事件』操作…」「已解决或已关闭的事件请使用『重新打开』操作…」），请求零写入、不推进 version、不写审计事件；状态未变化（编辑表单回传当前状态）视为普通字段更新，不触发状态机也不改写时间戳。专用动作 `/resolve`、`/close`、`/reopen` 仍是唯一生命周期执行者（必填凭据 + SLA 回写 + BPMN 推进 + 专用事件）。
+- **回归用例**：`handlers/incident/update_contract_test.go::TestUpdateGenericEntryCannotBypassIncidentLifecycle`（5 子例：resolve 409 零写入且 SLA 不变、close 409 零写入、reopen 409 且 SLA 不变、同状态编辑保留 `resolved_at`、专用 `/resolve` 正控制回写 SLA）；`internal/services/incident_service_test.go` 补 2 子例（生产服务重开拒绝、同状态不重写解决时间）。
+- **验收证据**：修复前 4 例精确红（200 + 状态被改写 / `resolved_at` 被刷新）+ 正控制绿；反向注入 4 路（中和 HTTP 守卫 / 恢复 HTTP 时间戳写入 / 中和生产重开守卫 / 去掉生产同状态跳过）各自精确红在对应断言，`cp`+`cmp` 逐字恢复；`handlers/incident` 整包 6.6s、`internal/services` 整包 116.1s 全绿；vet / pinned gofumpt v0.7.0 / `go build ./...` / docs-gate --strict 全过。
+
+## QA-0341 — 通用工单创建即被自动派给管理员，服务台接单 409 卡单（P0，P0-01 服务台闭环阻断）
+
+- **影响范围**：P0-01「员工创建工单 → 服务台接单 → 指派工程师 → 工程师处理 → 用户确认 → 关闭」。全新安装后员工在 `/tickets/create` 提交通用工单（不选工单类型），`POST /api/v1/tickets` 返回 `assigneeId=1`（系统管理员）；服务台坐席打开详情点「接单」→ `POST /api/v1/tickets/workflow/accept` 返回 `409/4090 工单已分配给其他处理人，请刷新后查看最新分配`，工单状态停在 `new`、BPMN 停在「任务分配」，闭环第一步即中断。浏览器 E2E 实测复现（工单 #2，`assigneeId=1`）。
+- **复现步骤**：① 全新一次性栈，租户内存在管理员（最小 ID）、end_user、agent；② 员工浏览器登录 → `/tickets/create` 提交工单；③ 读回工单 `assigneeId=1`、`assigneeName=系统管理员`；④ 服务台坐席浏览器打开工单点「接单」→ 409，状态仍 `new`。
+- **根因**：① `TicketService.CreateTicket`（`internal/services/ticket_service.go`）在 `configuredType == nil` 时也调用 `assignmentSmartService.AutoAssign`，绕过「未分配进入服务台待领取队列」与 `tier1-support` 组默认处理人语义；② `TicketAssignmentService.getAvailableUsers`（`internal/services/ticket_assignment_service.go`）查询租户内**全部**活跃用户（无角色过滤），评分并列时按主键先命中管理员（id=1）；③ `AcceptTicket` 的「已分配给其他处理人」冲突校验本身正确，是上游错误分配把合法接单人挡在门外。
+- **涉及代码**：`itsm-backend/internal/services/ticket_service.go`（创建时自动分配触发条件）、`itsm-backend/internal/services/ticket_assignment_service.go`（自动分配候选池角色过滤）。零 schema/迁移/路由/权限码/API 契约/前端变更。
+- **修复**：① 自动分配仅在 `configuredType != nil && configuredType.AutoAssignEnabled` 时触发（绑定规则优先，否则智能分配）；通用工单保持未分配进入待领取队列；② `getAvailableUsers` 在 `AutoAssign=true` 时候选池限定 `agent`/`technician`（`domain/role` 单一词表），推荐列表口径不变。
+- **回归用例**：`internal/services/ticket_service_test.go`（并入既有文件）3 例——`TestCreateTicketWithoutTypeLeavesUnassignedForServiceDeskQueue`（未配置类型工单 `assignee_id=0`）、`TestAutoAssignCandidatePoolExcludesNonHandlingRoles`（类型开启自动分配时只派给 agent/technician）、`TestServiceDeskCanAcceptUntypedTicketCreatedByEmployee`（员工建单 → 坐席接单成功、状态 `in_progress`、处理人=坐席）。
+- **验收证据**：修复前 3 例精确红（`assignee_id=1` 管理员 / 派给管理员 / 接单 409）；两路反向注入（恢复 `configuredType == nil` 触发条件、移除角色过滤）各精确红；`cp`+`cmp` 逐字恢复后 3 例全绿；`go test ./internal/services ./handlers/ticket ./handlers/assignment_smart ./handlers/ticket_workflow ./router` 全绿（EXIT=0）；`go build ./...` EXIT=0；`go vet ./internal/services` EXIT=0；pinned gofumpt v0.7.0 零输出。浏览器 E2E 场景 A 修复后复跑结果以 r98 证据包为准，未跑通前不标记 Passed。
+
+## QA-0338 — 密码找回邮件服务生产装配遗漏，生产恒返 503（P1，商业交付 / 账号自助）
+
+- **影响范围**：全新部署后「忘记密码」对任意已注册邮箱恒返 `503/5003`，用户无法自助找回密码，只能求助管理员。前端 `/forgot-password`、`/reset-password` 与登录入口完整，产品承诺可达。
+- **复现步骤**：① 全新部署（不注入任何 mock）；② 登录页点「忘记密码」提交已注册邮箱；③ 修复前恒 503「密码重置功能未启用：邮件服务未配置」。
+- **根因**：`NewApplication`（`internal/bootstrap/app.go:1297`）构造 `authService` 后从未调用 `SetEmailService`，全仓亦无生产代码调用 `NewEmailService`；`s.emailService==nil` 走 fail-closed 分支。服务级/路由级测试自注入 mock 而全绿，属「测试注入 ≠ 生产装配」盲区（同 `SetSSOService`/`SetMatrixService`）。
+- **涉及代码**：`internal/bootstrap/app.go`（NewApplication）、新增 `internal/bootstrap/auth_email_wiring.go`（字段映射）。
+- **修复**：按 `cfg.SMTP.Enabled` 开关注入生产邮件服务；`passwordResetEmailConfig` 完成 SMTPConfig→EmailConfig 全字段映射；默认 `enabled=false` 行为不变。零 schema/迁移/路由/权限码/API/前端。
+- **回归**：`internal/bootstrap/auth_email_wiring_test.go` 2 例（装配链 + 字段映射），红前置精确红、两路反向中和精确红后 `cmp` 逐字恢复、哨兵=0。
+- **验收证据**：`go test ./internal/bootstrap/ ./handlers/auth/` EXIT=0；`go build ./...` EXIT=0；PR 待人工审批合并。浏览器 E2E NOT_RUN（分支未部署、prod 旧镜像，不伪造）。
+
+## QA-0339 — 密码重置邮件链接 baseURL 硬编码 localhost（P1，已修，V4.0 r98）
+
+- **影响范围**：即便 QA-0338 完成装配，重置邮件里的链接仍是 `http://localhost:3000/reset-password?token=...`（`handlers/auth/service.go:33` `SetBaseURL` 全仓无生产调用点、`baseURL` 在 `NewService` 硬编码），生产用户点开指向本机，仍无法完成重置。
+- **根因**：缺少生产 URL 配置项与注入；config/config.go 无 PublicBaseURL/FrontendURL 字段，compose/k8s 仅有前端 `NEXT_PUBLIC_*`（构建期 bake），无后端可用的对外域名来源。
+- **修复（r98）**：配置先行——`config` 新增 `PublicBaseURL` + `PUBLIC_BASE_URL` env 覆盖 + 尾部斜杠归一 + 空值回落；各 compose/.env 配好对外地址（prod=`https://itsm.cloudmesh.top`，SaaS 从 `SAAS_DOMAIN` 派生，默认 dev=localhost）。代码侧 `NewApplication` 无条件注入 `SetBaseURL(cfg.PublicBaseURL)`。附带补齐 compose 缺失的 `SMTP_ENABLED` 与 `SMTP_FROM_EMAIL`（否则 r97 注入分支不触发 / From 空致 503）。- **验收**：配置守卫 2 例 + 装配守卫 1 例 + 行为守卫 1 例全绿，反向验证两路精确红、cmp 恢复、哨兵 0。浏览器 E2E NOT_RUN（未部署）。
 
 ## QA-0329 — 工单评分业务拒绝文案被吞成「操作失败」（P2，错误信息不可操作 / 需求 #9）
 
@@ -507,3 +552,29 @@ fix(incident): keep business recovery confirmation retryable)
 - **影响**：运营人员若从独立入口建 CI，会与主链路台账互不相通；本轮补齐的 13 类统一抽象在独立入口不可见。
 - **修复建议**：把 `cmd/cmdb` 的类型清单改为引用主链路 `ciTypeDefinitions()`（或明确标记该入口为 dev-only 并在 UI 隐藏），收敛为单一词表。
 - **验收证据**：待回填（本轮仅登记）。
+
+## QA-0340 — 自动化规则「智能分配 / 发送通知」生产装配遗漏（P1，规则静默失效）
+
+- **影响范围**：工单自动化交付（场景 A 服务台）。前端 `admin/tickets/automation-rules/page.tsx` 把 `auto_assign`（智能分配）、`send_notification`（发送通知）作为可选动作暴露给运营，后端 `TicketAutomationRuleService.executeActions` 对应分支有完整实现，但都包在 `if s.assignmentService != nil` / `if s.notificationService != nil` 内。组合根 `NewApplication` 构造自动化规则服务后从未注入这两个依赖，全仓无生产调用点 → 生产上两字段恒 nil：规则保存成功、页面显示已启用，却既不分配也不通知、无任何日志。
+- **复现步骤**：① `grep -rn '\.SetAssignmentService(\|\.SetNotificationService(' itsm-backend --include=*.go | grep -v _test` → 零命中；② 读 `executeActions` 两分支确认 nil 检查包裹；③ 生产创建一条含 `auto_assign`/`send_notification` 的规则并触发 → 无分配、无通知、无错误。
+- **根因**：组合根装配遗漏，与 r97 `SetEmailService` / SSO `SetSSOService` 同属「测试注入 ≠ 生产装配」盲区——服务级测试自注入 mock 全绿掩盖生产缺口。
+- **涉及代码**：`itsm-backend/internal/bootstrap/app.go`（`NewApplication`）。零 schema/迁移/路由/权限码/API/前端变更。
+- **修复**：在 `NewApplication` 复用已构造的 `ticketAssignmentService`（415 行）与 `ticketNotificationService`（411 行）注入 `ticketAutomationRuleService`（567 行构造），保留 nil 降级语义。
+- **回归用例**：`itsm-backend/internal/bootstrap/automation_rule_assembly_test.go::TestAutomationRuleServicesAreInjectedInNewApplication`（复用 `functionSource` 范式锁定两条注入链）。
+- **验收证据**：红前置源码谓词两注入均 MISSING（精确红）；两路反向中和各自精确红且另一谓词仍绿（判别力独立），`cp`+`cmp` 逐字恢复、哨兵=0；绿后置两注入均 FOUND、变量声明早于使用、作用域正确。详见 `docs/audit/product-audit.md` §17。
+
+## QA-0341 — 事件优先级矩阵服务未装配（P1，待产品确认是否启用）
+
+- **影响范围**：`internal/services/incident_service.go:288-289/717-730` 用 `priorityMatrixService.CalculatePriority(tenantID, impact, urgency)` 由影响度×紧急度算优先级，但 `NewPriorityMatrixService` 全仓无生产调用点、`SetPriorityMatrixService` 无生产调用 → 生产上 `priorityMatrixService==nil`，优先级恒回落默认 `medium`（有显式 priority 时不受影响）。
+- **根因**：与 QA-0340 同族的组合根装配遗漏；但该服务还缺租户矩阵配置来源（`GetMatrix`/`SetMatrix` 走 system_configs），是否启用需产品拍板。
+- **处置**：本轮仅登记不修——启用的话需同时注入服务 + 补全租户矩阵配置 + 回归优先级计算，单独立切片；若产品确认事件优先级恒由显式 priority 指定则关闭为「设计取舍」。
+- **验收证据**：待回填（本轮静态审计登记）。
+
+## QA-0342 — main 分支 Ent 生成代码漂移导致 backend-ci 持续红线（P0，交付阻塞）
+
+- **影响范围**：`origin/main@65e79e77d` 的 `backend-ci` run `49727793350` 中 Ent generated code drift job 真红（`make entgen-check` 报 4 文件 differ、exit 2）。main 红线被所有新 PR 继承；任何触碰 `Makefile` / ent schema / 生成器的 PR 都撞红。
+- **复现步骤**：干净树 `bash itsm-backend/scripts/entgen.sh --check` → `M servicerequest.go` / `servicerequest/where.go` / `servicerequest_create.go` / `servicerequest_update.go`，`4 file(s) differ`。
+- **根因**：r15（`0606faf54`）改服务申请幂等键 schema 后，4 个生成物被手工 gofumpt 成「本地包 import 单独分组」，与 pinned 生成器（ent v0.14.6）原始输出不一致。两种分组都满足 `gofumpt -l .`（Lint 一直绿）故长期潜伏；`backend-ci.yml` 的 entgen job 由 change-detection 门控（`ENTGEN_PATHS` 含 `Makefile`），PR #315 改了 Makefile → 门控转 true → main 上首次真正跑 `entgen-check` → 漂移显形。
+- **涉及代码**：4 个生成文件（纯 import 分组），零 schema/迁移/路由/权限码/API/前端/语义变更。
+- **修复**：`scripts/entgen.sh --apply` 同步 4 文件为生成器原始输出；回退 go.sum 的本地 Go 版本 side effect。未改生成器、未放宽门禁。
+- **验收证据**：红前置 `--check` 4 文件 differ/exit 1（与 CI 逐字一致）；修复后 `--check` 0 文件 differ/exit 0；`gofumpt -l .` 全后端 0 文件；`git diff --check` 干净；build/vet 见审计报告 §19.4。浏览器 E2E / PG NOT_RUN（纯分组变更无运行时行为变化）。详见 `docs/audit/product-audit.md` §19。

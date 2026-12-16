@@ -20,4 +20,8 @@ type ReleaseService interface {
 	ListReleases(ctx context.Context, tenantID int, page, pageSize int, status, releaseType string, currentUserID int, currentRole string) (*dto.ReleaseListResponse, error)
 	UpdateRelease(ctx context.Context, id, tenantID int, req *dto.UpdateReleaseRequest, actorID int, actorRole string) (*dto.ReleaseResponse, error)
 	UpdateReleaseStatus(ctx context.Context, id, tenantID int, status string, actorID int, actorRole string) (*dto.ReleaseResponse, error)
+	// RollbackRelease 回滚发布：专用动作，要求非空回滚原因。
+	// 通用 UpdateReleaseStatus 一律拒绝 rolled_back 目标（release:write 不得绕开
+	// release:rollback 权限门禁），回滚只能经本方法。
+	RollbackRelease(ctx context.Context, id, tenantID, actorID int, actorRole, reason string) (*dto.ReleaseResponse, error)
 }

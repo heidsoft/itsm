@@ -76,7 +76,8 @@ describe('AdminAutomationRulesPage 加载失败语义', () => {
     })));
     expect(mockedApi.updateRule).toHaveBeenCalledTimes(1);
     await act(async () => { finish(rule); });
-  });
+    // 编辑弹窗含重 Form.List 条件/动作编辑器，jsdom 下实测约 11.5s，超过全局 10s testTimeout
+  }, 30000);
 
   it('确实没有规则时才显示空状态', async () => {
     mockedApi.listRules.mockResolvedValue({ items: [], total: 0 });

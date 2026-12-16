@@ -781,12 +781,37 @@ describe('ChangeApi', () => {
     });
   });
 
-  describe('getApprovalSummary (deprecated alias)', () => {
-    it('should call getChangeApprovals internally', async () => {
+  describe('getApprovalSummary', () => {
+    // 2026-12-15 codex 审计 T3-06：此前该方法是 getChangeApprovals 的别名，
+    // 返回 ApprovalRecord[]，而 ChangeDetail 按 { chain } 读 → 审批链 Tab 恒空。
+    // 契约：必须打真的 /approval-summary 端点，返回 { chain, history }。
+    it('should call the approval-summary endpoint and return chain/history', async () => {
+      const chainItem = {
+        id: 7,
+        level: 1,
+        approverId: 10,
+        approverName: 'Review Chair',
+        role: 'change_manager',
+        status: 'approved',
+        isRequired: true,
+        approvalType: 'single',
+        threshold: 1,
+        createdAt: '2024-01-15T09:00:00Z',
+      };
+      const historyItem = {
+        id: 1,
+        changeId: 1,
+        approverId: 10,
+        approverName: 'Review Chair',
+        status: 'approved',
+        comment: 'Approved',
+        approvedAt: '2024-01-15T10:00:00Z',
+        createdAt: '2024-01-15T09:00:00Z',
+      };
       const mockResponse = {
         code: 0,
         message: 'success',
-        data: [],
+        data: { chain: [chainItem], history: [historyItem] },
       };
 
       (fetch as jest.Mock).mockResolvedValueOnce({
@@ -799,11 +824,16 @@ describe('ChangeApi', () => {
       const result = await ChangeApi.getApprovalSummary(1);
 
       expect(fetch).toHaveBeenCalledWith(
+        expect.stringContaining('/api/v1/changes/1/approval-summary'),
+        expect.any(Object)
+      );
+      expect(fetch).not.toHaveBeenCalledWith(
         expect.stringContaining('/api/v1/changes/1/approvals'),
         expect.any(Object)
       );
-
-      expect(result).toEqual([]);
+      expect(result.chain).toHaveLength(1);
+      expect(result.chain[0].approverName).toBe('Review Chair');
+      expect(result.history).toHaveLength(1);
     });
   });
 });

@@ -106,8 +106,8 @@ func (c *CacheService) DeleteByPattern(ctx context.Context, pattern string) erro
 	iter := c.client.Scan(ctx, 0, pattern, 0).Iterator()
 	var keys []string
 
-	for iter.Next(ctx) {
-		keys = append(keys, iter.Val())
+	for key := range iter.Vals(ctx) {
+		keys = append(keys, key)
 	}
 
 	if err := iter.Err(); err != nil {

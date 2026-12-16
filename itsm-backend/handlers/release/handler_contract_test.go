@@ -30,6 +30,7 @@ type stubService struct {
 	updateRelease     func(ctx context.Context, id, tenantID int, req *dto.UpdateReleaseRequest, actorID int, actorRole string) (*dto.ReleaseResponse, error)
 	updateReleaseStat func(ctx context.Context, id, tenantID int, status string, actorID int, actorRole string) (*dto.ReleaseResponse, error)
 	applyApproval     func(ctx context.Context, id, tenantID, actorID int, action, comment string) (*dto.ReleaseResponse, error)
+	rollbackRelease   func(ctx context.Context, id, tenantID, actorID int, actorRole, reason string) (*dto.ReleaseResponse, error)
 	deleteRelease     func(ctx context.Context, id, tenantID int, actorID int, actorRole string) error
 	getReleaseStats   func(ctx context.Context, tenantID int) (*dto.ReleaseStatsResponse, error)
 }
@@ -58,6 +59,10 @@ func (s *stubService) ApplyReleaseApproval(ctx context.Context, id, tenantID, ac
 	return s.applyApproval(ctx, id, tenantID, actorID, action, comment)
 }
 
+func (s *stubService) RollbackRelease(ctx context.Context, id, tenantID, actorID int, actorRole, reason string) (*dto.ReleaseResponse, error) {
+	return s.rollbackRelease(ctx, id, tenantID, actorID, actorRole, reason)
+}
+
 func (s *stubService) DeleteRelease(ctx context.Context, id, tenantID int, actorID int, actorRole string) error {
 	return s.deleteRelease(ctx, id, tenantID, actorID, actorRole)
 }
@@ -84,6 +89,9 @@ func okStub() *stubService {
 			return release, nil
 		},
 		applyApproval: func(context.Context, int, int, int, string, string) (*dto.ReleaseResponse, error) {
+			return release, nil
+		},
+		rollbackRelease: func(context.Context, int, int, int, string, string) (*dto.ReleaseResponse, error) {
 			return release, nil
 		},
 		deleteRelease:   func(context.Context, int, int, int, string) error { return nil },
@@ -261,6 +269,30 @@ func TestReleaseHandlers_ForbiddenIs403(t *testing.T) {
 	}
 }
 
+// TestReleaseHandlers_RollbackRequiresAndForwardsReason 锁定回滚原因的必填与透传。
+// 2026-12-15 codex 审计 P1-02：回滚是留痕要求最高的动作，通用 /status 入口已被
+// 一律拒绝，专用端点必须把必填原因真正传到 service（审计中间件据此留痕）。
+func TestReleaseHandlers_RollbackRequiresAndForwardsReason(t *testing.T) {
+	var gotReason string
+	var gotActorID int
+	svc := okStub()
+	svc.rollbackRelease = func(_ context.Context, _, _, actorID int, _ string, reason string) (*dto.ReleaseResponse, error) {
+		gotReason, gotActorID = reason, actorID
+		return &dto.ReleaseResponse{ID: 1}, nil
+	}
+	r := releaseRouter(svc, withTenant(1, 2, "admin"))
+
+	w := doJSON(r, http.MethodPost, "/api/v1/releases/1/rollback", map[string]string{})
+	assert.Equal(t, http.StatusBadRequest, w.Code, "回滚原因缺失必须 400")
+	assert.Empty(t, gotReason, "缺原因时不得调用 service")
+
+	w = doJSON(r, http.MethodPost, "/api/v1/releases/1/rollback",
+		map[string]string{"reason": "发布后出现严重缺陷"})
+	assert.Equal(t, http.StatusOK, w.Code, "带原因的回滚应成功: %s", w.Body.String())
+	assert.Equal(t, "发布后出现严重缺陷", gotReason, "原因必须原样透传")
+	assert.Equal(t, 2, gotActorID, "操作者必须来自认证上下文")
+}
+
 // TestReleaseHandlers_IllegalTransitionIs409 覆盖三处状态流转端点（status /
 // rollback / reject 触发的审批）对状态机白名单拒绝的 409 映射。
 // status 与 rollback 显式 errors.Is(ErrInvalidReleaseTransition) → Conflict；
@@ -269,6 +301,10 @@ func TestReleaseHandlers_ForbiddenIs403(t *testing.T) {
 func TestReleaseHandlers_IllegalTransitionIs409(t *testing.T) {
 	svc := okStub()
 	svc.updateReleaseStat = func(context.Context, int, int, string, int, string) (*dto.ReleaseResponse, error) {
+		return nil, dto.ErrInvalidReleaseTransition
+	}
+	// rollback 现在走专用 service 方法，桩须与之同源才能覆盖 409 映射。
+	svc.rollbackRelease = func(context.Context, int, int, int, string, string) (*dto.ReleaseResponse, error) {
 		return nil, dto.ErrInvalidReleaseTransition
 	}
 	r := releaseRouter(svc, withTenant(1, 2, "admin"))
