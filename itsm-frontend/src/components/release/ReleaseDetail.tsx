@@ -27,6 +27,7 @@ import dayjs from 'dayjs';
 
 import type { Release } from '@/lib/api/release-api';
 import { ReleaseApi } from '@/lib/api/release-api';
+import { serverErrorMessage } from '@/lib/api/http-client';
 
 const { Title, Text } = Typography;
 
@@ -310,7 +311,7 @@ const ReleaseDetail: React.FC = () => {
           <Button type="primary" onClick={() => router.push(`/releases/${release.id}/edit`)}>
             编辑
           </Button>
-          {release.status === 'draft' && (
+          {release.status === 'draft' && release.requiresApproval === true && (
             <Button
               type="primary"
               icon={<CheckCircle />}
@@ -320,7 +321,7 @@ const ReleaseDetail: React.FC = () => {
                   message.success('发布已批准');
                   await loadDetail();
                 } catch (error) {
-                  message.error('批准发布失败');
+                  message.error(serverErrorMessage(error, '批准发布失败'));
                 }
               }}
             >
@@ -332,14 +333,21 @@ const ReleaseDetail: React.FC = () => {
               拒绝
             </Button>
           )}
-          {release.status === 'draft' && !release.requiresApproval && (
+          {/* 2026-12-15 codex 审计 T1-02：后端状态机只允许 draft → cancelled，
+              排期（→ scheduled）是审批等效动作，唯一合法入口是 POST /:id/approve
+              （release:approve + 审批人非创建人 + BPMN 待办）。此前此按钮走
+              PUT /:id/status 传 scheduled，必 409。requiresApproval 只是数据标记，
+              后端并不据此开免审批捷径，因此两种文案都指向同一合法端点。 */}
+          {release.status === 'draft' && release.requiresApproval !== true && (
             <Button
+              type="primary"
               onClick={async () => {
                 try {
-                  await ReleaseApi.updateReleaseStatus(release.id, 'scheduled');
-                  loadDetail();
+                  await ReleaseApi.approveRelease(release.id);
+                  message.success('发布已批准并排期');
+                  await loadDetail();
                 } catch (error) {
-                  message.error('更新状态失败');
+                  message.error(serverErrorMessage(error, '提交计划失败'));
                 }
               }}
             >

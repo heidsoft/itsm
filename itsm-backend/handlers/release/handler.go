@@ -384,10 +384,12 @@ func (h *ReleaseHandler) RollbackRelease(c *gin.Context) {
 		common.Fail(c, common.BadRequestCode, "回滚原因不能为空")
 		return
 	}
-	h.updateReleaseActionStatus(c, string(dto.ReleaseStatusRolledBack), req.Reason)
+	// 回滚走专用 service 方法（2026-12-15 codex 审计 P1-02）：通用 UpdateReleaseStatus
+	// 已一律拒绝 rolled_back 目标，避免 release:write 绕开 release:rollback 权限门禁。
+	h.rollbackReleaseAction(c, req.Reason)
 }
 
-func (h *ReleaseHandler) updateReleaseActionStatus(c *gin.Context, status, reason string) {
+func (h *ReleaseHandler) rollbackReleaseAction(c *gin.Context, reason string) {
 	tenantID, err := middleware.GetTenantID(c)
 	if err != nil || tenantID == 0 {
 		common.Fail(c, common.UnauthorizedCode, "未授权访问")
@@ -398,12 +400,12 @@ func (h *ReleaseHandler) updateReleaseActionStatus(c *gin.Context, status, reaso
 		common.ParamError(c, "无效的发布ID")
 		return
 	}
-	release, err := h.releaseService.UpdateReleaseStatus(c.Request.Context(), releaseID, tenantID, status, c.GetInt("user_id"), c.GetString("role"))
+	release, err := h.releaseService.RollbackRelease(c.Request.Context(), releaseID, tenantID, c.GetInt("user_id"), c.GetString("role"), reason)
 	if err != nil {
 		// 与 UpdateReleaseStatus 端点保持同一语义：状态机白名单拒绝是 409 业务冲突，
-		// 不能让 rollback/cancel/complete 等动作端点掉进 500 兜底。
+		// 不能让 rollback 掉进 500 兜底。
 		if errors.Is(err, dto.ErrInvalidReleaseTransition) {
-			h.logger.Warnw("Release action rejected by state machine", "error", err, "release_id", releaseID, "status", status)
+			h.logger.Warnw("Release rollback rejected by state machine", "error", err, "release_id", releaseID)
 			common.Conflict(c, "当前发布状态不允许此操作", gin.H{"detail": err.Error()})
 			return
 		}
@@ -411,7 +413,7 @@ func (h *ReleaseHandler) updateReleaseActionStatus(c *gin.Context, status, reaso
 			common.RespondError(c, err, "操作失败")
 			return
 		}
-		h.logger.Errorw("Release action failed", "error", err, "release_id", releaseID, "status", status)
+		h.logger.Errorw("Release rollback failed", "error", err, "release_id", releaseID)
 		common.FailWithErr(c, err, "操作失败")
 		return
 	}
@@ -419,7 +421,7 @@ func (h *ReleaseHandler) updateReleaseActionStatus(c *gin.Context, status, reaso
 		common.Fail(c, common.NotFoundCode, "发布不存在")
 		return
 	}
-	h.logger.Infow("Release action completed", "release_id", releaseID, "tenant_id", tenantID, "status", status, "reason", reason)
+	h.logger.Infow("Release rollback completed", "release_id", releaseID, "tenant_id", tenantID, "reason", reason)
 	common.Success(c, release)
 }
 

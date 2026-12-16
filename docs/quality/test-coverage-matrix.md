@@ -536,3 +536,19 @@ fix(incident): keep business recovery confirmation retryable)
 | 包级结果 | `GOMAXPROCS=2 go test -p 1 -count=1 ./internal/services/ ./handlers/bpmn/ ./service/bpmn/` EXIT=0（97.405s / 2.819s / 5.884s） |
 | 静态门禁 | `go build -p 1 -ldflags='-s -w' ./...` EXIT=0；`go vet` 三包 EXIT=0；pinned gofumpt v0.7.0 两文件零输出；`DOCS_GATE_ARGS=--strict make docs-gate` 8/8 |
 | 未执行 | 场景 A–G、Playwright E2E、真实 PG 并发、空卷首装复跑、升级预检、备份恢复、两租户 IDOR 全矩阵：本轮未执行，不标记 Passed |
+## 16. V4.0 r100 — 通用工单自动分配候选池与触发条件（QA-0341）
+
+| 项 | 内容 |
+|:---|:---|
+| 隔离树 / 基线 | `fix/v4-r100-qa0341-untyped-ticket-autoassign` / `origin/main@f986c8b3f`（未合并、未部署） |
+| 新增用例 | `itsm-backend/internal/services/ticket_service_test.go`（并入既有文件，C.6.4 产物面仍 388；3 例，SQLite 内存库 + 真实 ent + 真实 `TicketService.CreateTicket` / `TicketWorkflowService.AcceptTicket`） |
+| 用例 1 | 未配置工单类型的通用工单创建后 `assignee_id=0`（保持未分配进入服务台待领取队列） |
+| 用例 2 | 工单类型开启 `AutoAssignEnabled`（无绑定规则）时，自动分配结果只允许 `agent`/`technician`，不得为管理员/申请人 |
+| 用例 3 | 端到端（服务层）：员工建单 → 服务台坐席 `AcceptTicket` 成功，状态 `in_progress`、`assignee_id=坐席` |
+| 修复前 | 3 例精确红：用例 1 `Should be zero, but was 1`（管理员）；用例 2 `[]int{3, 4} does not contain 1`（派给管理员）；用例 3 `[CONFLICT] 工单已分配给其他处理人，请刷新后查看最新分配` |
+| 反向注入 A | 恢复 `configuredType == nil` 触发条件（`MATCH_COUNT=1`，可编译）→ 用例 1 精确红（`assignee_id=3`） |
+| 反向注入 B | 移除 `req.AutoAssign` 时的 `RoleIn(ticketAutoAssignRoles...)` 过滤（`MATCH_COUNT=1`，可编译）→ 用例 2 精确红（派给管理员 id=1） |
+| 逐字恢复 | `cp` + `cmp` 两文件均 `BYTE_IDENTICAL`，3 例全绿 |
+| 包级结果 | `go test ./internal/services ./handlers/ticket ./handlers/assignment_smart ./handlers/ticket_workflow ./router -count=1` EXIT=0（110.075s / 1.910s / 0.206s / 1.365s / 13.886s） |
+| 静态门禁 | `go build ./...` EXIT=0；`go vet ./internal/services` EXIT=0；pinned gofumpt v0.7.0 三文件零输出 |
+| 证据口径 | SQLite 内存库 + 真实 ent；真实浏览器场景 A 复跑记录见 r98 证据包，未跑通前不标记 Passed；未执行全仓 `go test ./...`、真实 PG 并发、升级/备份恢复 |

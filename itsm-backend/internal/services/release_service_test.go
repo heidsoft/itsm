@@ -250,6 +250,65 @@ func TestReleaseService_UpdateReleaseStatus(t *testing.T) {
 	})
 }
 
+// TestReleaseService_RollbackRequiresDedicatedEntry 锁定回滚的特权性。
+//
+// 2026-12-15 codex 审计 P1-02：通用 UpdateReleaseStatus（PUT /releases/:id/status，
+// 仅 release:write）此前允许 rolled_back 目标，于是持 release:write 的人能绕开
+// release:rollback 权限门禁、且不填回滚原因就完成回滚——回滚是留痕要求最高的动作。
+// 现在：通用入口一律拒绝 rolled_back；回滚只能走 RollbackRelease（专用端点，
+// 已过 release:rollback RBAC 与必填原因校验）。
+func TestReleaseService_RollbackRequiresDedicatedEntry(t *testing.T) {
+	client := enttest.Open(t, "sqlite3", testDSN())
+	defer client.Close()
+
+	logger := zaptest.NewLogger(t).Sugar()
+	releaseService := NewReleaseService(client, logger)
+	ctx := context.Background()
+
+	testTenant, err := client.Tenant.Create().
+		SetName("Rollback Tenant").SetCode("rb").SetDomain("rb.com").SetStatus("active").Save(ctx)
+	require.NoError(t, err)
+	testUser, err := client.User.Create().
+		SetUsername("rbuser").SetEmail("rb@example.com").SetName("RB User").
+		SetPasswordHash("hashedpassword").SetRole("admin").SetActive(true).
+		SetTenantID(testTenant.ID).Save(ctx)
+	require.NoError(t, err)
+
+	release, err := releaseService.CreateRelease(ctx, &dto.CreateReleaseRequest{
+		ReleaseNumber: "REL-RB-001", Title: "回滚测试发布", Type: "minor",
+	}, testUser.ID, testTenant.ID)
+	require.NoError(t, err)
+
+	t.Run("通用状态入口拒绝 rolled_back（即便调用者是 owner）", func(t *testing.T) {
+		_, _ = client.Release.UpdateOneID(release.ID).SetStatus("in-progress").Save(ctx)
+		result, err := releaseService.UpdateReleaseStatus(ctx, release.ID, testTenant.ID, "rolled_back", testUser.ID, "admin")
+		require.Error(t, err, "通用入口不得执行回滚")
+		assert.Nil(t, result)
+		var appErr *common.AppError
+		require.ErrorAs(t, err, &appErr)
+		assert.Equal(t, common.ErrCodeForbidden, appErr.Code)
+		rel, qErr := client.Release.Get(ctx, release.ID)
+		require.NoError(t, qErr)
+		assert.Equal(t, entrelease.StatusInProgress, rel.Status, "被拒后状态必须未被改动")
+	})
+
+	t.Run("专用回滚接口要求非空原因", func(t *testing.T) {
+		result, err := releaseService.RollbackRelease(ctx, release.ID, testTenant.ID, testUser.ID, "admin", "   ")
+		require.Error(t, err, "回滚原因不得为空")
+		assert.Nil(t, result)
+		rel, qErr := client.Release.Get(ctx, release.ID)
+		require.NoError(t, qErr)
+		assert.Equal(t, entrelease.StatusInProgress, rel.Status)
+	})
+
+	t.Run("专用回滚接口正常回滚", func(t *testing.T) {
+		result, err := releaseService.RollbackRelease(ctx, release.ID, testTenant.ID, testUser.ID, "admin", "发布后出现严重缺陷，需回滚")
+		require.NoError(t, err)
+		require.NotNil(t, result)
+		assert.Equal(t, "rolled_back", result.Status)
+	})
+}
+
 func TestReleaseService_GetReleaseStats(t *testing.T) {
 	client := enttest.Open(t, "sqlite3", testDSN())
 	defer client.Close()
