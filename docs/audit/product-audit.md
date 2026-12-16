@@ -790,3 +790,46 @@ QA-0338（r97，PR #308 未合并）修好「邮件服务注入」后，若 base
 5. 开放 PR 收敛至 ≤3（当前 1 个，符合红线）。
 
 **交付边界**：本轮零业务代码改动、零 schema / 迁移 / 路由 / 权限码 / API 契约 / 前端变更；仅更新本审计报告事实基线。未合并 PR、未部署、未打 tag、未执行破坏性迁移。
+
+---
+
+## 21. 值班回执 API JSON 契约 camelCase 断裂（V4.0 r102 / QA-0333，基准 `origin/main = 4bfe7b0eb`，2026-12-17）
+
+> 自动化轮。开工基线 `origin/main=4bfe7b0eb19c`（本地 main 落后 66 提交、21 项并行 WIP，全程只读未碰）；隔离树 `/private/tmp/itsm-r102-qa0333-json-contract`，账本 `2026-12-17-r102-qa0333`。开工开放 PR 2（#318 审计文档 / #316 变更单受指人，均卡人工审批）、Issue 0。main 最新 6 条 CI run 全 success，P0 开放=0。
+
+### 21.1 发现方式（不采信文档声明，回代码核验）
+
+QA-0305 场景 B 端到端证据包（基线 `ae55ad674`，2026-12-14）在真实浏览器中暴露：值班回执列表 UI 的派单目标显示 `#`、值班人显示 `用户#undefined`、状态显示 `—`、操作列无「确认受理」按钮——值班人无法从界面完成 QA-0303 回执，场景 B UI 不可签字。证据包登记为 QA-0333（P1）并建议"补 json tag + 契约测试"。
+
+本轮按纪律回 `origin/main` 代码核验（证据包是 12-14 旧快照，不可按字面认定）：
+- `itsm-backend/handlers/on_call/acknowledgement.go:113-128` 的 `Acknowledgement` 结构体**确实完全没有 json tag**（`git show origin/main:...` 全文零 `json:`）。
+- `acknowledgement_handler.go:75` `common.Success(c, gin.H{"items": items})` 直接序列化 `*Acknowledgement`；列表/详情/确认/拒绝四个端点都返回该结构体。
+- 前端 `emailIntakeService.ts:149-163` 的 `OnCallAcknowledgement` 类型全用 camelCase（`id/tenantId/targetType/targetId/assigneeId/status/version/reason/decidedAt/policyVersion/traceId/createdAt/updatedAt`）；`on-call/page.tsx:381/387/405` 用 `r.targetType`/`r.assigneeId`/`r.decidedAt` 渲染。
+- 结论：Go `encoding/json` 对无 tag 导出字段默认输出 PascalCase（`{"ID":11,"TargetType":"incident",...}`），前端读 `undefined`——缺陷在**当前 main 仍真实存在**，且无并行分支认领（`qa-0303-contract-recovery` 为陈旧 worktree、路径已不存在）。
+
+### 21.2 根因与影响范围
+
+- **根因**：API 响应 DTO 缺 json tag，前后端字段命名约定不一致。后端单测用结构体字段访问、前端单测用 camelCase mock，双方都不校验真实 JSON 序列化形态——与 r97 `SetEmailService` / r99 装配遗漏同属"单元测试覆盖不到真实契约"盲区，只能由 E2E 暴露。
+- **影响范围**：QA-0303 值班回执（刚合入 main 的 P0）在场景 B 的 UI 闭环；商业验收场景二（告警事件闭环 + 值班回执 + SLA）不可签字。四个回执端点（列表/详情/确认/拒绝）的响应全部受影响。
+- **严重程度**：P1（商业功能 UI 不可用；非数据错误、非安全越权、非状态机缺陷）。
+
+### 21.3 修复
+
+给 `Acknowledgement` 全部 14 字段补 camelCase json tag，与前端 `OnCallAcknowledgement` 类型对齐；`decidedAt/policyVersion/traceId/escalatedTo` 按前端可选字段定义加 `omitempty`。零 schema / 迁移 / 路由 / 权限码 / API 契约（字段名集合不变，仅修正大小写）/ 前端变更；swagger 未含该 model（泛型响应注解），零生成物漂移。
+
+### 21.4 测试报告（PASS / FAIL / BLOCKED / NOT_RUN）
+
+| 项 | 口径 | 结果 | 说明 |
+|:---|:---|:---:|:---|
+| 红前置：`json.Marshal` 契约测试（修复前） | 本地真实执行 | FAIL（精确红） | 真实输出 PascalCase `{"ID":11,"TargetType":...}`，与证据包逐字一致 |
+| 绿后置：补 tag 后 | 本地真实执行 | PASS | 13 个 camelCase 键齐全、零 PascalCase 泄漏 |
+| 反向验证：中和（剥离全部 json tag） | 本地真实执行 | FAIL（精确红）后 `cp`+`cmp` 逐字恢复 | PascalCase 键泄漏断言命中，`CMP=BYTE_IDENTICAL` |
+| 哨兵残留扫描 | 本地真实执行 | PASS | `grep NEUTRALIZED` 零命中 |
+| `go test ./handlers/on_call/ -count=1`（整包） | 本地真实执行 | PASS | `ok ... 0.182s` |
+| Playwright 场景 B UI 复跑 / 真实 PG | 未执行 | NOT_RUN | 分支未部署、prod 旧镜像、无部署授权；以后端真实 JSON 序列化契约测试为证据，不伪造 E2E |
+
+### 21.5 未解决与下一轮建议
+
+1. 本 PR 经人工审批合并后，重建 prod 并复跑 QA-0305 场景 B UI（前置部署授权）；QA-0303 整体方可关闭。
+2. 横切扫描其它"无 json tag 的 API 响应 DTO"，防同族契约断裂复发。
+3. SLA 方案 B（事件优先级矩阵）待产品拍板；QA-0304 流程 WIP 治理持续。
