@@ -10,15 +10,19 @@
  * 失败态与空态严格分离：拉取失败显示错误 + 重试，绝不渲染成「暂无待办」。
  */
 
-import React, { useCallback, useEffect, useState } from 'react';
+import React, { useState } from 'react';
 import { Table, Button, Tag, Space } from 'antd';
 import type { ColumnsType } from 'antd/es/table';
 import Link from 'next/link';
 import dayjs from 'dayjs';
-import { ServiceCatalogApi } from '@/lib/api/service-catalog-api';
-import { KnowledgeBaseApi } from '@/lib/api/knowledge-base-api';
+import { useQuery } from '@tanstack/react-query';
+import {
+  useApprovalScope,
+  useKnowledgeQueue,
+  useServiceQueue,
+  useClampQueuePage,
+} from '@/lib/hooks/use-approval-queues';
 import { aiGetToolApprovals, type ToolApproval } from '@/lib/api/ai-api';
-import { ServiceRequestStatus } from '@/types/service-catalog';
 import { KnowledgeReviewStatus } from '@/types/knowledge-base';
 
 export type ApprovalDomain = 'service' | 'knowledge' | 'aiTool';
@@ -42,9 +46,12 @@ export interface DomainState {
   items: OverviewItem[];
   loading: boolean;
   error: boolean;
+  total?: number;
+  page?: number;
+  onPage?: (page: number) => void;
 }
 
-const EMPTY_STATE: DomainState = { items: [], loading: true, error: false };
+const PAGE_SIZE = 10;
 
 const formatTime = (value?: string): string => {
   if (!value) return '';
@@ -54,32 +61,48 @@ const formatTime = (value?: string): string => {
 
 // 纯映射函数导出以便单测锁定字段契约。状态只展示读接口返回的真实语义，
 // 不臆造审批结论——本页是概览，不是第二个审批控制台。
-export function mapServiceItems(rows: Array<Record<string, unknown>>): OverviewItem[] {
+export function mapServiceItems(
+  rows: Array<{
+    id?: number | string;
+    serviceName?: string;
+    title?: string;
+    requesterName?: string;
+    createdAt?: string;
+  }>
+): OverviewItem[] {
   return rows.map((row, index) => ({
     key: `service-${row.id ?? index}`,
     title: String(row.serviceName ?? row.title ?? `#${row.id ?? index}`),
-    subtitle: String(row.requesterName ?? row.requester ?? ''),
+    subtitle: String(row.requesterName ?? ''),
     time: formatTime(row.createdAt as string | undefined),
     status: 'pending',
     statusColor: 'orange',
   }));
 }
 
-export function mapKnowledgeItems(rows: Array<Record<string, unknown>>): OverviewItem[] {
+export function mapKnowledgeItems(
+  rows: Array<{
+    id: number | string;
+    reviewStatus?: string;
+    title: string;
+    author?: string;
+    updatedAt?: string;
+  }>
+): OverviewItem[] {
   return rows
-    .filter((row) => row.reviewStatus === KnowledgeReviewStatus.UNDER_REVIEW)
-    .map((row, index) => ({
-      key: `knowledge-${row.id ?? index}`,
-      title: String(row.title ?? `#${row.id ?? index}`),
-      subtitle: String(row.authorName ?? row.author ?? ''),
-      time: formatTime((row.submittedAt ?? row.createdAt) as string | undefined),
+    .filter(row => row.reviewStatus === KnowledgeReviewStatus.UNDER_REVIEW)
+    .map(row => ({
+      key: `knowledge-${row.id}`,
+      title: row.title,
+      subtitle: row.author ?? '',
+      time: formatTime(row.updatedAt),
       status: 'under_review',
       statusColor: 'orange',
     }));
 }
 
 export function mapAiToolItems(rows: ToolApproval[]): OverviewItem[] {
-  return rows.map((row) => ({
+  return rows.map(row => ({
     key: `aiTool-${row.id}`,
     title: row.toolName,
     subtitle: row.riskLevel ? `risk: ${row.riskLevel}` : '',
@@ -91,65 +114,66 @@ export function mapAiToolItems(rows: ToolApproval[]): OverviewItem[] {
 
 /** 并行拉三个审批域的待办，作为聚合页的单一数据源。 */
 export function useApprovalOverviews(enabledDomains: ApprovalDomain[]) {
-  const [states, setStates] = useState<Record<ApprovalDomain, DomainState>>({
-    service: EMPTY_STATE,
-    knowledge: EMPTY_STATE,
-    aiTool: EMPTY_STATE,
+  const scope = useApprovalScope();
+  const [servicePage, setServicePage] = useState(1);
+  const [knowledgePage, setKnowledgePage] = useState(1);
+  const service = useServiceQueue(servicePage, PAGE_SIZE, enabledDomains.includes('service'));
+  const knowledge = useKnowledgeQueue(
+    knowledgePage,
+    PAGE_SIZE,
+    KnowledgeReviewStatus.UNDER_REVIEW,
+    enabledDomains.includes('knowledge')
+  );
+  const tools = useQuery({
+    queryKey: ['approval-tools', ...scope, 'pending'],
+    queryFn: () => aiGetToolApprovals('pending'),
+    enabled: Boolean(scope[0] && scope[1] && enabledDomains.includes('aiTool')),
+    retry: false,
+    staleTime: 0,
   });
-
-  const loadDomain = useCallback(
-    async (domain: ApprovalDomain): Promise<DomainState> => {
-      try {
-        if (domain === 'service') {
-          const res = await ServiceCatalogApi.getServiceRequests({
-            status: ServiceRequestStatus.PENDING_APPROVAL,
-            page: 1,
-            pageSize: 100,
-          });
-          return { items: mapServiceItems(res.items as unknown as Array<Record<string, unknown>>), loading: false, error: false };
-        }
-        if (domain === 'knowledge') {
-          const res = await KnowledgeBaseApi.getArticles({ page: 1, pageSize: 100 });
-          return {
-            items: mapKnowledgeItems(res.items as unknown as Array<Record<string, unknown>>),
-            loading: false,
-            error: false,
-          };
-        }
-        const res = await aiGetToolApprovals('pending');
-        return { items: mapAiToolItems(res.items ?? []), loading: false, error: false };
-      } catch {
-        return { items: [], loading: false, error: true };
-      }
-    },
-    []
+  useClampQueuePage(
+    servicePage,
+    PAGE_SIZE,
+    service.isFetching ? undefined : service.data?.total,
+    setServicePage
+  );
+  useClampQueuePage(
+    knowledgePage,
+    PAGE_SIZE,
+    knowledge.isFetching ? undefined : knowledge.data?.total,
+    setKnowledgePage
   );
 
-  const refresh = useCallback(async () => {
-    // 先置 loading 再并行拉取；失败由各域独立 error 表达，不互相污染。
-    setStates((prev) => {
-      const next = { ...prev };
-      enabledDomains.forEach((domain) => {
-        next[domain] = { ...prev[domain], loading: true, error: false };
-      });
-      return next;
-    });
-    const results = await Promise.all(enabledDomains.map((domain) => loadDomain(domain)));
-    setStates((prev) => {
-      const next = { ...prev };
-      enabledDomains.forEach((domain, index) => {
-        next[domain] = results[index];
-      });
-      return next;
-    });
-  }, [enabledDomains, loadDomain]);
-
-  const enabledKey = enabledDomains.join(',');
-  useEffect(() => {
-    void refresh();
-    // enabledKey 是稳定字符串键，替代数组引用做依赖，避免父级每次 render 重拉。
-  }, [enabledKey]);
-
+  const states: Record<ApprovalDomain, DomainState> = {
+    service: {
+      items: mapServiceItems(service.data?.items ?? []),
+      total: service.data?.total,
+      page: servicePage,
+      onPage: setServicePage,
+      loading: service.isPending || service.isFetching,
+      error: service.isError,
+    },
+    knowledge: {
+      items: mapKnowledgeItems(knowledge.data?.items ?? []),
+      total: knowledge.data?.total,
+      page: knowledgePage,
+      onPage: setKnowledgePage,
+      loading: knowledge.isPending || knowledge.isFetching,
+      error: knowledge.isError,
+    },
+    aiTool: {
+      items: mapAiToolItems(tools.data?.items ?? []),
+      loading: tools.isPending || tools.isFetching,
+      error: tools.isError,
+    },
+  };
+  const refresh = () =>
+    Promise.all(
+      enabledDomains.map(domain => {
+        const query = { service, knowledge, aiTool: tools }[domain];
+        return query.refetch();
+      })
+    );
   return { states, refresh };
 }
 
@@ -171,21 +195,30 @@ export interface ApprovalOverviewTableProps {
   };
 }
 
-export function ApprovalOverviewTable({ domain, state, onRetry, statusLabel, labels }: ApprovalOverviewTableProps) {
+export function ApprovalOverviewTable({
+  domain,
+  state,
+  onRetry,
+  statusLabel,
+  labels,
+}: ApprovalOverviewTableProps) {
+  const href =
+    APPROVAL_DOMAIN_LINKS[domain] +
+    (state.page && state.page > 1 ? `?page=${state.page}&pageSize=${PAGE_SIZE}` : '');
   const columns: ColumnsType<OverviewItem> = [
     {
       title: labels.title,
       dataIndex: 'title',
-      render: (text: string, record) => (
-        <Link href={APPROVAL_DOMAIN_LINKS[domain]}>{text}</Link>
-      ),
+      render: (text: string, record) => <Link href={href}>{text}</Link>,
     },
     { title: labels.subtitle, dataIndex: 'subtitle', render: (v: string) => v || '—' },
     { title: labels.time, dataIndex: 'time', render: (v: string) => v || '—' },
     {
       title: labels.status,
       dataIndex: 'status',
-      render: (status: string, record) => <Tag color={record.statusColor}>{statusLabel(status)}</Tag>,
+      render: (status: string, record) => (
+        <Tag color={record.statusColor}>{statusLabel(status)}</Tag>
+      ),
     },
     {
       title: labels.actions,
@@ -193,7 +226,7 @@ export function ApprovalOverviewTable({ domain, state, onRetry, statusLabel, lab
       width: 120,
       render: () => (
         <Space>
-          <Link href={APPROVAL_DOMAIN_LINKS[domain]}>{labels.goHandle}</Link>
+          <Link href={href}>{labels.goHandle}</Link>
         </Space>
       ),
     },
@@ -201,7 +234,7 @@ export function ApprovalOverviewTable({ domain, state, onRetry, statusLabel, lab
 
   if (state.error) {
     return (
-      <div role="alert" className="py-10 text-center">
+      <div role='alert' className='py-10 text-center'>
         <p>{labels.loadFailed}</p>
         <Button onClick={onRetry}>{labels.retry}</Button>
       </div>
@@ -210,13 +243,19 @@ export function ApprovalOverviewTable({ domain, state, onRetry, statusLabel, lab
 
   return (
     <Table
-      rowKey="key"
+      rowKey='key'
       dataSource={state.items}
       columns={columns}
       loading={state.loading}
-      pagination={{ pageSize: 10, showSizeChanger: false }}
+      pagination={{
+        pageSize: PAGE_SIZE,
+        showSizeChanger: false,
+        current: state.page,
+        total: state.total,
+        onChange: state.onPage,
+      }}
       locale={{
-        emptyText: <div className="py-8 text-center text-gray-500">{labels.empty}</div>,
+        emptyText: <div className='py-8 text-center text-gray-500'>{labels.empty}</div>,
       }}
     />
   );

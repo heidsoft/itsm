@@ -1381,6 +1381,17 @@ Authorization: Bearer <accessToken>
 - 工单不存在或跨租户 `200` + `found=false`（消息「工单不存在或不属于该租户」），不暴露 ID 可枚举信号；未认证 `401`。
 - 回归见 `itsm-backend/handlers/sla/compliance_unbound_test.go`（未绑定 / 单侧绑定两态）、`compliance_violation_test.go`（违规落库与幂等）。
 
+### 服务请求人工履约
+
+`GET /service-requests/{id}` 对可见的 `custom` 类型请求按操作人资格和当前状态返回可选字段 `manualDeliveryTarget`。未提供该字段时隐藏人工履约入口。客户端还需检查 `service_request:write`。
+
+| 当前状态 | manualDeliveryTarget | 含义 |
+|---|---|---|
+| `security_approved` | `provisioning` | 开始办理 |
+| `provisioning` | `delivered` | 确认已实际交付，进入终态 |
+
+`PUT /service-requests/{id}/status` 用请求体 `{"status":"provisioning"}` 或 `{"status":"delivered"}` 提交。接口校验写权限、操作人及合法迁移。越级交付返回 HTTP 409，重复提交当前状态不会重写办理时间或重复推进流程。确认前应核对服务请求编号及交付结果。
+
 ### 交付任务失败恢复
 
 ```http
@@ -1390,7 +1401,7 @@ Authorization: Bearer <accessToken>
 Content-Type: application/json
 ```
 
-权限码均为 `service_request:write`——交付会真实创建云资源，读权限不携带这种副作用。
+两个任务操作均需 `service_request:provision` 权限。
 
 `retry` 请求体 `{reason?}`（可选，记录在命令 payload 的 `retryReason` 里，便于区分自动重试与人工重试）：
 
@@ -1990,9 +2001,15 @@ Authorization: Bearer <accessToken>
 Query Parameters:
 - page: 页码
 - pageSize: 每页数量
-- categoryId: 分类过滤
+- category: 分类名称
 - search: 搜索关键词
+- status: draft 或 published
+- reviewStatus: draft、under_review、approved 或 rejected
 ```
+
+`status` 筛选是否已发布，`reviewStatus` 筛选评审阶段。两者可以组合。不支持的非空评审阶段返回 HTTP 400、业务码 1001。筛选条件与租户、分类可见性一起在统计及分页之前生效。按创建时间降序、ID 降序排列。列表项的 `isAuthor` 表示当前访问者是否为作者，作者不得批准或驳回自己的文章。
+
+`GET /problems/{id}/knowledge` 的关联文章同样提供 `reviewStatus`、`isPublished` 和可选的 `publishedVersion`。知识仓储未配置时返回 HTTP 503，跨租户问题返回 HTTP 404。
 
 ### 获取知识文章详情
 
@@ -2069,6 +2086,8 @@ Authorization: Bearer <accessToken>
 ```
 
 ### 发布与评审（发布门禁）
+
+评审动作请求体支持可选的 `expectedUpdatedAt`。请原样传回列表或详情中的 `updatedAt`（RFC 3339，保留小数秒精度）。文章已变更时返回 HTTP 409、业务码 4090，客户端应重新读取正文再决策。旧客户端省略该字段时仍检查服务端读取到写入之间的并发冲突。成功响应包含文章详情字段及原有评审信息。
 
 知识文章的对外可见性不是独立开关，而是评审结果的投影（`review_status → is_published`）。
 发布端点对未通过评审的文章返回 `409 / 4090`，不再接受直接发布草稿——

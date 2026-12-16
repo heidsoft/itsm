@@ -166,6 +166,8 @@ type ServiceRequestResponse struct {
 	//
 	// 语义：false 表示当前用户不在当前级审批人集合内，或该请求已不在审批阶段。
 	CanApprove bool `json:"canApprove"`
+	// 详情页可选的人工履约目标，实际提交仍校验写权限和服务端状态机。
+	ManualDeliveryTarget string `json:"manualDeliveryTarget,omitempty"`
 }
 
 // ServiceRequestApprovalResponse 服务请求审批记录响应

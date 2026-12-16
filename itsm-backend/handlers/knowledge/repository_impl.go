@@ -120,10 +120,11 @@ func (r *EntRepository) Get(ctx context.Context, id int, tenantID int) (*Article
 	return a, nil
 }
 
-func (r *EntRepository) List(ctx context.Context, tenantID int, page, size int, category, search, status string, vis Visibility) ([]*Article, int, error) {
+func (r *EntRepository) List(ctx context.Context, tenantID int, page, size int, filter ArticleFilter, vis Visibility) ([]*Article, int, error) {
 	q := applyVisibility(r.client.KnowledgeArticle.Query().
 		Where(knowledgearticle.TenantID(tenantID), knowledgearticle.DeletedAtIsNil()), vis)
 
+	category, search, status := filter.Category, filter.Search, filter.Status
 	if category != "" {
 		q = q.Where(knowledgearticle.Category(category))
 	}
@@ -143,12 +144,16 @@ func (r *EntRepository) List(ctx context.Context, tenantID int, page, size int, 
 		}
 	}
 
+	if filter.ReviewStatus != "" {
+		q = q.Where(knowledgearticle.ReviewStatusEQ(knowledgearticle.ReviewStatus(filter.ReviewStatus)))
+	}
+
 	total, err := q.Count(ctx)
 	if err != nil {
 		return nil, 0, err
 	}
 
-	es, err := q.Limit(size).Offset((page - 1) * size).Order(ent.Desc(knowledgearticle.FieldCreatedAt)).All(ctx)
+	es, err := q.Limit(size).Offset((page-1)*size).Order(ent.Desc(knowledgearticle.FieldCreatedAt), ent.Desc(knowledgearticle.FieldID)).All(ctx)
 	if err != nil {
 		return nil, 0, err
 	}
@@ -344,9 +349,10 @@ func (r *EntRepository) MarkReviewed(ctx context.Context, id int, tenantID int) 
 //
 // toStatus 传空串表示只记流水、不改状态。
 func (r *EntRepository) TransitionReview(
-	ctx context.Context, id, tenantID, operatorID int,
+	ctx context.Context, expected *Article, operatorID int,
 	action, toStatus, comment string,
 ) (*Article, error) {
+	id, tenantID := expected.ID, expected.TenantID
 	tx, err := r.client.Tx(ctx)
 	if err != nil {
 		return nil, err
@@ -367,6 +373,10 @@ func (r *EntRepository) TransitionReview(
 	}
 
 	fromStatus := NormalizeReviewStatus(string(current.ReviewStatus))
+	if fromStatus != expected.ReviewStatus || !current.UpdatedAt.Equal(expected.UpdatedAt) {
+		_ = tx.Rollback()
+		return nil, ErrReviewTransition
+	}
 	actionToStatus := toStatus
 	if actionToStatus == "" {
 		actionToStatus = fromStatus
@@ -387,7 +397,8 @@ func (r *EntRepository) TransitionReview(
 
 	if toStatus != "" && toStatus != fromStatus {
 		upd := tx.KnowledgeArticle.UpdateOneID(id).
-			Where(knowledgearticle.TenantID(tenantID), knowledgearticle.DeletedAtIsNil()).
+			Where(knowledgearticle.TenantID(tenantID), knowledgearticle.DeletedAtIsNil(),
+				knowledgearticle.ReviewStatusEQ(current.ReviewStatus), knowledgearticle.UpdatedAtEQ(current.UpdatedAt)).
 			SetReviewStatus(knowledgearticle.ReviewStatus(toStatus)).
 			SetReviewerID(operatorID).
 			SetReviewedAt(time.Now()).
@@ -418,8 +429,12 @@ func (r *EntRepository) TransitionReview(
 			upd = upd.SetIsPublished(false)
 		}
 
-		if _, err := upd.Save(ctx); err != nil {
+		current, err = upd.Save(ctx)
+		if err != nil {
 			_ = tx.Rollback()
+			if ent.IsNotFound(err) {
+				return nil, ErrReviewTransition
+			}
 			return nil, err
 		}
 
@@ -431,7 +446,7 @@ func (r *EntRepository) TransitionReview(
 			if toStatus == ReviewStatusRejected {
 				action = vectorIndexDelete
 			}
-			articleForIndex := &Article{ID: id, TenantID: tenantID, UpdatedAt: time.Now()}
+			articleForIndex := &Article{ID: id, TenantID: tenantID, UpdatedAt: current.UpdatedAt}
 			if err := enqueueVectorSyncTx(ctx, tx, articleForIndex, action); err != nil {
 				_ = tx.Rollback()
 				return nil, err
@@ -443,11 +458,9 @@ func (r *EntRepository) TransitionReview(
 		return nil, err
 	}
 
-	updated, err := r.client.KnowledgeArticle.Get(ctx, id)
-	if err != nil {
-		return nil, err
-	}
-	return toDomain(updated), nil
+	updated := toDomain(current)
+	updated.AuthorName = expected.AuthorName
+	return updated, nil
 }
 
 // ListReviews 返回文章的评审历史，时间倒序。

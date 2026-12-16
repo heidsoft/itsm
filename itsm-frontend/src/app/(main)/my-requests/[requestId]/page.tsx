@@ -29,6 +29,7 @@ interface ApprovalRecord {
 }
 
 interface ServiceRequestDetail {
+  manualDeliveryTarget?: 'provisioning' | 'delivered';
   status: string;
   currentLevel?: number;
   totalLevels?: number;
@@ -37,7 +38,7 @@ interface ServiceRequestDetail {
   reason?: string;
   dataClassification?: string;
   costCenter?: string;
-  catalog?: { name?: string };
+  catalog?: { name?: string; serviceType?: string };
   approvals?: ApprovalRecord[];
   /**
    * 后端判定的「当前用户是否具备当前审批节点的审批资格」。
@@ -347,7 +348,10 @@ export default function MyRequestDetailPage() {
                 <Divider />
                 <ServiceRequestProvisioningPanel
                   requestId={requestId}
+                  key={requestId}
                   status={detail.status}
+                  catalogServiceType={detail.catalog?.serviceType}
+                  manualDeliveryTarget={detail.manualDeliveryTarget}
                   onChanged={load}
                 />
               </>

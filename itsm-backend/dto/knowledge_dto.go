@@ -54,13 +54,28 @@ type KnowledgeFreshness struct {
 	ReviewDueAt *time.Time `json:"reviewDueAt,omitempty"`
 }
 
-// 知识库文章响应
+// KnowledgeArticleReviewResult 保留评审动作原有的审计字段，文章字段与详情接口同源。
+type KnowledgeArticleReviewResult struct {
+	*KnowledgeArticleResponse
+	AuthorID      int        `json:"authorId"`
+	AuthorName    string     `json:"authorName,omitempty"`
+	ReviewerID    *int       `json:"reviewerId,omitempty"`
+	ReviewedAt    *time.Time `json:"reviewedAt,omitempty"`
+	ReviewComment string     `json:"reviewComment,omitempty"`
+}
+
+type KnowledgeArticleListItem struct {
+	KnowledgeArticleResponse
+	IsAuthor bool `json:"isAuthor"`
+}
+
 type KnowledgeArticleResponse struct {
-	ID       int    `json:"id"`
-	Title    string `json:"title"`
-	Content  string `json:"content"`
-	Category string `json:"category"`
-	Status   string `json:"status"`
+	PublishedVersion *int   `json:"publishedVersion,omitempty"`
+	ID               int    `json:"id"`
+	Title            string `json:"title"`
+	Content          string `json:"content"`
+	Category         string `json:"category"`
+	Status           string `json:"status"`
 	// IsPublished 与 Status 同源，但显式透出布尔值，避免 API 消费者靠字符串
 	// 反推可见性（历史响应里该字段恒为 null）。
 	IsPublished bool      `json:"isPublished"`

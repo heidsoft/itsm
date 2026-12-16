@@ -1,22 +1,34 @@
 'use client';
 
-import React, { useEffect, useRef, useState } from 'react';
-import { Alert, Table, Tag, Button, Card, App, Space, Modal, Input } from 'antd';
-import { ServiceCatalogApi } from '@/lib/api/service-catalog-api';
+import React, { Suspense, useRef, useState } from 'react';
+import { Alert, Table, Tag, Button, Card, App, Space, Modal, Input, Spin } from 'antd';
+import { ServiceCatalogApi, type ServiceRequestDetail } from '@/lib/api/service-catalog-api';
 import { useI18n } from '@/lib/i18n';
 import { usePermissions } from '@/lib/hooks/use-permissions';
 import { PERM } from '@/lib/permissions';
-import { ServiceRequestStatus } from '@/types/service-catalog';
+import { useQueryClient } from '@tanstack/react-query';
+import { ApiRequestError } from '@/lib/api/http-client';
+import {
+  useApprovalScope,
+  useServiceQueue,
+  useClampQueuePage,
+  useQueuePagination,
+} from '@/lib/hooks/use-approval-queues';
 
-interface ServiceRequestRecord {
-  id: number;
-  serviceName: string;
-  requesterName: string;
-  createdAt: string;
-  reason?: string;
-}
+type ServiceRequestRecord = ServiceRequestDetail;
 
 export default function ServiceApprovalsPage() {
+  const scope = useApprovalScope();
+  if (!scope[0] || !scope[1])
+    return <Alert type='warning' title='请登录并选择租户后查看审批队列' />;
+  return (
+    <Suspense fallback={<Spin />}>
+      <ServiceQueue key={scope.join('/')} />
+    </Suspense>
+  );
+}
+
+function ServiceQueue() {
   const { message } = App.useApp();
   const { t } = useI18n();
   // 审批动作由后端 POST /service-requests/:id/approval 上的 service_request:approve
@@ -25,69 +37,61 @@ export default function ServiceApprovalsPage() {
   // end_user / audit_admin 都只持 read。这里按真实动作码收敛按钮。
   const { hasPermission } = usePermissions();
   const canApprove = hasPermission(PERM.service_request.approve);
-  const [requests, setRequests] = useState<ServiceRequestRecord[]>([]);
-  // 列表初值必须为 true：mount 必定发起首次拉取，初值 false 会让首帧先渲染空表格。
-  const [listLoading, setListLoading] = useState(true);
-  const [detailModalVisible, setDetailModalVisible] = useState(false);
-  const [rejectModalVisible, setRejectModalVisible] = useState(false);
+  const scope = useApprovalScope();
+  const client = useQueryClient();
+  const { page, pageSize, changePage } = useQueuePagination();
+  const queue = useServiceQueue(page, pageSize);
+  const listLoading = queue.isPending || queue.isFetching;
+  useClampQueuePage(
+    page,
+    pageSize,
+    listLoading || queue.isError ? undefined : queue.data?.total,
+    changePage
+  );
+
+  const [action, setAction] = useState<'view' | 'approve' | 'reject'>('view');
   const [selectedRequest, setSelectedRequest] = useState<ServiceRequestRecord | null>(null);
   const [rejectReason, setRejectReason] = useState('');
-  // 写操作防重复提交：行级 in-flight 集合拦截审批按钮快速连点，
-  // actionLoadingId 驱动按钮 loading；驳回弹窗用 confirmLoading + 同步 guard。
-  const inFlightRef = useRef<Set<number>>(new Set());
-  const [actionLoadingId, setActionLoadingId] = useState<number | null>(null);
-  const [rejectSubmitting, setRejectSubmitting] = useState(false);
+  const inFlight = useRef(false);
+  const [submitting, setSubmitting] = useState(false);
 
-  useEffect(() => {
-    loadApprovals();
-  }, []);
-
-  const loadApprovals = async () => {
-    setListLoading(true);
-    try {
-      const data = await ServiceCatalogApi.getServiceRequests({
-        status: ServiceRequestStatus.PENDING_APPROVAL,
-      });
-      setRequests(data.items as ServiceRequestRecord[]);
-    } catch (error) {
-      message.error(t('common.getFailed'));
-    } finally {
-      setListLoading(false);
-    }
+  const openRequest = (request: ServiceRequestRecord, next: typeof action) => {
+    setAction(next);
+    setRejectReason('');
+    setSelectedRequest(request);
   };
 
-  const handleApprove = async (id: number) => {
-    if (inFlightRef.current.has(id)) return;
-    inFlightRef.current.add(id);
-    setActionLoadingId(id);
-    try {
-      await ServiceCatalogApi.approveServiceRequest(id);
-      message.success(t('service.approveSuccess'));
-      loadApprovals();
-    } catch (error) {
-      message.error(t('service.approveFailed'));
-    } finally {
-      inFlightRef.current.delete(id);
-      setActionLoadingId(null);
-    }
-  };
-
-  const handleReject = async (id: number) => {
-    if (!rejectReason.trim()) {
+  const submit = async () => {
+    if (inFlight.current || !selectedRequest || !canApprove || action === 'view') return;
+    if (action === 'reject' && !rejectReason.trim()) {
       message.error(t('service.rejectReasonRequired'));
       return;
     }
-    if (rejectSubmitting) return;
-    setRejectSubmitting(true);
+    inFlight.current = true;
+    setSubmitting(true);
     try {
-      await ServiceCatalogApi.rejectServiceRequest(id, rejectReason);
-      message.success(t('service.rejectSuccess'));
-      setRejectModalVisible(false);
-      loadApprovals();
+      if (action === 'approve') {
+        await ServiceCatalogApi.approveServiceRequest(selectedRequest.id);
+        message.success('已提交审批意见，最终结果以审批流程为准');
+      } else {
+        await ServiceCatalogApi.rejectServiceRequest(selectedRequest.id, rejectReason.trim());
+        message.success(t('service.rejectSuccess'));
+      }
+      setSelectedRequest(null);
+      await client.invalidateQueries({ queryKey: ['service-approvals', ...scope] });
     } catch (error) {
-      message.error(t('service.rejectFailed'));
+      if (error instanceof ApiRequestError && (error.status === 409 || error.status === 403)) {
+        message.warning(
+          error.status === 409 ? '请求状态已变化，请重新查看' : '当前账号无权处理此请求'
+        );
+        setSelectedRequest(null);
+        await client.invalidateQueries({ queryKey: ['service-approvals', ...scope] });
+      } else {
+        message.error('审批提交失败，请核对处理结果后重试');
+      }
     } finally {
-      setRejectSubmitting(false);
+      inFlight.current = false;
+      setSubmitting(false);
     }
   };
 
@@ -99,7 +103,7 @@ export default function ServiceApprovalsPage() {
     {
       title: t('ticketDetail.labelStatus'),
       render: (_: unknown, record: ServiceRequestRecord) => (
-        <Tag color="orange">{t('service.pending')}</Tag>
+        <Tag color='orange'>{t('service.pending')}</Tag>
       ),
     },
     {
@@ -107,33 +111,15 @@ export default function ServiceApprovalsPage() {
       render: (_: unknown, record: ServiceRequestRecord) => (
         <Space>
           {canApprove && (
-            <Button
-              size="small"
-              type="primary"
-              loading={actionLoadingId === record.id}
-              onClick={() => handleApprove(record.id)}
-            >
+            <Button size='small' type='primary' onClick={() => openRequest(record, 'approve')}>
               {t('service.approve')}
             </Button>
           )}
-          <Button
-            size="small"
-            onClick={() => {
-              setSelectedRequest(record);
-              setDetailModalVisible(true);
-            }}
-          >
+          <Button size='small' onClick={() => openRequest(record, 'view')}>
             {t('common.view')}
           </Button>
           {canApprove && (
-            <Button
-              size="small"
-              danger
-              onClick={() => {
-                setSelectedRequest(record);
-                setRejectModalVisible(true);
-              }}
-            >
+            <Button size='small' danger onClick={() => openRequest(record, 'reject')}>
               {t('service.reject')}
             </Button>
           )}
@@ -143,58 +129,94 @@ export default function ServiceApprovalsPage() {
   ];
 
   return (
-    <div className="p-6">
+    <div className='p-6'>
       <Card title={t('service.pendingApprovals')}>
         {!canApprove && (
           <Alert
-            type="info"
+            type='info'
             showIcon
-            title="当前账号可查看待审列表，但没有审批权限"
-            description="审批与驳回需要 service_request:approve。这里只提供查看，需要处理时请联系审批人。"
+            title='当前账号可查看待审列表，但没有审批权限'
+            description='审批与驳回需要 service_request:approve。这里只提供查看，需要处理时请联系审批人。'
             style={{ marginBottom: 16 }}
           />
         )}
-        <Table columns={columns} dataSource={requests} loading={listLoading} rowKey="id" />
+        {queue.isError ? (
+          <Alert
+            type='error'
+            showIcon
+            title={
+              queue.error instanceof ApiRequestError && queue.error.status === 403
+                ? '无权查看服务请求审批队列'
+                : '无法读取服务请求审批队列'
+            }
+            action={
+              <Button loading={queue.isFetching} onClick={() => void queue.refetch()}>
+                重试
+              </Button>
+            }
+          />
+        ) : (
+          <Table
+            columns={columns}
+            dataSource={queue.data?.items ?? []}
+            loading={listLoading}
+            rowKey='id'
+            pagination={{
+              current: page,
+              pageSize,
+              total: queue.data?.total,
+              showSizeChanger: true,
+              showTotal: total => `共 ${total} 条记录`,
+              onChange: (next, size) => changePage(size === pageSize ? next : 1, size),
+            }}
+          />
+        )}
       </Card>
 
-      {/* Detail Modal */}
       <Modal
-        title={t('service.requestDetail')}
-        open={detailModalVisible}
-        onCancel={() => setDetailModalVisible(false)}
-        footer={null}
+        title={
+          action === 'view'
+            ? t('service.requestDetail')
+            : action === 'approve'
+              ? '确认批准服务请求'
+              : t('service.rejectRequest')
+        }
+        open={!!selectedRequest}
+        onCancel={() => {
+          if (!inFlight.current) setSelectedRequest(null);
+        }}
+        footer={action === 'view' || !canApprove ? null : undefined}
+        confirmLoading={submitting}
+        okText={action === 'approve' ? t('service.approve') : t('service.reject')}
+        okButtonProps={{ danger: action === 'reject' }}
+        cancelButtonProps={{ disabled: submitting }}
+        onOk={submit}
       >
         {selectedRequest && (
-          <div>
+          <div className='space-y-2'>
             <p>
-              <strong>{t('service.serviceName')}:</strong> {selectedRequest.serviceName}
+              <strong>
+                #{selectedRequest.id} {selectedRequest.serviceName}
+              </strong>
             </p>
             <p>
-              <strong>{t('service.requester')}:</strong> {selectedRequest.requesterName}
+              {t('service.requester')} · {selectedRequest.requesterName}
             </p>
             <p>
-              <strong>{t('service.reason')}:</strong> {selectedRequest.reason}
+              {t('service.reason')} · {selectedRequest.reason || '—'}
             </p>
+            {action === 'reject' && (
+              <Input.TextArea
+                aria-label={t('service.rejectReason')}
+                placeholder={t('service.rejectReason')}
+                value={rejectReason}
+                disabled={submitting}
+                onChange={e => setRejectReason(e.target.value)}
+                rows={4}
+              />
+            )}
           </div>
         )}
-      </Modal>
-
-      {/* Reject Modal */}
-      <Modal
-        title={t('service.rejectRequest')}
-        open={rejectModalVisible}
-        onCancel={() => setRejectModalVisible(false)}
-        confirmLoading={rejectSubmitting}
-        onOk={() => {
-          if (selectedRequest?.id) handleReject(selectedRequest.id);
-        }}
-      >
-        <p>{t('service.rejectReason')}</p>
-        <Input.TextArea
-          value={rejectReason}
-          onChange={e => setRejectReason(e.target.value)}
-          rows={4}
-        />
       </Modal>
     </div>
   );

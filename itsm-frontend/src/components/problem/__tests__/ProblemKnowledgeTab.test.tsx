@@ -10,11 +10,16 @@
  */
 
 import React from 'react';
-import { render, screen, waitFor, fireEvent, within } from '@testing-library/react';
+import { render, screen, waitFor, fireEvent, within } from '@/lib/test-utils';
 import { ProblemKnowledgeTab } from '../ProblemKnowledgeTab';
 import { ProblemApi } from '@/lib/api/problem-api';
 import { ApiRequestError } from '@/lib/api/http-client';
 
+jest.mock('@/lib/store/auth-store', () => ({
+  useAuthStore: () => ({ currentTenant: { id: 7 }, user: { id: 2 } }),
+}));
+const mockWrite = jest.fn();
+jest.mock('@/lib/hooks/use-permissions', () => ({ usePermissions: () => ({ hasPermission: mockWrite }) }));
 const mockPush = jest.fn();
 jest.mock('next/navigation', () => ({
   useRouter: () => ({ push: mockPush }),
@@ -49,6 +54,8 @@ const draftArticle = {
   content: '## 根因分析\n\n连接池未设上限',
   category: '故障排查',
   status: 'draft',
+  reviewStatus: 'draft',
+  isPublished: false,
   tags: ['问题沉淀', 'PRB-2026-0042'],
   sourceProblemId: 1,
   createdAt: '2026-10-22T09:00:00Z',
@@ -61,6 +68,7 @@ describe('ProblemKnowledgeTab', () => {
     // （失败用例的残留队列值会污染后续用例）；而 resetAllMocks 会连带重置
     // jest.setup.js 的全局 matchMedia mock，导致 antd responsiveObserver 崩溃。
     jest.clearAllMocks();
+    mockWrite.mockReturnValue(true);
     mockList.mockReset();
     mockPromote.mockReset();
   });
@@ -77,6 +85,19 @@ describe('ProblemKnowledgeTab', () => {
     expect(screen.getByText('草稿')).toBeInTheDocument();
     expect(screen.queryByText('已发布')).not.toBeInTheDocument();
     expect(mockList).toHaveBeenCalledWith(1);
+  });
+
+  it('只读用户能看到评审中、驳回和已通过未发布状态，不能提交新草稿', async () => {
+    mockWrite.mockReturnValue(false);
+    mockList.mockResolvedValueOnce({
+      items: ['under_review', 'rejected', 'approved'].map((reviewStatus, id) => ({ ...draftArticle, id: id + 1, reviewStatus })),
+      total: 3,
+    });
+    render(<ProblemKnowledgeTab problemId={1} />);
+    expect(await screen.findByText('评审中')).toBeVisible();
+    expect(screen.getByText('已驳回')).toBeVisible();
+    expect(screen.getByText('已通过，未发布')).toBeVisible();
+    expect(screen.queryByTestId('promote-knowledge-button')).toBeNull();
   });
 
   it('shows empty state when nothing was promoted', async () => {
@@ -104,7 +125,9 @@ describe('ProblemKnowledgeTab', () => {
     // Modal 有开门动画，等 dialog 出现再操作；antd 给两字按钮文本插空格，
     // 先圈定 dialog 再命中 OK，避免与触发按钮「沉淀为知识」的前缀撞车（同 sla-definitions 先例）
     const modal = await screen.findByRole('dialog');
-    fireEvent.click(within(modal).getByRole('button', { name: /沉\s*淀/ }));
+    const submit = within(modal).getByRole('button', { name: /沉\s*淀/ });
+    fireEvent.click(submit);
+    fireEvent.click(submit);
 
     await waitFor(() => {
       expect(mockPromote).toHaveBeenCalledWith(1, { tags: [] });
@@ -151,5 +174,8 @@ describe('ProblemKnowledgeTab', () => {
       expect(screen.getByText('沉淀知识读取失败')).toBeInTheDocument();
     });
     expect(screen.queryByText('尚未沉淀知识')).not.toBeInTheDocument();
+    mockList.mockResolvedValueOnce({ items: [draftArticle], total: 1 });
+    fireEvent.click(screen.getByRole('button', { name: /重\s*试/ }));
+    expect(await screen.findByText(draftArticle.title)).toBeVisible();
   });
 });

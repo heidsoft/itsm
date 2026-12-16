@@ -298,20 +298,15 @@ describe('KnowledgeBaseApi', () => {
     });
   });
 
-  describe('submitForReview', () => {
-    it('should submit for review', async () => {
-      mockPost.mockResolvedValue({ id: '1', status: 'in_review' });
-      await KnowledgeBaseApi.submitForReview('1', 5);
-      expect(mockPost).toHaveBeenCalledWith('/api/v1/knowledge/articles/1/review', { reviewerId: 5 });
-    });
-  });
-
-  describe('reviewArticle', () => {
-    it('should review article', async () => {
-      mockPost.mockResolvedValue({ id: '1', status: 'published' });
-      await KnowledgeBaseApi.reviewArticle('1', { approved: true } as any);
-      expect(mockPost).toHaveBeenCalledWith('/api/v1/knowledge/articles/1/review/decision', { approved: true });
-    });
+  it('提交、批准和驳回命中真实评审端点并传递版本时间', async () => {
+    const expectedUpdatedAt = '2026-12-16T11:22:33.456789Z';
+    mockPost.mockResolvedValue({ id: 1 });
+    await KnowledgeBaseApi.submitReview('1');
+    expect(mockPost).toHaveBeenCalledWith('/api/v1/knowledge/articles/1/review/submit', { comment: undefined });
+    await KnowledgeBaseApi.approveReview('1', '已核对', expectedUpdatedAt);
+    expect(mockPost).toHaveBeenCalledWith('/api/v1/knowledge/articles/1/review/approve', { comment: '已核对', expectedUpdatedAt });
+    await KnowledgeBaseApi.rejectReview('1', '需补充', expectedUpdatedAt);
+    expect(mockPost).toHaveBeenCalledWith('/api/v1/knowledge/articles/1/review/reject', { comment: '需补充', expectedUpdatedAt });
   });
 
   describe('getArticleAnalytics', () => {

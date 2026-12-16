@@ -22,7 +22,6 @@ import type {
   CreateArticleRequest,
   UpdateArticleRequest,
   PublishArticleRequest,
-  ReviewArticleRequest,
   ArticleQuery,
   BatchArticleOperation,
   ImageUploadResult,
@@ -37,7 +36,7 @@ export class KnowledgeBaseApi {
   // ==================== 文章管理 ====================
 
   static async getArticles(query?: ArticleQuery): Promise<{
-    items: KnowledgeArticle[];
+    items: (KnowledgeArticle & { isAuthor: boolean })[];
     total: number;
   }> {
     return httpClient.get(`${ARTICLES_PREFIX}`, query);
@@ -103,13 +102,13 @@ export class KnowledgeBaseApi {
   }
 
   /** 评审人通过 */
-  static async approveReview(id: number | string, comment?: string): Promise<KnowledgeArticle> {
-    return httpClient.post(`${ARTICLES_PREFIX}/${id}/review/approve`, { comment });
+  static async approveReview(id: number | string, comment?: string, expectedUpdatedAt?: string): Promise<KnowledgeArticle> {
+    return httpClient.post(`${ARTICLES_PREFIX}/${id}/review/approve`, { comment, expectedUpdatedAt });
   }
 
   /** 评审人驳回（comment 必填，后端会拒绝空意见） */
-  static async rejectReview(id: number | string, comment: string): Promise<KnowledgeArticle> {
-    return httpClient.post(`${ARTICLES_PREFIX}/${id}/review/reject`, { comment });
+  static async rejectReview(id: number | string, comment: string, expectedUpdatedAt?: string): Promise<KnowledgeArticle> {
+    return httpClient.post(`${ARTICLES_PREFIX}/${id}/review/reject`, { comment, expectedUpdatedAt });
   }
 
   /** 作者撤回送审 */
@@ -294,21 +293,6 @@ export class KnowledgeBaseApi {
     return httpClient.post(`${ARTICLES_PREFIX}/${articleId}/autosave`, {
       content,
     });
-  }
-
-  // ==================== 审核 ====================
-
-  static async submitForReview(articleId: string, reviewerId?: number): Promise<KnowledgeArticle> {
-    return httpClient.post(`${ARTICLES_PREFIX}/${articleId}/review`, {
-      reviewerId,
-    });
-  }
-
-  static async reviewArticle(
-    articleId: string,
-    request: ReviewArticleRequest
-  ): Promise<KnowledgeArticle> {
-    return httpClient.post(`${ARTICLES_PREFIX}/${articleId}/review/decision`, request);
   }
 
   // ==================== 统计和分析 ====================

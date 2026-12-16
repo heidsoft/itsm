@@ -114,7 +114,7 @@ interface ServiceRequestRaw {
   expireAt?: string;
   createdAt?: string;
   updatedAt?: string;
-  catalog?: { id?: number | string; name?: string; category?: string; description?: string };
+  catalog?: { serviceType?: string; id?: number | string; name?: string; category?: string; description?: string };
   requester?: { id?: number | string; name?: string; email?: string };
 }
 
@@ -125,6 +125,8 @@ interface ServiceRequestRaw {
  * 不出完整信息，所以派生部分单独命名与后端原始形状区分开。
  */
 export interface ServiceRequestDerivedFields {
+  manualDeliveryTarget?: 'provisioning' | 'delivered';
+  reason?: string;
   requestNumber: string;
   /** 请求人展示名。ServiceRequest 只有 requestedByName，但后端与派生逻辑
    *  都同时产出 requesterName，详情页按 requesterName 读取。 */
@@ -133,7 +135,7 @@ export interface ServiceRequestDerivedFields {
   requestedByName: string;
   catalogId?: number | string;
   requesterId?: number | string;
-  catalog?: { id?: number | string; name?: string; category?: string; description?: string };
+  catalog?: { serviceType?: string; id?: number | string; name?: string; category?: string; description?: string };
   requester?: { id?: number | string; name?: string; email?: string };
   ciId?: number | null;
   costCenter?: string;

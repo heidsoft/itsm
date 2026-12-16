@@ -44,6 +44,8 @@ const MODULE_ROUTE_PERMISSIONS: Record<string, PermissionCode> = {
   '/standard-changes': PERM.change.read,
   '/releases': PERM.release.read,
   '/service-requests': PERM.service_request.read,
+  // 目录审批读取的是服务请求待办，审批人不必拥有目录浏览权限。
+  '/service-catalog/approvals': PERM.service_request.read,
   '/service-catalog': PERM.service_catalog.read,
   '/cmdb': PERM.cmdb.read,
   '/knowledge': PERM.knowledge.read,

@@ -286,7 +286,11 @@ func (h *Handler) Get(c *gin.Context) {
 		}
 		return
 	}
-	common.Success(c, h.toDTOForActorWithCatalog(c.Request.Context(), tenantID, req, approvals, c.GetInt("user_id")))
+	resp := h.toDTOForActorWithCatalog(c.Request.Context(), tenantID, req, approvals, c.GetInt("user_id"))
+	if resp.Catalog != nil {
+		resp.ManualDeliveryTarget = manualDeliveryTarget(req.Status, resp.Catalog.ServiceType, c.GetString("role"))
+	}
+	common.Success(c, resp)
 }
 
 // toDTOForActorWithCatalog 在通用 DTO 之上补上目录项，供前端判定交付类型。

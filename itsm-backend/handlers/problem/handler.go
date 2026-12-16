@@ -1074,16 +1074,18 @@ func toKnowledgeArticleDTO(a *knowledge.Article) *dto.KnowledgeArticleResponse {
 		tags = []string{}
 	}
 	return &dto.KnowledgeArticleResponse{
-		ID:              a.ID,
-		Title:           a.Title,
-		Content:         a.Content,
-		Category:        a.Category,
-		Tags:            tags,
-		Status:          status,
-		TenantID:        a.TenantID,
-		CreatedAt:       a.CreatedAt,
-		UpdatedAt:       a.UpdatedAt,
-		SourceProblemID: a.SourceProblemID,
+		ID:               a.ID,
+		Title:            a.Title,
+		Content:          a.Content,
+		Category:         a.Category,
+		Tags:             tags,
+		Status:           status,
+		IsPublished:      a.IsPublished,
+		TenantID:         a.TenantID,
+		CreatedAt:        a.CreatedAt,
+		UpdatedAt:        a.UpdatedAt,
+		SourceProblemID:  a.SourceProblemID,
+		PublishedVersion: a.PublishedVersion,
 
 		// 沉淀产物恒为 draft，评审通过后才会变成 approved 并允许发布；
 		// 列表要如实标注「草稿/已发布」，缺了评审状态就只能靠 status 猜。
@@ -1159,6 +1161,7 @@ func (h *Handler) PromoteProblemKnowledge(c *gin.Context) {
 // @Failure 404 {object} common.Response
 // @Failure 500 {object} common.Response
 // @Security BearerAuth
+// @Failure 503 {object} common.Response
 // @Router /api/v1/problems/{id}/knowledge [get]
 func (h *Handler) ListProblemKnowledge(c *gin.Context) {
 	id, err := strconv.Atoi(c.Param("id"))

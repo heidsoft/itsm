@@ -185,7 +185,9 @@ func TestProblemKnowledgeRouteContract(t *testing.T) {
 			c.Set(middleware.TenantContextKey, &middleware.TenantContext{TenantID: userA.TenantID})
 			c.Next()
 		})
-		bare.POST("/api/v1/problems/:id/knowledge", problem.NewHandler(probSvcNoKb).PromoteProblemKnowledge)
+		h := problem.NewHandler(probSvcNoKb)
+		bare.POST("/api/v1/problems/:id/knowledge", h.PromoteProblemKnowledge)
+		bare.GET("/api/v1/problems/:id/knowledge", h.ListProblemKnowledge)
 
 		token, err := middleware.GenerateAccessToken(userA.ID, userA.Username, string(userA.Role), userA.TenantID, secret, time.Hour)
 		require.NoError(t, err)
@@ -199,5 +201,115 @@ func TestProblemKnowledgeRouteContract(t *testing.T) {
 		require.NoError(t, json.Unmarshal(w.Body.Bytes(), &env))
 		assert.Equal(t, http.StatusServiceUnavailable, w.Code, "body=%s", w.Body.String())
 		assert.Equal(t, 5003, env.Code)
+		get := httptest.NewRequest(http.MethodGet, req.URL.String(), nil)
+		res := httptest.NewRecorder()
+		bare.ServeHTTP(res, get)
+		require.Equal(t, http.StatusServiceUnavailable, res.Code)
+		require.NoError(t, json.Unmarshal(res.Body.Bytes(), &env))
+		require.Equal(t, 5003, env.Code)
+	})
+	t.Run("问题草稿送审后按评审状态分页，非作者评审后回写问题详情", func(t *testing.T) {
+		reviewer := client.User.Create().SetUsername("kb-reviewer").SetEmail("reviewer@example.com").SetName("R").
+			SetPasswordHash("hash").SetRole("super_admin").SetActive(true).SetTenantID(userA.TenantID).SaveX(ctx)
+		path := fmt.Sprintf("/api/v1/problems/%d/knowledge", problemWithRootCause)
+		const articles = "/api/v1/knowledge/articles"
+		post := func(path string, user *ent.User, expected int) int {
+			status, env := do(t, http.MethodPost, path, "{}", user)
+			require.Equal(t, expected, status, env.Message)
+			if expected != http.StatusOK {
+				require.Equal(t, 2003, env.Code)
+				return 0
+			}
+			require.Zero(t, env.Code)
+			var item struct{ ID int }
+			require.NoError(t, json.Unmarshal(env.Data, &item))
+			require.Positive(t, item.ID)
+			return item.ID
+		}
+		var ids []int
+		for i := 0; i < 2; i++ {
+			id := post(path, userA, 200)
+			ids = append(ids, id)
+			post(fmt.Sprintf("%s/%d/review/submit", articles, id), userA, 200)
+		}
+		post(path, userA, 200) // 最新草稿不能挤掉待审记录。
+		check := func(actor *ent.User, filter string, page, total, id int) {
+			url := fmt.Sprintf("%s?reviewStatus=%s&pageSize=1&page=%d", articles, filter, page)
+			status, env := do(t, http.MethodGet, url, "", actor)
+			require.Equal(t, 200, status, env.Message)
+			require.Zero(t, env.Code)
+			require.NotContains(t, string(env.Data), "authorId")
+			require.NotContains(t, string(env.Data), "passwordHash")
+			var data struct {
+				Items []struct {
+					ID           int
+					IsAuthor     *bool
+					ReviewStatus string
+				}
+				Total, TotalPages, Page, PageSize int
+			}
+			require.NoError(t, json.Unmarshal(env.Data, &data))
+			require.Equal(t, total, data.Total)
+			if total == 0 {
+				require.Empty(t, data.Items)
+				return
+			}
+			require.Equal(t, total, data.TotalPages)
+			require.Equal(t, page, data.Page)
+			require.Equal(t, 1, data.PageSize)
+			require.Len(t, data.Items, 1)
+			require.Equal(t, id, data.Items[0].ID)
+			require.Equal(t, filter, data.Items[0].ReviewStatus)
+			require.NotNil(t, data.Items[0].IsAuthor)
+			require.Equal(t, actor.ID == userA.ID, *data.Items[0].IsAuthor)
+		}
+		check(reviewer, "under_review", 1, 2, ids[1])
+		check(userA, "under_review", 2, 2, ids[0])
+		check(stranger, "under_review", 1, 0, 0)
+		status, env := do(t, http.MethodGet, articles+"?reviewStatus=unknown", "", reviewer)
+		require.Equal(t, 400, status)
+		require.Equal(t, 1001, env.Code)
+		approve := fmt.Sprintf("%s/%d/review/approve", articles, ids[1])
+		post(approve, userA, 403)
+		status, env = do(t, http.MethodPost, approve, `{"expectedUpdatedAt":"2020-01-01T00:00:00Z"}`, reviewer)
+		require.Equal(t, http.StatusConflict, status)
+		require.Equal(t, 4090, env.Code)
+		check(reviewer, "under_review", 1, 2, ids[1])
+		fresh := client.KnowledgeArticle.GetX(ctx, ids[1])
+		body, err := json.Marshal(map[string]time.Time{"expectedUpdatedAt": fresh.UpdatedAt})
+		require.NoError(t, err)
+		status, env = do(t, http.MethodPost, approve, string(body), reviewer)
+		require.Equal(t, http.StatusOK, status, env.Message)
+		require.Zero(t, env.Code)
+		require.NotContains(t, string(env.Data), "passwordHash")
+		var approved struct {
+			Status, ReviewStatus string
+			PublishedVersion     int
+		}
+		require.NoError(t, json.Unmarshal(env.Data, &approved))
+		require.Equal(t, "published", approved.Status)
+		require.Equal(t, "approved", approved.ReviewStatus)
+		require.Positive(t, approved.PublishedVersion)
+		check(reviewer, "under_review", 1, 1, ids[0])
+		check(reviewer, "approved", 1, 1, ids[1])
+		status, env = do(t, http.MethodGet, path, "", userA)
+		require.Equal(t, http.StatusOK, status)
+		require.Zero(t, env.Code)
+		var list struct {
+			Items []struct {
+				ID           int
+				IsPublished  bool
+				ReviewStatus string
+			}
+		}
+		require.NoError(t, json.Unmarshal(env.Data, &list))
+		for _, item := range list.Items {
+			if item.ID == ids[1] {
+				require.True(t, item.IsPublished)
+				require.Equal(t, "approved", item.ReviewStatus)
+				return
+			}
+		}
+		t.Fatal("已发布文章未出现在问题详情")
 	})
 }

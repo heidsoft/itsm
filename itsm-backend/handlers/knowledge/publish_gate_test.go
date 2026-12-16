@@ -199,3 +199,22 @@ func TestDraftNotRetrievableUntilApproved(t *testing.T) {
 	require.NoError(t, err)
 	require.Empty(t, hits, "撤回后必须立刻检索不到")
 }
+
+func TestStaleReviewCannotPublishOrAppendHistory(t *testing.T) {
+	ctx := context.Background()
+	svc, client := newPublishTestService(t, "file:review_cas?mode=memory&cache=shared&_fk=1")
+	created, err := svc.CreateArticle(ctx, &Article{Title: "评审并发", Content: "初稿", Category: "运维", AuthorID: 1, TenantID: publishTestTenant})
+	require.NoError(t, err)
+	pending, err := svc.SubmitReview(ctx, created.ID, publishTestTenant, 1, "")
+	require.NoError(t, err)
+	_, err = svc.RejectReview(ctx, created.ID, publishTestTenant, 2, "请补充验证步骤")
+	require.NoError(t, err)
+	// 驳回会写一条移除索引命令，过期的批准不得再追加同步命令。
+	before := countVectorCommands(t, client, created.ID)
+	require.Equal(t, 1, before)
+	_, err = svc.repo.TransitionReview(ctx, pending, 3, ReviewActionApprove, ReviewStatusApproved, "")
+	require.ErrorIs(t, err, ErrReviewTransition)
+	require.Equal(t, 2, client.KnowledgeArticleReview.Query().CountX(ctx))
+	require.False(t, client.KnowledgeArticle.GetX(ctx, created.ID).IsPublished)
+	require.Equal(t, before, countVectorCommands(t, client, created.ID))
+}

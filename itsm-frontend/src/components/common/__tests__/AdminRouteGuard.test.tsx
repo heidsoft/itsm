@@ -43,6 +43,17 @@ describe('AdminRouteGuard', () => {
     mockMenusQuery.isLoading = false;
   });
 
+  it.each([
+    ['/service-catalog/approvals', 'service_request:read', true],
+    ['/service-catalog/approvals', 'service_catalog:read', false],
+    ['/service-catalog', 'service_request:read', false],
+  ] as const)('%s 单独授权 %s 时准入为 %s', (path, granted, allowed) => {
+    mockUsePathname.mockReturnValue(path);
+    mockPermissions.hasPermission.mockImplementation(code => code === granted);
+    render(<AdminRouteGuard><div>PAGE_CONTENT</div></AdminRouteGuard>);
+    expect(screen.getByText(allowed ? 'PAGE_CONTENT' : '403')).toBeInTheDocument();
+  });
+
   it('admin 角色直通，不依赖菜单数据', () => {
     mockUsePathname.mockReturnValue('/admin/cmdb-types');
     mockPermissions.isAdmin = jest.fn().mockReturnValue(true);
