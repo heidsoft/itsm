@@ -100,10 +100,13 @@ jobs:
           ITSM_AUTO_SEED: 'false'
         run: go run -tags migrate .
 
-      # SET ROLE itsm_app 需要该角色存在。角色由版本化迁移
-      # migrations/20261031_rls_roles_bootstrap.sql 在上一步 migrate 时创建；
-      # 这里只做断言，防止迁移被跳过或角色属性被改坏（superuser/BYPASSRLS
-      # 会让 RLS 对 itsm_app 完全失效）。
+      # migrate_fresh 只创建 Ent 表。先在临时数据库执行正式角色迁移，
+      # 再校验角色属性，确保 SET ROLE itsm_app 后行策略确实生效。
+      - name: Apply versioned RLS role migration
+        run: |
+          docker exec -i rls-golden-pg psql -X -v ON_ERROR_STOP=1 -U postgres -d itsm_test \
+            < itsm-backend/migrations/20261031_rls_roles_bootstrap.sql
+
       - name: Verify RLS roles created by migrations
         run: |
           test "$(docker exec rls-golden-pg psql -At -U postgres -d itsm_test -c \
