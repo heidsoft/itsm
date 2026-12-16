@@ -72,6 +72,8 @@ fix(incident): keep business recovery confirmation retryable)
 | B-r54-1 | P2 | **r55 修复 + 判别性回归** | 业务恢复确认白名单手写 `assigned`，与状态机漂移：先落 pending 意图再被生命周期拒绝，同类拒绝两种文案 |
 | QA-0321 | P1 | **r61 修复 + 判别性回归** | 告警提升回写事件-工单关联用旧快照 CAS，冲突后静默丢弃；事件永久无法业务恢复确认，API 却报成功 |
 
+| QA-0334 | P1 | **r92 修复 + 判别性回归** | 通知偏好批量保存吞错：HTTP 200 + 部分落库，用户以为保存成功但失败渠道不生效；整批事务回滚 + 带序号错误上抛（待 PR 合入） |
+
 详见 `defect-backlog.md`。
 
 ## 4. 近期轮次新增验证
@@ -258,6 +260,13 @@ claim-once 去重用例仍绿。
 
 基于 `origin/main@bd4365515` 隔离树实测：`DELETE /api/v1/cmdb/cis/batch` 曾在一批里只要有一条 retire 失败就整笔回滚、一条未删，却仍把回滚前已 retire 的条数计入 `successCount` 返回 200（API 成功但数据库状态错误）。已改为回滚成功后将 `successCount` 归零，与同文件 `BatchCreateCI`/`BatchUpdateCI` 的回滚语义一致。判别性用例修复前精确红、反向注入再次精确红、逐字恢复后两例全绿；`internal/services` 整包 105.345s 全绿、build/vet/pinned gofumpt 通过。零 schema/迁移/路由/权限码/API 契约/前端变更。Gate 3/5/6 不变，Gate 4 不因本单点转绿。
 
+
+## 4.12 r93（分派规则畸形 actions：保存假成功 + 执行 panic，QA-0335）
+
+- 本轮分支：`fix/v4-r93-scoped-hardening`（隔离 worktree，基于 `origin/main@f8442819c4`，未合并/未部署）。
+- 修复 QA-0335（P1）：`POST /api/v1/tickets/assignment-rules` 把任意 `actions` JSON 原样落库返回 200，但 `executeRuleAction` 对 `value` 的 unchecked type assertion 会在 `round_robin`/`load_balance` 配成标量或数组成员非数字时 panic，`auto-assign` / 规则试运行 / 自动化触发器均变 500 且工单未分派。现写面与执行面共用 `validateAssignmentRuleActions`，畸形配置写面 400/4000 + 可操作文案，历史坏规则执行返回原因不 panic；两个 handler 错误分支改用 `RespondError` 透出领域文案。零 schema / 迁移 / 路由 / 权限码 / API 契约 / 前端变更。
+- 验证：服务层 2 例（4 子例）+ HTTP 层 1 例，修复前精确红（2 处 panic + 200 假成功），反向注入两处校验各 `MATCH_COUNT=1` 再红，`cp`+`cmp` 逐字恢复；affected 两包 `go test` EXIT=0。build / vet / pinned gofumpt / docs-gate 见质量报告。
+- **本轮未执行**：场景 A–G、Playwright E2E、真实 PG 并发、空卷首装复跑、升级预检、备份恢复、两租户 IDOR 全矩阵；Gate 3/4/5/6 不变，总体仍非商业可交付。
 
 ## 4.11 r85（评审组审批人跨租户隔离，QA-0330）
 

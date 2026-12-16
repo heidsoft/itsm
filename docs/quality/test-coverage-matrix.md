@@ -537,6 +537,35 @@ fix(incident): keep business recovery confirmation retryable)
 **新增入口**：`make tenant-idor-matrix` → `scripts/acceptance/tenant-idor-matrix.sh`。fail-closed（TEST_EXIT≠0 或任一 FAIL/SKIP 标记即 EXIT=1）；证据三件带统一 `RUN_TAG`。`IDOR_EXTRA_PKGS=1` 可追加 ai/bpmn/incident/skill/internal-services 更多租户测试包。
 
 **边界**：SQLite 夹具面 ≠ 完整 IDOR 矩阵；不含 PG DSN 专属用例（`t.Skip`），不含真实运行栈 HTTP 差距；Gate 4 不因此转绿。
+## 9. r93 执行记录（分派规则畸形 actions：保存假成功 + 执行 panic，QA-0335）
+
+> 隔离树 `fix/v4-r93-scoped-hardening`，基线 `origin/main@f8442819c4`（未合并、未部署）。
+
+| 命令 / 注入 | 环境 | 结果 | 备注 |
+|:---|:---|:---|:---|
+| `GOMAXPROCS=2 go test ./internal/services/ -run 'TestAssignmentRuleMalformedActionsNoPanic\|TestCreateAssignmentRuleRejectsMalformedActions' -count=1 -v` | 修复前 | **FAIL / EXIT=1** | 2 子例 panic（`interface conversion: interface {} is float64, not []interface {}` / `... is string, not float64`），1 例「An error is expected but got nil」——坏规则被成功落库 |
+| `GOMAXPROCS=2 go test ./handlers/assignment_smart/ -run TestAssignmentRuleMalformedActionsHttpHonesty -count=1 -v` | 修复前 | **FAIL / EXIT=1** | POST 规则返回 200 + `{"code":0,"message":"success",...}`，畸形 actions 已持久化 |
+| 反向注入：从 `executeRuleAction` 与 `CreateAssignmentRule` 分别移除 `validateAssignmentRuleActions` 调用（各 `MATCH_COUNT=1`，可编译） | 修复后 | **FAIL / EXIT=1** | 服务层 panic + 假成功精确红；HTTP 层再红在 `expected: 400 actual: 200` |
+| `cp` + `cmp` 逐字恢复两生产文件 | 恢复 | **BYTE_IDENTICAL**，注入标记 0 | — |
+| `GOMAXPROCS=2 go test ./internal/services/ ./handlers/assignment_smart/ -count=1` | 修复后 | **PASS / EXIT=0** | `internal/services` 101.757s；`handlers/assignment_smart` 0.234s（含既有规则生命周期用例） |
+| 静态门禁（build / vet / gofumpt / docs-gate） | 修复后 | 见本轮质量报告 | C.6.4 产物面 388=388（未新建 `internal/services/*.go`） |
+| 未执行 | 全仓 `go test ./...`、Playwright E2E、场景 A–G、真实 PG 并发、空卷首装复跑、升级预检、备份恢复、两租户 IDOR 全矩阵：本轮未执行，不标记 Passed |
+## r92 执行记录（通知偏好批量保存原子性 QA-0334）
+
+> 隔离树 `fix/v4-r92-scoped-hardening`，基线 `origin/main@ae55ad674`（未合并、未部署）。
+
+| 命令 / 注入 | 环境 | 结果 | 备注 |
+|:---|:---|:---|:---|
+| `go test -p 1 -run TestBulkUpdatePreferences ./handlers/notification/ -count=1`（修复前） | 隔离树 + SQLite 内存库（`cache=shared&_fk=1`）+ 真实 ent + hook 注入 | **FAIL / EXIT=1** | 2 例精确红：`Expected error with "injected ... failure" in chain but got nil`；正控制绿 |
+| 同上（修复后） | 同上 | **PASS / EXIT=0** | 3/3 全绿 |
+| 反向注入 `return nil, fmt.Errorf(...)` → `Warnw + continue`（`MATCH_COUNT=1`，可编译） | 同上 | **FAIL / EXIT=1** | 2 例再精确红 |
+| `cp` + `cmp` 逐字恢复固定版 | 同上 | **BYTE_IDENTICAL** | 恢复后整包全绿 |
+| `go test -p 1 ./handlers/notification/ -count=1` | 同上 | **PASS / EXIT=0**（1.109s） | 既有 15 例 + 新 3 例 |
+| `go build -p 1 -ldflags='-s -w' ./...` | 同上 | 见本轮质量报告 | 串行去符号 |
+| `go vet ./handlers/notification/` | 同上 | **PASS / EXIT=0** | 无输出 |
+| pinned `gofumpt v0.7.0 -l`（2 文件） | pinned | **PASS** | 零输出 |
+
+**新增用例**（`handlers/notification/preference_bulk_atomicity_test.go`）：`TestBulkUpdatePreferences_WriteFailureMustRollbackAll`（创建失败整批回滚 + 错误文案含事件类型 + 零部分写入）、`TestBulkUpdatePreferences_AllSuccessPersistsAll`（正控制）、`TestBulkUpdatePreferences_UpdateFailureKeepsOldValue`（更新分支回滚保旧值）。
 
 ## 16. V4.0 r100 — 通用工单自动分配候选池与触发条件（QA-0341）
 
