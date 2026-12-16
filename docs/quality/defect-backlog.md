@@ -3,6 +3,17 @@
 > 每项必须有：ID / 级别 / 影响范围 / 复现 / 根因 / 涉及代码 / 修复 / 回归 / 验收证据。
 > 未验证的修复写「待回填」，不得预写「已通过」。
 > r96 更新：本轮基于 `origin/main@f8442819c`，新增 QA-0337（BPMN 任务审计跨租户污染）。
+> r103 更新：本轮基于 `origin/main@4aa8f0414`，新增并修复 QA-0345（工单分类所属部门跨租户引用，API 200 但 DB 状态错误）。
+
+## QA-0345 — 工单分类所属部门跨租户引用（P1，API 200 但 DB 落了他租引用 + 裸 FK 错误 500）
+
+- **影响范围**：`POST /api/v1/ticket-categories` 与 `PUT /api/v1/ticket-categories/:id`（权限 `ticket_category:create/update`）把请求体的 `departmentId` 原样写入 `ticket_category.department_id`（`ent/schema/ticketcategory.go` 中是对 Department 的真实 FK edge）。同一 service 里 `parentId` 按 `ID + TenantID` 校验、`workflowDefinitionKey` 经 `validateWorkflowKey` 校验租户，唯独 `departmentId` 零校验。数据库外键只保证部门行存在、不保证属于当前租户，故租户 A 可把分类挂到租户 B 的部门：API 200 + 库里留下跨租引用，部门维度的数据归属错乱（需求 P0-04 租户隔离 + 缺陷模式#2「API 成功但数据库状态不正确」）。传不存在的部门 ID 则暴露裸 FK 错误 → 500「操作失败」（需求 9 错误信息不可操作）。
+- **复现步骤**：① 在租户 2 建部门 `FOREIGN-DEPT`；② 以租户 1 认证 `POST /ticket-categories` body `{"name":"网络故障","code":"net-fault","departmentId":<租户2部门ID>}` → 修复前 200，库里分类 `department_id` 指向租户 2 部门；③ `PUT /:id` body `{"departmentId":<租户2部门ID>}` → 200 且覆盖既有合法引用；④ 传 `departmentId=999999` → 500 + `FOREIGN KEY constraint failed`。
+- **根因**：与 QA-0342（变更单受指人）/ QA-0338（资产关联对象）同构——请求体可控的外键引用只靠数据库「存在性」约束，缺应用层「租户归属」校验。跨租户但真实存在的部门能通过 FK，造成跨租引用。
+- **涉及代码**：仅 `itsm-backend/handlers/ticket_category/service.go`（新增 `validateDepartment`，create/update 两处写入前调用）。零 schema / 迁移 / 路由 / 权限码 / API 契约 / 前端变更。
+- **修复**：`validateDepartment(ctx, tenantID, departmentID)` 按 `department.ID + TenantID + DeletedAtIsNil()` 在请求租户内查存在性：缺失 / 跨租 / 已软删一律返回 `common.NewValidationError("所属部门不存在或不属于当前租户")` → handler `RespondError` 映射 400/4000 + 可操作文案，整笔不写入；查询失败 fail-closed；`departmentId=0`（清空）不参与校验。create 与 update 两条路径同口径。
+- **回归用例**：`handlers/ticket_category/handler_test.go` 4 例——跨租创建拒绝且计数 0、跨租更新拒绝且不改写既有合法引用、不存在部门拒绝（原 500）、本租部门创建/更新放行。
+- **验收证据**：修复前 3 精确红（200/200/500）+ 正控制绿；创建与更新两路反向注入各 `MATCH_COUNT=1` 可编译再精确红，`cp`+`cmp` 逐字恢复、哨兵零命中；整包 `go test ./handlers/ticket_category/` EXIT=0（1.433s）；pinned gofumpt v0.7.0 零命中；`go vet` / `go build -p1 -ldflags=-s -w ./...` EXIT=0（独占 GOCACHE，规避并行会话共享缓存损坏）。Playwright E2E / PG 集成 NOT_RUN（分支未部署、无 PG DSN，不伪造）。详见质量报告 `output/v4-round103-commercial-quality-report.md`。
 
 ## QA-0337 — BPMN 任务审计归属由跨租户实例反推（P1，跨租户审计污染 / 审计丢失）
 

@@ -23,6 +23,8 @@
   - **④ CI 实测暴露的两处「接上了但没跑」**（PR #323 首轮，均为本轮引入、已修）：① `backend-ci/Lint` 红在 `check-shell-var-boundary.sh`——`scripts/prepare-release.sh` 里 `$COMPLETENESS_CHECKER` 紧跟中文逗号，bash 把中文字节当作变量名的一部分，`set -u` 下抛 unbound variable 并掩盖真实失败；改 `${COMPLETENESS_CHECKER}` 定界后转绿（第二轮 `Lint`/`Test`/`Build`/`Frontend` 全 SUCCESS）。② `Version Truth` job 的日志里 `##[group]Run` 只有四步，**新接的完备性守卫与两个守卫测试根本没执行**——根因是 `check-version-consistency.js --strict` 在 tag 未创建时 exit 1，GitHub Actions 立即中止该 job；修法=把会失败的检查移到 job 最后，既有的红不因调序而消失，只是不再掩盖其它检查。
   - 验证：能力矩阵整包绿（`go test ./handlers/capability/`）；脚本守卫测试 152/152 全绿（新增完备性守卫 7 例 + 版本守卫 2 例回归）；三路反向中和（能力基线日期判定 / 商业契约同源判定 / 版本表面对齐判定）各自精确红、互不干扰，`cp`+`cmp` 逐字恢复；假绿路径反向注入后 5 例精确红、恢复后 7/7 绿。零 schema / 迁移 / 路由 / 权限码 / API 契约 / 前端变更。
 
+- **Fix（工单分类所属部门跨租户引用，V4.0 r103 / QA-0345）**：`POST/PUT /api/v1/ticket-categories` 把请求体的 `departmentId` 原样写入 `ticket_category.department_id`（真实的 Department 外键），但写库前只校验了 `parentId` 与 `workflowDefinitionKey` 的租户归属，`departmentId` 完全未校验。数据库外键只保证部门行存在、不保证属于当前租户，因此租户 A 可把分类挂到租户 B 的部门上：API 返回 200 + 库里留下跨租引用，部门维度的数据归属错乱（缺陷模式#2「API 200 但 DB 状态错误」+ 需求 P0-04 租户隔离）；传入不存在的部门 ID 则暴露裸 FK 错误、500「操作失败」，用户无从判断下一步。现有与 `validateWorkflowKey` 同构的 `validateDepartment`：按 `department.ID + TenantID + DeletedAtIsNil()` 在请求租户内查存在性，缺失/跨租/已软删一律 400/4000 + 可操作文案「所属部门不存在或不属于当前租户」，查询失败 fail-closed，整笔不写入；创建与更新两条路径同口径。零 schema / 迁移 / 路由 / 权限码 / API 契约 / 前端变更。4 例判别性回归（跨租创建拒绝 + 零写入 / 跨租更新拒绝且不改写既有合法引用 / 不存在部门拒绝 / 本租部门放行），修复前 3 精确红（200 与 500）+ 正控制绿；创建与更新两路反向注入各 `MATCH_COUNT=1` 再精确红、正控制仍绿，`cmp` 逐字恢复、哨兵零命中。
+
 ## [1.6.74] - 2026-12-17
 
 ### 发布说明
