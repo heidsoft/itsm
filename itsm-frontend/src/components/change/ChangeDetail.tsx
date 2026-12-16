@@ -445,8 +445,9 @@ const ChangeDetail: React.FC<{ onApprovalsChanged?: () => void }> = ({ onApprova
       try {
         const summary = await ChangeApi.getApprovalSummary(Number(id));
         if (seq !== seqRef.current) return;
-        const chain = (summary as { chain?: ApprovalChainItem[] })?.chain ?? [];
-        setApprovalChain(chain);
+        // 后端 /approval-summary 返回 { chain, history }；此前该方法是
+        // getChangeApprovals 的别名（返回 ApprovalRecord[]），读 .chain 恒为空。
+        setApprovalChain(summary?.chain ?? []);
       } catch (e) {
         // console.warn('Failed to load approval summary', e);
       }

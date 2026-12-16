@@ -449,12 +449,16 @@ func (s *TicketService) CreateTicket(ctx context.Context, req *dto.CreateTicketR
 		}
 	}
 
-	if tkt.AssigneeID == nil && s.assignmentSmartService != nil {
+	// 自动分配只在工单类型显式开启时触发（绑定规则优先，否则走智能分配）。
+	// 未配置工单类型的通用工单必须保持未分配，进入服务台待领取队列由坐席接单；
+	// 此前 configuredType==nil 也会走智能分配，候选池含管理员/终端用户，实测新单
+	// 被派给管理员，服务台接单命中「已分配给其他处理人」409，工单卡在 new。
+	if tkt.AssigneeID == nil && s.assignmentSmartService != nil && configuredType != nil && configuredType.AutoAssignEnabled {
 		var assignment *dto.AutoAssignResponse
 		var err error
-		if configuredType != nil && configuredType.AutoAssignEnabled && configuredType.AssignmentRuleID != 0 {
+		if configuredType.AssignmentRuleID != 0 {
 			assignment, err = s.assignmentSmartService.AutoAssignWithRule(ctx, tkt.ID, tenantID, configuredType.AssignmentRuleID)
-		} else if configuredType == nil || configuredType.AutoAssignEnabled {
+		} else {
 			assignment, err = s.assignmentSmartService.AutoAssign(ctx, tkt.ID, tenantID)
 		}
 		if err != nil {

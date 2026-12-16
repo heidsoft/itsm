@@ -6,12 +6,21 @@ import (
 	"sort"
 	"time"
 
+	domainrole "itsm-backend/domain/role"
 	"itsm-backend/ent"
 	"itsm-backend/ent/ticket"
 	"itsm-backend/ent/user"
 
 	"go.uber.org/zap"
 )
+
+// ticketAutoAssignRoles 是智能分配候选池：只允许能处置工单的 ITIL 实践角色
+// （一线坐席 / 二线技术员）。管理类角色不是队列处理人，终端用户没有工单处置权限；
+// 纳入候选池会让新单被自动派给管理员/员工，服务台接单 409 卡单（QA-0341）。
+var ticketAutoAssignRoles = []user.Role{
+	user.Role(domainrole.Agent),
+	user.Role(domainrole.Technician),
+}
 
 // TicketAssignmentService 工单智能分配和路由服务
 type TicketAssignmentService struct {
@@ -144,11 +153,15 @@ func (s *TicketAssignmentService) autoAssignTicket(ctx context.Context, req *Ass
 
 // getAvailableUsers 获取可用的处理人
 func (s *TicketAssignmentService) getAvailableUsers(ctx context.Context, req *AssignmentRequest) ([]UserWorkload, error) {
-	// 1. 获取所有活跃用户
-	users, err := s.client.User.Query().
+	// 1. 获取可用的处理人；自动分配（AutoAssign=true）时候选池只允许可处置工单的
+	// 坐席/技术员角色，推荐列表（AutoAssign=false）保持既有全活跃用户口径不变。
+	query := s.client.User.Query().
 		Where(user.TenantIDEQ(req.TenantID)).
-		Where(user.ActiveEQ(true)).
-		All(ctx)
+		Where(user.ActiveEQ(true))
+	if req.AutoAssign {
+		query = query.Where(user.RoleIn(ticketAutoAssignRoles...))
+	}
+	users, err := query.All(ctx)
 	if err != nil {
 		return nil, fmt.Errorf("获取用户失败: %w", err)
 	}

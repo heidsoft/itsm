@@ -236,3 +236,15 @@
 - **Gate 1**：`go vet ./internal/services/ ./handlers/assignment_smart/` EXIT=0；pinned gofumpt v0.7.0 两文件零输出；C.6.4 产物面 388=388。整包 `go test -p 1 ./internal/services/` 116.571s ok、`./handlers/assignment_smart/` 0.166s ok（timer 时序用例满载偶发红已在隔离重跑排除，非本批引入）。全仓 `go build ./...` 本轮未单独执行（受冷树 ent 编译成本所限），按既有 Gate 1 基线条目保留。
 - **Gate 2**：工单自动分派两入口（绑定规则 + auto-assign）的被指派人归属/校验通过判别性回归；P0-01 工单责任人一致性、P0-04 跨租户引用注入单点收口。
 - **Gate 3/4/5/6**：不变——场景 A–G、Playwright E2E、两租户 IDOR 全矩阵、空卷首装复跑、升级预检、备份恢复本轮未执行；QA-0303 已合入 main，其余见 `defect-backlog.md`。
+## V4.0 r100 增补（QA-0341，隔离树 `fix/v4-r100-qa0341-untyped-ticket-autoassign`）
+
+| Gate | 增量结论 |
+|:---|:---|
+| Gate 1 代码质量 | PASS：`go build ./...` EXIT=0、`go vet ./internal/services` EXIT=0、pinned gofumpt v0.7.0 三文件零输出；C.6.4 产物面 388=388 不变（回归用例并入既有 `ticket_service_test.go`，不新增 `internal/services` 文件） |
+| Gate 2 领域逻辑 | PASS：`internal/services` 3 例判别性回归——修复前 3 精确红、两路反向注入各精确红、`cp`+`cmp` 逐字恢复后 3/3 绿；`internal/services`（110.075s）、`handlers/ticket`、`handlers/assignment_smart`、`handlers/ticket_workflow`、`router` 全包 EXIT=0；推荐列表 `TestTicketAssignRecommendationsRouteEnvelope` 契约保持绿 |
+| Gate 3 业务闭环 | 部分改善：P0-01 服务台闭环的首个阻断点（建单即被派给管理员 → 接单 409）已修；场景 A 真实浏览器完整闭环复跑结果见 r98 证据包，跑通前 Gate 3 不转绿 |
+| Gate 4 安全 | 不变：本轮为分配语义修复，未引入跨租户读写变化；两租户 IDOR 全矩阵仍未执行 |
+| Gate 5 交付 | 不变：空卷首装 r31 PASS；升级预检 / 备份恢复未执行 |
+| Gate 6 客户验收 | 不变：证据包不完整，无签字材料 |
+
+交付状态：P0-01 服务台接单阻断根因已修，总体仍**未达商业可交付**。
