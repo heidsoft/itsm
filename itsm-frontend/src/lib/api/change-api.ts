@@ -3,7 +3,7 @@
  */
 
 import { httpClient, ApiRequestError } from './http-client';
-import type { RollbackStep, RollbackStepStatus } from '@/types/biz/change';
+import type { ApprovalChainItem, RollbackStep, RollbackStepStatus } from '@/types/biz/change';
 
 /**
  * 判定「资源不存在」。
@@ -178,6 +178,18 @@ export interface ChangeApproval {
   comment?: string;
   approvedAt?: string;
   createdAt: string;
+}
+
+/**
+ * 变更审批摘要：审批链配置 + 审批历史。
+ *
+ * 对应后端 `GET /changes/:id/approval-summary` 的 `{ chain, history }` 结构。
+ * chain 是链配置项（含 level/role/isRequired/approvalType/threshold），
+ * history 是审批历史记录（与 ChangeApproval 同构）。
+ */
+export interface ChangeApprovalSummary {
+  chain: ApprovalChainItem[];
+  history: ChangeApproval[];
 }
 
 // 变更风险评估数据
@@ -550,8 +562,19 @@ export class ChangeApi {
 
   // ==================== 兼容别名（旧代码使用） ====================
 
-  /** @deprecated 使用 getChangeApprovals */
-  static async getApprovalSummary(id: number) {
-    return this.getChangeApprovals(id);
+  /**
+   * 获取变更审批摘要：审批链配置 + 审批历史。
+   *
+   * ⚠️ 2026-12-15 codex 审计 T3-06 修正：本方法此前是 `getChangeApprovals` 的别名
+   * （返回 `ApprovalRecord[]` 数组），但调用方按 `{ chain: [...] }` 结构读取 ——
+   * 数组没有 `chain` 属性，于是审批记录 Tab 恒为空（父页直接映射数组所以有数据，
+   * 同一份数据两种读法导致父子不一致）。
+   *
+   * 后端 `GET /changes/:id/approval-summary`（router/change_routes.go）返回的正是
+   * `{ chain, history }`：chain 是审批链配置（含 level/role/isRequired/approvalType/
+   * threshold），history 是审批历史记录。此处改为直连该端点，恢复真实语义。
+   */
+  static async getApprovalSummary(id: number): Promise<ChangeApprovalSummary> {
+    return httpClient.get<ChangeApprovalSummary>(`/api/v1/changes/${id}/approval-summary`);
   }
 }

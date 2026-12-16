@@ -2,100 +2,42 @@
 
 > Status: current
 
-> 基于 Makefile + scripts/deploy-dev.sh + scripts/deploy-prod.sh + docker-compose 配置整理。
-> 三种调用方式任选其一：`make xxx` ≈ `./scripts/deploy-xxx.sh cmd` ≈ `docker compose ...`
+## 一、本地开发
 
----
+### 1.1 克隆后首次启动
 
-## ⚠️ 零、最重要的规则：启动和停止必须用同一套配置
-
-**这是最容易犯的错误**：用 dev 配置启动，却用 prod 配置停止（或反过来）。
+在仓库根目录运行以下命令。Docker Compose 会构建镜像、启动 PostgreSQL 和 Redis，并通过一次性容器 `itsm-init` 迁移数据库、初始化产品模板。
 
 ```bash
-# ❌ 错误！启动用 dev，停止用 prod
-docker compose --env-file .env      -f docker-compose.dev.yml  --profile dev up -d
-docker compose --env-file .env.prod -f docker-compose.prod.yml down        # 配置不匹配！
-
-# ✅ 正确！启动和停止用同一套
-docker compose --env-file .env      -f docker-compose.dev.yml  --profile dev up -d
-docker compose --env-file .env      -f docker-compose.dev.yml  --profile dev down
-
-# ✅ 最安全！用 make 封装好的命令（自动匹配配置）
-make dev-start          # 启动开发环境
-make dev-stop           # 停止开发环境（与启动配置一致）
-make prod-deploy        # 部署生产环境
-make prod-stop          # 停止生产环境
+make dev-start-docker
+make dev-health
 ```
 
-**为什么会出错**：Docker Compose v2 用目录名作为 project name（本项目是 `itsm`）。dev 和 prod compose 文件共享同一个 project，用 prod 配置 `down` 时会按 project label 把 dev 容器也删掉，但 dev 网络不会被清理（变成孤儿），且命令会因找不到 prod 容器返回非零退出码。
-
-**配置配对速查**：
-
-| 环境 | env-file | compose 文件 | 额外参数 |
-|------|----------|-------------|----------|
-| 开发 | `.env` | `docker-compose.dev.yml` | `--profile dev` |
-| 生产 | `.env.prod` | `docker-compose.prod.yml` | 无 |
-
----
-
-## 一、日常开发（Development）
-
-### 1.1 首次初始化
-
-```bash
-# 首次拉起完整开发环境（自动安装依赖、创建 .env、启动服务）
-make dev-init
-# 等价于：./scripts/deploy-dev.sh init
-```
+无需预先创建 `.env`。没有 Make 时可执行 `docker compose -f docker-compose.dev.yml up -d --build --wait --wait-timeout 420`。登录页返回 HTML 且经前端转发的 `/api/v1/readyz` 返回 `ready: true` 后才算就绪。首次构建需要下载依赖，失败时先检查构建输出。
 
 ### 1.2 日常启停
 
-项目支持**两种开发模式**，按需选择：
-
-| 模式 | 说明 | 适用场景 |
-|------|------|----------|
-| `--docker` | 全 Docker Compose（前后端+基础设施均容器化） | 快速验证、CI、不想装 Go/Node |
-| `--local` | 本地 Go/Next.js 进程 + Docker 基础设施（PG/Redis/MinIO） | 日常开发（热重载、断点调试） |
-
 ```bash
-# ===== 启动 =====
-make dev-start            # 自动检测模式（有 Docker 则用 docker，否则 local）
-make dev-start-docker     # 强制 Docker 模式（全容器化）
-make dev-start-local      # 强制本地模式（Go/Next.js 直接跑，推荐日常开发用）
-
-# 快速重启（不重新构建镜像）
-make dev-start-docker --no-build    # 或：./scripts/deploy-dev.sh up --docker --no-build
-
-# ===== 停止 =====
-make dev-stop              # 停止所有服务
-make dev-stop-local        # 仅停止本地 Go/Next.js 进程（保留 PG/Redis 容器）
-make dev-stop-docker      # 仅停止 Docker Compose 环境
-
-# ===== 重启 =====
-make dev-restart           # 重启所有服务
+make dev-start-docker     # 构建并启动，保留开发数据
+make dev-status           # 包含已退出的初始化容器
+make dev-logs             # 持续查看日志，Ctrl-C 退出
+docker compose -f docker-compose.dev.yml logs --tail=100 itsm-init itsm-backend
+make dev-stop             # 停止开发容器，保留卷
 ```
 
-### 1.3 日志 / 状态 / 诊断
+如需直接调试源码，使用 `make dev-start-local` 启动数据库、缓存和初始化容器，另行运行 Go 与 Next.js。开发环境与生产环境应使用不同的 Compose 项目名和宿主端口，启停时使用同一项目名与同一配置文件。
 
-```bash
-make dev-logs              # 查看所有日志（实时跟踪）
-make dev-logs itsm-backend # 查看指定服务日志（等价：./scripts/deploy-dev.sh logs itsm-backend）
-make dev-status            # 查看服务状态
-make dev-health            # 运行健康检查
-make dev-doctor            # 诊断环境问题（端口冲突、Docker 状态、磁盘空间）
-```
-
-### 1.4 访问地址
+### 1.3 开发环境默认地址
 
 | 服务 | 地址 |
 |------|------|
 | 前端 | http://localhost:3000 |
 | 后端 API | http://localhost:8090 |
-| Swagger 文档 | http://localhost:8090/swagger |
-| 本地开发登录账号 | admin / admin123（禁止用于生产） |
-| PostgreSQL | localhost:5432 (itsm_user/dev123) |
+| Swagger 文档 | http://localhost:8090/swagger/index.html |
+| 本地开发登录账号 | admin / `dev12345678!`（禁止用于生产） |
+| PostgreSQL | localhost:55432 (itsm_user/dev123) |
 | Redis | localhost:6379 |
-| MinIO 控制台 | http://localhost:9001 (minioadmin/minioadmin123) |
+| MinIO 控制台（可选 `storage`） | http://localhost:9001 (minioadmin/minioadmin123) |
 
 ---
 
@@ -105,24 +47,11 @@ make dev-doctor            # 诊断环境问题（端口冲突、Docker 状态�
 
 ```bash
 make dev-clean             # 停止并删除所有容器 + 数据卷（⚠️ 会清除 DB 数据）
-# 等价于：./scripts/deploy-dev.sh reset
 ```
 
-### 2.2 数据库操作
+### 2.2 数据库初始化
 
-```bash
-make db-migrate            # 查看 schema 变更如何生效（安全，仅打印指引）
-make db-seed               # 填充测试数据
-make db-reset              # 危险：删库重建，需二次确认，会清空所有数据
-```
-
-> **注意**：`make db-migrate` 只打印指引，不会对数据库做任何改动。schema 变更在后端
-> 启动时通过 `ITSM_AUTO_MIGRATE=true` 自动应用，正常启动服务即可。
->
-> 若确需从空库重建，使用 `make db-reset`。该命令会打印警告并要求输入 `reset` 二次确认；
-> 非交互环境可用 `DB_RESET_CONFIRM=reset make db-reset` 跳过确认。
->
-> 早期版本的 `make db-migrate` 会直接执行 `DROP DATABASE`，该行为现已被 `db-reset` 取代。
+`itsm-init` 负责迁移和模板初始化。要验证空库安装可执行 `make fresh-install-gate`。本机安装了 Go 时，可用 `make dev-seed-demo` 向开发数据库写入演示业务记录。
 
 ### 2.3 后端测试
 
@@ -240,7 +169,7 @@ make fresh-install-gate     # 空卷首装门禁：postgres+redis+itsm-init 全�
 
 # 自定义测试参数
 # 仅用于本地开发 seed 数据；生产烟测应使用临时测试 actor/secret 注入
-ITSM_BACKEND_URL=http://localhost:8090 ITSM_ADMIN_USER=admin ITSM_ADMIN_PASS=admin123 ./scripts/smoke-test.sh
+ITSM_BACKEND_URL=http://localhost:8090 ITSM_ADMIN_USER=admin ITSM_ADMIN_PASS='dev12345678!' ./scripts/smoke-test.sh
 ```
 
 ---
@@ -315,36 +244,36 @@ make prod-backup            # 手动备份数据库（自动保留最近 5 份�
 ### 4.1 开发环境
 
 ```bash
-# 启动全部开发服务
-docker compose --env-file .env -f docker-compose.dev.yml --profile dev up -d
+# 启动核心开发服务
+docker compose -f docker-compose.dev.yml up -d
 
 # 仅启动基础设施（PG + Redis + MinIO）
-docker compose --env-file .env -f docker-compose.dev.yml --profile dev up -d postgres redis minio
+docker compose -f docker-compose.dev.yml up -d postgres redis minio
 
 # 重新构建并启动后端
-docker compose --env-file .env -f docker-compose.dev.yml --profile dev up -d --build itsm-backend
+docker compose -f docker-compose.dev.yml up -d --build itsm-backend
 
 # 查看日志
-docker compose --env-file .env -f docker-compose.dev.yml --profile dev logs -f itsm-backend
+docker compose -f docker-compose.dev.yml logs -f itsm-backend
 
 # 进入容器
 docker exec -it itsm-backend-dev sh
 
 # 停止（保留数据）
-docker compose --env-file .env -f docker-compose.dev.yml --profile dev down
+docker compose -f docker-compose.dev.yml down
 
 # 停止并删除数据卷（⚠️ 清除所有数据）
-docker compose --env-file .env -f docker-compose.dev.yml --profile dev down -v
+docker compose -f docker-compose.dev.yml down -v
 ```
 
 ### 4.2 可选 Profile
 
 ```bash
 # 启动 Ollama（本地 LLM）
-docker compose --env-file .env -f docker-compose.dev.yml --profile dev --profile ai up -d ollama
+docker compose -f docker-compose.dev.yml --profile ai up -d ollama
 
 # 启动监控（Prometheus + Grafana）
-docker compose --env-file .env -f docker-compose.dev.yml --profile dev --profile monitoring up -d
+docker compose -f docker-compose.dev.yml --profile monitoring up -d
 ```
 
 ### 4.3 生产环境
@@ -496,7 +425,7 @@ lsof -nP -iTCP:3000 -sTCP:LISTEN
 
 | 场景 | 命令 |
 |------|------|
-| 首次初始化 | `make dev-init` |
+| 首次初始化 | `make dev-start-docker` |
 | 日常启动（本地模式） | `make dev-start-local` |
 | 日常启动（Docker 模式） | `make dev-start-docker` |
 | 快速重启（不构建） | `./scripts/deploy-dev.sh up --docker --no-build` |
@@ -504,11 +433,7 @@ lsof -nP -iTCP:3000 -sTCP:LISTEN
 | 查看日志 | `make dev-logs` |
 | 查看状态 | `make dev-status` |
 | 健康检查 | `make dev-health` |
-| 环境诊断 | `make dev-doctor` |
 | 重置环境（删数据） | `make dev-clean` |
-| 数据库迁移（查看指引） | `make db-migrate` |
-| 数据库删库重建（危险） | `make db-reset` |
-| 填充测试数据 | `make db-seed` |
 | 契约检查 | `make check-contracts` |
 | 生产初始化 | `make prod-init` |
 | 生产部署 | `make prod-deploy` |
@@ -527,10 +452,10 @@ lsof -nP -iTCP:3000 -sTCP:LISTEN
 
 ```bash
 # Docker 模式下重启后端（保留其他服务）
-docker compose --env-file .env -f docker-compose.dev.yml restart itsm-backend
+docker compose -f docker-compose.dev.yml restart itsm-backend
 
 # Docker 模式下重建并重启前端
-docker compose --env-file .env -f docker-compose.dev.yml up -d --build itsm-frontend
+docker compose -f docker-compose.dev.yml up -d --build itsm-frontend
 ```
 
 ### 9.2 查看实时资源占用
@@ -547,10 +472,8 @@ docker stats itsm-backend-dev itsm-frontend-dev
 
 ```bash
 # 检查端口占用
-lsof -nP -iTCP:8090 -iTCP:3000 -iTCP:5432 -iTCP:6379 -iTCP:9001
+lsof -nP -iTCP:8090 -iTCP:3000 -iTCP:55432 -iTCP:6379 -iTCP:9001
 
-# 或一键检查所有开发相关端口
-make dev-doctor
 ```
 
 ### 9.4 进入容器调试
@@ -582,27 +505,16 @@ docker exec -it itsm-postgres-dev psql -U itsm_user -d itsm -f /path/to/sqlfile.
 docker exec itsm-postgres-dev pg_dump -U itsm_user -d itsm -t users > users.sql
 ```
 
-### 9.6 多环境快速切换
+### 9.6 端口隔离
 
-```bash
-# 同时运行开发和生产环境（端口隔离）
-# 终端1：开发环境
-make dev-start
-
-# 终端2：生产环境（端口不同：5433/6380/8091/3001）
-make prod-start
-
-# 验证两个环境独立运行
-curl -s http://localhost:8090/api/v1/health  # 开发
-curl -s http://localhost:8091/api/v1/health  # 生产
-```
+前端、Redis、PostgreSQL 分别使用 `DEV_FRONTEND_PORT`、`DEV_REDIS_PORT`、`DEV_POSTGRES_PORT` 配置宿主端口。如果后端 8090 被占用，在根目录 `.env` 设置 `DEV_BACKEND_PORT=18090` 后重新执行 `make dev-start-docker`。前端代理仍走内部服务名，WebSocket 使用新的宿主端口。
 
 ### 9.7 构建缓存加速
 
 ```bash
 # 首次构建后，后续构建会使用 BuildKit 缓存
 # 如需强制重新构建：
-docker compose --env-file .env -f docker-compose.dev.yml build --no-cache itsm-backend
+docker compose -f docker-compose.dev.yml build --no-cache itsm-backend
 
 # 清理特定镜像的缓存
 docker builder prune --filter "type=exec.digest::sha256:$(docker images itsm-backend-dev -q | head -1)"

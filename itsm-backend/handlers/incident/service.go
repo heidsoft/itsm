@@ -695,7 +695,15 @@ func (s *Service) updateIncident(ctx context.Context, tenantID int, id int, upda
 	if updates.Description != "" {
 		current.Description = updates.Description
 	}
-	if updates.Status != "" {
+	if updates.Status != "" && updates.Status != current.Status {
+		// QA-0340（codex 审计 P1-01）：解决/关闭/重开是生命周期动作，各有必填凭据
+		// （解决方案 / 关闭说明）、SLA 权威回写（RecordResolutionInTx / ReopenInTx）、
+		// BPMN 待办推进与专用审计事件。本入口（PUT /incidents/:id 与 /:id/status 共用）
+		// 只写业务字段，不能替代专用动作，否则这些副作用全部失联（API 200 但
+		// 事件已 resolved/closed 而 SLA 仍 active、流程待办仍悬挂）。
+		if err := rejectLifecycleStatusViaUpdate(current.Status, updates.Status); err != nil {
+			return nil, err
+		}
 		// 阻断6 修复：必须走事件状态机白名单校验，禁止裸写 SetStatus。
 		// 旧逻辑允许终态（closed/cancelled）事件被任意改写回 active，
 		// 也允许从 new 直接跳到 resolved 绕过处理流程。
@@ -703,14 +711,6 @@ func (s *Service) updateIncident(ctx context.Context, tenantID int, id int, upda
 			return nil, fmt.Errorf("%w: from '%s' to '%s'", dto.ErrIncidentInvalidTransition, current.Status, updates.Status)
 		}
 		current.Status = updates.Status
-		if updates.Status == "resolved" {
-			now := time.Now()
-			current.ResolvedAt = &now
-		}
-		if updates.Status == "closed" {
-			now := time.Now()
-			current.ClosedAt = &now
-		}
 	}
 	if updates.Priority != "" {
 		current.Priority = updates.Priority
@@ -779,6 +779,29 @@ func (s *Service) updateIncident(ctx context.Context, tenantID int, id int, upda
 	}
 
 	return updated, nil
+}
+
+// rejectLifecycleStatusViaUpdate 拒绝经通用更新入口执行的生命周期状态转换。
+// 解决、关闭、重开必须走各自的专用动作（POST /incidents/:id/resolve | /close | /reopen），
+// 由同一领域用例负责必填凭据、SLA 权威回写、BPMN 推进与审计事件。
+// 状态未变化（编辑表单原样回传当前状态）不在此列——那只是普通字段更新。
+func rejectLifecycleStatusViaUpdate(from, to string) error {
+	if from == to {
+		return nil
+	}
+	switch to {
+	case common.IncidentStatusResolved:
+		return common.NewBusinessError(common.ConflictCode,
+			"解决事件请使用「解决事件」操作并填写解决方案，不能直接修改状态", "")
+	case common.IncidentStatusClosed:
+		return common.NewBusinessError(common.ConflictCode,
+			"关闭事件请使用「关闭事件」操作并填写关闭说明，不能直接修改状态", "")
+	}
+	if from == common.IncidentStatusResolved || from == common.IncidentStatusClosed {
+		return common.NewBusinessError(common.ConflictCode,
+			"已解决或已关闭的事件请使用「重新打开」操作恢复处理，不能直接修改状态", "")
+	}
+	return nil
 }
 
 // Escalate 升级事件。与 Update 同理，错误在边界统一经 lifecycleError 归一化，

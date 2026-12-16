@@ -177,6 +177,31 @@ export function useRelationPermissionsQuery(ticketId: number, enabled: boolean =
 // ==================== Mutation Hooks ====================
 
 /**
+ * 更新工单关联列表（后端唯一写面 PATCH /tickets/:id/relations）。
+ *
+ * 2026-12-15 codex 审计 T1-01：useCreateRelationMutation / useDeleteRelationMutation
+ * 打的是后端不存在的 POST|DELETE /tickets/relations，恒 404。后端 PATCH 是
+ * 整体列表语义，因此增删一条关联 = 提交增删后的 relatedIds 全集。
+ */
+export function useUpdateTicketAssociationsMutation() {
+  const queryClient = useQueryClient();
+
+  return useMutation({
+    mutationFn: ({ ticketId, relatedIds }: { ticketId: number; relatedIds: number[] }) =>
+      TicketRelationsApi.updateTicketAssociations(ticketId, { relatedIds }),
+    onSuccess: (_, variables) => {
+      queryClient.invalidateQueries({ queryKey: TICKET_RELATION_KEYS.lists() });
+      queryClient.invalidateQueries({ queryKey: TICKET_RELATION_KEYS.stats(variables.ticketId) });
+      queryClient.invalidateQueries({ queryKey: ['tickets'] });
+    },
+    onError: (error: unknown) => {
+      const errorMessage = error instanceof Error ? error.message : 'Unknown error';
+      message.error(`更新工单关联失败：${errorMessage}`);
+    },
+  });
+}
+
+/**
  * 创建关联
  */
 export function useCreateRelationMutation() {

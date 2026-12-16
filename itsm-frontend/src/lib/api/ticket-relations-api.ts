@@ -25,6 +25,27 @@ import type {
   RelationPermissions,
 } from '@/types/ticket-relations';
 
+/**
+ * 后端 `GET /tickets/:id/relations` 返回的 relatedTickets 元素是 dto.TicketResponse 投影，
+ * 不是「关系实体」（没有 id/relationType/sourceTicketId 那一套）。
+ * 2026-12-15 codex 审计 T1-01：前端此前按 TicketRelationWithDetails 强转，字段全不匹配。
+ */
+export interface RelatedTicket {
+  id: number;
+  ticketNumber: string;
+  title: string;
+  status: string;
+  priority?: string;
+  parentTicketId?: number;
+}
+
+/** `PATCH /tickets/:id/relations` 入参，对应 service.UpdateAssociationsRequest。 */
+export interface UpdateTicketAssociationsRequest {
+  parentId?: number;     // 0 表示清空父工单
+  relatedIds?: number[]; // 空数组表示清空关联工单
+  tagIds?: number[];
+}
+
 export class TicketRelationsApi {
   // ==================== 基础CRUD操作 ====================
 
@@ -46,7 +67,8 @@ export class TicketRelationsApi {
 
   /**
    * 获取工单的所有关联
-   * 后端返回 {childrenTree, parentChain, relatedTickets} 对象，统一转换为扁平数组
+   * 后端返回 {parentChain, childrenTree, relatedTickets} 对象，其中 relatedTickets
+   * 是 dto.TicketResponse[]（关联工单本身，而非关系实体）。统一转换为扁平数组。
    */
   static async getTicketRelations(
     ticketId: number,
@@ -55,9 +77,9 @@ export class TicketRelationsApi {
       direction?: string;
       includeDetails?: boolean;
     }
-  ): Promise<TicketRelationWithDetails[]> {
+  ): Promise<RelatedTicket[]> {
     const raw = await httpClient.get<
-      TicketRelationWithDetails[] | {relatedTickets?: TicketRelationWithDetails[]; childrenTree?: unknown; parentChain?: unknown}
+      RelatedTicket[] | {relatedTickets?: RelatedTicket[]; childrenTree?: unknown; parentChain?: unknown}
     >(
       `/api/v1/tickets/${ticketId}/relations`,
       params
@@ -70,6 +92,21 @@ export class TicketRelationsApi {
       return raw.relatedTickets;
     }
     return [];
+  }
+
+  /**
+   * 更新工单关联（后端唯一写面）。
+   *
+   * 2026-12-15 codex 审计 T1-01：createRelation / deleteRelation 打的是
+   * POST|DELETE /tickets/relations，后端根本没有这些路由（只有
+   * GET|PATCH /tickets/:id/relations）→ 前端「添加关联/删除关联」恒 404。
+   * 后端 PATCH 是整体列表语义：增删一条等价于提交增删后的 relatedIds 全集。
+   */
+  static async updateTicketAssociations(
+    ticketId: number,
+    request: UpdateTicketAssociationsRequest
+  ): Promise<{ ticketId: number; parentId?: number; relatedIds?: number[]; tagIds?: number[] }> {
+    return httpClient.patch(`/api/v1/tickets/${ticketId}/relations`, request);
   }
 
   /**
