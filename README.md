@@ -21,6 +21,8 @@
 
 [简体中文](./README.md) · [English](./README.en.md)
 
+[快速启动](#快速开始) · [创建第一张工单](#创建第一张工单) · [验证管理功能](#验证管理功能) · [升级指南](./UPGRADE.md)
+
 </div>
 
 ## 社区信号
@@ -55,6 +57,9 @@
   - [环境要求](#环境要求)
   - [使用 Docker 启动开发环境](#使用-docker-启动开发环境)
   - [验证启动结果](#验证启动结果)
+  - [创建第一张工单](#创建第一张工单)
+  - [验证管理功能](#验证管理功能)
+  - [验证审批与人工交付](#验证审批与人工交付)
   - [本机热更新开发](#本机热更新开发)
   - [可选 AI 与监控组件](#可选-ai-与监控组件)
 - [使用示例](#使用示例)
@@ -125,24 +130,29 @@
 
 ### 环境要求
 
-- Docker Desktop 或Docker Engine，使用 Compose v2.24 及以上版本
-- Git
+- Docker Desktop 或 Docker Engine，使用 Compose v2.24 及以上版本
+- 使用 Git 克隆，或[下载 main 分支 ZIP](https://github.com/heidsoft/itsm/archive/refs/heads/main.zip) 后解压。
 - 建议至少 4 核 CPU、8 GB 内存。首次构建建议预留 20 GB 磁盘空间，并确认 Docker 数据目录和宿主机都有余量。
 
 ### 使用 Docker 启动开发环境
 
-以下是本地开发与生产部署的入口。请**不要**直接执行不带 `-f` 的 `docker compose up`——
-仓库根目录没有默认的 `docker-compose.yml`：
+本地试用选择 `docker-compose.dev.yml`。默认启动 PostgreSQL、Redis、一次性初始化服务、后端和前端。AI、对象存储和监控组件可按需启用。
 
 | 文件 | 用途 |
 |:---|:---|
 | `docker-compose.dev.yml` | 本地开发。核心服务默认启动；`--profile ai` 加 Guidance 和 Ollama，`--profile storage` 加 MinIO，`--profile monitoring` 加 Prometheus + Grafana |
 | `docker-compose.prod.yml` | 生产部署。需要 `.env.prod`，包含 nginx 与后台 worker |
 
+**获取源码**。使用 ZIP 时，解压后进入包含 `Makefile` 和 `docker-compose.dev.yml` 的目录，跳过下面的克隆命令。
+
 ```bash
 git clone https://github.com/heidsoft/itsm.git
 cd itsm
+```
 
+**启动服务**。在项目根目录执行以下命令。
+
+```bash
 make dev-start-docker
 ```
 
@@ -152,7 +162,7 @@ make dev-start-docker
 docker compose -f docker-compose.dev.yml up -d --build --wait --wait-timeout 420
 ```
 
-命令会等待登录页和数据库初始化就绪。成功后打开[登录页](http://localhost:3000/login)。开发端口仅绑定 127.0.0.1。端口占用时，在根目录 `.env` 中按需设置下表变量，每行一项，例如 `DEV_REDIS_PORT=16379`。启动失败时运行 `make dev-status` 和 `make dev-logs` 排查。`itsm-init` 是一次性初始化容器，退出码 0 表示正常完成。
+命令会等待登录页和数据库初始化就绪。本地端口仅绑定 `127.0.0.1`，以下地址使用默认端口。
 
 | 服务 | 地址 |
 |:---|:---|
@@ -163,7 +173,7 @@ docker compose -f docker-compose.dev.yml up -d --build --wait --wait-timeout 420
 | Swagger | <http://localhost:8090/swagger/index.html> |
 | MinIO Console (`storage`) | <http://localhost:9001> |
 
-开发环境默认登录：
+**首次登录**。打开 [本地登录页](http://localhost:3000/login)，使用本地开发账号。
 
 ```text
 用户名：admin
@@ -171,6 +181,37 @@ docker compose -f docker-compose.dev.yml up -d --build --wait --wait-timeout 420
 ```
 
 该账号只用于本地开发，口令是 `docker-compose.dev.yml` 中 `ADMIN_PASSWORD` 的默认值；若你在 `.env` 里自定义了 `ADMIN_PASSWORD`，首次初始化会使用该值。已有数据卷的密码不会随配置修改而重置。生产环境的管理员密码由 `.env.prod` 中的 `ADMIN_PASSWORD` 决定（初始化容器 `itsm-init` 首次启动时写入），请以你自己的 `.env.prod` 为准，不要使用任何文档示例密码。任何可被其他人访问的部署都必须先修改管理员密码、`JWT_SECRET`、数据库、Redis 和对象存储凭据。
+
+### 验证启动结果
+
+```bash
+make dev-status
+make dev-health
+```
+
+健康检查会从前端容器访问登录页和同源 API。看到 `OK /login + /api/v1/readyz` 表示两项检查都通过。没有 Make 时，可执行以下命令。
+
+```bash
+docker compose -f docker-compose.dev.yml ps -a
+docker compose -f docker-compose.dev.yml exec -T itsm-frontend node scripts/dev-ready.mjs
+```
+
+| 现象 | 处理方式 |
+|:---|:---|
+| `itsm-init` 显示 `Exited (0)` | 初始化已完成。它只运行一次，其他四个服务应保持运行。 |
+| 启动超时或健康检查失败 | 用 `make dev-logs` 查看日志，按 Ctrl+C 退出日志跟踪。修复原因后重新执行启动命令。 |
+| 端口被占用 | 在根目录 `.env` 中修改上表对应端口并重新启动。例如设置 `DEV_FRONTEND_PORT=3100` 后访问 `http://localhost:3100/login`。 |
+| 登录后列表为空 | 新装环境只创建基础配置。可以直接建单，也可以按下文导入演示数据。 |
+
+日常停止使用 `make dev-stop-docker`，下次启动保留数据。**`make dev-clean` 会删除本地数据库和对象存储数据**，仅在确认需要重置环境时使用。
+
+### 创建第一张工单
+
+1. 用开发管理员账号登录，打开[创建工单](http://localhost:3000/tickets/create)，填写标题和描述后提交。
+2. 记录工单编号，在详情页依次执行「接单」「解决」「关闭」，按提示填写处理结果和关闭说明。
+3. 刷新详情，确认同一编号的工单仍显示「已关闭」。如果已配置自动分派或审批，先检查当前处理人和待办，再由对应账号继续。
+
+这条路径适合单人试用，不需要预先导入演示数据。多人流程见[验证审批与人工交付](#验证审批与人工交付)。
 
 ### 验证管理功能
 
@@ -200,28 +241,6 @@ make dev-seed-demo   # 幂等，可重复执行
 
 演示数据使用 `INC-DEMO-xxxx` / `PRB-DEMO-xxxx` / `CHG-DEMO-xxxx` 固定编号，
 覆盖事件生命周期各状态（new → escalated → closed）。生产部署**不会**预置这些虚构记录。
-
-### 验证启动结果
-
-```bash
-make dev-status
-make dev-health
-
-curl -f http://localhost:3000/api/v1/readyz
-```
-
-查看日志和停止环境：
-
-```bash
-make dev-logs
-make dev-stop-docker
-```
-
-清理数据卷会删除本地数据库和对象存储数据：
-
-```bash
-make dev-clean
-```
 
 ### 本机热更新开发
 

@@ -21,6 +21,8 @@ An open-source IT service management system for enterprises, covering ITIL core 
 
 **[简体中文](./README.md)** · **English**
 
+[Quick Start](#quick-start) · [Create Your First Ticket](#create-your-first-ticket) · [Check Admin Features](#check-admin-features) · [Upgrade Guide](./UPGRADE.md)
+
 </div>
 
 ## Community at a Glance
@@ -57,6 +59,9 @@ An open-source IT service management system for enterprises, covering ITIL core 
   - [Prerequisites](#prerequisites)
   - [Docker Development](#docker-development)
   - [Verify Startup](#verify-startup)
+  - [Create Your First Ticket](#create-your-first-ticket)
+  - [Check Admin Features](#check-admin-features)
+  - [Check Approvals and Manual Fulfillment](#check-approvals-and-manual-fulfillment)
   - [Local Hot-Reload Development](#local-hot-reload-development)
   - [Optional AI & Monitoring Components](#optional-ai--monitoring-components)
 - [Usage Examples](#usage-examples)
@@ -103,20 +108,20 @@ Key design choices:
 
 | Capability | Status | Description |
 |:---|:---:|:---|
-| Tickets & Incidents | Available | Status transitions, dispatch, SLA, BPMN binding, tenant isolation |
+| Tickets & Incidents | Available | Status transitions, dispatch, SLA, BPMN binding, tenant isolation and current-step approval ownership |
 | Ticket Types & Dynamic Forms | Available | Custom fields, form presets, Workflow/SLA bindings |
 | Change Management | Available | Risk assessment, approval chains, rollback plans, PIR. Submission gates are closed (critical CIs / open incidents force `high` risk plus window-conflict blocking); the approval path is atomic and quorum/threshold/multi-level chains take effect on the approval endpoint (returns `pending` below threshold), with terminal transitions in the same transaction. Outcomes are recorded truthfully (a fail endpoint plus a mandatory failure/rollback reason written into `outcomeNote`; PIR only opens for completed/rolled_back/failed), and rollback is verifiable step by step (done/skipped/failed with note, confirmer and timestamp) — it cannot be marked done while steps are unconfirmed, and the checklist locks once implementation starts |
 | Problems & Known Errors | Available | Root cause analysis, workarounds, linked incidents, SLA (same engine as tickets/incidents), comments, knowledge capture |
-| Service Catalog & Requests | Preview | Catalog management, request approvals, service tasks. Approvals are orchestrated solely by BPMN (three-level approval gateway plus an approval-plan variable), and catalog items that need no approval are fulfilled directly. Approval actions are gated by the current node's approver set — users outside that set are not shown an approval button. Fulfillment follows "failure is terminal" — execution is claimed atomically (repeat execution returns 409 instead of double-delivering), failures are retryable (capped at 5 attempts), and manual adjudication is recorded. Fulfillment is wired to the real Alibaba Cloud ECS provider (credentials referenced via `secret://` from the tenant secret store; requests fail closed when unconfigured), but only ECS is covered and rollback compensation for partial failure is not implemented |
-| CMDB | Available | CI types, configuration items, relationships, topology, impact analysis |
+| Service Catalog & Requests | Preview | Catalog management, paginated approvals, service tasks and manual fulfillment. Approvals are orchestrated solely by BPMN (three-level approval gateway plus an approval-plan variable), and catalog items that need no approval are fulfilled directly. Approval actions are gated by the current node's approver set — users outside that set are not shown an approval button. Fulfillment follows "failure is terminal" — execution is claimed atomically (repeat execution returns 409 instead of double-delivering), failures are retryable (capped at 5 attempts), and manual adjudication is recorded. Fulfillment is wired to the real Alibaba Cloud ECS provider (credentials referenced via `secret://` from the tenant secret store; requests fail closed when unconfigured), but only ECS is covered and rollback compensation for partial failure is not implemented |
+| CMDB | Available | CI types, configuration items, server-side CI search for relationships, topology and impact analysis |
 | CMDB Cloud Discovery | Preview | Auto-discovery across five resource types — Alibaba Cloud, Tencent Cloud, AWS, Volcengine, and Kubernetes; diffs update cloud resources then write back configuration items by cloud service type (unmapped types are skipped explicitly, CIs missing required attributes wait for manual completion, and vanished resources only mark sync stale without changing lifecycle). Coverage watermark: interrupted scopes resume from the watermark, missing-resource checks use window watermarks (re-sampling does not wrongly retire), consecutive failures auto-reset; mainstream cloud APIs lack modification-time filters so incrementality is coverage progress; real-account acceptance pending |
-| BPMN & Approvals | Preview | Process definitions, instances, tasks, variables, execution history; approvals are orchestrated solely by BPMN (there is no direct business-side approval path), driven by a three-level approval gateway plus an approval-plan variable, with quorum/threshold/multi-level chains taking effect on the approval endpoint; approval eligibility is decided server-side and returned with the response, so the UI renders approval actions only for eligible users — users outside the current level's approver set get no clickable approval button |
+| BPMN & Approvals | Preview | Versioned definitions with manual approval and SLA settings, instances, tasks, variables and execution history. Approvals are orchestrated solely by BPMN (there is no direct business-side approval path), driven by a three-level approval gateway plus an approval-plan variable, with quorum/threshold/multi-level chains taking effect on the approval endpoint; approval eligibility is decided server-side and returned with the response, so the UI renders approval actions only for eligible users — users outside the current level's approver set get no clickable approval button |
 | SLA | Available | Policies, deadlines, warnings, violation statistics |
-| Knowledge & RAG | Preview | Article management, keyword/vector search, Q&A fallback, problem→knowledge capture (`POST /problems/:id/knowledge`, drafts enter review), publish gate (cannot publish before review; passing adds to retrieval, rejection removes it) |
+| Knowledge & RAG | Preview | Article management, paginated reviews with conflict detection, keyword/vector search, Q&A fallback, problem→knowledge capture (`POST /problems/:id/knowledge`, drafts enter review), publish gate (cannot publish before review; passing adds to retrieval, rejection removes it) |
 | AI Assistance | Preview | LLM Gateway, triage, summarization, RAG |
 | Notifications & Connectors | Preview | In-app notifications (already Available), delivery audit, channel diagnostics; Feishu / WeCom / DingTalk connectors are all implemented (Preview — deployment readiness declared via READY env vars) |
 | Marketplace & Extension Delivery | Available | Catalog items, version rows and publish/unpublish; connectors and skills are the deliverable types — installing a skill activates the runtime skill registered in this process via the version row's `skill://<code>` locator, and a miss reports `status=failed` with the available codes instead of a fake success; `POST /marketplace/items/:id/upgrade` covers both upgrade and rollback (target may be named, an older target rolls back, dependencies are re-checked against the target version, and a runtime that fails to start keeps the current version); the UI opens a dialog listing the item's published versions and states "changes from vX to vY" before a second confirmation, since switching versions reloads the runtime; `auto_upgrade` is an effective explicit switch executed periodically by the worker; `GET /marketplace/dependency-status` re-verifies prerequisites of every existing installation and keeps `declaration_missing` separate from "healthy"; **plugins are deliberately not delivered** — there is no host runtime, so install/upgrade returns `501` and publish returns `400`; skills ship with releases, while an artifact registry, signing and sandboxed execution are not implemented |
-| RBAC / Multi-Tenancy | Available | Role permissions, endpoint ACL, tenant isolation, audit logs |
+| RBAC / Multi-Tenancy | Available | Role permissions, read-only permission catalog, department actions, tenant filters and pagination, endpoint ACL, tenant isolation and audit logs |
 | Reporting & Operations | Preview | SLA and incident partial metrics, dashboard; a unified management-level view `GET /reports/service-quality` aggregates KPI/SLA/satisfaction/trends plus ticket/problem/change statistics in one request with row-level tenant/own scoping, wired into the reporting overview with 30/60/90-day windows |
 
 > **Maturity legend**: **Available** = core features complete, ready for production validation; **Preview** = feature is implemented but still being polished — evaluate limitations before production use. See module docs for detailed constraints and acceptance criteria.
@@ -128,22 +133,28 @@ Key design choices:
 ### Prerequisites
 
 - Docker Desktop or compatible Docker Engine with Compose v2.24+
-- Git
+- Clone with Git or [download the main branch ZIP](https://github.com/heidsoft/itsm/archive/refs/heads/main.zip).
 - Allow at least 4 CPU cores and 8 GB RAM. We recommend 20 GB of free disk space for the first build. Check both the Docker data volume and the host disk.
 
 ### Docker Development
 
-Use the development or production file below. Do **not** run `docker compose up` without `-f` — there is no default `docker-compose.yml` at the repo root:
+For a local trial, use `docker-compose.dev.yml`. It starts PostgreSQL, Redis, a one-time initialization job, the backend and the frontend. AI, object storage and monitoring are optional.
 
 | File | Purpose |
 |:---|:---|
 | `docker-compose.dev.yml` | Local development. Core services start by default; `--profile ai` adds Guidance and Ollama, `--profile storage` adds MinIO, `--profile monitoring` adds Prometheus + Grafana |
 | `docker-compose.prod.yml` | Production deployment. Requires `.env.prod`, includes nginx and background worker |
 
+**Get the source**. If you downloaded the ZIP, extract it, open the directory containing `Makefile` and `docker-compose.dev.yml`, and skip the clone commands.
+
 ```bash
 git clone https://github.com/heidsoft/itsm.git
 cd itsm
+```
 
+**Start the services** from the repository root.
+
+```bash
 make dev-start-docker
 ```
 
@@ -153,7 +164,7 @@ No Go, Node.js or .env file is required on the host. Without Make, run the follo
 docker compose -f docker-compose.dev.yml up -d --build --wait --wait-timeout 420
 ```
 
-The first build downloads dependencies. Once the login page and database baseline are ready, open [Sign in](http://localhost:3000/login). Development ports bind to 127.0.0.1. For port conflicts, set the relevant variables in the root `.env`, one per line, for example `DEV_REDIS_PORT=16379`. Use `make dev-status` and `make dev-logs` to diagnose failures. An exit code of 0 for the one-shot `itsm-init` is expected.
+The command waits for the login page and database initialization. Local ports bind to `127.0.0.1`. The table lists the default ports.
 
 | Service | URL |
 |:---|:---|
@@ -164,7 +175,7 @@ The first build downloads dependencies. Once the login page and database baselin
 | Swagger | <http://localhost:8090/swagger/index.html> |
 | MinIO Console (`storage`) | <http://localhost:9001> |
 
-Development default credentials:
+**First sign-in**. Open [Sign in](http://localhost:3000/login) with the local development account.
 
 ```text
 Username: admin
@@ -173,37 +184,61 @@ Password: dev12345678!
 
 This account is for local development only; the password is the `ADMIN_PASSWORD` default in `docker-compose.dev.yml`, so if you set your own `ADMIN_PASSWORD` in `.env`, it applies on first initialization. Editing it later does not reset an existing password. In production, the admin password is set by `ADMIN_PASSWORD` in your `.env.prod` (applied by the one-shot `itsm-init` container on first start). Never use documentation example passwords. Any deployment accessible by others must change the admin password, `JWT_SECRET`, database, Redis, and object storage credentials.
 
-### (Optional) One-Command Demo Data
+### Verify Startup
 
-A fresh system ships with configuration templates only — no business records. Run the following to seed a demo dataset (8 incidents, 2 problems, 3 changes, 5 knowledge articles) so you can explore each module with realistic content:
+```bash
+make dev-status
+make dev-health
+```
+
+The health check runs inside the frontend container. Look for `OK /login + /api/v1/readyz` to confirm that both the login page and the same-origin API are ready. Without Make, use these commands.
+
+```bash
+docker compose -f docker-compose.dev.yml ps -a
+docker compose -f docker-compose.dev.yml exec -T itsm-frontend node scripts/dev-ready.mjs
+```
+
+| Symptom | What to do |
+|:---|:---|
+| `itsm-init` shows `Exited (0)` | Initialization succeeded. The other four services should stay running. |
+| Timeout or failed health check | Run `make dev-logs`. Press Ctrl+C to stop following logs. Fix the cause and repeat the startup command. |
+| Port in use | Set the matching variable in the root `.env` and restart. For example, `DEV_FRONTEND_PORT=3100` moves the sign-in page to `http://localhost:3100/login`. |
+| Empty lists | A fresh installation contains baseline configuration. Create a ticket or load the optional demo data. |
+
+Use `make dev-stop-docker` to stop services and retain data. **`make dev-clean` deletes local database and object storage data.** Use it only for an intentional reset.
+
+### Create Your First Ticket
+
+1. Sign in as the local administrator. Open [Create ticket](http://localhost:3000/tickets/create), enter a title and description, and submit.
+2. Note the ticket number. Accept (接单), resolve (解决) and close (关闭) the ticket. Enter the resolution and closing notes when prompted.
+3. Refresh and check that the same ticket is still closed. If automatic assignment or approvals are configured, check the current owner and task before continuing with the assigned account.
+
+This single-user trial works without demo data.
+
+### Check Admin Features
+
+- **Workflow**. Select a version in workflow management. Save the approvers and SLA, then reopen that version. Task assignment follows BPMN node settings. Review each key and version before bulk deletion.
+- **CMDB**. Find a root CI by name, asset tag or serial number. Selecting a result switches the relationship view. IDs distinguish duplicate names.
+- **System and departments**. Only changed settings are submitted. Leave the SMTP password blank to keep it. Looking up department managers requires user read access. Creating, updating and deleting departments have separate permissions.
+- **Roles and tenants**. Permission catalog readers can look up codes without `role:read`. Viewing role grants requires it. The tenant total reflects the filter, while status counts cover the current page. Tenant administrators can only query their own tenant.
+
+Workflow, department manager and system configuration directories load up to 50 pages of 100 entries. Larger directories show a load error to prevent incomplete options or totals.
+
+### Check Approvals and Manual Fulfillment
+
+- **Knowledge capture**. Enter a root cause or solution on a problem, generate a knowledge draft and submit it for review. A different account with knowledge read and write permissions must approve it. Reopen the problem to verify publication.
+- **Service requests**. The default chain needs active `manager`, `it_admin` and `security_admin` approvers other than the requester. Each approves in sequence. Custom workflows follow their configured chain.
+- **Manual fulfillment**. For an approved `custom` request, an authorized service operator starts fulfillment, performs the work and confirms delivery. This confirmation is irreversible. The requester can verify the result in My Requests.
+
+### (Optional) Load Demo Data
+
+A fresh installation includes configuration templates only. If you have Go installed locally, you can add 8 incidents, 2 problems, 3 changes and 5 knowledge articles with the following command.
 
 ```bash
 make dev-seed-demo   # idempotent, safe to re-run
 ```
 
 Demo records use fixed numbers (`INC-DEMO-xxxx` / `PRB-DEMO-xxxx` / `CHG-DEMO-xxxx`) covering the incident lifecycle (new → escalated → closed). Production deployments **never** seed these fictional records.
-
-### Verify Startup
-
-```bash
-make dev-status
-make dev-health
-
-curl -f http://localhost:3000/api/v1/readyz
-```
-
-View logs and stop the environment:
-
-```bash
-make dev-logs
-make dev-stop-docker
-```
-
-Clean up volumes (this deletes local database and object storage data):
-
-```bash
-make dev-clean
-```
 
 ### Local Hot-Reload Development
 
