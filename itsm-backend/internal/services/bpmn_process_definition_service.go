@@ -17,6 +17,7 @@ import (
 	"itsm-backend/ent/processdeployment"
 	"itsm-backend/ent/processinstance"
 	entrole "itsm-backend/ent/role"
+	"itsm-backend/ent/schema"
 	"itsm-backend/ent/user"
 	"itsm-backend/internal/bpmncontracts"
 	"itsm-backend/service/bpmn"
@@ -57,6 +58,33 @@ func (s *bpmnProcessDefinitionService) SetTimerStore(store TimerStore) {
 	s.timerStore = store
 }
 
+// designerApproval 在持久化前校验引用。自动审批不属于设计器的可编辑字段。
+func designerApproval(ctx context.Context, client *ent.Client, tenantID int, input *dto.DesignerApprovalConfig, prior *schema.ApprovalConfig) (*schema.ApprovalConfig, error) {
+	if input == nil {
+		return nil, nil
+	}
+	if tenantID <= 0 {
+		return nil, common.NewForbiddenError("缺少流程租户")
+	}
+	if len(input.Approvers) > 0 {
+		count, err := client.User.Query().Where(user.TenantIDEQ(tenantID), user.ActiveEQ(true), user.DeletedAtIsNil(), user.IDIn(input.Approvers...)).Count(ctx)
+		if err != nil {
+			return nil, fmt.Errorf("审批人校验失败: %w", err)
+		}
+		if count != len(input.Approvers) {
+			return nil, common.NewValidationError("请选择当前租户内有效且不重复的审批人", nil)
+		}
+	}
+	var cfg schema.ApprovalConfig
+	if prior != nil {
+		cfg = *prior
+	}
+	cfg.RequireApproval = input.RequireApproval
+	cfg.ApprovalType = input.ApprovalType
+	cfg.Approvers = input.Approvers
+	return &cfg, nil
+}
+
 // CRUD
 
 func (s *bpmnProcessDefinitionService) CreateProcessDefinition(ctx context.Context, req *CreateProcessDefinitionRequest) (*ent.ProcessDefinition, error) {
@@ -75,6 +103,10 @@ func (s *bpmnProcessDefinitionService) CreateProcessDefinition(ctx context.Conte
 	}
 	defer func() { _ = tx.Rollback() }()
 	client := tx.Client()
+	approval, err := designerApproval(ctx, client, req.TenantID, req.ApprovalConfig, nil)
+	if err != nil {
+		return nil, err
+	}
 
 	var deployment *ent.ProcessDeployment
 	existingDeployments, err := client.ProcessDeployment.Query().
@@ -121,7 +153,7 @@ func (s *bpmnProcessDefinitionService) CreateProcessDefinition(ctx context.Conte
 		SetCategory(req.Category).
 		SetBpmnXML([]byte(req.BPMNXML)).
 		SetProcessVariables(req.ProcessVariables).
-		SetApprovalConfig(req.ApprovalConfig).
+		SetApprovalConfig(approval).
 		SetSLAConfig(req.SLAConfig).
 		SetVersion(nextVersion).
 		SetIsActive(req.Publish).
@@ -218,7 +250,7 @@ func (s *bpmnProcessDefinitionService) UpdateProcessDefinition(ctx context.Conte
 		}
 	}
 
-	update := s.client.ProcessDefinition.UpdateOne(definition)
+	update := s.client.ProcessDefinition.UpdateOne(definition).Where(processdefinition.TenantID(definition.TenantID), processdefinition.UpdatedAtEQ(definition.UpdatedAt))
 
 	if req.Name != "" {
 		update.SetName(req.Name)
@@ -236,7 +268,11 @@ func (s *bpmnProcessDefinitionService) UpdateProcessDefinition(ctx context.Conte
 		update.SetProcessVariables(req.ProcessVariables)
 	}
 	if req.ApprovalConfig != nil {
-		update.SetApprovalConfig(req.ApprovalConfig)
+		approval, err := designerApproval(ctx, s.client, definition.TenantID, req.ApprovalConfig, definition.ApprovalConfig)
+		if err != nil {
+			return nil, err
+		}
+		update.SetApprovalConfig(approval)
 	}
 	if req.SLAConfig != nil {
 		update.SetSLAConfig(req.SLAConfig)
@@ -246,6 +282,9 @@ func (s *bpmnProcessDefinitionService) UpdateProcessDefinition(ctx context.Conte
 	}
 
 	updated, err := update.Save(ctx)
+	if ent.IsNotFound(err) {
+		return nil, common.NewAppError(common.ErrCodeConflict, "流程定义已变更，请刷新后重试", http.StatusConflict, nil)
+	}
 	if err != nil {
 		return nil, fmt.Errorf("更新流程定义失败: %w", err)
 	}
@@ -313,7 +352,11 @@ func (s *bpmnProcessDefinitionService) PublishProcessDefinition(ctx context.Cont
 	}
 	// 发布语义 = 整体替换草稿内容：配置字段随发布落库。
 	if req.ApprovalConfig != nil {
-		update.SetApprovalConfig(req.ApprovalConfig)
+		approval, err := designerApproval(ctx, tx.Client(), definition.TenantID, req.ApprovalConfig, definition.ApprovalConfig)
+		if err != nil {
+			return nil, err
+		}
+		update.SetApprovalConfig(approval)
 	}
 	if req.SLAConfig != nil {
 		update.SetSLAConfig(req.SLAConfig)
@@ -424,7 +467,7 @@ func (s *bpmnProcessDefinitionService) ListProcessDefinitions(ctx context.Contex
 	offset := (req.Page - 1) * req.PageSize
 	query = query.Offset(offset).Limit(req.PageSize)
 
-	definitions, err := query.Order(ent.Desc(processdefinition.FieldCreatedAt)).All(ctx)
+	definitions, err := query.Order(ent.Desc(processdefinition.FieldCreatedAt), ent.Desc(processdefinition.FieldID)).All(ctx)
 	if err != nil {
 		return nil, 0, fmt.Errorf("获取流程定义列表失败: %w", err)
 	}
@@ -748,7 +791,7 @@ func rejectImmutableXMLChange(ctx context.Context, instances *ent.ProcessInstanc
 	locked := definition.IsActive
 	if !locked {
 		exist, err := instances.Query().
-			Where(processinstance.ProcessDefinitionID(definition.ID)).
+			Where(processinstance.ProcessDefinitionID(definition.ID), processinstance.TenantID(definition.TenantID)).
 			Exist(ctx)
 		if err != nil {
 			return fmt.Errorf("检查流程实例失败: %w", err)

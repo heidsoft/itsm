@@ -1,5 +1,9 @@
 'use client';
 
+import { usePermissions } from '@/lib/hooks/use-permissions';
+import { PERM } from '@/lib/permissions';
+import { loadDirectory } from '@/lib/api/load-directory';
+
 import React, { useState, useEffect, useCallback, useMemo } from 'react';
 import {
   Card,
@@ -21,14 +25,7 @@ import {
   Empty,
   Alert,
 } from 'antd';
-import {
-  Plus,
-  Edit,
-  Trash2,
-  Users,
-  RefreshCw,
-  Search,
-} from 'lucide-react';
+import { Plus, Edit, Trash2, Users, RefreshCw, Search } from 'lucide-react';
 import type { ColumnsType } from 'antd/es/table';
 import type { Department, CreateDepartmentRequest } from '@/lib/services/department-service';
 import { departmentService } from '@/lib/services/department-service';
@@ -40,6 +37,11 @@ const { TextArea } = Input;
 
 export default function DepartmentManagement() {
   const { message } = App.useApp();
+  const { hasPermission } = usePermissions();
+  const canCreate = hasPermission(PERM.department.create);
+  const canEdit = hasPermission(PERM.department.update);
+  const canDelete = hasPermission(PERM.department.delete);
+  const canReadUsers = hasPermission(PERM.user.read);
   const { t } = useI18n();
   const [departments, setDepartments] = useState<Department[]>([]);
   const [failed, setFailed] = useState(false);
@@ -81,12 +83,15 @@ export default function DepartmentManagement() {
   }, []);
 
   const treeData = useMemo(() => {
-    const options = (nodes: Department[]): Department[] => nodes
-      .filter(node => node.id !== selectedDepartment?.id)
-      .map(node => ({
-        ...node, title: node.name, value: node.id,
-        children: node.children ? options(node.children) : undefined,
-      }));
+    const options = (nodes: Department[]): Department[] =>
+      nodes
+        .filter(node => node.id !== selectedDepartment?.id)
+        .map(node => ({
+          ...node,
+          title: node.name,
+          value: node.id,
+          children: node.children ? options(node.children) : undefined,
+        }));
     return options(departments);
   }, [departments, selectedDepartment?.id]);
 
@@ -95,9 +100,9 @@ export default function DepartmentManagement() {
     setManagerLoading(true);
     setManagerError(false);
     try {
-      const response = await UserApi.getUsers({ page: 1, pageSize: 100 });
+      const users = await loadDirectory((page, pageSize) => UserApi.getUsers({ page, pageSize }));
       setUsers(
-        response.items.map(user => ({
+        users.map(user => ({
           label: user.name || user.username,
           value: user.id,
         }))
@@ -112,27 +117,27 @@ export default function DepartmentManagement() {
   // 初始化加载
   useEffect(() => {
     loadDepartments();
-    loadUsers();
-  }, [loadDepartments, loadUsers]);
+    if (canReadUsers) void loadUsers();
+  }, [loadDepartments, loadUsers, canReadUsers]);
 
   // 递归过滤部门树（保留匹配节点及其祖先）
-  const filterTree = useCallback(
-    (depts: Department[], keyword: string): Department[] => {
-      if (!keyword) return depts;
-      return depts.reduce<Department[]>((acc, dept) => {
-        const children = dept.children ? filterTree(dept.children, keyword) : [];
-        const selfMatch =
-          dept.name.toLowerCase().includes(keyword) ||
-          dept.code.toLowerCase().includes(keyword) ||
-          (dept.description || '').toLowerCase().includes(keyword);
-        if (selfMatch || children.length > 0) {
-          acc.push({ ...dept, children: children.length > 0 ? children : dept.children?.length ? [] : undefined });
-        }
-        return acc;
-      }, []);
-    },
-    []
-  );
+  const filterTree = useCallback((depts: Department[], keyword: string): Department[] => {
+    if (!keyword) return depts;
+    return depts.reduce<Department[]>((acc, dept) => {
+      const children = dept.children ? filterTree(dept.children, keyword) : [];
+      const selfMatch =
+        dept.name.toLowerCase().includes(keyword) ||
+        dept.code.toLowerCase().includes(keyword) ||
+        (dept.description || '').toLowerCase().includes(keyword);
+      if (selfMatch || children.length > 0) {
+        acc.push({
+          ...dept,
+          children: children.length > 0 ? children : dept.children?.length ? [] : undefined,
+        });
+      }
+      return acc;
+    }, []);
+  }, []);
 
   const keyword = searchTerm.trim().toLowerCase();
   const filteredDepartments = useMemo(
@@ -157,10 +162,11 @@ export default function DepartmentManagement() {
 
   // 处理保存
   const handleSave = async () => {
-    if (actionLoading) return;
+    if (actionLoading || (selectedDepartment ? !canEdit : !canCreate)) return;
     setActionLoading(true);
     try {
       const values = await form.validateFields();
+      if (!canReadUsers || managerError || managerLoading) delete values.managerId;
 
       if (selectedDepartment) {
         // 更新
@@ -219,7 +225,7 @@ export default function DepartmentManagement() {
       render: (text: string) => (
         <Space>
           <Users />
-          <span className="font-medium">{text}</span>
+          <span className='font-medium'>{text}</span>
         </Space>
       ),
     },
@@ -228,16 +234,16 @@ export default function DepartmentManagement() {
       dataIndex: 'code',
       key: 'code',
       width: 120,
-      render: (text: string) => <Tag color="blue">{text}</Tag>,
+      render: (text: string) => <Tag color='blue'>{text}</Tag>,
     },
     {
       title: t('departments.manager'),
-      dataIndex:'managerId',
+      dataIndex: 'managerId',
       key: 'manager',
       width: 130,
       render: (managerId: number) => {
         const user = users.find(u => u.value === managerId);
-        return <span>{user?.label || '-'}</span>;
+        return <span>{(canReadUsers && user?.label) || (managerId ? `#${managerId}` : '-')}</span>;
       },
     },
     {
@@ -252,41 +258,50 @@ export default function DepartmentManagement() {
       key: 'actions',
       width: 150,
       render: (_: unknown, record: Department) => (
-        <Space size="small">
-          <Button
-            aria-label={t('common.edit')}
-            type="text"
-            icon={<Edit size={16} />}
-            onClick={() => handleEdit(record)}
-          />
-          <Popconfirm
-            title={t('departments.confirmDelete')}
-            description={t('departments.deleteWarning', { name: record.name })}
-            onConfirm={() => handleDelete(record.id)}
-            okText={t('common.confirm')}
-            cancelText={t('common.cancel')}
-          >
-            <Button aria-label={t('common.delete')} type="text" danger icon={<Trash2 size={16} />} />
-          </Popconfirm>
+        <Space size='small'>
+          {canEdit && (
+            <Button
+              aria-label={t('common.edit')}
+              type='text'
+              icon={<Edit size={16} />}
+              onClick={() => handleEdit(record)}
+            />
+          )}
+          {canDelete && (
+            <Popconfirm
+              title={t('departments.confirmDelete')}
+              description={t('departments.deleteWarning', { name: record.name })}
+              onConfirm={() => handleDelete(record.id)}
+              okText={t('common.confirm')}
+              cancelText={t('common.cancel')}
+            >
+              <Button
+                aria-label={t('common.delete')}
+                type='text'
+                danger
+                icon={<Trash2 size={16} />}
+              />
+            </Popconfirm>
+          )}
         </Space>
       ),
     },
   ];
 
   return (
-    <div className="space-y-6">
+    <div className='space-y-6'>
       <div>
-        <Title level={2} className="!mb-2">
-          <Users className="mr-2" />
+        <Title level={2} className='!mb-2'>
+          <Users className='mr-2' />
           {t('departments.title')}
         </Title>
-        <Text type="secondary">{t('departments.description')}</Text>
+        <Text type='secondary'>{t('departments.description')}</Text>
       </div>
 
       {/* 统计卡片 */}
       <Row gutter={[16, 16]}>
         <Col xs={24} sm={12} lg={8}>
-          <Card className="enterprise-card">
+          <Card className='enterprise-card'>
             <Statistic
               title={t('departments.totalDepartments')}
               value={failed || fetching ? '—' : stats.totalDepartments}
@@ -307,17 +322,19 @@ export default function DepartmentManagement() {
             onChange={event => setSearchTerm(event.target.value)}
             style={{ width: 280 }}
           />
-          <Button
-            type="primary"
-            icon={<Plus size={16} />}
-            onClick={() => {
-              setSelectedDepartment(null);
-              form.resetFields();
-              setShowModal(true);
-            }}
-          >
-            {t('departments.create')}
-          </Button>
+          {canCreate && (
+            <Button
+              type='primary'
+              icon={<Plus size={16} />}
+              onClick={() => {
+                setSelectedDepartment(null);
+                form.resetFields();
+                setShowModal(true);
+              }}
+            >
+              {t('departments.create')}
+            </Button>
+          )}
           <Button
             icon={<RefreshCw size={16} />}
             onClick={() => loadDepartments()}
@@ -329,43 +346,62 @@ export default function DepartmentManagement() {
       </Card>
 
       {/* 部门列表 */}
-      <Card className="enterprise-card">
-        {failed ? <Alert type="error" showIcon title={t('departments.loadFailed')}
-          action={<Button loading={fetching} onClick={loadDepartments}>重试</Button>} /> : <Table
-          columns={columns}
-          dataSource={tableDataSource}
-          rowKey="id"
-          loading={fetching}
-          pagination={false}
-          scroll={{ x: 760 }}
-          expandable={{
-            expandedRowKeys: tableExpandableKeys,
-            onExpandedRowsChange: (keys) => {
-              if (!keyword) setExpandedRowKeys(keys as React.Key[]);
-            },
-          }}
-          locale={{
-            emptyText: (
-              <Empty description={searchTerm ? t('departments.emptySearch') : t('departments.empty')}>
-                <Button type="primary" onClick={() => {
-                  setSelectedDepartment(null);
-                  form.resetFields();
-                  setShowModal(true);
-                }}>
-                  {t('departments.create')}
-                </Button>
-              </Empty>
-            ),
-          }}
-          className="enterprise-table"
-        />}
+      <Card className='enterprise-card'>
+        {failed ? (
+          <Alert
+            type='error'
+            showIcon
+            title={t('departments.loadFailed')}
+            action={
+              <Button loading={fetching} onClick={loadDepartments}>
+                重试
+              </Button>
+            }
+          />
+        ) : (
+          <Table
+            columns={columns}
+            dataSource={tableDataSource}
+            rowKey='id'
+            loading={fetching}
+            pagination={false}
+            scroll={{ x: 760 }}
+            expandable={{
+              expandedRowKeys: tableExpandableKeys,
+              onExpandedRowsChange: keys => {
+                if (!keyword) setExpandedRowKeys(keys as React.Key[]);
+              },
+            }}
+            locale={{
+              emptyText: (
+                <Empty
+                  description={searchTerm ? t('departments.emptySearch') : t('departments.empty')}
+                >
+                  {canCreate && (
+                    <Button
+                      type='primary'
+                      onClick={() => {
+                        setSelectedDepartment(null);
+                        form.resetFields();
+                        setShowModal(true);
+                      }}
+                    >
+                      {t('departments.create')}
+                    </Button>
+                  )}
+                </Empty>
+              ),
+            }}
+            className='enterprise-table'
+          />
+        )}
       </Card>
 
       {/* 编辑模态框 */}
       <Modal
         title={
           <span>
-            <Edit className="w-4 h-4 mr-2" />
+            <Edit className='w-4 h-4 mr-2' />
             {selectedDepartment ? t('departments.edit') : t('departments.create')}
           </span>
         }
@@ -381,55 +417,64 @@ export default function DepartmentManagement() {
         okText={t('common.save')}
         cancelText={t('common.cancel')}
       >
-        <Form form={form} layout="vertical" className="mt-4">
+        <Form form={form} layout='vertical' className='mt-4'>
           <Form.Item
             label={t('departments.departmentName')}
-            name="name"
+            name='name'
             rules={[{ required: true, message: t('departments.form.nameRequired') }]}
           >
             <Input placeholder={t('departments.form.namePlaceholder')} />
           </Form.Item>
           <Form.Item
             label={t('departments.departmentCode')}
-            name="code"
+            name='code'
             rules={[{ required: true, message: t('departments.form.codeRequired') }]}
           >
             <Input placeholder={t('departments.form.codePlaceholder')} />
           </Form.Item>
           <Form.Item
             label={t('departments.parentDepartment')}
-            name="parentId"
-            extra={selectedDepartment?.parentId ? '可更换上级部门，不能选择本部门及下级部门。' : undefined}
+            name='parentId'
+            extra={
+              selectedDepartment?.parentId
+                ? '可更换上级部门，不能选择本部门及下级部门。'
+                : undefined
+            }
           >
             <TreeSelect
               placeholder={t('departments.form.parentPlaceholder')}
               treeData={treeData}
-              aria-label="上级部门"
+              aria-label='上级部门'
               showSearch
-              treeNodeFilterProp="title"
+              treeNodeFilterProp='title'
               allowClear={!selectedDepartment?.parentId}
               style={{ width: '100%' }}
             />
           </Form.Item>
           <Form.Item
             label={t('departments.manager')}
-            name="managerId"
-            extra={managerError && <Button type="link" onClick={loadUsers}>负责人加载失败，点击重试</Button>}
+            name='managerId'
+            extra={
+              !canReadUsers
+                ? '需要用户查看权限才能选择负责人'
+                : managerError && (
+                    <Button type='link' onClick={loadUsers}>
+                      负责人加载失败，点击重试
+                    </Button>
+                  )
+            }
           >
             <Select
               placeholder={t('departments.form.managerPlaceholder')}
               options={users}
-              loading={managerLoading}
-              disabled={managerLoading || managerError}
+              loading={canReadUsers && managerLoading}
+              disabled={!canReadUsers || managerLoading || managerError}
               showSearch={{ optionFilterProp: 'label' }}
               allowClear={!selectedDepartment?.managerId}
               style={{ width: '100%' }}
             />
           </Form.Item>
-          <Form.Item
-            label={t('departments.departmentDescription')}
-            name="description"
-          >
+          <Form.Item label={t('departments.departmentDescription')} name='description'>
             <TextArea rows={3} placeholder={t('departments.form.descriptionPlaceholder')} />
           </Form.Item>
         </Form>

@@ -10,6 +10,8 @@
  */
 
 import React, { useState } from 'react';
+import { usePermissions } from '@/lib/hooks/use-permissions';
+import { PERM } from '@/lib/permissions';
 import {
   Card,
   Table,
@@ -23,6 +25,7 @@ import {
   Tooltip,
   App,
   Popconfirm,
+  Alert,
   Typography,
   Badge,
   Tabs,
@@ -89,6 +92,9 @@ const CIRelationshipManager: React.FC<CIRelationshipManagerProps> = ({
   onRefresh,
 }) => {
   const { message } = App.useApp();
+  const { hasPermission } = usePermissions();
+  const canWrite = hasPermission(PERM.cmdb.write);
+  const canDelete = hasPermission(PERM.cmdb.delete);
   // 把后端 ontology 关系词表写入 runtimeVocabulary（词表单一源）。
   // Select 渲染仍用 V2 端点（已有完整 name/description/direction），
   // 但 graph-engine 等其他模块读 relationshipLabel() 时拿到的是 ontology 权威值。
@@ -149,6 +155,7 @@ const CIRelationshipManager: React.FC<CIRelationshipManagerProps> = ({
     impactLevel?: 'critical' | 'high' | 'medium' | 'low';
     description?: string;
   }) => {
+    if (!canWrite || createMutation.isPending) return;
     const targetCiId = values.targetCiId;
     const sourceCiId = createType === 'outgoing' ? ciId : targetCiId;
     const destCiId = createType === 'outgoing' ? targetCiId : ciId;
@@ -178,6 +185,7 @@ const CIRelationshipManager: React.FC<CIRelationshipManagerProps> = ({
   };
 
   const handleDelete = async (relationId: number) => {
+    if (!canDelete || deleteMutation.isPending) return;
     try {
       await deleteMutation.mutateAsync(relationId);
       onRefresh?.();
@@ -252,13 +260,14 @@ const CIRelationshipManager: React.FC<CIRelationshipManagerProps> = ({
     {
       title: '操作',
       key: 'action',
+      hidden: !canDelete,
       width: 100,
       render: (_: unknown, record: CIRelationship) => (
         <Space>
           <Tooltip title='删除'>
             <Popconfirm
               title='确认删除'
-              description='确定要删除此关系吗？'
+              description={`将删除 ${record.sourceCiName} → ${record.targetCiName} 的关系（#${record.id}），保留两端配置项。`}
               onConfirm={() => handleDelete(record.id)}
             >
               <Button
@@ -327,7 +336,7 @@ const CIRelationshipManager: React.FC<CIRelationshipManagerProps> = ({
             <Text type='secondary'>({ciName})</Text>
           </Space>
         }
-        extra={
+        extra={canWrite && (
           <Space>
             <Button type='primary' icon={<Plus />} onClick={() => handleOpenCreate('outgoing')}>
               添加出向关系
@@ -336,15 +345,17 @@ const CIRelationshipManager: React.FC<CIRelationshipManagerProps> = ({
               添加入向关系
             </Button>
           </Space>
-        }
+        )}
       >
-        <Tabs items={tabItems} defaultActiveKey='outgoing' />
+        {relationsQuery.isError ? (
+          <Alert type="error" title="关系加载失败" action={<Button onClick={() => relationsQuery.refetch()}>重试</Button>} />
+        ) : <Tabs items={tabItems} defaultActiveKey='outgoing' />}
       </Card>
 
       {/* 创建关系模态框 */}
       <Modal
         title={createType === 'outgoing' ? '添加出向关系' : '添加入向关系'}
-        open={createModalOpen}
+        open={canWrite && createModalOpen}
         onCancel={handleCloseCreate}
         footer={null}
         width={500}
@@ -355,6 +366,8 @@ const CIRelationshipManager: React.FC<CIRelationshipManagerProps> = ({
           onFinish={handleCreate}
           initialValues={{ strength: 'medium', impactLevel: 'medium' }}
         >
+          {typesQuery.isError && <Alert type="error" title="加载关系类型失败" action={<Button onClick={() => typesQuery.refetch()}>重试</Button>} />}
+          {availableCIsQuery.isError && <Alert type="error" title="加载候选配置项失败" action={<Button onClick={() => availableCIsQuery.refetch()}>重试</Button>} />}
           <Form.Item
             name='targetCiId'
             label={createType === 'outgoing' ? '目标CI' : '源CI'}

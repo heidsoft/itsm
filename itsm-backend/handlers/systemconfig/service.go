@@ -120,9 +120,9 @@ func (s *SystemConfigService) ListSystemConfigs(ctx context.Context, tenantID in
 		return nil, 0, fmt.Errorf("count filtered system configs: %w", err)
 	}
 	configs, err := query.
-		Offset((page - 1) * pageSize).
+		Offset((page-1)*pageSize).
 		Limit(pageSize).
-		Order(ent.Desc(systemconfig.FieldUpdatedAt)).
+		Order(ent.Desc(systemconfig.FieldUpdatedAt), ent.Desc(systemconfig.FieldID)).
 		All(ctx)
 	if err != nil {
 		s.logger.Errorf("获取配置列表失败: %v", err)
@@ -151,15 +151,7 @@ func (s *SystemConfigService) UpdateSystemConfig(ctx context.Context, id int, re
 		Where(systemconfig.TenantIDEQ(tenantID), systemconfig.DeletedAtIsNil()).
 		SetUpdatedAt(time.Now())
 
-	if req.Value != "" {
-		update = update.SetValue(req.Value)
-	}
-	if req.ValueType != "" {
-		update = update.SetValueType(req.ValueType)
-	}
-	if req.Description != "" {
-		update = update.SetDescription(req.Description)
-	}
+	update.SetNillableValue(req.Value).SetNillableValueType(req.ValueType).SetNillableDescription(req.Description)
 
 	updated, err := update.Save(ctx)
 	if err != nil {
@@ -194,9 +186,9 @@ func (s *SystemConfigService) BatchUpdateSystemConfigs(ctx context.Context, conf
 		if existing != nil {
 			updated, err := tx.SystemConfig.UpdateOneID(existing.ID).
 				Where(systemconfig.TenantIDEQ(tenantID), systemconfig.DeletedAtIsNil()).
-				SetValue(cfg.Value).
-				SetValueType(cfg.ValueType).
-				SetDescription(cfg.Description).
+				SetNillableValue(cfg.Value).
+				SetNillableValueType(cfg.ValueType).
+				SetNillableDescription(cfg.Description).
 				SetUpdatedAt(time.Now()).
 				Save(ctx)
 			if err != nil {
@@ -208,9 +200,9 @@ func (s *SystemConfigService) BatchUpdateSystemConfigs(ctx context.Context, conf
 
 		created, err := tx.SystemConfig.Create().
 			SetKey(cfg.Key).
-			SetValue(cfg.Value).
-			SetValueType(cfg.ValueType).
-			SetDescription(cfg.Description).
+			SetNillableValue(cfg.Value).
+			SetNillableValueType(cfg.ValueType).
+			SetNillableDescription(cfg.Description).
 			SetCategory("general").
 			SetTenantID(tenantID).
 			SetCreatedAt(time.Now()).

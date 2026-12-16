@@ -14,6 +14,13 @@ import type {
 import type { GraphQuery, ImpactAnalysisRequest } from '@/types/cmdb';
 import type { ReconciliationResponse } from '@/types/biz/cmdb';
 
+import { useAuthStore } from '@/lib/store/auth-store';
+
+function useCIScope() {
+  const { user, currentTenant } = useAuthStore();
+  return [currentTenant?.id ?? user?.tenantId, user?.id] as const;
+}
+
 export const CMDB_KEYS = {
   all: ['cmdb'] as const,
   cis: () => [...CMDB_KEYS.all, 'cis'] as const,
@@ -35,8 +42,9 @@ export const CMDB_KEYS = {
 
 // Query Hooks
 export function useCIsQuery(query?: GetCIListRequest) {
+  const scope = useCIScope();
   return useQuery({
-    queryKey: CMDB_KEYS.ciList(query),
+    queryKey: [...CMDB_KEYS.ciList(query), ...scope],
     queryFn: () => CMDBApi.getCIs(query),
     staleTime: 60000,
   });
@@ -103,8 +111,9 @@ export function useRelationshipTypesQuery() {
 
 // 走 CIRelationshipAPI.getRelationshipTypes：该接口把返回结构归一化成数组，供关系管理 UI 使用
 export function useRelationshipTypesV2Query() {
+  const scope = useCIScope();
   return useQuery({
-    queryKey: [...CMDB_KEYS.all, 'relationship-types-v2'] as const,
+    queryKey: [...CMDB_KEYS.all, 'relationship-types-v2', ...scope] as const,
     queryFn: () => CIRelationshipAPI.getRelationshipTypes(),
     staleTime: 600000,
   });
@@ -113,8 +122,9 @@ export function useRelationshipTypesV2Query() {
 // 本体自描述端点 /api/v1/cmdb/ontology（version/ciTypes/relationshipTypes/enums/aiTools）：
 // 一个接口取回所有 schema 元数据，避免前端维护多份副本。
 export function useOntologyQuery() {
+  const scope = useCIScope();
   return useQuery({
-    queryKey: [...CMDB_KEYS.all, 'ontology'] as const,
+    queryKey: [...CMDB_KEYS.all, 'ontology', ...scope] as const,
     queryFn: () => CMDBApi.getOntology(),
     staleTime: 600000,
   });
@@ -168,8 +178,9 @@ export function useCIRelationshipsListQuery(
   options?: { includeOutgoing?: boolean; includeIncoming?: boolean; activeOnly?: boolean },
   enabled = true
 ) {
+  const scope = useCIScope();
   return useQuery({
-    queryKey: [...CMDB_KEYS.ciRelationships(String(ciId)), 'list', options],
+    queryKey: [...CMDB_KEYS.ciRelationships(String(ciId)), 'list', options, ...scope],
     queryFn: () => CIRelationshipAPI.getCIRelationships(ciId, options),
     enabled: enabled && !!ciId,
     staleTime: 60000,
@@ -178,8 +189,9 @@ export function useCIRelationshipsListQuery(
 
 // 可关联的候选 CI（创建关系时搜索源/目标）
 export function useAvailableCIsQuery(ciId: number, search?: string, enabled = true) {
+  const scope = useCIScope();
   return useQuery({
-    queryKey: [...CMDB_KEYS.cis(), 'available', String(ciId), search],
+    queryKey: [...CMDB_KEYS.cis(), 'available', String(ciId), search, ...scope],
     queryFn: () => CIRelationshipAPI.getAvailableCIs(ciId, search),
     enabled: enabled && !!ciId,
     staleTime: 30000,
@@ -188,8 +200,9 @@ export function useAvailableCIsQuery(ciId: number, search?: string, enabled = tr
 
 // 拓扑图（环检测用）
 export function useTopologyGraphQuery(ciId: number, depth = 5, enabled = true) {
+  const scope = useCIScope();
   return useQuery({
-    queryKey: [...CMDB_KEYS.all, 'topology', ciId, depth],
+    queryKey: [...CMDB_KEYS.all, 'topology', ciId, depth, ...scope],
     queryFn: () => CIRelationshipAPI.getTopologyGraph(ciId, depth),
     enabled: enabled && !!ciId,
     staleTime: 60000,

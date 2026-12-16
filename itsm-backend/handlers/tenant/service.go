@@ -2,6 +2,7 @@ package tenant
 
 import (
 	"context"
+	"strings"
 
 	"itsm-backend/dto"
 	"itsm-backend/ent"
@@ -21,4 +22,17 @@ type Service interface {
 	UpdateTenant(ctx context.Context, tenantID int, req *dto.UpdateTenantRequest) (*ent.Tenant, error)
 	UpdateTenantStatus(ctx context.Context, tenantID int, status string) error
 	DeleteTenant(ctx context.Context, tenantID int) error
+}
+
+// 先限定到认证租户，再对唯一可见行应用和平台列表相同的筛选与分页。
+func ownTenantPage(own *ent.Tenant, req *dto.ListTenantsRequest) ([]*ent.Tenant, int) {
+	if (req.Status != "" && own.Status != req.Status) ||
+		(req.Type != "" && string(own.Type) != req.Type) ||
+		(req.Search != "" && !strings.Contains(own.Name, req.Search) && !strings.Contains(own.Code, req.Search) && !strings.Contains(own.Domain, req.Search)) {
+		return nil, 0
+	}
+	if req.Page > 1 {
+		return nil, 1
+	}
+	return []*ent.Tenant{own}, 1
 }

@@ -28,22 +28,24 @@ import (
 //   - CreatedAt: 创建时间
 //   - UpdatedAt: 更新时间
 type BPMNProcessDefinitionResponse struct {
-	ID               int                    `json:"id"`
-	Key              string                 `json:"key"`
-	Name             string                 `json:"name"`
-	Description      string                 `json:"description"`
-	Version          string                 `json:"version"`
-	Category         string                 `json:"category"`
-	BpmnXML          string                 `json:"bpmnXml"`
-	ProcessVariables map[string]interface{} `json:"processVariables"`
-	IsActive         bool                   `json:"isActive"`
-	IsLatest         bool                   `json:"isLatest"`
-	DeploymentID     int                    `json:"deploymentId"`
-	DeploymentName   string                 `json:"deploymentName"`
-	DeployedAt       time.Time              `json:"deployedAt,omitempty"`
-	TenantID         int                    `json:"tenantId"`
-	CreatedAt        time.Time              `json:"createdAt"`
-	UpdatedAt        time.Time              `json:"updatedAt"`
+	ApprovalConfig   *DesignerApprovalConfig `json:"approvalConfig,omitempty"`
+	SLAConfig        map[string]interface{}  `json:"slaConfig,omitempty"`
+	ID               int                     `json:"id"`
+	Key              string                  `json:"key"`
+	Name             string                  `json:"name"`
+	Description      string                  `json:"description"`
+	Version          string                  `json:"version"`
+	Category         string                  `json:"category"`
+	BpmnXML          string                  `json:"bpmnXml"`
+	ProcessVariables map[string]interface{}  `json:"processVariables"`
+	IsActive         bool                    `json:"isActive"`
+	IsLatest         bool                    `json:"isLatest"`
+	DeploymentID     int                     `json:"deploymentId"`
+	DeploymentName   string                  `json:"deploymentName"`
+	DeployedAt       time.Time               `json:"deployedAt,omitempty"`
+	TenantID         int                     `json:"tenantId"`
+	CreatedAt        time.Time               `json:"createdAt"`
+	UpdatedAt        time.Time               `json:"updatedAt"`
 }
 
 // ToBPMNProcessDefinitionResponse 将 ent.ProcessDefinition 转换为 BPMNProcessDefinitionResponse
@@ -51,7 +53,12 @@ func ToBPMNProcessDefinitionResponse(p *ent.ProcessDefinition) *BPMNProcessDefin
 	if p == nil {
 		return nil
 	}
+	var approval *DesignerApprovalConfig
+	if a := p.ApprovalConfig; a != nil {
+		approval = &DesignerApprovalConfig{RequireApproval: a.RequireApproval, ApprovalType: a.ApprovalType, Approvers: append([]int{}, a.Approvers...)}
+	}
 	return &BPMNProcessDefinitionResponse{
+		ApprovalConfig: approval, SLAConfig: p.SLAConfig,
 		ID:               p.ID,
 		Key:              p.Key,
 		Name:             p.Name,
@@ -85,6 +92,8 @@ func ToBPMNProcessDefinitionListResponse(definitions []*ent.ProcessDefinition) [
 		item := ToBPMNProcessDefinitionResponse(p)
 		if item != nil {
 			item.BpmnXML = ""
+			item.ApprovalConfig = nil
+			item.SLAConfig = nil
 		}
 		result = append(result, item)
 	}

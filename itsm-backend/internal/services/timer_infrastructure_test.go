@@ -332,13 +332,15 @@ func TestTimerScheduler_ScheduleAndFire(t *testing.T) {
 	err = scheduler.Schedule(ctx, record)
 	require.NoError(t, err)
 
-	// 回调由 time.AfterFunc 异步执行；固定 sleep 在全量并发的 CPU 争抢下
-	// 不可靠（同族 r52 已实测假红）。确定性等待最终不变量「状态收敛 completed」：
-	// CASComplete 在 callback 成功后执行，故 completed 必然意味回调链已完整走完。
+	// RecordFire 只在 CASComplete 提交后发生。等待内存信号后再读一次真实状态，
+	// 避免 SQLite 共享缓存中轮询 SELECT 与定时器写事务争抢表锁。
 	require.Eventually(t, func() bool {
-		final, err := store.GetByTimerID(ctx, created.TimerID)
-		return err == nil && final.Status == string(TimerStatusCompleted)
-	}, 5*time.Second, 10*time.Millisecond, "timer 必须在超时内收敛为 completed")
+		fired, _, _, _ := scheduler.Metrics().Snapshot()
+		return fired == 1
+	}, 5*time.Second, 10*time.Millisecond)
+	final, err := store.GetByTimerID(ctx, created.TimerID)
+	require.NoError(t, err)
+	require.Equal(t, string(TimerStatusCompleted), final.Status)
 
 	firedMu.Lock()
 	assert.Equal(t, created.TimerID, firedTimerID)

@@ -50,8 +50,8 @@ func TestBatchUpdateSystemConfigs_FailsClosedOnItemError(t *testing.T) {
 
 	svc := NewSystemConfigService(client, zaptest.NewLogger(t).Sugar())
 	got, err := svc.BatchUpdateSystemConfigs(ctx, []dto.UpdateSystemConfigRequest{
-		{Key: "sessionTimeout", Value: "60", ValueType: "number"},
-		{Key: "smtpHost", Value: "mail.internal", ValueType: "string"},
+		{Key: "sessionTimeout", Value: configText("60"), ValueType: configText("number")},
+		{Key: "smtpHost", Value: configText("mail.internal"), ValueType: configText("string")},
 	}, tenantID)
 
 	require.ErrorIs(t, err, injected, "任一条写入失败都必须让批量操作失败，不得返回 200 假成功")
@@ -73,8 +73,8 @@ func TestBatchUpdateSystemConfigs_AllItemsApplied(t *testing.T) {
 
 	svc := NewSystemConfigService(client, zaptest.NewLogger(t).Sugar())
 	got, err := svc.BatchUpdateSystemConfigs(ctx, []dto.UpdateSystemConfigRequest{
-		{Key: "sessionTimeout", Value: "45", ValueType: "number"},
-		{Key: "smtpHost", Value: "mail.example.com", ValueType: "string"},
+		{Key: "sessionTimeout", Value: configText("45"), ValueType: configText("number")},
+		{Key: "smtpHost", Value: configText("mail.example.com"), ValueType: configText("string")},
 	}, tenantID)
 
 	require.NoError(t, err)
@@ -100,7 +100,7 @@ func TestBatchUpdateSystemConfigs_DoesNotTouchForeignTenantRow(t *testing.T) {
 
 	svc := NewSystemConfigService(client, zaptest.NewLogger(t).Sugar())
 	_, err := svc.BatchUpdateSystemConfigs(ctx, []dto.UpdateSystemConfigRequest{
-		{Key: "sharedKey", Value: "updated"},
+		{Key: "sharedKey", Value: configText("updated")},
 	}, ownTenant)
 	require.NoError(t, err)
 
@@ -109,3 +109,5 @@ func TestBatchUpdateSystemConfigs_DoesNotTouchForeignTenantRow(t *testing.T) {
 	require.Equal(t, "updated", client.SystemConfig.Query().
 		Where(systemconfig.TenantIDEQ(ownTenant), systemconfig.KeyEQ("sharedKey")).OnlyX(ctx).Value)
 }
+
+func configText(s string) *string { return &s }

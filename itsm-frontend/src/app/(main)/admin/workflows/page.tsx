@@ -1,5 +1,9 @@
 'use client';
 
+import { usePermissions } from '@/lib/hooks/use-permissions';
+import { PERM } from '@/lib/permissions';
+import { loadDirectory } from '@/lib/api/load-directory';
+
 import { getDefaultBPMNXML } from '@/lib/workflow/default-bpmn-xml';
 import { serverErrorMessage } from '@/lib/api/http-client';
 import {
@@ -37,6 +41,7 @@ import {
   Statistic,
   Tooltip,
   Popconfirm,
+  Alert,
   App,
   Empty,
   Dropdown,
@@ -78,38 +83,37 @@ interface Workflow {
   lastModified: string;
 }
 
-
 // 工作流类型配置
 const WORKFLOW_TYPE_CONFIG = {
   [WORKFLOW_TYPES.TICKET]: {
     label: '工单流程',
     color: 'cyan',
-    icon: <FileText className="w-3 h-3" />,
+    icon: <FileText className='w-3 h-3' />,
   },
   [WORKFLOW_TYPES.INCIDENT]: {
     label: '事件管理',
     color: 'red',
-    icon: <AlertCircle className="w-3 h-3" />,
+    icon: <AlertCircle className='w-3 h-3' />,
   },
   [WORKFLOW_TYPES.SERVICE_REQUEST]: {
     label: '服务请求',
     color: 'blue',
-    icon: <Users className="w-3 h-3" />,
+    icon: <Users className='w-3 h-3' />,
   },
   [WORKFLOW_TYPES.CHANGE]: {
     label: '变更管理',
     color: 'orange',
-    icon: <GitBranch className="w-3 h-3" />,
+    icon: <GitBranch className='w-3 h-3' />,
   },
   [WORKFLOW_TYPES.PROBLEM]: {
     label: '问题管理',
     color: 'purple',
-    icon: <Settings className="w-3 h-3" />,
+    icon: <Settings className='w-3 h-3' />,
   },
   [WORKFLOW_TYPES.APPROVAL]: {
     label: '审批流程',
     color: 'green',
-    icon: <CheckCircle className="w-3 h-3" />,
+    icon: <CheckCircle className='w-3 h-3' />,
   },
 };
 
@@ -118,22 +122,31 @@ const STATUS_CONFIG = {
   [WORKFLOW_STATUS.ACTIVE]: {
     label: '已启用',
     color: 'success',
-    icon: <Play className="w-3 h-3" />,
+    icon: <Play className='w-3 h-3' />,
   },
   [WORKFLOW_STATUS.INACTIVE]: {
     label: '已停用',
     color: 'default',
-    icon: <Pause className="w-3 h-3" />,
+    icon: <Pause className='w-3 h-3' />,
   },
   [WORKFLOW_STATUS.DRAFT]: {
     label: '草稿',
     color: 'processing',
-    icon: <Edit className="w-3 h-3" />,
+    icon: <Edit className='w-3 h-3' />,
   },
 };
 
+const versionKey = (workflow: Workflow) => JSON.stringify([workflow.id, workflow.version]);
+const designerUrl = (workflow: Pick<Workflow, 'id' | 'version'>) =>
+  `/workflow/designer?id=${encodeURIComponent(workflow.id)}&version=${encodeURIComponent(workflow.version)}`;
+
 const WorkflowManagement = () => {
   const { message, modal } = App.useApp();
+  const { hasPermission } = usePermissions();
+  const canWrite = hasPermission(PERM.bpmn.write);
+  const canDelete = hasPermission(PERM.bpmn.delete);
+  const listRequest = useRef(0);
+  const [listFailed, setListFailed] = useState(false);
   const router = useRouter();
   const [workflows, setWorkflows] = useState<Workflow[]>([]);
   const [searchTerm, setSearchTerm] = useState('');
@@ -158,10 +171,16 @@ const WorkflowManagement = () => {
 
   // 加载工作流数据
   const loadWorkflows = async () => {
+    const seq = ++listRequest.current;
+    setListFailed(false);
     setListLoading(true);
     try {
-      const response = await WorkflowAPI.getWorkflows({});
-      const workflowList: Workflow[] = (response.workflows || []).map((w) => ({
+      const rows = await loadDirectory(async (page, pageSize) => {
+        const { workflows, total } = await WorkflowAPI.getWorkflows({ page, pageSize });
+        return { items: workflows, total };
+      });
+      if (seq !== listRequest.current) return;
+      const workflowList: Workflow[] = rows.map(w => ({
         id: w.id || w.code || '',
         name: w.name || w.code || '',
         description: w.description || '',
@@ -171,15 +190,23 @@ const WorkflowManagement = () => {
         // 任何兜底默认值都会让写操作打到错误的版本行上。
         version: w.version || '',
         createdBy: w.createdByName || '',
-        createdAt: w.createdAt instanceof Date ? w.createdAt.toISOString() : (w.createdAt || ''),
-        lastModified: w.updatedAt instanceof Date ? w.updatedAt.toISOString() : (w.updatedAt || w.createdAt || ''),
+        createdAt: w.createdAt instanceof Date ? w.createdAt.toISOString() : w.createdAt || '',
+        lastModified:
+          w.updatedAt instanceof Date
+            ? w.updatedAt.toISOString()
+            : w.updatedAt || w.createdAt || '',
       }));
       setWorkflows(workflowList);
+      const available = new Set(
+        workflowList.filter(w => w.status !== WORKFLOW_STATUS.ACTIVE).map(versionKey)
+      );
+      setSelectedRowKeys(keys => keys.filter(key => available.has(String(key))));
     } catch (error) {
-      console.error('Failed to load workflows:', error);
+      if (seq !== listRequest.current) return;
+      setListFailed(true);
       message.error('加载工作流数据失败');
     } finally {
-      setListLoading(false);
+      if (seq === listRequest.current) setListLoading(false);
     }
   };
 
@@ -217,11 +244,14 @@ const WorkflowManagement = () => {
 
   // 处理工作流状态切换
   const handleStatusToggle = async (workflow: Workflow) => {
-    const newStatus = workflow.status === WORKFLOW_STATUS.ACTIVE
-      ? WORKFLOW_STATUS.INACTIVE
-      : WORKFLOW_STATUS.ACTIVE;
+    if (actionLoading || !canWrite) return;
+    const newStatus =
+      workflow.status === WORKFLOW_STATUS.ACTIVE
+        ? WORKFLOW_STATUS.INACTIVE
+        : WORKFLOW_STATUS.ACTIVE;
 
     try {
+      setActionLoading(true);
       // 后端按 (key, version) 精确定位版本，必须回传列表里的真实版本号。
       if (newStatus === WORKFLOW_STATUS.ACTIVE) {
         await WorkflowAPI.activateWorkflow(workflow.id, workflow.version);
@@ -231,16 +261,19 @@ const WorkflowManagement = () => {
 
       setWorkflows(prev =>
         prev.map(w => {
-          if (w.id === workflow.id) {
+          if (versionKey(w) === versionKey(workflow)) {
             return { ...w, status: newStatus };
           }
           return w;
         })
       );
+      setSelectedRowKeys(keys => keys.filter(key => key !== versionKey(workflow)));
       message.success('工作流状态已更新');
     } catch (error) {
       console.error('Failed to toggle workflow status:', error);
       message.error('更新状态失败');
+    } finally {
+      setActionLoading(false);
     }
   };
 
@@ -248,10 +281,14 @@ const WorkflowManagement = () => {
   const handleDuplicate = async (workflow: Workflow) => {
     try {
       setActionLoading(true);
-      await WorkflowAPI.cloneProcessDefinition(workflow.id, {
-        newKey: `${workflow.id}_copy_${Date.now()}`,
-        newName: `${workflow.name} (副本)`,
-      });
+      await WorkflowAPI.cloneProcessDefinition(
+        workflow.id,
+        {
+          newKey: `${workflow.id}_copy_${Date.now()}`,
+          newName: `${workflow.name} (副本)`,
+        },
+        workflow.version
+      );
       message.success('工作流已复制');
       loadWorkflows();
     } catch (error) {
@@ -277,20 +314,34 @@ const WorkflowManagement = () => {
     }
   };
 
-  // 批量删除（循环调用真实 API，id 为 process key）
+  const selectedVersions = workflows.filter(w => selectedRowKeys.includes(versionKey(w)));
   const handleBatchDelete = async () => {
+    if (actionLoading || !canDelete || !selectedVersions.length) return;
+    setActionLoading(true);
     try {
-      setActionLoading(true);
-      const selected = workflows.filter(w => selectedRowKeys.includes(w.id));
-      await Promise.all(
-        selected.map(workflow => WorkflowAPI.deleteWorkflow(workflow.id, workflow.version))
+      const results = await Promise.allSettled(
+        selectedVersions.map(w => WorkflowAPI.deleteWorkflow(w.id, w.version))
       );
-      message.success(`已删除 ${selectedRowKeys.length} 个工作流`);
-      setSelectedRowKeys([]);
-      loadWorkflows();
-    } catch (error) {
-      console.error('Failed to batch delete workflows:', error);
-      message.error('批量删除失败');
+      const failed = selectedVersions.filter((_, i) => results[i].status === 'rejected');
+      setSelectedRowKeys(failed.map(versionKey));
+      if (failed.length) {
+        modal.warning({
+          title: `已删除 ${results.length - failed.length} 个版本，${failed.length} 个失败`,
+          content: (
+            <div>
+              请核对权限及实例引用后重试。
+              {failed.map(w => (
+                <p key={versionKey(w)}>
+                  {w.name}（{w.id}）v{w.version}
+                </p>
+              ))}
+            </div>
+          ),
+        });
+      } else {
+        message.success(`已删除 ${results.length} 个流程版本`);
+      }
+      await loadWorkflows();
     } finally {
       setActionLoading(false);
     }
@@ -316,7 +367,8 @@ const WorkflowManagement = () => {
         setDetailXml(definition.bpmnXml || '');
       })
       .catch(() => {
-        if (requestId === detailXmlRequestRef.current) setDetailXmlError('加载流程定义失败，无法预览');
+        if (requestId === detailXmlRequestRef.current)
+          setDetailXmlError('加载流程定义失败，无法预览');
       })
       .finally(() => {
         if (requestId === detailXmlRequestRef.current) setDetailXmlLoading(false);
@@ -356,7 +408,7 @@ const WorkflowManagement = () => {
             okText: '进入设计器',
             cancelText: '稍后再说',
             onOk: () => {
-              router.push(`/workflow/designer?id=${encodeURIComponent(created.id)}`);
+              router.push(designerUrl(created));
             },
           });
         }
@@ -378,7 +430,7 @@ const WorkflowManagement = () => {
     selectedRowKeys,
     onChange: (keys: React.Key[]) => setSelectedRowKeys(keys),
     getCheckboxProps: (record: Workflow) => ({
-      disabled: record.status === WORKFLOW_STATUS.ACTIVE,
+      disabled: actionLoading || record.status === WORKFLOW_STATUS.ACTIVE,
     }),
   };
 
@@ -391,17 +443,17 @@ const WorkflowManagement = () => {
       width: 360,
       render: (_: unknown, record: Workflow) => (
         <div>
-          <div className="flex items-center gap-2">
+          <div className='flex items-center gap-2'>
             <Text strong>{record.name}</Text>
-            <Tag color="blue">v{record.version}</Tag>
+            <Tag color='blue'>v{record.version}</Tag>
           </div>
           {record.description && (
-            <Text type="secondary" className="text-sm block mt-1">
+            <Text type='secondary' className='text-sm block mt-1'>
               {record.description}
             </Text>
           )}
           {record.createdBy && (
-            <div className="text-xs text-gray-500 mt-1">创建者: {record.createdBy}</div>
+            <div className='text-xs text-gray-500 mt-1'>创建者: {record.createdBy}</div>
           )}
         </div>
       ),
@@ -445,7 +497,7 @@ const WorkflowManagement = () => {
       align: 'center' as const,
       width: 160,
       render: (date: unknown) => {
-        if (!date) return <span className="text-gray-400">-</span>;
+        if (!date) return <span className='text-gray-400'>-</span>;
         const dateStr = String(date);
         const datePart = dateStr.includes('T')
           ? dateStr.split('T')[0]
@@ -454,9 +506,9 @@ const WorkflowManagement = () => {
           ? (dateStr.split('T')[1] || '').split(/[+Z]/)[0]
           : dateStr.split(' ')[1] || '';
         return (
-          <div className="text-center">
-            <div className="text-sm">{datePart}</div>
-            {timePart && <div className="text-xs text-gray-500">{timePart}</div>}
+          <div className='text-center'>
+            <div className='text-sm'>{datePart}</div>
+            {timePart && <div className='text-xs text-gray-500'>{timePart}</div>}
           </div>
         );
       },
@@ -473,13 +525,14 @@ const WorkflowManagement = () => {
           {
             key: 'view',
             label: '查看详情',
-            icon: <Eye className="w-4 h-4" />,
+            icon: <Eye className='w-4 h-4' />,
             onClick: () => handleViewDetail(record),
           },
           {
             key: 'edit',
+            disabled: !canWrite,
             label: '编辑元数据',
-            icon: <Edit className="w-4 h-4" />,
+            icon: <Edit className='w-4 h-4' />,
             onClick: () => {
               setSelectedWorkflow(record);
               form.setFieldsValue(record);
@@ -488,15 +541,17 @@ const WorkflowManagement = () => {
           },
           {
             key: 'duplicate',
+            disabled: !canWrite,
             label: '复制',
-            icon: <Copy className="w-4 h-4" />,
+            icon: <Copy className='w-4 h-4' />,
             onClick: () => handleDuplicate(record),
           },
           { type: 'divider' },
           {
             key: 'delete',
+            disabled: !canDelete,
             label: '删除',
-            icon: <Trash2 className="w-4 h-4" />,
+            icon: <Trash2 className='w-4 h-4' />,
             danger: true,
             onClick: () => {
               modal.confirm({
@@ -512,45 +567,49 @@ const WorkflowManagement = () => {
         ];
         return (
           <Space>
-            <Tooltip title="设计流程">
-              <Button
-                aria-label="设计流程"
-                type="text"
-                icon={<GitBranch className="w-4 h-4" />}
-                onClick={() => router.push(`/workflow/designer?id=${encodeURIComponent(record.id)}`)}
-              />
-            </Tooltip>
-            <Tooltip
-              // 置灰必须说明原因：草稿行不能启用是有前置条件的
-              // （要先在设计器里编排节点），只写「启用」会让用户以为按钮坏了。
-              title={
-                record.status === WORKFLOW_STATUS.ACTIVE
-                  ? '停用'
-                  : isDraft
-                    ? '草稿需先在设计器中编排节点后才能启用'
-                    : '启用'
-              }
-            >
-              <Button
-                aria-label={record.status === WORKFLOW_STATUS.ACTIVE ? '停用' : '启用'}
-                type="text"
-                icon={
-                  record.status === WORKFLOW_STATUS.ACTIVE ? (
-                    <Pause className="w-4 h-4" />
-                  ) : (
-                    <Play className="w-4 h-4" />
-                  )
-                }
-                disabled={isDraft}
-                onClick={() => handleStatusToggle(record)}
-              />
-            </Tooltip>
+            {canWrite && (
+              <>
+                <Tooltip title='设计流程'>
+                  <Button
+                    aria-label='设计流程'
+                    type='text'
+                    icon={<GitBranch className='w-4 h-4' />}
+                    onClick={() => router.push(designerUrl(record))}
+                  />
+                </Tooltip>
+                <Tooltip
+                  // 置灰必须说明原因：草稿行不能启用是有前置条件的
+                  // （要先在设计器里编排节点），只写「启用」会让用户以为按钮坏了。
+                  title={
+                    record.status === WORKFLOW_STATUS.ACTIVE
+                      ? '停用'
+                      : isDraft
+                        ? '草稿需先在设计器中编排节点后才能启用'
+                        : '启用'
+                  }
+                >
+                  <Button
+                    aria-label={record.status === WORKFLOW_STATUS.ACTIVE ? '停用' : '启用'}
+                    type='text'
+                    icon={
+                      record.status === WORKFLOW_STATUS.ACTIVE ? (
+                        <Pause className='w-4 h-4' />
+                      ) : (
+                        <Play className='w-4 h-4' />
+                      )
+                    }
+                    disabled={isDraft || actionLoading}
+                    onClick={() => handleStatusToggle(record)}
+                  />
+                </Tooltip>
+              </>
+            )}
             <Dropdown menu={{ items: moreItems }} trigger={['click']}>
-              <Tooltip title="更多">
+              <Tooltip title='更多'>
                 <Button
-                  type="text"
-                  aria-label="更多操作"
-                  icon={<MoreHorizontal className="w-4 h-4" />}
+                  type='text'
+                  aria-label='更多操作'
+                  icon={<MoreHorizontal className='w-4 h-4' />}
                 />
               </Tooltip>
             </Dropdown>
@@ -561,48 +620,48 @@ const WorkflowManagement = () => {
   ];
 
   return (
-    <div className="space-y-6">
+    <div className='space-y-6'>
       {/* 页面标题 */}
       <div>
-        <Title level={2} className="!mb-2">
-          <GitBranch className="inline-block w-6 h-6 mr-2" />
+        <Title level={2} className='!mb-2'>
+          <GitBranch className='inline-block w-6 h-6 mr-2' />
           工作流配置
         </Title>
-        <Text type="secondary">设计和管理业务流程，配置审批节点和自动化规则</Text>
+        <Text type='secondary'>设计和管理业务流程，配置审批节点和自动化规则</Text>
       </div>
 
-      <WorkflowTemplateCatalog />
+      {canWrite && <WorkflowTemplateCatalog />}
 
       {/* 统计卡片 */}
       {/* 统计卡片必须门控：还没拉到数据时渲染成「工作流总数 0」会被误读成「没有工作流」 */}
-      {!listLoading && (
+      {!listLoading && !listFailed && (
         <Row gutter={[16, 16]}>
           <Col xs={24} sm={8}>
-            <Card className="enterprise-card">
+            <Card className='enterprise-card'>
               <Statistic
-                title="工作流总数"
+                title='工作流总数'
                 value={stats.total}
-                prefix={<GitBranch className="w-5 h-5" />}
+                prefix={<GitBranch className='w-5 h-5' />}
                 styles={{ content: { color: '#1890ff' } }}
               />
             </Card>
           </Col>
           <Col xs={24} sm={8}>
-            <Card className="enterprise-card">
+            <Card className='enterprise-card'>
               <Statistic
-                title="已启用"
+                title='已启用'
                 value={stats.active}
-                prefix={<Play className="w-5 h-5" />}
+                prefix={<Play className='w-5 h-5' />}
                 styles={{ content: { color: '#52c41a' } }}
               />
             </Card>
           </Col>
           <Col xs={24} sm={8}>
-            <Card className="enterprise-card">
+            <Card className='enterprise-card'>
               <Statistic
-                title="草稿"
+                title='草稿'
                 value={stats.draft}
-                prefix={<Edit className="w-5 h-5" />}
+                prefix={<Edit className='w-5 h-5' />}
                 styles={{ content: { color: '#722ed1' } }}
               />
             </Card>
@@ -612,11 +671,11 @@ const WorkflowManagement = () => {
 
       {/* 搜索和过滤 */}
       <Card>
-        <Row gutter={[16, 16]} align="middle">
+        <Row gutter={[16, 16]} align='middle'>
           <Col xs={24} md={8}>
             <Input
-              placeholder="搜索工作流名称或描述..."
-              prefix={<Search className="w-4 h-4 text-gray-400" />}
+              placeholder='搜索工作流名称或描述...'
+              prefix={<Search className='w-4 h-4 text-gray-400' />}
               value={searchTerm}
               onChange={e => setSearchTerm(e.target.value)}
               allowClear
@@ -624,69 +683,100 @@ const WorkflowManagement = () => {
           </Col>
           <Col xs={24} md={4}>
             <Select
-              placeholder="工作流类型"
+              placeholder='工作流类型'
               value={typeFilter}
               onChange={setTypeFilter}
               style={{ width: '100%' }}
-              options={[{ value: 'all', label: '全部类型' }, ...Object.entries(WORKFLOW_TYPE_CONFIG).map(([key, config]) => ({ value: key, label: config.label }))]}
+              options={[
+                { value: 'all', label: '全部类型' },
+                ...Object.entries(WORKFLOW_TYPE_CONFIG).map(([key, config]) => ({
+                  value: key,
+                  label: config.label,
+                })),
+              ]}
             />
           </Col>
           <Col xs={24} md={4}>
             <Select
-              placeholder="状态"
+              placeholder='状态'
               value={statusFilter}
               onChange={setStatusFilter}
               style={{ width: '100%' }}
-              options={[{ value: 'all', label: '全部状态' }, ...Object.entries(STATUS_CONFIG).map(([key, config]) => ({ value: key, label: config.label }))]}
+              options={[
+                { value: 'all', label: '全部状态' },
+                ...Object.entries(STATUS_CONFIG).map(([key, config]) => ({
+                  value: key,
+                  label: config.label,
+                })),
+              ]}
             />
           </Col>
-          <Col xs={24} md={8} className="text-right">
+          <Col xs={24} md={8} className='text-right'>
             <Space>
-              {selectedRowKeys.length > 0 && (
+              {canDelete && selectedRowKeys.length > 0 && (
                 <Popconfirm
-                  title="确定要批量删除选中的工作流吗？"
+                  title={`确认删除 ${selectedVersions.length} 个流程版本？此操作无法撤销。`}
+                  description={
+                    <div className='max-h-48 overflow-auto'>
+                      {selectedVersions.map(w => (
+                        <p key={versionKey(w)}>
+                          {w.name}（{w.id}）v{w.version}
+                        </p>
+                      ))}
+                    </div>
+                  }
                   onConfirm={handleBatchDelete}
-                  okText="确定删除"
-                  cancelText="取消"
-                  okType="danger"
+                  okText='确定删除'
+                  cancelText='取消'
+                  okType='danger'
                 >
-                  <Button danger icon={<Trash2 className="w-4 h-4" />}>
+                  <Button danger loading={actionLoading} icon={<Trash2 className='w-4 h-4' />}>
                     批量删除 ({selectedRowKeys.length})
                   </Button>
                 </Popconfirm>
               )}
               <Button
-                icon={<Settings className="w-4 h-4" />}
+                icon={<Settings className='w-4 h-4' />}
                 onClick={() => router.push('/admin/process-routing')}
               >
                 绑定规则
               </Button>
-              <Button
-                type="primary"
-                icon={<Plus className="w-4 h-4" />}
-                onClick={() => {
-                  setSelectedWorkflow(null);
-                  form.resetFields();
-                  setShowCreateModal(true);
-                }}
-              >
-                创建工作流
-              </Button>
+              {canWrite && (
+                <Button
+                  type='primary'
+                  icon={<Plus className='w-4 h-4' />}
+                  onClick={() => {
+                    setSelectedWorkflow(null);
+                    form.resetFields();
+                    setShowCreateModal(true);
+                  }}
+                >
+                  创建工作流
+                </Button>
+              )}
             </Space>
           </Col>
         </Row>
       </Card>
 
       {/* 工作流列表 */}
-      <Card className="enterprise-card">
-        {filteredWorkflows.length === 0 && !listLoading ? (
-          <Empty description="暂无工作流，点击右上角按钮创建" />
+      <Card className='enterprise-card'>
+        {listFailed ? (
+          <Alert
+            type='error'
+            title='未能完整加载工作流'
+            action={<Button onClick={loadWorkflows}>重试</Button>}
+          />
+        ) : filteredWorkflows.length === 0 && !listLoading ? (
+          <Empty
+            description={canWrite ? '暂无匹配的工作流，可调整筛选或创建流程' : '暂无匹配的工作流'}
+          />
         ) : (
           <Table
             columns={columns}
             dataSource={filteredWorkflows}
-            rowKey="id"
-            rowSelection={rowSelection}
+            rowKey={versionKey}
+            rowSelection={canDelete ? rowSelection : undefined}
             loading={listLoading}
             scroll={{ x: 1200 }}
             pagination={{
@@ -696,7 +786,7 @@ const WorkflowManagement = () => {
               showQuickJumper: true,
               showTotal: total => `共 ${total} 条记录`,
             }}
-            className="enterprise-table"
+            className='enterprise-table'
           />
         )}
       </Card>
@@ -705,7 +795,7 @@ const WorkflowManagement = () => {
       <Modal
         title={
           <span>
-            <GitBranch className="w-4 h-4 mr-2" />
+            <GitBranch className='w-4 h-4 mr-2' />
             {selectedWorkflow ? '编辑工作流' : '创建工作流'}
           </span>
         }
@@ -718,36 +808,42 @@ const WorkflowManagement = () => {
         }}
         width={600}
         confirmLoading={actionLoading}
-        okText="保存"
-        cancelText="取消"
+        okText='保存'
+        cancelText='取消'
       >
-        <Form form={form} layout="vertical" className="mt-4">
+        <Form form={form} layout='vertical' className='mt-4'>
           <Row gutter={16}>
             <Col span={12}>
               <Form.Item
-                label="工作流名称"
-                name="name"
+                label='工作流名称'
+                name='name'
                 rules={[{ required: true, message: '请输入工作流名称' }]}
               >
-                <Input placeholder="请输入工作流名称" />
+                <Input placeholder='请输入工作流名称' />
               </Form.Item>
             </Col>
             <Col span={12}>
               <Form.Item
-                label="工作流类型"
-                name="type"
+                label='工作流类型'
+                name='type'
                 rules={[{ required: true, message: '请选择工作流类型' }]}
               >
-                <Select placeholder="选择工作流类型" options={Object.entries(WORKFLOW_TYPE_CONFIG).map(([key, config]) => ({ value: key, label: config.label }))} />
+                <Select
+                  placeholder='选择工作流类型'
+                  options={Object.entries(WORKFLOW_TYPE_CONFIG).map(([key, config]) => ({
+                    value: key,
+                    label: config.label,
+                  }))}
+                />
               </Form.Item>
             </Col>
           </Row>
           <Form.Item
-            label="描述"
-            name="description"
+            label='描述'
+            name='description'
             rules={[{ required: true, message: '请输入工作流描述' }]}
           >
-            <Input.TextArea rows={3} placeholder="请输入工作流描述" />
+            <Input.TextArea rows={3} placeholder='请输入工作流描述' />
           </Form.Item>
         </Form>
       </Modal>
@@ -755,8 +851,8 @@ const WorkflowManagement = () => {
       {/* 详情模态框 */}
       <Modal
         title={
-          <div className="flex items-center gap-2">
-            <Eye className="w-5 h-5" />
+          <div className='flex items-center gap-2'>
+            <Eye className='w-5 h-5' />
             <span>工作流详情</span>
           </div>
         }
@@ -765,16 +861,16 @@ const WorkflowManagement = () => {
         width={800}
         destroyOnHidden
         footer={[
-          <Button key="close" onClick={() => setShowDetailModal(false)}>
+          <Button key='close' onClick={() => setShowDetailModal(false)}>
             关闭
           </Button>,
         ]}
       >
         {selectedWorkflow && (
-          <div className="space-y-6">
+          <div className='space-y-6'>
             <div>
               <Title level={4}>{selectedWorkflow.name}</Title>
-              <Text type="secondary">{selectedWorkflow.description}</Text>
+              <Text type='secondary'>{selectedWorkflow.description}</Text>
             </div>
 
             <div>
@@ -836,27 +932,29 @@ const WorkflowManagement = () => {
             <div>
               <Title level={5}>流程预览</Title>
               {detailXmlLoading ? (
-                <div className="flex h-[320px] items-center justify-center rounded border border-dashed border-gray-200">
-                  <Text type="secondary">正在加载流程定义...</Text>
+                <div className='flex h-[320px] items-center justify-center rounded border border-dashed border-gray-200'>
+                  <Text type='secondary'>正在加载流程定义...</Text>
                 </div>
               ) : detailXmlError ? (
-                <Text type="danger">{detailXmlError}</Text>
+                <Text type='danger'>{detailXmlError}</Text>
               ) : (
                 <BPMNDiagramPreview xml={detailXml} height={320} />
               )}
             </div>
 
-            <div className="mt-6">
-              <Button
-                type="primary"
-                icon={<GitBranch />}
-                onClick={() => {
-                  router.push(`/workflow/designer?id=${selectedWorkflow.id}`);
-                  setShowDetailModal(false);
-                }}
-              >
-                打开工作流设计器
-              </Button>
+            <div className='mt-6'>
+              {canWrite && (
+                <Button
+                  type='primary'
+                  icon={<GitBranch />}
+                  onClick={() => {
+                    router.push(designerUrl(selectedWorkflow));
+                    setShowDetailModal(false);
+                  }}
+                >
+                  打开工作流设计器
+                </Button>
+              )}
             </div>
           </div>
         )}

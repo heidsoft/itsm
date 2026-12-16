@@ -2451,6 +2451,24 @@ DELETE /api/v1/change-review/members/{id}          # 需要 change:write
 
 ## 工作流接口
 
+### BPMN 设计器与版本
+
+`GET /api/v1/bpmn/process-definitions/{key}?version=1.0.0` 返回指定版本。不传版本时读取最新版。列表省略配置和 XML 内容。复制指定版本使用 `POST /api/v1/bpmn/process-definitions/{key}/clone?version=1.0.0`。
+
+新建、更新和发布流程定义时，可在请求体提供 `approvalConfig` 和 `slaConfig`。例如，更新已有草稿可以提交以下请求。
+
+```http
+PUT /api/v1/bpmn/process-definitions/example?version=1.0.0
+Content-Type: application/json
+
+{
+  "approvalConfig": {"requireApproval": true, "approvalType": "parallel", "approvers": []},
+  "slaConfig": {"responseTimeHours": 4, "resolutionTimeHours": 24}
+}
+```
+
+提交 `approvalConfig` 时整体替换这三个设计器字段。审批人使用不重复的数字用户 ID，非本租户或已停用的用户返回 HTTP 400。省略整个配置对象则保留原值。自动审批与升级策略由服务端保留。流程级配置不代替 BPMN 用户任务的候选人或候选组。
+
 ### BPMN 流程实例寻址键（`/api/v1/bpmn/process-instances/{id}` 家族）
 
 ```http
@@ -4510,6 +4528,8 @@ Authorization: Bearer <accessToken>
 
 ## 租户管理接口
 
+`GET /tenants?page=1&pageSize=10&search=example` 需要 `tenant:read`，支持 `status`、`type` 过滤和名称、编码、域名搜索。页长默认 10，最大 100。普通租户管理员只在本租户内筛选。页码超出结果范围时 `items` 为 `[]`，`total` 仍为过滤后的可见总数。
+
 ### 创建租户
 
 创建租户与产品基线安装命令在同一事务中提交：命令入队失败会连同租户创建一起回滚，
@@ -4566,6 +4586,8 @@ Authorization: Bearer <accessToken>
 
 ## 系统配置接口
 
+读取需要 `system_config:read`，更新需要 `system_config:write`。列表、详情和更新回执中 `smtpPassword` 的 `value` 固定为空字符串。保留密码时请省略该项。更新已有配置时省略 `value`、`valueType` 或 `description` 会保留对应值，显式空字符串表示清空。批量更新请求体是数组，任一写入失败则整批回滚。
+
 ### 获取系统配置列表
 
 ```http
@@ -4606,18 +4628,10 @@ PUT /system-configs/batch
 Authorization: Bearer <accessToken>
 Content-Type: application/json
 
-{
-  "configs": [
-    {
-      "key": "config1",
-      "value": "value1"
-    },
-    {
-      "key": "config2",
-      "value": "value2"
-    }
-  ]
-}
+[
+  {"key": "systemName", "value": "企业服务台"},
+  {"key": "sessionTimeout", "value": "60"}
+]
 ```
 
 ### 获取系统运行状态

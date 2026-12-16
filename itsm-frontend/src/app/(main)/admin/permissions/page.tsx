@@ -256,6 +256,7 @@ const PermissionConfiguration = () => {
   const [original, setOriginal] = useState<string[]>([]);
   // 策略编辑与后端 PUT /permissions/:id 的 role:write 同码；无权限只隐藏入口。
   const { hasPermission } = usePermissions();
+  const canReadRoles = hasPermission(PERM.role.read);
   const canEditPolicy = hasPermission(PERM.role.write);
   const [roles, setRoles] = useState<Role[]>([]);
   const [selectedRoleId, setSelectedRoleId] = useState<number | null>(null);
@@ -470,7 +471,7 @@ const PermissionConfiguration = () => {
     setCatalogFailed(false);
     try {
       const [response, catalog] = await Promise.all([
-        loadRoleOptions(),
+        canReadRoles ? loadRoleOptions() : Promise.resolve([]),
         RoleAPI.getPermissionCatalog(),
       ]);
       setRoles(response);
@@ -484,7 +485,7 @@ const PermissionConfiguration = () => {
     } finally {
       setRolesLoading(false);
     }
-  }, [message, t]);
+  }, [message, t, canReadRoles]);
 
   useEffect(() => {
     loadRoles();
@@ -511,12 +512,12 @@ const PermissionConfiguration = () => {
   }, []);
 
   useEffect(() => {
-    if (selectedRoleId) void loadRolePermissions(selectedRoleId, catalogModules);
+    if (canReadRoles && selectedRoleId) void loadRolePermissions(selectedRoleId, catalogModules);
     return () => { requestId.current += 1; };
-  }, [selectedRoleId, catalogModules, loadRolePermissions]);
+  }, [canReadRoles, selectedRoleId, catalogModules, loadRolePermissions]);
 
   const selectedName = roles.find(role => role.id === selectedRoleId)?.name;
-  const canChange = canEditPolicy && !!selectedRoleId && loadedRole === selectedRoleId &&
+  const canChange = canReadRoles && canEditPolicy && !!selectedRoleId && loadedRole === selectedRoleId &&
     !loading && !saving && !rolesLoading && !catalogFailed && !failedRole;
   const confirmDiscard = () => modal.confirm({
     title: `放弃「${selectedName}」未保存的权限修改？`,
@@ -924,7 +925,7 @@ const PermissionConfiguration = () => {
                 loading={rolesLoading}
                 style={{ flex: 1, minWidth: 0 }}
                 showSearch
-                disabled={saving}
+                disabled={saving || !canReadRoles}
                 aria-label="选择权限角色"
                 optionFilterProp="label"
                 options={roles.map(role => ({ value: role.id, label: role.name }))}
@@ -987,7 +988,7 @@ const PermissionConfiguration = () => {
       </Card>
 
       {/* 未选择角色提示 */}
-      {!selectedRoleId && (
+      {canReadRoles && !selectedRoleId && (
         <Alert
           title={t('permissions.alerts.selectRoleMessage')}
           description={t('permissions.alerts.selectRoleDescription')}
@@ -996,7 +997,7 @@ const PermissionConfiguration = () => {
         />
       )}
 
-      {permissionCatalogCount === 0 && (
+      {!rolesLoading && !catalogFailed && permissionCatalogCount === 0 && (
         <Alert
           title={t('permissions.alerts.catalogNotInitMessage')}
           description={t('permissions.alerts.catalogNotInitDescription')}
@@ -1006,7 +1007,7 @@ const PermissionConfiguration = () => {
       )}
 
       {/* 统计卡片 */}
-      <Row gutter={[16, 16]}>
+      {canReadRoles && selectedRoleId && loadedRole === selectedRoleId && <Row gutter={[16, 16]}>
         <Col xs={24} sm={12} lg={6}>
           <Card className="enterprise-card">
             <Statistic
@@ -1051,7 +1052,7 @@ const PermissionConfiguration = () => {
             />
           </Card>
         </Col>
-      </Row>
+      </Row>}
 
       {/* 配置变更提醒 */}
       {hasChanges && selectedRoleId && (
@@ -1069,6 +1070,20 @@ const PermissionConfiguration = () => {
         {catalogFailed ? (
           <Alert type="error" showIcon title="角色或权限目录加载失败"
             action={<Button onClick={loadRoles}>重新加载</Button>} />
+        ) : !canReadRoles ? (
+          <>
+            <Alert type="info" showIcon title="当前账号可查看权限目录，查看角色授权需要角色读取权限" />
+            <Table<PermissionCatalogItem>
+              rowKey="code"
+              loading={rolesLoading}
+              dataSource={permissionCatalog.filter(item => filteredModuleKeys.includes(item.resource))}
+              columns={[
+                { title: '权限码', dataIndex: 'code' },
+                { title: '权限名称', dataIndex: 'name' },
+                { title: '说明', dataIndex: 'description' },
+              ]}
+            />
+          </>
         ) : failedRole && selectedRoleId ? (
           <Alert type="error" showIcon title={`无法加载「${selectedName}」的权限`}
             action={<Button onClick={() => loadRolePermissions(selectedRoleId, catalogModules)}>重试</Button>} />

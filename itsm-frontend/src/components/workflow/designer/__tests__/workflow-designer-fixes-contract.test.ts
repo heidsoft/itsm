@@ -101,15 +101,15 @@ describe('版本控制竞态与错误态', () => {
     expect(versionsPage).toContain("listError ? 'error'");
   });
 
-  it('designer 三条加载链路各有独立 generation ref，互不干扰', () => {
+  it('designer 定义和版本列表各有独立 generation ref，互不干扰', () => {
     expect(designer).toContain('const workflowSeqRef = useRef(0)');
     expect(designer).toContain('const workflowVersionsSeqRef = useRef(0)');
-    expect(designer).toContain('const workflowConfigSeqRef = useRef(0)');
+    expect(designer).toContain('WorkflowAPI.getProcessDefinition(id, version)');
   });
 
   it('版本加载失败清空列表，不保留上一个流程的版本', () => {
     const start = designer.indexOf('const loadWorkflowVersions');
-    const body = designer.slice(start, designer.indexOf('// 加载工作流配置', start));
+    const body = designer.slice(start, designer.indexOf('// 初始化加载', start));
     expect(body).toContain('setWorkflowVersions([])');
   });
 });
@@ -121,11 +121,10 @@ describe('节点属性与 SLA 回填', () => {
     expect(window).toContain('key={selectedNode?.id');
   });
 
-  it('SLA 回填用函数式更新，消除闭包内 workflow 恒 null 的 stale closure', () => {
-    const start = designer.indexOf('const loadWorkflowConfig');
-    const body = designer.slice(start, designer.indexOf('// 初始化加载', start));
-    expect(body).toContain('setWorkflow(prev =>');
-    // 不得再出现 `slaConfig && workflow` 这种恒假条件（剥注释避免自匹配）
-    expect(stripComments(body)).not.toContain('slaConfig && workflow');
+  it('审批和 SLA 与画布来自同一版本的同一次读取', () => {
+    expect(designer.match(/WorkflowAPI.getProcessDefinition\(/g)).toHaveLength(1);
+    expect(designer).toContain('approvalConfig: response.approvalConfig');
+    expect(designer).toContain('slaConfig: response.slaConfig');
+    expect(designer).toContain("searchParams?.get('version')");
   });
 });

@@ -1,6 +1,11 @@
 package dto
 
-import "time"
+import (
+	"strings"
+	"time"
+
+	"itsm-backend/ent"
+)
 
 // SystemConfigRequest 请求
 type SystemConfigRequest struct {
@@ -43,8 +48,21 @@ type ListSystemConfigsRequest struct {
 
 // UpdateSystemConfigRequest 更新请求
 type UpdateSystemConfigRequest struct {
-	Key         string `json:"key"`
-	Value       string `json:"value"`
-	ValueType   string `json:"valueType"`
-	Description string `json:"description"`
+	Key         string  `json:"key"`
+	Value       *string `json:"value"`
+	ValueType   *string `json:"valueType"`
+	Description *string `json:"description"`
+}
+
+// ToSystemConfigResponse 统一列表、按 ID/键读取和写入回执，SMTP 密码只写不回显。
+func ToSystemConfigResponse(cfg *ent.SystemConfig) SystemConfigResponse {
+	value := cfg.Value
+	if strings.EqualFold(cfg.Key, "smtpPassword") {
+		value = ""
+	}
+	return SystemConfigResponse{
+		ID: cfg.ID, Key: cfg.Key, Value: value, ValueType: cfg.ValueType,
+		Category: cfg.Category, Description: cfg.Description, CreatedBy: cfg.CreatedBy,
+		TenantID: cfg.TenantID, CreatedAt: cfg.CreatedAt, UpdatedAt: cfg.UpdatedAt,
+	}
 }

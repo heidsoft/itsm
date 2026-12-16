@@ -4,8 +4,11 @@ import { App } from 'antd';
 import WorkflowManagementPage from '../page';
 import { WorkflowAPI } from '@/lib/api/workflow-api';
 
+const mockPush = jest.fn();
+const mockHasPermission = jest.fn(() => true);
+jest.mock('@/lib/hooks/use-permissions', () => ({ usePermissions: () => ({hasPermission: mockHasPermission}) }));
 jest.mock('next/navigation', () => ({
-  useRouter: () => ({ push: jest.fn(), replace: jest.fn(), prefetch: jest.fn() }),
+  useRouter: () => ({ push: mockPush, replace: jest.fn(), prefetch: jest.fn() }),
 }));
 
 jest.mock('@/lib/api/workflow-api', () => ({
@@ -194,4 +197,41 @@ describe('流程管理页详情预览', () => {
     );
     expect(screen.queryByTestId('bpmn-preview')).not.toBeInTheDocument();
   });
+});
+
+it('多版本设计入口带选中的版本，不默认打开最新版本', async () => {
+  (WorkflowAPI.getWorkflows as jest.Mock).mockResolvedValue({
+    workflows: [{...listWorkflow('flow_a'),version:'1.1.0'},listWorkflow('flow_a')], total:2,
+  });
+  renderPage();
+  fireEvent.click((await screen.findAllByLabelText('设计流程'))[1]);
+  expect(mockPush).toHaveBeenCalledWith('/workflow/designer?id=flow_a&version=1.0.0');
+});
+
+it('第二页工作流可搜索，读者只能查看详情', async () => {
+  mockHasPermission.mockReturnValue(false);
+  (WorkflowAPI.getWorkflows as jest.Mock).mockImplementation(async ({page}) => ({
+    workflows: page === 1 ? Array.from({length:100}, (_,i)=>listWorkflow('a'+i)) : [listWorkflow('lastflow')], total:101,
+  }));
+  renderPage();
+  await screen.findAllByLabelText('更多操作');
+  expect(WorkflowAPI.getWorkflows).toHaveBeenCalledWith({page:2,pageSize:100});
+  fireEvent.change(screen.getByPlaceholderText('搜索工作流名称或描述...'), {target:{value:'lastflow'}});
+  expect(await screen.findByText('lastflow 流程')).toBeInTheDocument();
+  expect(screen.queryByLabelText('设计流程')).toBeNull();
+  expect(screen.queryByText('创建工作流')).toBeNull();
+});
+
+it('同名流程仅删除勾选的旧版本', async () => {
+  mockHasPermission.mockReturnValue(true);
+  (WorkflowAPI.getWorkflows as jest.Mock).mockResolvedValue({
+    workflows:['1.1.0','1.0.0'].map(version=>({...listWorkflow('same'),version,status:'inactive'})),total:2,
+  });
+  renderPage();
+  const old = (await screen.findByText('v1.0.0')).closest('tr')!;
+  fireEvent.click(old.querySelector('input[type=checkbox]')!);
+  fireEvent.click(screen.getByText(/批量删除.*1/));
+  fireEvent.click(await screen.findByText('确定删除'));
+  await waitFor(()=>expect(WorkflowAPI.deleteWorkflow).toHaveBeenCalledTimes(1));
+  expect(WorkflowAPI.deleteWorkflow).toHaveBeenCalledWith('same','1.0.0');
 });

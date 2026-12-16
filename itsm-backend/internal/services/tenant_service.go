@@ -183,6 +183,7 @@ func (s *TenantService) ListTenants(ctx context.Context, req *dto.ListTenantsReq
 			tenant.Or(
 				tenant.NameContains(req.Search),
 				tenant.CodeContains(req.Search),
+				tenant.DomainContains(req.Search),
 			),
 		)
 	}
@@ -196,9 +197,9 @@ func (s *TenantService) ListTenants(ctx context.Context, req *dto.ListTenantsReq
 
 	// 分页查询
 	tenants, err := query.
-		Offset((req.Page - 1) * req.PageSize).
+		Offset((req.Page-1)*req.PageSize).
 		Limit(req.PageSize).
-		Order(ent.Desc(tenant.FieldCreatedAt)).
+		Order(ent.Desc(tenant.FieldCreatedAt), ent.Desc(tenant.FieldID)).
 		All(ctx)
 	if err != nil {
 		s.logger.Errorf("获取租户列表失败: %v", err)

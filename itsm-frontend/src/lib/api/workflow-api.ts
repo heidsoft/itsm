@@ -353,6 +353,13 @@ export interface BpmnMyTask {
   createdTime?: string;
 }
 
+function designerApproval(config?: ApprovalConfig) {
+  if (!config) return undefined;
+  const approvers = config.approvers.map(Number);
+  if (approvers.some(id => !Number.isSafeInteger(id) || id <= 0)) throw new Error('审批人 ID 无效');
+  return { requireApproval: config.requireApproval, approvalType: config.approvalType, approvers };
+}
+
 export class WorkflowApi {
   private static escapeCSV(value: unknown): string {
     const text =
@@ -473,7 +480,7 @@ export class WorkflowApi {
       status: string;
       isActive?: boolean;
       bpmnXml?: string;
-      approvalConfig?: Record<string, unknown>;
+      approvalConfig?: Pick<ApprovalConfig, "requireApproval" | "approvalType"> & { approvers: number[] };
       slaConfig?: Record<string, unknown>;
       createdAt: string;
       updatedAt: string;
@@ -507,15 +514,20 @@ export class WorkflowApi {
       description: item.description,
       bpmnXml: item.bpmnXml,
       category: item.category || item.type || 'general',
-      approvalConfig: item.approvalConfig as ApprovalConfig | undefined,
+      approvalConfig: item.approvalConfig ? {
+        ...item.approvalConfig,
+        approvers: item.approvalConfig.approvers.map(String),
+        autoApproveRoles: [],
+        escalationRules: [],
+      } : undefined,
       slaConfig: item.slaConfig as SLAConfig | undefined,
     };
   }
 
   // ==================== Backward-compatible method aliases (legacy pages) ====================
 
-  static async getProcessDefinition(key: string): Promise<WorkflowDefinition> {
-    return WorkflowApi.getWorkflow(key);
+  static async getProcessDefinition(key: string, version?: string): Promise<WorkflowDefinition> {
+    return WorkflowApi.getWorkflow(key, version);
   }
 
   static async getProcessVersions(key: string): Promise<WorkflowDefinition[]> {
@@ -556,7 +568,7 @@ export class WorkflowApi {
         category: request.category,
         bpmnXml: request.bpmnXml,
         processVariables: request.variables,
-        approvalConfig: request.approvalConfig,
+        approvalConfig: designerApproval(request.approvalConfig),
         slaConfig: request.slaConfig,
       }
     );
@@ -741,6 +753,8 @@ export class WorkflowApi {
       category: request.category ?? request.type,
       bpmnXml: request.bpmnXml,
       publish: request.publish ?? false,
+      approvalConfig: designerApproval(request.approvalConfig),
+      slaConfig: request.slaConfig,
     };
     const created = await httpClient.post<WorkflowDefinition & { key: string }>(
       '/api/v1/bpmn/process-definitions', payload
@@ -762,7 +776,7 @@ export class WorkflowApi {
       category: request.category,
       bpmnXml: request.bpmnXml,
       processVariables: request.variables,
-      approvalConfig: request.approvalConfig,
+      approvalConfig: designerApproval(request.approvalConfig),
       slaConfig: request.slaConfig,
     };
     // Backend expects key in path. Assuming id passed here is key.
@@ -1637,11 +1651,12 @@ export class WorkflowApi {
    */
   static async cloneProcessDefinition(
     key: string,
-    data: BpmnCloneProcessDefinitionRequest
+    data: BpmnCloneProcessDefinitionRequest,
+    version?: string
   ): Promise<BpmnProcessDefinition> {
     const res = await httpClient.post<
       { data?: BpmnProcessDefinition } & BpmnProcessDefinition
-    >(`/api/v1/bpmn/process-definitions/${encodeURIComponent(key)}/clone`, data);
+    >(`/api/v1/bpmn/process-definitions/${encodeURIComponent(key)}/clone${version ? `?version=${encodeURIComponent(version)}` : ''}`, data);
     return (res as { data?: BpmnProcessDefinition }).data ?? (res as BpmnProcessDefinition);
   }
 
