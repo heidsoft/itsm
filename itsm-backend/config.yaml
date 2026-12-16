@@ -99,6 +99,11 @@ smtp:
   encryption: "tls"       # tls, ssl, or none
   skip_verify: false   # Skip TLS certificate verification (dev only)
 
+# Public frontend origin used in outbound links (e.g. password-reset email).
+# Production MUST override with PUBLIC_BASE_URL (e.g. https://itsm.cloudmesh.top);
+# the localhost default is only for running the binary directly in dev.
+public_base_url: "http://localhost:3000"
+
 # Redis configuration (for sequence service, cache, etc.)
 redis:
   host: "${REDIS_HOST:localhost}"

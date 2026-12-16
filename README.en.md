@@ -127,35 +127,42 @@ Key design choices:
 
 ### Prerequisites
 
-- Docker Desktop or compatible Docker Engine / Compose
+- Docker Desktop or compatible Docker Engine with Compose v2.24+
 - Git
-- Recommended: at least 4 CPU cores, 8 GB RAM
+- Allow at least 4 CPU cores and 8 GB RAM. We recommend 20 GB of free disk space for the first build. Check both the Docker data volume and the host disk.
 
 ### Docker Development
 
-The repository provides two Compose files. Do **not** run `docker compose up` without `-f` — there is no default `docker-compose.yml` at the repo root:
+Use the development or production file below. Do **not** run `docker compose up` without `-f` — there is no default `docker-compose.yml` at the repo root:
 
 | File | Purpose |
 |:---|:---|
-| `docker-compose.dev.yml` | Local development. Core services start by default; `--profile ai` adds Ollama, `--profile monitoring` adds Prometheus + Grafana |
+| `docker-compose.dev.yml` | Local development. Core services start by default; `--profile ai` adds Guidance and Ollama, `--profile storage` adds MinIO, `--profile monitoring` adds Prometheus + Grafana |
 | `docker-compose.prod.yml` | Production deployment. Requires `.env.prod`, includes nginx and background worker |
 
 ```bash
 git clone https://github.com/heidsoft/itsm.git
 cd itsm
 
-cp .env.dev.example .env
 make dev-start-docker
 ```
 
-After startup, visit:
+No Go, Node.js or .env file is required on the host. Without Make, run the following command from the repository root.
+
+```bash
+docker compose -f docker-compose.dev.yml up -d --build --wait --wait-timeout 420
+```
+
+The first build downloads dependencies. Once the login page and database baseline are ready, open [Sign in](http://localhost:3000/login). Development ports bind to 127.0.0.1. For port conflicts, set the relevant variables in the root `.env`, one per line, for example `DEV_REDIS_PORT=16379`. Use `make dev-status` and `make dev-logs` to diagnose failures. An exit code of 0 for the one-shot `itsm-init` is expected.
 
 | Service | URL |
 |:---|:---|
-| Web | <http://localhost:3000> |
-| Backend API | <http://localhost:8090> |
+| Web (`DEV_FRONTEND_PORT`) | <http://localhost:3000> |
+| Backend API (`DEV_BACKEND_PORT`) | <http://localhost:8090> |
+| PostgreSQL (`DEV_POSTGRES_PORT`) | `127.0.0.1:55432` |
+| Redis (`DEV_REDIS_PORT`) | `127.0.0.1:6379` |
 | Swagger | <http://localhost:8090/swagger/index.html> |
-| MinIO Console | <http://localhost:9001> |
+| MinIO Console (`storage`) | <http://localhost:9001> |
 
 Development default credentials:
 
@@ -164,7 +171,7 @@ Username: admin
 Password: dev12345678!
 ```
 
-This account is for local development only; the password is the `ADMIN_PASSWORD` default in `docker-compose.dev.yml`, so if you set your own `ADMIN_PASSWORD` in `.env`, your value wins. In production, the admin password is set by `ADMIN_PASSWORD` in your `.env.prod` (applied by the one-shot `itsm-init` container on first start). Never use documentation example passwords. Any deployment accessible by others must change the admin password, `JWT_SECRET`, database, Redis, and object storage credentials.
+This account is for local development only; the password is the `ADMIN_PASSWORD` default in `docker-compose.dev.yml`, so if you set your own `ADMIN_PASSWORD` in `.env`, it applies on first initialization. Editing it later does not reset an existing password. In production, the admin password is set by `ADMIN_PASSWORD` in your `.env.prod` (applied by the one-shot `itsm-init` container on first start). Never use documentation example passwords. Any deployment accessible by others must change the admin password, `JWT_SECRET`, database, Redis, and object storage credentials.
 
 ### (Optional) One-Command Demo Data
 
@@ -182,8 +189,7 @@ Demo records use fixed numbers (`INC-DEMO-xxxx` / `PRB-DEMO-xxxx` / `CHG-DEMO-xx
 make dev-status
 make dev-health
 
-curl http://localhost:8090/api/v1/health
-curl http://localhost:3000/api/health
+curl -f http://localhost:3000/api/v1/readyz
 ```
 
 View logs and stop the environment:
@@ -201,7 +207,7 @@ make dev-clean
 
 ### Local Hot-Reload Development
 
-Docker provides PostgreSQL, Redis, and MinIO while running Go and Next.js natively:
+Docker provides PostgreSQL and Redis while running Go and Next.js natively:
 
 ```bash
 make dev-start-local
@@ -217,13 +223,16 @@ See [Local Development Commands](./docs/dev-commands-reference.md) for native mo
 The base development stack does not force-start Ollama or monitoring:
 
 ```bash
-# Ollama
-docker compose --env-file .env -f docker-compose.dev.yml \
-  --profile dev --profile ai up -d
+# MinIO
+docker compose -f docker-compose.dev.yml --profile storage up -d minio
+
+# Guidance + Ollama
+docker compose -f docker-compose.dev.yml \
+  --profile ai up -d
 
 # Prometheus + Grafana
-docker compose --env-file .env -f docker-compose.dev.yml \
-  --profile dev --profile monitoring up -d
+docker compose -f docker-compose.dev.yml \
+  --profile monitoring up -d
 ```
 
 When no AI model is available, core ITIL workflows must keep running; AI capabilities must degrade according to configuration.
@@ -235,46 +244,47 @@ When no AI model is available, core ITIL workflows must keep running; AI capabil
 All APIs return a unified format `{ code: number, message: string, data: any }`.
 
 ```bash
+(
+set -eo pipefail
+cookies=$(mktemp)
+trap 'rm -f "$cookies"' EXIT
 # 1. Login and save HttpOnly session cookie (example account for local dev only)
-curl -X POST http://localhost:8090/api/v1/auth/login \
+curl -fsS -X POST http://localhost:8090/api/v1/auth/login \
   -H "Content-Type: application/json" \
-  -c /tmp/itsm-cookies.txt \
-  -d '{"username":"admin","password":"dev12345678!"}'
+  -c "$cookies" \
+  -d '{"username":"admin","password":"dev12345678!"}' | jq -e '{code,message} | select(.code == 0)'
 
 # Login response does not expose access token to JavaScript.
 # Write operations also require a double-submit CSRF token; examples below need jq.
-CSRF_TOKEN=$(curl -s -b /tmp/itsm-cookies.txt -c /tmp/itsm-cookies.txt \
-  http://localhost:8090/api/v1/csrf-token | jq -r '.data.csrfToken')
+CSRF_TOKEN=$(curl -s -b "$cookies" -c "$cookies" \
+  http://localhost:8090/api/v1/csrf-token | jq -er '.data.csrfToken')
 
-# 2. Query ticket types available for current tenant
-curl -X GET "http://localhost:8090/api/v1/ticket-types?status=active&page=1&pageSize=20" \
-  -b /tmp/itsm-cookies.txt
+# 2. Resolve the general ticket type for this tenant
+TICKET_TYPE_ID=$(curl -fsS "http://localhost:8090/api/v1/ticket-types?status=active&page=1&pageSize=100" \
+  -b "$cookies" | jq -er '.data.items[] | select(.code == "general") | .id')
 
-# 3. Create a ticket using the returned type ID; formFields must match that type's field definition
-TICKET_TYPE_ID=1
-
+# 3. Create a general ticket
 curl -X POST http://localhost:8090/api/v1/tickets \
   -H "Content-Type: application/json" \
   -H "X-CSRF-Token: $CSRF_TOKEN" \
-  -b /tmp/itsm-cookies.txt \
+  -b "$cookies" \
   -d '{
     "title": "Printer not working",
     "description": "Printer in 3F meeting room is broken",
     "priority": "medium",
     "ticketTypeId": '"$TICKET_TYPE_ID"',
-    "category": "hardware",
     "formFields": {}
   }'
 
 # 4. Query ticket list
 curl -X GET "http://localhost:8090/api/v1/tickets?page=1&pageSize=10" \
-  -b /tmp/itsm-cookies.txt
+  -b "$cookies"
 
 # 5. Create a change request
 curl -X POST http://localhost:8090/api/v1/changes \
   -H "Content-Type: application/json" \
   -H "X-CSRF-Token: $CSRF_TOKEN" \
-  -b /tmp/itsm-cookies.txt \
+  -b "$cookies" \
   -d '{
     "title": "Database upgrade plan",
     "description": "PostgreSQL 14 to 16 upgrade",
@@ -285,7 +295,8 @@ curl -X POST http://localhost:8090/api/v1/changes \
 
 # 6. Query SLA policies (canonical route; /sla/policies is the legacy alias)
 curl -X GET "http://localhost:8090/api/v1/sla/definitions?page=1&pageSize=20" \
-  -b /tmp/itsm-cookies.txt
+  -b "$cookies"
+)
 ```
 
 ### Industrial Service Template

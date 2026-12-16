@@ -3,6 +3,7 @@ package service
 import (
 	"context"
 	"fmt"
+	"strings"
 	"time"
 
 	"itsm-backend/common"
@@ -441,7 +442,7 @@ func (s *ReleaseService) UpdateRelease(ctx context.Context, id, tenantID int, re
 // ErrInvalidReleaseTransition 表示发布状态机白名单拒绝了本次状态流转。
 // 这是「请求与服务器当前状态冲突」，不是参数格式错误——handler 已按全局错误
 // 语义规范映射为 HTTP 409 + 业务码 4090（见 handlers/release/handler.go
-// UpdateReleaseStatus / updateReleaseActionStatus 的 errors.Is 分支）。
+// UpdateReleaseStatus / RollbackRelease 的 errors.Is 分支）。
 // 不要把它降级成 400：客户端会把「被流程防护拦截」误判为输入错误而修参重试。
 // 定义下沉到 dto，此处保留变量别名：errors.Is 仍命中同一个 error 实例。
 var ErrInvalidReleaseTransition = dto.ErrInvalidReleaseTransition
@@ -457,7 +458,22 @@ var ErrInvalidReleaseTransition = dto.ErrInvalidReleaseTransition
 // /status 路由（仅 release:write）直达 rolled_back，把该目标排除出行级守卫等于留下绕行门禁的洞。
 // owner/管理员回滚不受影响，非 owner 操作他人发布回滚被 403
 // （专用 /rollback 路由的 release:rollback RBAC 仍先行生效）。
+//
+// 回滚专用性（2026-12-15 codex 审计 P1-02）：通用 /status 入口只要求 release:write，
+// 而状态机允许 in-progress/failed → rolled_back，于是持 release:write 的人能绕开
+// release:rollback 权限门禁、且不填回滚原因就完成回滚——回滚是留痕要求最高的动作，
+// 不能被一个通用入口降级执行。因此本方法（通用入口）**一律拒绝** rolled_back 目标，
+// 回滚必须走 RollbackRelease（专用端点，已过 release:rollback RBAC 与必填原因校验）。
+// 其它目标态不受影响。
 func (s *ReleaseService) UpdateReleaseStatus(ctx context.Context, id, tenantID int, status string, actorID int, actorRole string) (*dto.ReleaseResponse, error) {
+	// 回滚是特权动作：通用入口不得执行，否则 release:write 即可绕开 release:rollback
+	// 权限门禁，且回滚原因无强制留痕。专用入口见 RollbackRelease。
+	if status == string(dto.ReleaseStatusRolledBack) {
+		s.logger.Warnw("Release rollback rejected on generic status endpoint",
+			"release_id", id, "tenant_id", tenantID, "actor_id", actorID, "actor_role", actorRole)
+		return nil, common.NewForbiddenError("回滚需使用专用回滚接口（需要 release:rollback 权限并填写回滚原因）")
+	}
+
 	releaseEntity, err := s.client.Release.Query().
 		Where(release.IDEQ(id), release.TenantIDEQ(tenantID)).
 		First(ctx)
@@ -517,6 +533,72 @@ func (s *ReleaseService) UpdateReleaseStatus(ctx context.Context, id, tenantID i
 	}
 
 	s.logger.Infow("Release status updated", "release_id", id, "status", status)
+	return dto.ToReleaseResponse(updated), nil
+}
+
+// RollbackRelease 回滚发布（专用动作，2026-12-15 codex 审计 P1-02）。
+//
+// 通用 UpdateReleaseStatus（PUT /releases/:id/status，仅 release:write）一律拒绝
+// rolled_back 目标：否则持 release:write 的人可绕开 release:rollback 权限门禁，
+// 且回滚原因无强制留痕。本方法是回滚的唯一入口，由专用端点 POST /releases/:id/rollback
+// 调用——该端点已过 release:rollback 的 RBAC 门禁，并在此校验回滚原因非空。
+//
+// 行级写守卫与状态机白名单沿用 UpdateReleaseStatus 的既有语义（DataScope +
+// isValidReleaseStatusTransition + CAS），不重复实现。
+func (s *ReleaseService) RollbackRelease(ctx context.Context, id, tenantID, actorID int, actorRole, reason string) (*dto.ReleaseResponse, error) {
+	if strings.TrimSpace(reason) == "" {
+		return nil, common.NewBusinessError(common.ParamErrorCode, "回滚原因不能为空", "")
+	}
+
+	releaseEntity, err := s.client.Release.Query().
+		Where(release.IDEQ(id), release.TenantIDEQ(tenantID)).
+		First(ctx)
+	if err != nil {
+		if ent.IsNotFound(err) {
+			return nil, nil
+		}
+		s.logger.Errorw("Failed to get release for rollback", "error", err, "release_id", id)
+		return nil, fmt.Errorf("failed to get release: %w", err)
+	}
+
+	if !datascope.CanWriteResource(actorID, actorRole, releaseEntity.CreatedBy, releaseEntity.OwnerID) {
+		s.logger.Warnw("Release rollback rejected by row-level guard",
+			"release_id", id, "tenant_id", tenantID, "actor_id", actorID, "actor_role", actorRole)
+		return nil, common.NewForbiddenError("无权限操作该发布单：仅创建人、负责人或管理员可执行状态流转")
+	}
+
+	if !isValidReleaseStatusTransition(string(releaseEntity.Status), string(dto.ReleaseStatusRolledBack)) {
+		return nil, fmt.Errorf("%w: %s -> %s", ErrInvalidReleaseTransition, releaseEntity.Status, dto.ReleaseStatusRolledBack)
+	}
+
+	// CAS：谓词锚定读取时看到的状态值，0 行命中 = 状态已被并发修改 → 409。
+	affected, err := s.client.Release.Update().
+		Where(
+			release.IDEQ(id),
+			release.TenantIDEQ(tenantID),
+			release.StatusEQ(releaseEntity.Status),
+		).
+		SetStatus(release.Status(dto.ReleaseStatusRolledBack)).
+		Save(ctx)
+	if err != nil {
+		s.logger.Errorw("Failed to rollback release", "error", err, "release_id", id)
+		return nil, fmt.Errorf("failed to rollback release: %w", err)
+	}
+	if affected == 0 {
+		return nil, common.NewBusinessError(common.ConflictCode,
+			"发布状态已被并发修改，请刷新后重试",
+			fmt.Sprintf("expected %s", releaseEntity.Status))
+	}
+
+	updated, err := s.client.Release.Query().
+		Where(release.IDEQ(id), release.TenantIDEQ(tenantID)).
+		First(ctx)
+	if err != nil {
+		s.logger.Errorw("Failed to reload release after rollback", "error", err, "release_id", id)
+		return nil, fmt.Errorf("failed to reload release: %w", err)
+	}
+
+	s.logger.Infow("Release rolled back", "release_id", id, "actor_id", actorID)
 	return dto.ToReleaseResponse(updated), nil
 }
 

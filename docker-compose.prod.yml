@@ -271,12 +271,20 @@ services:
       # 全部 401，AI 分诊直接不可用。生产必须配置（.env.prod 注入）。
       - AI_SERVICE_TOKEN=${AI_SERVICE_TOKEN:?AI_SERVICE_TOKEN must be set in prod (sidecar is fail-closed without it)}
 
-      # 告警通知
+      # 告警通知 / 密码找回邮件
+      # SMTP_ENABLED 必须与 SMTP_* 一起显式开启：NewApplication 只在 enabled=true 时
+      # 注入生产邮件服务；默认 false 保持 fail-closed（防账号枚举通道保留）。
+      - SMTP_ENABLED=${SMTP_ENABLED:-false}
       - SMTP_HOST=${SMTP_HOST:-}
       - SMTP_PORT=${SMTP_PORT:-587}
       - SMTP_USERNAME=${SMTP_USERNAME:-}
       - SMTP_PASSWORD=${SMTP_PASSWORD:-}
       - SMTP_FROM=${SMTP_FROM:-noreply@yourdomain.com}
+      # 代码读取的键名是 SMTP_FROM_EMAIL；上面 SMTP_FROM 仅为兼容旧部署保留。
+      - SMTP_FROM_EMAIL=${SMTP_FROM_EMAIL:-${SMTP_FROM:-noreply@yourdomain.com}}
+      # 密码重置邮件里的链接源站；生产必须指向用户可达的前端域名，
+      # 否则重置链接指向 localhost，用户点开即失败（QA-0339）。
+      - PUBLIC_BASE_URL=${PUBLIC_BASE_URL:-https://itsm.cloudmesh.top}
 
       - DINGTALK_WEBHOOK=${DINGTALK_WEBHOOK:-}
       - WECOM_WEBHOOK=${WECOM_WEBHOOK:-}

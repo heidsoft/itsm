@@ -173,11 +173,15 @@ services:
       - ITSM_DINGTALK_READY=${ITSM_DINGTALK_READY:-}
       - GUIDANCE_URL=${GUIDANCE_URL:-http://itsm-ai-service:8000}
       - AI_SERVICE_TOKEN=${AI_SERVICE_TOKEN:-}
+      - SMTP_ENABLED=${SMTP_ENABLED:-false}
       - SMTP_HOST=${SMTP_HOST:-}
       - SMTP_PORT=${SMTP_PORT:-587}
       - SMTP_USERNAME=${SMTP_USERNAME:-}
       - SMTP_PASSWORD=${SMTP_PASSWORD:-}
       - SMTP_FROM=${SMTP_FROM:-noreply@${SAAS_DOMAIN:-yourdomain.com}}
+      - SMTP_FROM_EMAIL=${SMTP_FROM_EMAIL:-${SMTP_FROM:-noreply@${SAAS_DOMAIN:-yourdomain.com}}}
+      # 密码重置邮件链接源站（QA-0339）；宿主 nginx 按 itsm.cloudmesh.top 反代。
+      - PUBLIC_BASE_URL=${PUBLIC_BASE_URL:-https://${SAAS_DOMAIN:-itsm.cloudmesh.top}}
       - DINGTALK_WEBHOOK=${DINGTALK_WEBHOOK:-}
       - WECOM_WEBHOOK=${WECOM_WEBHOOK:-}
       - ENABLE_CORS=true
