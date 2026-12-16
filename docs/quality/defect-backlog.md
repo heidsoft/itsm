@@ -588,6 +588,31 @@ fix(incident): keep business recovery confirmation retryable)
 - **修复建议**：把 `cmd/cmdb` 的类型清单改为引用主链路 `ciTypeDefinitions()`（或明确标记该入口为 dev-only 并在 UI 隐藏），收敛为单一词表。
 - **验收证据**：待回填（本轮仅登记）。
 
+## QA-0336 — 工单生命周期第三入口缺 SLA / BPMN 收敛（路径不对称，P1）
+
+- **影响范围**：`PUT /api/v1/tickets/:id`（`handlers/ticket/service.go` 的 `Service.Update`）。该端点把 `status` 字段随表单一起提交，因此「解决 / 重开 / 关闭」三个业务动作在这里有**第二个可达入口**。工单生命周期共四条写入口，其余三条已与权威事实同生共死：
+
+  | 入口 | 解决→SLA收口 | 重开→SLA复原 | 关闭→BPMN终止 |
+  |:--|:--:|:--:|:--:|
+  | `POST /tickets/:id/resolve` | ✅ | — | — |
+  | `POST /tickets/:id/close` | — | — | ✅ |
+  | `PUT /tickets/:id/status` | ✅ | ✅ | ✅ |
+  | `POST /tickets/workflow/reopen` | — | ✅ | — |
+  | **`PUT /tickets/:id`** | ❌ | ❌ | ❌ |
+
+  三处失联：
+  1. **重开**（`resolved → open/in_progress`）：`sla_states` 停留 `met|breached` 且 `resolved_at` 非空 → `FindOverdueAggregateIDs` 只扫 `status=active`，该工单**永久退出逾期列表与看板分母**；下一次解决还会被 `RecordResolutionInTx` 的「已 resolved 幂等早退」吞掉（`service/sla/store.go:348`），SLA 计时彻底失联。
+  2. **解决**（`→ resolved`）：`sla_states` 停留 `active`，解决后的工单仍被逾期扫描当作未解决计入分母。
+  3. **关闭**（`→ closed`）：BPMN 流程实例不终止、遗留待办不取消——**F1 同构形态**（`ebc01a701` 修过 `/close` 与 `/status` 两个入口，本入口被漏掉），表现为「工单已关闭却不断冒出新待办」。
+
+  属「API 200 但数据库状态错误 / 权威事实与业务事实分叉」，直接卡死场景 A（企业 IT 服务台）的 SLA 与流程闭环。
+- **复现步骤**：① 造 `status=resolved` 且 `sla_states.status=met` + `resolved_at` 非空、解决截止时间已过的工单；② `PUT /api/v1/tickets/:id` body `{"status":"open","version":<v>}` → 200，工单变 `open`；③ 读回 `sla_states` → 仍 `met` + `resolved_at` 非空；④ `FindOverdueAggregateIDs` → 该工单**不在**列表中；⑤ 再次 `PUT {"status":"resolved"}` → `RecordResolutionInTx` 因 `resolved_at` 非空**早退**，SLA 永不收口。关闭路径同理：`PUT {"status":"closed"}` 后 BPMN 实例仍 `running`、待办仍可完成。
+- **根因**：收敛点虽落在 service 层（对），但**分派逻辑只覆盖「专用状态入口」**（`ResolveTicket` / `CloseTicket` / `UpdateStatus` / `workflow/reopen`），通用更新入口 `Update` 自带 `status` 字段却未走分派。逐个 handler 补必漏——与 r59/r45 的判据同构：**「同一业务动作的多条路径必须对称」**。
+- **现网可达性**：非理论死路径。`itsm-frontend/src/components/ticket/TicketDetail.tsx:1325` 编辑表单含 `status` 字段 → `TicketApi.updateTicket` → `PUT /api/v1/tickets/:id`；`itsm-frontend/src/components/ticket/TicketKanban.tsx:196` 看板拖拽 → `updateTicket(ticket.id, { status: newStatus })` → 同一端点。
+- **修复**：`handlers/ticket/service.go` 新增 `applyUpdate`，把 `Update` 的写面按「本次是否改变工单状态」分派到与其它入口**同一条**收敛路径——`→ closed` 走 `closeWithWorkflowTermination`（拿事务 client 终止 BPMN 实例）；`→ resolved` 走 `ResolveTicketWithTxHook` + `slaResolutionHook`（SLA 收口与状态写入同事务）；`→ open/in_progress` 且属重开走 `ReopenTicketWithTxHook` + `ReopenTx`（SLA 复原与状态写入同事务）；状态未变或其余状态回落普通 `repo.Update`。零 schema / 迁移 / 路由 / 权限码 / API 契约 / 前端变更。
+- **回归**：`handlers/ticket/update_sla_symmetry_test.go` 4 例——重开后清 `resolved_at`、回 `active`、**重新进入逾期扫描分母**（闭环断言）；解决后写入 `resolved_at`、退出 `active`、**不再出现在逾期列表**（闭环断言）；SLA hook 失败时整笔状态写入回滚（不留「工单已 resolved 但 SLA 仍 active」的半截事实）；写 closed 必须经事务钩子并终止 BPMN 实例、终止器拿到**事务 client**（F1 同构锁）。
+- **r95b 补强（Codex 自动评审两发现，均成立）**：① **生命周期分派丢弃同请求提交的其它字段**——r95 的 `applyUpdate` 分派到三个 **status-only** 钩子，它们各自构造只含 `Status`/`Version`（解决时另加 `Resolution`）的新 params，同请求提交的 title/description/priority/assignee/category/formFields 全部被丢弃而 API 返回 200（假成功）；现网载荷=详情页编辑表单（`TicketDetail.tsx` 的 status 下拉与 title/priority 同表单提交）。② **丢失客户端 version，stale 写入被静默放行**——r95 三个分派分支都传 `current.Version`（服务端刚读到的版本），CAS 永远命中，而旧 `repo.Update` 用 `params.Version` 会返回 409；分派等于把乐观锁从「客户端版本」降级成「无条件覆盖」，过期客户端可覆盖别人刚做的生命周期决策。**修复**：新增窄契约 `TxTicketLifecycleUpdater`（`UpdateTicketWithTxHook`）+ `TxTicketLifecycleHook`，由 `EntRepository` 走底层 `TransactionalUpdater.UpdateWithTxHook` 携带**完整 UpdateParams** 与**客户端 version**，在同一事务内既写全部字段又执行 SLA/流程钩子；`applyUpdate` 三个分支统一改走它。**回归**：新增三例——解决分支字段保全（标题+优先级+解决方案全部落库且 SLA 收口语义不变）、关闭分支字段保全、stale version 解决写入必须 409 且状态不得被推进。三路反向验证（退回普通更新 / 模拟 status-only 丢字段 / 放行 stale version）各自精确红在对应断言，`cp`+`cmp` 逐字恢复，哨兵=0。零 schema/迁移/路由/权限码/API/前端。补强后的不变式：**同一业务动作的每条路径，必须在同一事务里写入「客户端提交的完整字段集 + 客户端提交的 version」，并在该事务内完成权威副作用。** 详见 `docs/audit/product-audit.md` §16。
+- **验收证据**：**V4.0 r95 已修复（r95b 补强），待 PR 审批**。四例红前置精确红于「重开后必须清除 SLA 权威解决时间戳」「解决后必须写入 SLA 权威解决时间戳」「hook 失败不得返回成功」；三路反向注入（中和 closed 分支 / 中和 resolved 分支 / 中和重开分支）各自精确红在对应断言，`cp`+`cmp` 逐字恢复，哨兵=0。`handlers/ticket` 整包 1.5s 全绿；`internal/services` 101s / `internal/layering` / `service/sla` 全绿；`go build ./...` EXIT=0、vet 通过、gofumpt 零命中。详见 `docs/audit/product-audit.md` §15。
 ## QA-0340 — 自动化规则「智能分配 / 发送通知」生产装配遗漏（P1，规则静默失效）
 
 - **影响范围**：工单自动化交付（场景 A 服务台）。前端 `admin/tickets/automation-rules/page.tsx` 把 `auto_assign`（智能分配）、`send_notification`（发送通知）作为可选动作暴露给运营，后端 `TicketAutomationRuleService.executeActions` 对应分支有完整实现，但都包在 `if s.assignmentService != nil` / `if s.notificationService != nil` 内。组合根 `NewApplication` 构造自动化规则服务后从未注入这两个依赖，全仓无生产调用点 → 生产上两字段恒 nil：规则保存成功、页面显示已启用，却既不分配也不通知、无任何日志。
