@@ -70,7 +70,7 @@
     "rehype-sanitize": "^6.0.0",
     "remark-gfm": "^4.0.1",
     "tailwind-merge": "^3.7.3",
-    "zustand": "^5.0.14"
+    "zustand": "^5.1.0"
   },
   "devDependencies": {
     "@dnd-kit/core": "^6.3.1",
