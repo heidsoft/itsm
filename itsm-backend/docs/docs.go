@@ -11098,6 +11098,12 @@ const docTemplate = `{
                         "description": "状态筛选(draft|published)",
                         "name": "status",
                         "in": "query"
+                    },
+                    {
+                        "type": "string",
+                        "description": "评审阶段(draft|under_review|approved|rejected)",
+                        "name": "reviewStatus",
+                        "in": "query"
                     }
                 ],
                 "responses": {
@@ -11547,7 +11553,7 @@ const docTemplate = `{
                         "required": true
                     },
                     {
-                        "description": "{comment?: string}",
+                        "description": "{comment?: string, expectedUpdatedAt?: RFC3339}",
                         "name": "body",
                         "in": "body",
                         "schema": {
@@ -11567,7 +11573,7 @@ const docTemplate = `{
                                     "type": "object",
                                     "properties": {
                                         "data": {
-                                            "$ref": "#/definitions/dto.KnowledgeArticleResponse"
+                                            "$ref": "#/definitions/dto.KnowledgeArticleReviewResult"
                                         }
                                     }
                                 }
@@ -11616,7 +11622,7 @@ const docTemplate = `{
                         "required": true
                     },
                     {
-                        "description": "{comment: string(必填)}",
+                        "description": "{comment: string(必填), expectedUpdatedAt?: RFC3339}",
                         "name": "body",
                         "in": "body",
                         "required": true,
@@ -11637,7 +11643,7 @@ const docTemplate = `{
                                     "type": "object",
                                     "properties": {
                                         "data": {
-                                            "$ref": "#/definitions/dto.KnowledgeArticleResponse"
+                                            "$ref": "#/definitions/dto.KnowledgeArticleReviewResult"
                                         }
                                     }
                                 }
@@ -11686,7 +11692,7 @@ const docTemplate = `{
                         "required": true
                     },
                     {
-                        "description": "{comment?: string}",
+                        "description": "{comment?: string, expectedUpdatedAt?: RFC3339}",
                         "name": "body",
                         "in": "body",
                         "schema": {
@@ -11706,7 +11712,7 @@ const docTemplate = `{
                                     "type": "object",
                                     "properties": {
                                         "data": {
-                                            "$ref": "#/definitions/dto.KnowledgeArticleResponse"
+                                            "$ref": "#/definitions/dto.KnowledgeArticleReviewResult"
                                         }
                                     }
                                 }
@@ -11755,7 +11761,7 @@ const docTemplate = `{
                         "required": true
                     },
                     {
-                        "description": "{comment?: string}",
+                        "description": "{comment?: string, expectedUpdatedAt?: RFC3339}",
                         "name": "body",
                         "in": "body",
                         "schema": {
@@ -11775,7 +11781,7 @@ const docTemplate = `{
                                     "type": "object",
                                     "properties": {
                                         "data": {
-                                            "$ref": "#/definitions/dto.KnowledgeArticleResponse"
+                                            "$ref": "#/definitions/dto.KnowledgeArticleReviewResult"
                                         }
                                     }
                                 }
@@ -11824,7 +11830,7 @@ const docTemplate = `{
                         "required": true
                     },
                     {
-                        "description": "{comment?: string}",
+                        "description": "{comment?: string, expectedUpdatedAt?: RFC3339}",
                         "name": "body",
                         "in": "body",
                         "schema": {
@@ -11844,7 +11850,7 @@ const docTemplate = `{
                                     "type": "object",
                                     "properties": {
                                         "data": {
-                                            "$ref": "#/definitions/dto.KnowledgeArticleResponse"
+                                            "$ref": "#/definitions/dto.KnowledgeArticleReviewResult"
                                         }
                                     }
                                 }
@@ -15608,6 +15614,12 @@ const docTemplate = `{
                     },
                     "500": {
                         "description": "Internal Server Error",
+                        "schema": {
+                            "$ref": "#/definitions/common.Response"
+                        }
+                    },
+                    "503": {
+                        "description": "Service Unavailable",
                         "schema": {
                             "$ref": "#/definitions/common.Response"
                         }
@@ -20172,7 +20184,7 @@ const docTemplate = `{
                     },
                     {
                         "type": "integer",
-                        "default": 20,
+                        "default": 10,
                         "description": "页长",
                         "name": "pageSize",
                         "in": "query"
@@ -29044,12 +29056,106 @@ const docTemplate = `{
                 "lastReviewedAt": {
                     "type": "string"
                 },
+                "publishedVersion": {
+                    "type": "integer"
+                },
                 "reviewIntervalDays": {
                     "type": "integer"
                 },
                 "reviewStatus": {
                     "description": "评审状态（draft / under_review / approved / rejected），与 Status 是两条\n独立的轴：Status 由 is_published 派生（草稿 vs 已发布），评审状态描述\n内容是否过审。发布门禁要求 review_status == approved，而历史数据里存在\n「未过评审就已发布」的文章，所以两者都不能靠另一个推出来。\n此前响应里根本没有这个字段：库里有 under_review 的文章，API 消费者却\n只能看到 status=draft，无法判断「卡在评审中」还是「只是没发布」，\n也无法预判 /publish 会不会被 409 拒绝。",
                     "type": "string"
+                },
+                "sourceProblemId": {
+                    "description": "来源追溯：文章由哪个问题沉淀而来；空 = 手工创建",
+                    "type": "integer"
+                },
+                "status": {
+                    "type": "string"
+                },
+                "tags": {
+                    "type": "array",
+                    "items": {
+                        "type": "string"
+                    }
+                },
+                "tenantId": {
+                    "type": "integer"
+                },
+                "title": {
+                    "type": "string"
+                },
+                "updatedAt": {
+                    "type": "string"
+                },
+                "validFrom": {
+                    "description": "知识可引用性 L1：时效性",
+                    "type": "string"
+                },
+                "validUntil": {
+                    "type": "string"
+                },
+                "views": {
+                    "type": "integer"
+                }
+            }
+        },
+        "dto.KnowledgeArticleReviewResult": {
+            "type": "object",
+            "properties": {
+                "author": {
+                    "type": "string"
+                },
+                "authorId": {
+                    "type": "integer"
+                },
+                "authorName": {
+                    "type": "string"
+                },
+                "authorityLevel": {
+                    "description": "知识可引用性 L2：权威性",
+                    "type": "integer"
+                },
+                "category": {
+                    "type": "string"
+                },
+                "content": {
+                    "type": "string"
+                },
+                "createdAt": {
+                    "type": "string"
+                },
+                "freshness": {
+                    "$ref": "#/definitions/dto.KnowledgeFreshness"
+                },
+                "id": {
+                    "type": "integer"
+                },
+                "isPublished": {
+                    "description": "IsPublished 与 Status 同源，但显式透出布尔值，避免 API 消费者靠字符串\n反推可见性（历史响应里该字段恒为 null）。",
+                    "type": "boolean"
+                },
+                "lastReviewedAt": {
+                    "type": "string"
+                },
+                "publishedVersion": {
+                    "type": "integer"
+                },
+                "reviewComment": {
+                    "type": "string"
+                },
+                "reviewIntervalDays": {
+                    "type": "integer"
+                },
+                "reviewStatus": {
+                    "description": "评审状态（draft / under_review / approved / rejected），与 Status 是两条\n独立的轴：Status 由 is_published 派生（草稿 vs 已发布），评审状态描述\n内容是否过审。发布门禁要求 review_status == approved，而历史数据里存在\n「未过评审就已发布」的文章，所以两者都不能靠另一个推出来。\n此前响应里根本没有这个字段：库里有 under_review 的文章，API 消费者却\n只能看到 status=draft，无法判断「卡在评审中」还是「只是没发布」，\n也无法预判 /publish 会不会被 409 拒绝。",
+                    "type": "string"
+                },
+                "reviewedAt": {
+                    "type": "string"
+                },
+                "reviewerId": {
+                    "type": "integer"
                 },
                 "sourceProblemId": {
                     "description": "来源追溯：文章由哪个问题沉淀而来；空 = 手工创建",
@@ -32192,6 +32298,10 @@ const docTemplate = `{
                 "lastError": {
                     "type": "string"
                 },
+                "manualDeliveryTarget": {
+                    "description": "详情页可选的人工履约目标，实际提交仍校验写权限和服务端状态机。",
+                    "type": "string"
+                },
                 "needsPublicIp": {
                     "type": "boolean"
                 },
@@ -34622,7 +34732,7 @@ const docTemplate = `{
 
 // SwaggerInfo holds exported Swagger Info so clients can modify it
 var SwaggerInfo = &swag.Spec{
-	Version:          "1.6.73",
+	Version:          "1.6.74",
 	Host:             "",
 	BasePath:         "/api/v1",
 	Schemes:          []string{},
