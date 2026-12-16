@@ -11,6 +11,7 @@ import (
 	"itsm-backend/common"
 	"itsm-backend/dto"
 	"itsm-backend/ent"
+	"itsm-backend/ent/asset"
 	"itsm-backend/ent/assetlicense"
 	"itsm-backend/ent/user"
 
@@ -42,8 +43,31 @@ func NewAssetLicenseService(client *ent.Client, logger *zap.SugaredLogger) *Asse
 	}
 }
 
+// validateAssetReference 校验许可证关联的资产必须属于当前租户。
+// asset_id 是无 FK edge 的整数字段，写入前必须按租户查存在性，否则本租许可证
+// 会指向他租资产并保持 HTTP 200（与资产写入面同源）。
+func (s *AssetLicenseService) validateAssetReference(ctx context.Context, tenantID int, assetID *int) error {
+	if assetID == nil {
+		return nil
+	}
+	if *assetID <= 0 {
+		return common.NewValidationError("关联资产 ID 必须为正整数", nil)
+	}
+	owned, err := s.client.Asset.Query().Where(asset.ID(*assetID), asset.TenantIDEQ(tenantID)).Exist(ctx)
+	if err != nil {
+		return fmt.Errorf("校验关联资产失败: %w", err)
+	}
+	if !owned {
+		return common.NewValidationError("关联资产不存在或不属于当前租户", nil)
+	}
+	return nil
+}
+
 // CreateLicense 创建许可证
 func (s *AssetLicenseService) CreateLicense(ctx context.Context, req *dto.CreateLicenseRequest, tenantID int) (*dto.LicenseResponse, error) {
+	if err := s.validateAssetReference(ctx, tenantID, req.AssetID); err != nil {
+		return nil, err
+	}
 	licenseEntity, err := s.client.AssetLicense.Create().
 		SetName(req.Name).
 		SetDescription(req.Description).
@@ -154,6 +178,10 @@ func (s *AssetLicenseService) UpdateLicense(ctx context.Context, id, tenantID in
 		}
 		s.logger.Errorw("Failed to get license", "error", err, "license_id", id)
 		return nil, fmt.Errorf("failed to get license: %w", err)
+	}
+
+	if err := s.validateAssetReference(ctx, tenantID, req.AssetID); err != nil {
+		return nil, err
 	}
 
 	if req.UsedQuantity != nil {

@@ -84,7 +84,8 @@ func (h *Handler) CreateAsset(c *gin.Context) {
 	asset, err := h.svc.CreateAsset(c.Request.Context(), &req, tenantID)
 	if err != nil {
 		h.logger.Errorw("Create asset failed", "error", err, "tenant_id", tenantID)
-		common.FailWithErr(c, err, "操作失败")
+		// 关联对象越界是领域校验错误，必须透出可操作文案；未分类错误仍回落 generic。
+		common.RespondError(c, err, "操作失败")
 		return
 	}
 	common.Success(c, asset)
@@ -140,7 +141,7 @@ func (h *Handler) UpdateAsset(c *gin.Context) {
 	asset, err := h.svc.UpdateAsset(c.Request.Context(), assetID, tenantID, &req)
 	if err != nil {
 		h.logger.Errorw("Update asset failed", "error", err, "asset_id", assetID)
-		common.FailWithErr(c, err, "操作失败")
+		common.RespondError(c, err, "操作失败")
 		return
 	}
 	if asset == nil {
@@ -173,7 +174,7 @@ func (h *Handler) UpdateAssetStatus(c *gin.Context) {
 	asset, err := h.svc.UpdateAssetStatus(c.Request.Context(), assetID, tenantID, string(req.Status), req.AssignedTo)
 	if err != nil {
 		h.logger.Errorw("Update asset status failed", "error", err, "asset_id", assetID)
-		common.FailWithErr(c, err, "操作失败")
+		common.RespondError(c, err, "操作失败")
 		return
 	}
 	if asset == nil {
@@ -254,7 +255,7 @@ func (h *Handler) AssignAsset(c *gin.Context) {
 			common.Fail(c, common.NotFoundCode, "资产不存在")
 			return
 		}
-		common.FailWithErr(c, err, "操作失败")
+		common.RespondError(c, err, "操作失败")
 		return
 	}
 	common.Success(c, asset)
@@ -333,7 +334,7 @@ func (h *Handler) CreateLicense(c *gin.Context) {
 	license, err := h.licenseSvc.CreateLicense(c.Request.Context(), &req, tenantID)
 	if err != nil {
 		h.logger.Errorw("Create license failed", "error", err, "tenant_id", tenantID)
-		common.FailWithErr(c, err, "操作失败")
+		common.RespondError(c, err, "操作失败")
 		return
 	}
 	common.Success(c, license)

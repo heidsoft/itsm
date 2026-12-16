@@ -23,6 +23,18 @@
 > r73 更新：本轮基于 `origin/main@bd4365515`，新增 QA-0323（系统配置批量保存假成功 / 半提交）。
 > r84 更新：本轮基于 `origin/main@42555c9a0`，登记并修复 QA-0326（全非法工作日配置导致 SLA 截止时间无限循环挂死，P0）。
 > r83 更新：本轮基于 `origin/main@42555c9a0`，新增 QA-0329（评分业务拒绝文案被吞成「操作失败」）。
+> r97 更新：本轮基于 `origin/main@f8442819c`，新增 QA-0338（资产/许可证请求体夹带他租关联 ID，API 200 但落库跨租引用）。
+
+## QA-0338 — 资产/许可证关联对象缺少租户校验（P1，跨租户引用写入 + 200 假成功）
+
+- **严重程度**：P1（P0-04 租户数据边界 + 「API 成功但数据库状态不正确」；影响场景 B/C 设备↔CMDB↔许可证一致性）。
+- **影响范围**：`POST /api/v1/assets`、`PUT /api/v1/assets/:id`、`PUT /api/v1/assets/:id/status`、`PUT /api/v1/assets/:id/assign`（`asset:{write,delete}`）；`POST /api/v1/licenses`、`PUT /api/v1/licenses/:id`（`license:{write}`）。`Asset.ci_id/assigned_to/parent_asset_id` 与 `AssetLicense.asset_id` 均为普通整数字段，写前无租户谓词。
+- **复现步骤**：① 建租户 A/B，各自有用户、资产与 CI；② 租户 A 管理员 `POST /assets {"assetNumber":"X","name":"X","ciId":<B的CI>}` → 修复前 200，库里 A 资产 `ci_id` 指向 B 的 CI；③ 同法夹带 `assignedTo=<B用户>`、`parentAssetId=<B资产>`、`assetId=<B资产>` 均 200；④ `PUT /assets/:id/assign` 指派他租用户同样 200。
+- **根因**：服务层只校验「目标行属于本租」，请求体携带的关联对象 ID 直接进 `SetNillableCiID/SetNillableAssignedTo/SetNillableParentAssetID/SetNillableAssetID`；handler 用 `FailWithErr` 即使有领域错误也会吞掉文案。
+- **涉及代码**：`itsm-backend/handlers/asset/service.go`、`license_service.go`、`handler.go`。零 schema/迁移/路由/权限码/API 契约/前端变更；未改 C.6.4 计数（无 `internal/services` 新增文件）。
+- **修复**：新增 `validateTenantOwnedReferences` / `validateAssetReference`，所有关联 ID 写入前在请求租户内按实体 ID + `TenantIDEQ` 查存在性，非正整数或跨租/不存在即 400 + 可操作文案，零写入；五个 handler 错误分支改 `RespondError` 透出领域文案，未分类错误仍回落 generic。
+- **回归用例**：并入既有 `handlers/asset/cross_tenant_http_test.go`：`TestAssetPayloadReferenceTenantScope`（5 子例：建单三种他租引用、更新/指派拒绝且零副作用、同租引用正控制）与 `TestLicenseAssetReferenceTenantScope`（3 子例：创建拒绝、更新拒绝且原值不变、同租正控制）。
+- **验收证据**：修复前 6 个负向子例精确红（全为 200 + 跨租 ID 已落库），正控制绿；反向注入移除四个租户谓词（`MATCH_COUNT=1`，可编译）6 个负向子例再红、正控制仍绿；`cp`+`cmp` 逐字恢复后整包 `go test ./handlers/asset -count=1` EXIT=0（1.416s）。详见 `test-coverage-matrix.md` §16 与 `release-gates.md` r97 增补。
 > r94 更新：本轮基于 `origin/main@f8442819c`，新增 QA-0336（规则自动分派把工单派给跨租户/已停用用户）。
 
 ## QA-0336 — 规则自动分派把工单指派给跨租户/停用用户（P1，API 200 但 DB 悬空引用 / P0-01+P0-04）

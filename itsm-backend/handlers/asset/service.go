@@ -11,6 +11,8 @@ import (
 	"itsm-backend/dto"
 	"itsm-backend/ent"
 	"itsm-backend/ent/asset"
+	"itsm-backend/ent/configurationitem"
+	"itsm-backend/ent/user"
 
 	"go.uber.org/zap"
 )
@@ -33,8 +35,58 @@ func NewAssetService(client *ent.Client, logger *zap.SugaredLogger) *AssetServic
 	}
 }
 
+// validateTenantOwnedReferences 校验请求体引用的实体必须属于当前租户。
+//
+// ci_id / assigned_to / parent_asset_id 都是普通整数字段（ci_id 虽有 edge，
+// 但写入时不经 edge 的租户边界）；只校验目标资产属于本租并不足以挡住「请求体
+// 夹带他租 ID」——那会写入一条本租资产指向他租对象的记录，API 仍回 200。
+// 这里沿用 CMDB 认证任务与变更评审组成员的口径：租户内查不到即 fail-closed。
+func (s *AssetService) validateTenantOwnedReferences(ctx context.Context, tenantID int, ciID, assigneeID, parentAssetID *int) error {
+	if ciID != nil {
+		if *ciID <= 0 {
+			return common.NewValidationError("关联配置项 ID 必须为正整数", nil)
+		}
+		owned, err := s.client.ConfigurationItem.Query().
+			Where(configurationitem.ID(*ciID), configurationitem.TenantIDEQ(tenantID)).Exist(ctx)
+		if err != nil {
+			return fmt.Errorf("校验关联配置项失败: %w", err)
+		}
+		if !owned {
+			return common.NewValidationError("关联的配置项不存在或不属于当前租户", nil)
+		}
+	}
+	if assigneeID != nil {
+		if *assigneeID <= 0 {
+			return common.NewValidationError("责任人 ID 必须为正整数", nil)
+		}
+		owned, err := s.client.User.Query().Where(user.ID(*assigneeID), user.TenantIDEQ(tenantID)).Exist(ctx)
+		if err != nil {
+			return fmt.Errorf("校验责任人失败: %w", err)
+		}
+		if !owned {
+			return common.NewValidationError("责任人不存在或不属于当前租户", nil)
+		}
+	}
+	if parentAssetID != nil {
+		if *parentAssetID <= 0 {
+			return common.NewValidationError("父资产 ID 必须为正整数", nil)
+		}
+		owned, err := s.client.Asset.Query().Where(asset.ID(*parentAssetID), asset.TenantIDEQ(tenantID)).Exist(ctx)
+		if err != nil {
+			return fmt.Errorf("校验父资产失败: %w", err)
+		}
+		if !owned {
+			return common.NewValidationError("父资产不存在或不属于当前租户", nil)
+		}
+	}
+	return nil
+}
+
 // CreateAsset 创建资产
 func (s *AssetService) CreateAsset(ctx context.Context, req *dto.CreateAssetRequest, tenantID int) (*dto.AssetResponse, error) {
+	if err := s.validateTenantOwnedReferences(ctx, tenantID, req.CIID, req.AssignedTo, req.ParentAssetID); err != nil {
+		return nil, err
+	}
 	assetEntity, err := s.client.Asset.Create().
 		SetAssetNumber(req.AssetNumber).
 		SetName(req.Name).
@@ -148,6 +200,10 @@ func (s *AssetService) UpdateAsset(ctx context.Context, id, tenantID int, req *d
 		return nil, fmt.Errorf("failed to get asset: %w", err)
 	}
 
+	if err := s.validateTenantOwnedReferences(ctx, tenantID, req.CIID, req.AssignedTo, req.ParentAssetID); err != nil {
+		return nil, err
+	}
+
 	update := assetEntity.Update()
 
 	if req.Name != nil {
@@ -237,6 +293,10 @@ func (s *AssetService) UpdateAssetStatus(ctx context.Context, id, tenantID int, 
 		}
 		s.logger.Errorw("Failed to get asset", "error", err, "asset_id", id)
 		return nil, fmt.Errorf("failed to get asset: %w", err)
+	}
+
+	if err := s.validateTenantOwnedReferences(ctx, tenantID, nil, assignedTo, nil); err != nil {
+		return nil, err
 	}
 
 	update := assetEntity.Update().SetStatus(status)
@@ -333,6 +393,10 @@ func (s *AssetService) AssignAsset(ctx context.Context, id, tenantID, userID int
 		}
 		s.logger.Errorw("Failed to get asset", "error", err, "asset_id", id)
 		return nil, fmt.Errorf("failed to get asset: %w", err)
+	}
+
+	if err := s.validateTenantOwnedReferences(ctx, tenantID, nil, &userID, nil); err != nil {
+		return nil, err
 	}
 
 	updated, err := assetEntity.Update().

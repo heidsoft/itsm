@@ -273,6 +273,9 @@ claim-once 去重用例仍绿。
 
 基于 `origin/main@42555c9a` 隔离树实测：`review:REVIEW` / `review:EREVIEW` 审批链步骤此前经评审组解析审批人时，成员行 `user_id`（无 FK edge 的整数字段）在历史脏数据场景下可指向他租用户，而无租户谓词的 `User.Get` 把他租 ID 与姓名注入本租审批链，外租人员成为本租变更的合法审批人；停用成员同样被当成可审批人。已改为查询用户时同时带 `TenantIDEQ` + `Active(true)`，与同文件兜底解析口径一致。判别性两例修复前精确红、反向注入（仅移除租户谓词）再次精确红、逐字恢复全绿；`internal/services` 整包 99.994s 全绿，build/vet/pinned gofumpt 通过。零 schema/迁移/路由/权限码/API 契约/前端变更。Gate 3/5/6 不变，Gate 4 仅补单点读面证据，不因本单点转绿。
 
+## 4.12 r97（资产/许可证关联对象租户边界，QA-0338）
+
+基于 `origin/main@f8442819c` 隔离树实测：资产与许可证写面此前只校验目标行属于当前租户，请求体夹带的 `ciId`/`assignedTo`/`parentAssetId`/`assetId` 直接落库，租户 A 可把资产/许可证指向租户 B 的 CI、用户、父资产或资产，接口仍返回 200（API 成功但数据库状态错误，P0-04 数据边界缺口）。现所有关联 ID 写入前按请求租户查存在性，跨租/不存在/非正整数一律 400 + 可操作文案且零写入，handler 用 `RespondError` 透出领域文案。8 子例回归（6 负向 + 2 正控制）修复前精确红、反向注入再红、逐字恢复后整包 EXIT=0；`go vet` / pinned gofumpt 通过。零 schema/迁移/路由/权限码/API 契约/前端变更。Gate 3/5/6 不变，Gate 4 仅补该写面单点证据，不因本单点转绿。
 ## 4.12 r96（BPMN 任务审计跨租户污染，QA-0337）
 
 基于 `origin/main@f8442819c` 隔离树实测：`RecordTaskAssigned` / `RecordTaskClaimed` / `RecordTaskCompletedWithClient` 三条任务级审计写入，原先以无租户谓词的 `ProcessInstance.Get` 结果反推审计归属。任务实例引用是无 FK edge 的整数字段，历史数据可指向他租实例；实测 A 租户操作人审计落在 B 租户（判别用例 `expected 1, actual 2`），实例不存在时还会写成 `tenant_id=0` 导致审计对所有租户不可见。现审计归属恒取已校验归属的 `task.TenantID`，实例键与定义 ID 仅在任务所属租户内解析，查不到时用不泄漏他租信息的占位值且保证审计不因字段校验失败而丢失。四例判别测试（3 红 + 1 正控制）修复前精确红，反向注入 3 例再红，`cp`+`cmp` 逐字恢复后 4/4 绿；三包 go test、build、vet、pinned gofumpt 全绿。零 schema/迁移/路由/权限码/API 契约/前端变更。Gate 3/5/6 不变，Gate 4 仅补该单点写面证据，两租户 IDOR 全矩阵仍未执行，总体仍**未达商业可交付**。
