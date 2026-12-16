@@ -522,6 +522,14 @@ fix(incident): keep business recovery confirmation retryable)
 | 静态门禁 | `go build -p 1 -ldflags='-s -w' ./...` EXIT=0；`go vet ./handlers/change_review/...` EXIT=0；pinned gofumpt v0.7.0 三文件零输出；`DOCS_GATE_ARGS=--strict make docs-gate` 8/8 |
 | 未执行 | 全仓 `go test ./...`、真实浏览器 E2E / 场景 A–G / 真实 PG 并发 / 空卷首装复跑 / 升级预检 / 备份恢复：本轮未执行，不标记 Passed |
 
+## 10. r94 执行记录（规则自动分派跨租户/停用被指派人 QA-0336）
+
+- **命令与环境**：隔离树 `origin/main@f8442819c`；`GOMAXPROCS=4 go test -p 1 ./internal/services/ -run TestRuleAutoAssignRejectsForeignAndInactiveAssignee -count=1`。
+- **用例**：4 子例（跨租户被指派人拒绝 / 停用被指派人拒绝 / 本租激活正控制 / auto-assign 入口降级），并入既有 `approval_service_auto_assignment_test.go`（C.6.4 产物面 388=388 不变）。
+- **RED**：修复前两入口精确红——`An error is expected but got nil`（跨租户/停用被指派人被接受）+ auto-assign 入口把他租 ID 写入 `assignee_id`（`Should not be: 2`）；正控制绿。
+- **反向注入**：把 `validateRuleAssignee` 的租户/激活拒绝中和为 `_ = ok`（`MATCH_COUNT=1`，保留 import 使用、可编译）→ 三子例精确红；`cp`+`cmp` 逐字恢复后 4/4 全绿。
+- **GREEN / 整包**：目标例 4/4 PASS；`internal/services` 整包 116.571s ok（首跑 110.992s 因 `TestTimerScheduler_ScheduleAndFire` 在满载下偶发「condition never satisfied」，单独重跑该例 PASS、整包重跑 PASS，非本批引入）、`handlers/assignment_smart` 0.166s ok。
+- **静态门禁**：`go vet` EXIT=0；pinned gofumpt v0.7.0 两文件零输出；C.6.4 产物面 388=388。E2E/场景 A–G/真实 PG 并发本轮未执行。
 
 ## r93 执行记录（Gate 4 两租户 IDOR 矩阵入口）
 

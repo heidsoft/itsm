@@ -231,6 +231,11 @@
 - Gate 4（安全）：仅补「评审组审批人解析」单点跨租户读面；**不转绿**——完整两租户 IDOR 负向矩阵（列表/搜索/导出/批量/异步/Agent 工具）仍未执行。
 - Gate 3/5/6：不变。场景 A–G、Playwright E2E、真实 PG、空卷首装复跑、升级预检、备份恢复本轮未执行。
 
+## r94 增补（QA-0336 规则自动分派跨租户/停用被指派人）
+
+- **Gate 1**：`go vet ./internal/services/ ./handlers/assignment_smart/` EXIT=0；pinned gofumpt v0.7.0 两文件零输出；C.6.4 产物面 388=388。整包 `go test -p 1 ./internal/services/` 116.571s ok、`./handlers/assignment_smart/` 0.166s ok（timer 时序用例满载偶发红已在隔离重跑排除，非本批引入）。全仓 `go build ./...` 本轮未单独执行（受冷树 ent 编译成本所限），按既有 Gate 1 基线条目保留。
+- **Gate 2**：工单自动分派两入口（绑定规则 + auto-assign）的被指派人归属/校验通过判别性回归；P0-01 工单责任人一致性、P0-04 跨租户引用注入单点收口。
+- **Gate 3/4/5/6**：不变——场景 A–G、Playwright E2E、两租户 IDOR 全矩阵、空卷首装复跑、升级预检、备份恢复本轮未执行；QA-0303 已合入 main，其余见 `defect-backlog.md`。
 
 ## r93 增补（Gate 4 可重复入口，隔离树 `fix/v4-r93-tenant-idor-matrix`）
 
