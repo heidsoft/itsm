@@ -23,12 +23,14 @@ import (
 // fakeEmailService 是可控的邮件服务替身：刻意不实现 ValidateConfig，
 // 因此被 ForgotPassword 视为「配置有效」，只用来验证发送成功/失败两条路径。
 type fakeEmailService struct {
-	sendErr error
-	sent    int
+	sendErr     error
+	sent        int
+	lastBaseURL string
 }
 
-func (f *fakeEmailService) SendPasswordResetEmail(_ context.Context, _ []string, _, _ string) error {
+func (f *fakeEmailService) SendPasswordResetEmail(_ context.Context, _ []string, _, baseURL string) error {
 	f.sent++
+	f.lastBaseURL = baseURL
 	return f.sendErr
 }
 
@@ -344,6 +346,28 @@ func TestService_ForgotPassword(t *testing.T) {
 		count, _ := fx.client.PasswordResetToken.Query().Count(fx.ctx)
 		assert.GreaterOrEqual(t, count, 1)
 	})
+}
+
+// TestService_ForgotPasswordUsesConfiguredBaseURL 锁定「重置链接源站来自配置」。
+// ForgotPassword 把 s.baseURL 传给 SendPasswordResetEmail，邮件模板据此拼出
+// <baseURL>/reset-password?token=...。若 baseURL 仍是 NewService 硬编码的
+// localhost:3000，生产用户点开链接会指向本机（QA-0339）。
+func TestService_ForgotPasswordUsesConfiguredBaseURL(t *testing.T) {
+	fx := newAuthFixture(t)
+	defer fx.client.Close()
+
+	fake := &fakeEmailService{}
+	fx.service.SetEmailService(fake)
+	fx.service.SetBaseURL("https://itsm.cloudmesh.top")
+
+	_, err := fx.service.ForgotPassword(fx.ctx, &dto.ForgotPasswordRequest{
+		Email:      "alice@example.com",
+		TenantCode: "test",
+	})
+	require.NoError(t, err)
+	require.Equal(t, 1, fake.sent)
+	require.Equal(t, "https://itsm.cloudmesh.top", fake.lastBaseURL,
+		"邮件里的重置链接源站必须等于配置值，而非硬编码 localhost")
 }
 
 // =====================================================================

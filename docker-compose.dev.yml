@@ -8,12 +8,13 @@
 # 若现有 JSON 已有其他配置，请只合并 registry-mirrors 字段，不要覆盖整个文件。
 # 镜像地址也可通过 .env 中的 *_IMAGE 变量覆盖，示例见 .env.dev.example。
 #
-# Core services (postgres, redis, minio, itsm-init, itsm-backend, itsm-frontend)
+# Core services (postgres, redis, itsm-init, itsm-backend, itsm-frontend)
 # start with a plain `docker compose -f docker-compose.dev.yml up -d` — no
 # --profile flag required.
 #
 # Optional components stay behind profiles:
-#   --profile ai          adds Ollama (local LLM)
+#   --profile storage     adds MinIO
+#   --profile ai          adds Guidance and Ollama (local LLM)
 #   --profile monitoring  adds Prometheus + Grafana
 #
 # The `dev` profile is still accepted for backwards compatibility but is no
@@ -84,7 +85,7 @@ services:
       POSTGRES_USER: itsm_user
       POSTGRES_PASSWORD: dev123
     ports:
-      - "55432:5432"
+      - "127.0.0.1:${DEV_POSTGRES_PORT:-55432}:5432"
     volumes:
       - postgres_dev_data:/var/lib/postgresql/data
     networks:
@@ -97,12 +98,12 @@ services:
     restart: unless-stopped
   # Redis 缓存（开发环境）
   redis:
-    # 国内网络默认使用 DaoCloud 代理；可通过 REDIS_IMAGE 切回官方源。
-    image: ${REDIS_IMAGE:-m.daocloud.io/docker.io/library/redis:7-alpine}
+    # 如需镜像代理，可通过 REDIS_IMAGE 覆盖。
+    image: ${REDIS_IMAGE:-redis:7-alpine}
     container_name: itsm-redis-dev
     hostname: redis
     ports:
-      - "6379:6379"
+      - "127.0.0.1:${DEV_REDIS_PORT:-6379}:6379"
     volumes:
       - redis_dev_data:/data
     networks:
@@ -115,14 +116,15 @@ services:
     restart: unless-stopped
   # MinIO 对象存储（开发环境，可选）
   minio:
+    profiles: ["storage"]
     # 国内网络默认使用 DaoCloud 代理；可通过 MINIO_IMAGE 切回官方源。
     image: ${MINIO_IMAGE:-m.daocloud.io/docker.io/minio/minio:latest}
     container_name: itsm-minio-dev
     hostname: minio
     command: server /data --console-address ":9001"
     ports:
-      - "9000:9000"
-      - "9001:9001"
+      - "127.0.0.1:9000:9000"
+      - "127.0.0.1:9001:9001"
     environment:
       MINIO_ROOT_USER: minioadmin
       MINIO_ROOT_PASSWORD: minioadmin123
@@ -239,7 +241,7 @@ services:
 
       # WebSocket upgrader 默认只允许 same-origin。前端在 3000 端口直连后端 8090,
       # 必须显式放行 origin,否则握手返回 403。
-      - WEBSOCKET_ALLOWED_ORIGINS=http://localhost:3000,http://127.0.0.1:3000,http://0.0.0.0:3000
+      - WEBSOCKET_ALLOWED_ORIGINS=http://localhost:${DEV_FRONTEND_PORT:-3000},http://127.0.0.1:${DEV_FRONTEND_PORT:-3000}
 
       # 对象存储
       - MINIO_ENDPOINT=http://minio:9000
@@ -262,7 +264,7 @@ services:
       - ENABLE_SWAGGER=true
       - ENABLE_CORS=true
       # CORS 白名单：开发环境允许前端 3000 以及常用调试端口；避免 TRAE 代理导致的 ERR_FAILED
-      - ITSM_CORS_ALLOWED_ORIGINS=http://localhost:3000,http://127.0.0.1:3000,http://0.0.0.0:3000
+      - ITSM_CORS_ALLOWED_ORIGINS=http://localhost:${DEV_FRONTEND_PORT:-3000},http://127.0.0.1:${DEV_FRONTEND_PORT:-3000}
       # GIN_MODE=debug -> gin.Mode() != release -> default echo reqOrigin; kept as defense in depth
       - GIN_MODE=debug
 
@@ -274,7 +276,7 @@ services:
       - NO_PROXY=
       - no_proxy=
     ports:
-      - "8090:8090"
+      - "127.0.0.1:${DEV_BACKEND_PORT:-8090}:8090"
     depends_on:
       postgres:
         condition: service_healthy
@@ -293,7 +295,7 @@ services:
           "CMD",
           "sh",
           "-c",
-          "http_proxy= https_proxy= HTTP_PROXY= HTTPS_PROXY= wget --no-verbose --tries=1 --spider http://localhost:8090/api/v1/health",
+          "http_proxy= https_proxy= HTTP_PROXY= HTTPS_PROXY= wget --no-verbose --tries=1 --spider http://127.0.0.1:8090/api/v1/readyz",
         ]
       interval: 10s
       timeout: 5s
@@ -303,6 +305,7 @@ services:
   # Guidance sidecar（受限 JSON 生成）。复用 itsm-ai-service：POST /triage 提供
   # 与后端 GuidanceClient 兼容的分类响应。开发环境直连 ollama 本地模型。
   itsm-ai-service:
+    profiles: ["ai"]
     build:
       context: ./itsm-ai-service
       dockerfile: Dockerfile
@@ -312,7 +315,7 @@ services:
       - SERVICE_HOST=0.0.0.0
       - SERVICE_PORT=8000
       - LOG_LEVEL=info
-      - CORS_ORIGINS=http://localhost:3000,http://itsm-frontend:3000
+      - CORS_ORIGINS=http://localhost:${DEV_FRONTEND_PORT:-3000},http://itsm-frontend:3000
       - LLM_PROVIDER=${LLM_PROVIDER:-ollama}
       - LLM_MODEL=${LLM_MODEL:-llama2}
       - LLM_BASE_URL=${LLM_ENDPOINT:-http://ollama:11434/v1}
@@ -344,16 +347,22 @@ services:
         - https_proxy=
     container_name: itsm-frontend-dev
     hostname: frontend
+    healthcheck:
+      test: ["CMD", "node", "scripts/dev-ready.mjs"]
+      start_period: 180s
+      interval: 30s
+      timeout: 50s
+      retries: 3
     environment:
       - NODE_ENV=development
-      - ITSM_BACKEND_URL=http://backend:8090
+      - ITSM_BACKEND_URL=http://itsm-backend:8090
       # 使用同源代理模式：浏览器请求 /api/v1/... 通过 Next.js 代理路由转发到后端
       # 这样避免了跨域 cookie (SameSite=Lax) 和 CORS 预检问题
       # - NEXT_PUBLIC_API_URL=http://localhost:8090
       - NEXT_PUBLIC_ENABLE_AI=true
       - NEXT_PUBLIC_ENABLE_SWAGGER=true
       # WebSocket 必须绕过 Next.js BFF(BFF 用 fetch,无法升级 WS 协议)
-      - NEXT_PUBLIC_WS_URL=ws://localhost:8090/api/v1/ws/notifications
+      - NEXT_PUBLIC_WS_URL=ws://localhost:${DEV_BACKEND_PORT:-8090}/api/v1/ws/notifications
       # dev server 启用 Turbopack（webpack 在 Docker VM 冷编译 /login 实测 89.5s）；
       # 置 0 可回退 webpack。不影响 next build（build 固定 NEXT_DISABLE_TURBOPACK=1）
       - NEXT_DEV_TURBOPACK=${NEXT_DEV_TURBOPACK:-1}
@@ -366,8 +375,7 @@ services:
       - NO_PROXY=
       - no_proxy=
     ports:
-      - "3000:3000"
-      - "9229:9229" # Node.js debug 端口
+      - "127.0.0.1:${DEV_FRONTEND_PORT:-3000}:3000"
     depends_on:
       itsm-backend:
         condition: service_healthy
@@ -388,7 +396,7 @@ services:
     container_name: itsm-ollama-dev
     hostname: ollama
     ports:
-      - "11434:11434"
+      - "127.0.0.1:11434:11434"
     volumes:
       - ollama_dev_data:/root/.ollama
     networks:
@@ -404,7 +412,7 @@ services:
     container_name: itsm-prometheus-dev
     hostname: prometheus
     ports:
-      - "9090:9090"
+      - "127.0.0.1:9090:9090"
     volumes:
       - ./monitoring/prometheus.yml:/etc/prometheus/prometheus.yml
       - prometheus_dev_data:/prometheus
@@ -421,7 +429,7 @@ services:
     container_name: itsm-grafana-dev
     hostname: grafana
     ports:
-      - "3001:3000"
+      - "127.0.0.1:3001:3000"
     environment:
       - GF_SECURITY_ADMIN_PASSWORD=${GRAFANA_ADMIN_PASSWORD:-admin123}
     volumes:
