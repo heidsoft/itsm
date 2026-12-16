@@ -538,3 +538,15 @@ fix(incident): keep business recovery confirmation retryable)
 | 包级结果 | `go test ./internal/services ./handlers/ticket ./handlers/assignment_smart ./handlers/ticket_workflow ./router -count=1` EXIT=0（110.075s / 1.910s / 0.206s / 1.365s / 13.886s） |
 | 静态门禁 | `go build ./...` EXIT=0；`go vet ./internal/services` EXIT=0；pinned gofumpt v0.7.0 三文件零输出 |
 | 证据口径 | SQLite 内存库 + 真实 ent；真实浏览器场景 A 复跑记录见 r98 证据包，未跑通前不标记 Passed；未执行全仓 `go test ./...`、真实 PG 并发、升级/备份恢复 |
+
+## §r102 QA-0342 变更单受指人归属回归
+
+| 项 | 证据 |
+|:---|:---|
+| 用例文件 | `handlers/change/assignee_tenant_guard_test.go` 4 例（真实 ent + SQLite 内存库，复用同包 `newTestService` 夹具） |
+| 覆盖 | ① 跨租户受指人拒绝且零写入；② 本租停用受指人拒绝且零写入；③ 本租在职放行（正控制）；④ 受指人未变化时停用不阻断普通字段编辑（边界） |
+| 修复前 | 2 负例精确红（`An error is expected but got nil`：跨租 / 停用 ID 均写入并返回成功），2 正控制绿 |
+| 反向注入 | `s.entClient == nil \|\| true`（`MATCH_COUNT=1`，可编译）→ 2 负例再精确红、正控制仍绿，判别力独立 |
+| 逐字恢复 | `cp` + `cmp` 逐字恢复，SHA256 一致，哨兵零命中 |
+| 包级结果 | `go test ./handlers/change/ -count=1` EXIT=0（5.562s，存量全绿） |
+| 证据口径 | 缺陷在同步 HTTP 写漏斗，集成测试以真实 ent 确定性复现；未执行 Playwright / 真实 PG 并发 / 场景 A–G |

@@ -13,6 +13,18 @@
 > r84 更新：本轮基于 `origin/main@42555c9a0`，登记并修复 QA-0326（全非法工作日配置导致 SLA 截止时间无限循环挂死，P0）。
 > r83 更新：本轮基于 `origin/main@42555c9a0`，新增 QA-0329（评分业务拒绝文案被吞成「操作失败」）。
 > r99 更新：本轮基于 `origin/main@f8442819c4`，新增 QA-0340（事件通用更新绕过解决/关闭/重开专用动作，SLA 与 BPMN 副作用失联）。
+> r102 更新：本轮基于 `origin/main@65e79e77d`，新增并修复 QA-0342（变更单受指人跨租户 / 停用写入，API 200 但 DB 状态错误）。
+
+## QA-0342 — 变更单受指人跨租户 / 停用写入（P1，API 200 但 DB 状态错误 + 跨租户身份泄漏）
+
+- **影响范围**：`POST /api/v1/changes/:id/assign`（路由 `router/change_routes.go:21`，权限 `change:write`）与共用写漏斗 `Service.UpdateChange`（`handlers/change/service.go`）。`change.assignee_id` 是 `field.Int(...).Optional()` 的裸整数、无 user FK edge。变更域此前对受指人没有任何同租户 / 在职校验——而 ticket / incident / problem 三域都有 `ValidateAssignee`（`internal/services/ticket_service.go:1385`、`incident_service.go:197`、`handlers/problem/service.go:393`）。
+- **复现步骤**：① 租户 A 的 super_admin 建一条 draft 变更；② `POST /changes/{id}/assign {"assigneeId": <租户B在职用户ID>}`（或本租户已停用用户 ID）；③ 修复前返回 200，响应 `assigneeId` 为该越界 ID；④ 查库 `changes.assignee_id=<越界 ID>`——变更单含风险快照 / 实施与回滚方案被静默指向他租员工或停用账号，详情/列表的 `assigneeName` 因 `hydrateUsers` 租户过滤而为空（跨租时），处理人永远看不到该变更（停用时），闭环断裂。
+- **根因**：`AssignChange` handler 把请求体 `AssigneeID` 原样塞进 `existing` 后调 `UpdateChange`，后者只校验写权限（`datascope.CanWriteResource`，super_admin 恒真）与受影响 CI 归属，唯独漏掉受指人归属 / 在职校验；裸整数字段 + 无 FK 让越界 ID 直接落库。
+- **涉及代码**：`itsm-backend/handlers/change/service.go`（新增 `validateAssignee`（requested/stored/tenantID）并在 `UpdateChange` 写入前调用，新增 `ent/user` import）。零 schema / 迁移 / 路由 / 权限码 / API 契约 / 前端变更。
+- **修复**：受指人实际变化（新指派或改派，与 stored 不同）时才校验：`id>0` + `User.Query().Where(ID, TenantIDEQ, ActiveEQ(true)).Exist()`，缺失返回可操作 400/4000 文案并点名 ID；查询失败 fail-closed（409 + 稍后重试）；受指人未变化（历史脏数据 / 后来停用的老受理人）跳过，不阻断无关字段编辑；`entClient==nil` 属 legacy/单测装配跳过（生产组合根恒注入）。
+- **回归用例**：`handlers/change/assignee_tenant_guard_test.go` 4 例——① 跨租户受指人拒绝且零写入；② 本租户停用受指人拒绝且零写入；③ 本租在职受指人照常指派（正控制）；④ 受指人未变化时停用不阻断普通字段编辑（边界）。真实 ent + SQLite 内存库，复用同包 `newTestService` 夹具。
+- **验收证据**：修复前 2 负例精确红（`An error is expected but got nil`）、2 正控制绿；反向注入关闭守卫（`s.entClient == nil || true`，`MATCH_COUNT=1` 可编译）后 2 负例再精确红、正控制仍绿；`cp`+`cmp` 逐字恢复（SHA256 一致）、哨兵零命中。修复后 `go test ./handlers/change/ -count=1` 整包 5.562s EXIT=0（含存量全绿）；build/vet/pinned gofumpt v0.7.0/docs-gate --strict 见质量报告。
+
 
 ## QA-0340 — 事件通用更新绕过解决/关闭/重开专用动作（P1，API 200 但 SLA/BPMN/审计副作用失联）
 
