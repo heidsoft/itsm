@@ -522,6 +522,19 @@ fix(incident): keep business recovery confirmation retryable)
 | 静态门禁 | `go build -p 1 -ldflags='-s -w' ./...` EXIT=0；`go vet ./handlers/change_review/...` EXIT=0；pinned gofumpt v0.7.0 三文件零输出；`DOCS_GATE_ARGS=--strict make docs-gate` 8/8 |
 | 未执行 | 全仓 `go test ./...`、真实浏览器 E2E / 场景 A–G / 真实 PG 并发 / 空卷首装复跑 / 升级预检 / 备份恢复：本轮未执行，不标记 Passed |
 
+## 9. r93 执行记录（分派规则畸形 actions：保存假成功 + 执行 panic，QA-0335）
+
+> 隔离树 `fix/v4-r93-scoped-hardening`，基线 `origin/main@f8442819c4`（未合并、未部署）。
+
+| 命令 / 注入 | 环境 | 结果 | 备注 |
+|:---|:---|:---|:---|
+| `GOMAXPROCS=2 go test ./internal/services/ -run 'TestAssignmentRuleMalformedActionsNoPanic\|TestCreateAssignmentRuleRejectsMalformedActions' -count=1 -v` | 修复前 | **FAIL / EXIT=1** | 2 子例 panic（`interface conversion: interface {} is float64, not []interface {}` / `... is string, not float64`），1 例「An error is expected but got nil」——坏规则被成功落库 |
+| `GOMAXPROCS=2 go test ./handlers/assignment_smart/ -run TestAssignmentRuleMalformedActionsHttpHonesty -count=1 -v` | 修复前 | **FAIL / EXIT=1** | POST 规则返回 200 + `{"code":0,"message":"success",...}`，畸形 actions 已持久化 |
+| 反向注入：从 `executeRuleAction` 与 `CreateAssignmentRule` 分别移除 `validateAssignmentRuleActions` 调用（各 `MATCH_COUNT=1`，可编译） | 修复后 | **FAIL / EXIT=1** | 服务层 panic + 假成功精确红；HTTP 层再红在 `expected: 400 actual: 200` |
+| `cp` + `cmp` 逐字恢复两生产文件 | 恢复 | **BYTE_IDENTICAL**，注入标记 0 | — |
+| `GOMAXPROCS=2 go test ./internal/services/ ./handlers/assignment_smart/ -count=1` | 修复后 | **PASS / EXIT=0** | `internal/services` 101.757s；`handlers/assignment_smart` 0.234s（含既有规则生命周期用例） |
+| 静态门禁（build / vet / gofumpt / docs-gate） | 修复后 | 见本轮质量报告 | C.6.4 产物面 388=388（未新建 `internal/services/*.go`） |
+| 未执行 | 全仓 `go test ./...`、Playwright E2E、场景 A–G、真实 PG 并发、空卷首装复跑、升级预检、备份恢复、两租户 IDOR 全矩阵：本轮未执行，不标记 Passed |
 ## r92 执行记录（通知偏好批量保存原子性 QA-0334）
 
 > 隔离树 `fix/v4-r92-scoped-hardening`，基线 `origin/main@ae55ad674`（未合并、未部署）。

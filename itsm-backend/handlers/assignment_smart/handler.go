@@ -159,7 +159,9 @@ func (h *Handler) CreateAssignmentRule(c *gin.Context) {
 	rule, err := h.ruleService.CreateAssignmentRule(c.Request.Context(), &req, tenantID)
 	if err != nil {
 		h.logger.Errorw("Failed to create assignment rule", "error", err, "tenant_id", tenantID)
-		common.FailWithErr(c, err, "操作失败")
+		// 畸形 actions 是带可操作文案的 400 领域错误；FailWithErr 会把它
+		// 压成「操作失败」，操作员无从知道该改哪个字段（QA-0335）。
+		common.RespondError(c, err, "创建分配规则失败")
 		return
 	}
 
@@ -187,7 +189,8 @@ func (h *Handler) UpdateAssignmentRule(c *gin.Context) {
 	rule, err := h.ruleService.UpdateAssignmentRule(c.Request.Context(), ruleID, &req, tenantID)
 	if err != nil {
 		h.logger.Errorw("Failed to update assignment rule", "error", err, "rule_id", ruleID)
-		common.FailWithErr(c, err, "操作失败")
+		// 同 Create：领域校验文案必须透出，未分类错误仍只进日志。
+		common.RespondError(c, err, "更新分配规则失败")
 		return
 	}
 

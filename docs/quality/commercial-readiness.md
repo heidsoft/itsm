@@ -261,6 +261,13 @@ claim-once 去重用例仍绿。
 基于 `origin/main@bd4365515` 隔离树实测：`DELETE /api/v1/cmdb/cis/batch` 曾在一批里只要有一条 retire 失败就整笔回滚、一条未删，却仍把回滚前已 retire 的条数计入 `successCount` 返回 200（API 成功但数据库状态错误）。已改为回滚成功后将 `successCount` 归零，与同文件 `BatchCreateCI`/`BatchUpdateCI` 的回滚语义一致。判别性用例修复前精确红、反向注入再次精确红、逐字恢复后两例全绿；`internal/services` 整包 105.345s 全绿、build/vet/pinned gofumpt 通过。零 schema/迁移/路由/权限码/API 契约/前端变更。Gate 3/5/6 不变，Gate 4 不因本单点转绿。
 
 
+## 4.12 r93（分派规则畸形 actions：保存假成功 + 执行 panic，QA-0335）
+
+- 本轮分支：`fix/v4-r93-scoped-hardening`（隔离 worktree，基于 `origin/main@f8442819c4`，未合并/未部署）。
+- 修复 QA-0335（P1）：`POST /api/v1/tickets/assignment-rules` 把任意 `actions` JSON 原样落库返回 200，但 `executeRuleAction` 对 `value` 的 unchecked type assertion 会在 `round_robin`/`load_balance` 配成标量或数组成员非数字时 panic，`auto-assign` / 规则试运行 / 自动化触发器均变 500 且工单未分派。现写面与执行面共用 `validateAssignmentRuleActions`，畸形配置写面 400/4000 + 可操作文案，历史坏规则执行返回原因不 panic；两个 handler 错误分支改用 `RespondError` 透出领域文案。零 schema / 迁移 / 路由 / 权限码 / API 契约 / 前端变更。
+- 验证：服务层 2 例（4 子例）+ HTTP 层 1 例，修复前精确红（2 处 panic + 200 假成功），反向注入两处校验各 `MATCH_COUNT=1` 再红，`cp`+`cmp` 逐字恢复；affected 两包 `go test` EXIT=0。build / vet / pinned gofumpt / docs-gate 见质量报告。
+- **本轮未执行**：场景 A–G、Playwright E2E、真实 PG 并发、空卷首装复跑、升级预检、备份恢复、两租户 IDOR 全矩阵；Gate 3/4/5/6 不变，总体仍非商业可交付。
+
 ## 4.11 r85（评审组审批人跨租户隔离，QA-0330）
 
 基于 `origin/main@42555c9a` 隔离树实测：`review:REVIEW` / `review:EREVIEW` 审批链步骤此前经评审组解析审批人时，成员行 `user_id`（无 FK edge 的整数字段）在历史脏数据场景下可指向他租用户，而无租户谓词的 `User.Get` 把他租 ID 与姓名注入本租审批链，外租人员成为本租变更的合法审批人；停用成员同样被当成可审批人。已改为查询用户时同时带 `TenantIDEQ` + `Active(true)`，与同文件兜底解析口径一致。判别性两例修复前精确红、反向注入（仅移除租户谓词）再次精确红、逐字恢复全绿；`internal/services` 整包 99.994s 全绿，build/vet/pinned gofumpt 通过。零 schema/迁移/路由/权限码/API 契约/前端变更。Gate 3/5/6 不变，Gate 4 仅补单点读面证据，不因本单点转绿。

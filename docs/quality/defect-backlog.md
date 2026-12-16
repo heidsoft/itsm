@@ -12,6 +12,17 @@
 > r73 更新：本轮基于 `origin/main@bd4365515`，新增 QA-0323（系统配置批量保存假成功 / 半提交）。
 > r84 更新：本轮基于 `origin/main@42555c9a0`，登记并修复 QA-0326（全非法工作日配置导致 SLA 截止时间无限循环挂死，P0）。
 > r83 更新：本轮基于 `origin/main@42555c9a0`，新增 QA-0329（评分业务拒绝文案被吞成「操作失败」）。
+> r93 更新：本轮基于 `origin/main@f8442819c4`，新增并修复 QA-0335（分派规则畸形 actions 保存假成功 + 执行 panic）。
+
+## QA-0335 — 分派规则畸形 actions：保存 200 假成功 + 执行 panic（P1，API 成功但业务不可用 / 错误信息不可操作）
+
+- **影响范围**：`POST /api/v1/tickets/assignment-rules`（`assignment_rule:write`）、`POST /api/v1/tickets/assignment-rules/test`、`POST /api/v1/tickets/:id/auto-assign`（`ticket:assign`）、工单自动化规则触发路径。管理员可通过 HTTP 提交任意 `actions` JSON，写面无校验即落库返回 200；执行侧 `internal/services/ticket_assignment_rule_service.go::executeRuleAction` 对 `actionValue.([]interface{})` 与 `users[idx].(float64)` 做 unchecked type assertion。把 `round_robin`/`load_balance` 配成标量（如 `{"type":"round_robin","value":7}`），或数组里放字符串，执行即 panic：请求线程被 Recovery 兜成 500，工单没有被分派；规则试运行同样 500，操作员看不到「哪个字段写错了」，只能反复重试或删规则。
+- **复现步骤**：① 以 `assignment_rule:write` 用户 POST `{"name":"坏规则","conditions":[],"actions":{"type":"round_robin","value":7},"isActive":true}` → 修复前 200 + 规则已落库；② 对任意工单 POST `/api/v1/tickets/:id/auto-assign` → panic → 500，工单 `assignee_id` 未变；③ 对历史脏规则 POST `/assignment-rules/test` → 500，无可执行原因。
+- **根因**：写面（`CreateAssignmentRule`/`UpdateAssignmentRule`）把 `map[string]interface{}` 当作不透明 JSON 直存；执行侧假定数组形态且成员必为 float64，两处 unchecked 断言在管理员可配置输入上 panic；handler 错误分支用 `FailWithErr` 丢弃领域文案。
+- **涉及代码**：`itsm-backend/internal/services/ticket_assignment_rule_service.go`（新增 `validateAssignmentRuleActions` / `ruleActionInt` / `ruleActionIntSlice` 单一判据，Create/Update/execute 三处共用；`executeRuleAction` 改 checked conversion）；`itsm-backend/handlers/assignment_smart/handler.go`（Create/Update 错误分支 `FailWithErr` → `RespondError`）。零 schema / 迁移 / 路由 / 权限码 / API 契约 / 前端变更。
+- **修复**：写面先校验再落库——`user` 必须正整数用户 ID，`round_robin`/`load_balance` 必须非空正整数 ID 数组，`type` 必须为三种受控值；执行面对历史坏配置复用同一校验，返回带字段指引的 400/4000 领域错误，试运行 reason 可见，不再 panic。数值转换兼容 JSON `float64` 与 Go 侧 `int`/`json.Number`，拒绝小数（避免静默截断责任人）。
+- **回归用例**：`internal/services/ticket_assignment_service_test.go` 的 `TestAssignmentRuleMalformedActionsNoPanic`（4 子例：标量 value / user 数组 / 字符串成员 / 未知 type）与 `TestCreateAssignmentRuleRejectsMalformedActions`；`handlers/assignment_smart/rule_lifecycle_http_test.go` 的 `TestAssignmentRuleMalformedActionsHttpHonesty`（写面 400/4000 + 文案含 value；历史坏规则试运行 200 且 reason 指明动作配置错误）。
+- **验收证据**：修复前服务层精确红（2 子例 `interface conversion ... not float64/[]interface{}` panic，另 1 例「期望 error 得到 nil」），HTTP 层修复前 200 把坏规则落库；反向注入移除写面与执行面两处校验（各 `MATCH_COUNT=1`、可编译）后两层精确红，`cp`+`cmp` 逐字恢复后 affected 两包全绿（`internal/services` 101.757s / `handlers/assignment_smart` 0.234s）；`go build -p 1 -ldflags='-s -w' ./...`、`go vet`、pinned gofumpt v0.7.0、docs-gate --strict 结果见 `test-coverage-matrix.md` §9。
 > r99 更新：本轮基于 `origin/main@f8442819c4`，新增 QA-0340（事件通用更新绕过解决/关闭/重开专用动作，SLA 与 BPMN 副作用失联）。
 
 ## QA-0340 — 事件通用更新绕过解决/关闭/重开专用动作（P1，API 200 但 SLA/BPMN/审计副作用失联）
