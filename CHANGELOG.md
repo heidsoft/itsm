@@ -360,6 +360,8 @@ fix(incident): keep business recovery confirmation retryable)
 
 - **Fix（codex 审核批次 1 / 越权·权限绕过·前后端契约断链，V4.0 r92）**：五条商业化交付缺陷同批收敛，逐条配判别性回归与反向中和验证（中和后精确红、`cmp` 逐字恢复）。①**P1-06 事件活动操作者越权**：`CreateIncidentEvent` 直接把请求体 `userId` 落库为活动操作者，不校验租户归属，活动可被归到任意用户（含他租 ID），破坏调查归因；现要求传入的 `userId` 必须是本租户活跃用户，不传仍按系统活动落库。②**P1-02 通用发布状态入口绕过回滚门禁**：`PUT /releases/:id/status` 仅 `release:write`，而状态机允许 `in-progress/failed → rolled_back`，导致无 `release:rollback` 权限、不填回滚原因即可完成回滚；现通用入口一律 403 拒绝 `rolled_back`，新增专用 `RollbackRelease` service 方法（原因必填、经审计中间件留痕），handler 的 `updateReleaseActionStatus` 死函数同步移除，前端回滚本就走专用端点故零破坏。③**T3-06 变更页审批链恒空**：前端 `getApprovalSummary` 被写成 `getChangeApprovals` 的别名（返回数组），`ChangeDetail` 却按 `{ chain }` 读取；现改为真调 `GET /changes/:id/approval-summary` 并返回 `{ chain, history }` 契约类型。④**T1-01 工单关联写入断链**：`RelationPanel` 的添加/删除打 `POST|DELETE /tickets/relations`（后端无此路由），且列表按「关系实体」结构渲染后端 `dto.TicketResponse[]`（字段全不匹配）；现收敛到真实契约 `GET + PATCH /tickets/:id/relations`，新增 `updateTicketAssociations` 与 `RelatedTicket` 展示模型、新增 `useUpdateTicketAssociationsMutation`，面板按增删后的 `relatedIds` 全集提交并移除不支持的 typed relation 选择与占位视图。⑤**T1-02 无需审批草稿「提交计划」必 409**：后端状态机只允许 `draft → cancelled`，排期是审批等效动作、唯一合法入口为 `POST /releases/:id/approve`；前端却走 `PUT /:id/status { status: 'scheduled' }`。现两种 draft 文案互斥且都指向 `approveRelease`，失败提示改用服务端原文。新增前后端同契静态守卫（后端状态机 / 路由权限码 / 前端按钮与调用点），该守卫文件置于 `src/app/__tests__/` 以避开根 `.gitignore` 的 `release/` 忽略规则。零 schema / 迁移 / 路由注册 / 权限码 / API 契约变更。
 
+- Docker 开发环境支持克隆后直接运行 `make dev-start-docker`。启动和健康检查验证登录页与同源 API 初始化状态，依赖复制失败会阻止启动。开发端口仅绑定本机，前后端、PostgreSQL 和 Redis 的宿主端口均可配置。MinIO 和 Guidance 分别移至 `storage`、`ai` 配置，已有用户如需这些服务请显式启用。
+
 ## [1.6.73] - 2026-12-08
 
 ### 发布说明
