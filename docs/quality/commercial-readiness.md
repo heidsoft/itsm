@@ -273,6 +273,9 @@ claim-once 去重用例仍绿。
 
 基于 `origin/main@42555c9a` 隔离树实测：`review:REVIEW` / `review:EREVIEW` 审批链步骤此前经评审组解析审批人时，成员行 `user_id`（无 FK edge 的整数字段）在历史脏数据场景下可指向他租用户，而无租户谓词的 `User.Get` 把他租 ID 与姓名注入本租审批链，外租人员成为本租变更的合法审批人；停用成员同样被当成可审批人。已改为查询用户时同时带 `TenantIDEQ` + `Active(true)`，与同文件兜底解析口径一致。判别性两例修复前精确红、反向注入（仅移除租户谓词）再次精确红、逐字恢复全绿；`internal/services` 整包 99.994s 全绿，build/vet/pinned gofumpt 通过。零 schema/迁移/路由/权限码/API 契约/前端变更。Gate 3/5/6 不变，Gate 4 仅补单点读面证据，不因本单点转绿。
 
+## 4.12 r96（BPMN 任务审计跨租户污染，QA-0337）
+
+基于 `origin/main@f8442819c` 隔离树实测：`RecordTaskAssigned` / `RecordTaskClaimed` / `RecordTaskCompletedWithClient` 三条任务级审计写入，原先以无租户谓词的 `ProcessInstance.Get` 结果反推审计归属。任务实例引用是无 FK edge 的整数字段，历史数据可指向他租实例；实测 A 租户操作人审计落在 B 租户（判别用例 `expected 1, actual 2`），实例不存在时还会写成 `tenant_id=0` 导致审计对所有租户不可见。现审计归属恒取已校验归属的 `task.TenantID`，实例键与定义 ID 仅在任务所属租户内解析，查不到时用不泄漏他租信息的占位值且保证审计不因字段校验失败而丢失。四例判别测试（3 红 + 1 正控制）修复前精确红，反向注入 3 例再红，`cp`+`cmp` 逐字恢复后 4/4 绿；三包 go test、build、vet、pinned gofumpt 全绿。零 schema/迁移/路由/权限码/API 契约/前端变更。Gate 3/5/6 不变，Gate 4 仅补该单点写面证据，两租户 IDOR 全矩阵仍未执行，总体仍**未达商业可交付**。
 ## 4.12 r100（通用工单自动分配派给非处理角色致服务台接单 409，QA-0341）
 
 基于 `origin/main@f986c8b3f` 隔离树实测：员工提交通用工单（未选工单类型）时，创建路径在 `configuredType == nil` 仍调用智能分配，且候选池是租户内全部活跃用户（含管理员/终端用户），评分并列时先命中管理员（`assignee_id=1`）；服务台坐席接单命中「工单已分配给其他处理人」409，工单卡在 `new`。已改为通用工单不触发自动分配（保持未分配进入待领取队列，`tier1-support` 默认处理人语义保留），自动分配仅在工单类型显式开启 `AutoAssignEnabled` 时触发，且候选池限定 `agent`/`technician`。3 例判别性回归修复前精确红、两路反向注入再次精确红、逐字恢复后全绿；`internal/services` 等 5 包 EXIT=0，build/vet/pinned gofumpt 通过。零 schema/迁移/路由/权限码/API 契约/前端变更。Gate 3 仅在场景 A 真实浏览器闭环跑通后才转绿，本轮不转绿。

@@ -231,6 +231,14 @@
 - Gate 4（安全）：仅补「评审组审批人解析」单点跨租户读面；**不转绿**——完整两租户 IDOR 负向矩阵（列表/搜索/导出/批量/异步/Agent 工具）仍未执行。
 - Gate 3/5/6：不变。场景 A–G、Playwright E2E、真实 PG、空卷首装复跑、升级预检、备份恢复本轮未执行。
 
+## r96 增补（QA-0337 BPMN 任务审计跨租户污染）
+
+- Gate 1（代码质量）：隔离树 `go build -p 1 -ldflags='-s -w' ./...` EXIT=0；`go vet ./internal/services/ ./handlers/bpmn/ ./service/bpmn/` EXIT=0；pinned gofumpt v0.7.0 两文件零输出；三包 `go test -count=1` EXIT=0（97.405s / 2.819s / 5.884s）。
+- Gate 2（领域逻辑）：任务级审计归属统一取 `task.TenantID`，实例键/定义 ID 仅在任务租户内回填；三例判别测试修复前红、反向注入红、`cmp` 逐字恢复绿，正控制保住实例信息回填。
+- Gate 4（安全）：仅补「BPMN 任务审计写入跨租户归属」单点；**不转绿**——两租户 IDOR 负向矩阵（列表/搜索/导出/批量/异步/Agent 工具）与真实 PG 审计读面仍未执行。
+- Gate 3/5/6：不变。场景 A–G、Playwright E2E、真实 PG 并发、空卷首装复跑、升级预检、备份恢复本轮未执行。
+
+交付状态：本轮关闭一个 P1 跨租户审计污染点，总体仍**未达商业可交付**。
 ## r94 增补（QA-0336 规则自动分派跨租户/停用被指派人）
 
 - **Gate 1**：`go vet ./internal/services/ ./handlers/assignment_smart/` EXIT=0；pinned gofumpt v0.7.0 两文件零输出；C.6.4 产物面 388=388。整包 `go test -p 1 ./internal/services/` 116.571s ok、`./handlers/assignment_smart/` 0.166s ok（timer 时序用例满载偶发红已在隔离重跑排除，非本批引入）。全仓 `go build ./...` 本轮未单独执行（受冷树 ent 编译成本所限），按既有 Gate 1 基线条目保留。
