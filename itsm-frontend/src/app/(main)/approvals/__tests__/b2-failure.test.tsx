@@ -26,13 +26,16 @@ jest.mock('@/lib/api/http-client', () => ({
   },
 }));
 
+import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
 import ApprovalsPage from '../page';
 
 const renderPage = () =>
   render(
-    <App>
-      <ApprovalsPage />
-    </App>
+    <QueryClientProvider client={new QueryClient({ defaultOptions: { queries: { retry: false } } })}>
+      <App>
+        <ApprovalsPage />
+      </App>
+    </QueryClientProvider>
   );
 
 const switchToLegacyTab = async () => {
