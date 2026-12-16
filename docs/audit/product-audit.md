@@ -517,3 +517,57 @@ QA-0338（r97，PR #308 未合并）修好「邮件服务注入」后，若 base
 **验证结果**：修复前 4 例精确红 + 正控制绿；修复后 `handlers/incident` 整包 6.625s 绿、`internal/services` 整包 116.050s 绿；`go vet ./handlers/incident/... ./internal/services/...` 通过；pinned gofumpt v0.7.0 零输出；`go build ./...` 通过；docs-gate 见提交记录。
 
 **未执行**：场景 A–G、Playwright E2E、真实 PG 并发、空卷首装复跑、升级预检、备份恢复、两租户 IDOR 全矩阵；本轮仅闭合事件域通用写入口的单个绕过面（其余状态如 `acknowledged`/`assigned`/`escalated` 经通用入口仍跳过对应专用动作的 BPMN 推进，登记为后续 P2 待评估）。
+---
+
+## 18. 增量审计 + QA-0340 自动化规则生产装配遗漏（V4.0 r99 自动化装配，基准 `origin/main = f986c8b3f`，2026-12-16）
+
+> 自动化轮。开工时 `origin/main` 已比本地 main 前进 7 个提交（PR #308/#309/#311 等合入）；主树 `main` 停在旧提交且带并行 WIP，全程只读未碰。隔离树 `/private/tmp/itsm-r99-audit-20261216`（分支 `fix/v4-r99-audit-20261216`，基线 `f986c8b3f`），账本 `2026-12-16-r99-audit`。开工开放 PR 19（6 功能全 CONFLICTING + 13 dependabot），瓶颈人工审批。
+
+### 18.1 审计范围与结论（回 `origin/main` 代码核验）
+
+| 方向 | 结论 | 证据锚点 |
+|:---|:---|:---|
+| 历史 P0/P1 | 全数已合入 main | QA-0303(PR#282)/0336(#306)/0338-0339(#308)/0332(#291) 逐项 `git log` 核实 |
+| codex 批次1（#311） | 已合入 | release/incident/ticket-relations 越权修复 17 文件在 `origin/main` |
+| 组合根装配（setters） | **发现新缺口 QA-0340** | 见 17.2；`SetPriorityMatrixService` 等为 P1 降级项，非本轮 |
+| 工单/工作流状态机 | 闭合 | 十值对齐 + CAS + 四写入口对称（r95/r95b 已在 main） |
+| 租户隔离 / RBAC | 闭合 | 写 Hook + 读 SQL 谓词 + 6 个 CONFLICTING PR 待审 |
+
+**「从未在生产调用的 setter」全仓扫描**（排除 `_test.go`）：`SetVirusScanner` / `SetFreshnessJudger` / `SetPriorityMatrixService` / `SetAssignmentService` / `SetNotificationService` 等 13 项。逐项回源码判定：多数为可选降级（nil 检查 + 默认值，属设计取舍）；**唯一造成「前端暴露能力、生产静默失效」的是自动化规则的 `SetAssignmentService` / `SetNotificationService`**，选为本轮切片。
+
+### 18.2 P1 — QA-0340 自动化规则「智能分配 / 发送通知」生产装配遗漏（本轮修复）
+
+- **位置**：`internal/bootstrap/app.go` `NewApplication`（567 行构造 `ticketAutomationRuleService`）；`internal/services/ticket_automation_rule_service.go:28-37`（构造函数只设 client/logger）、`476/511`（两分支在 nil 检查后执行）。
+- **复现方式**（代码级静态三重交叉）：① 前端 `admin/tickets/automation-rules/page.tsx:450/454` 暴露 `send_notification`（发送通知）/`auto_assign`（智能分配）动作；② 后端 `executeActions` 两分支有完整实现但都包在 `if s.XxxService != nil` 内；③ 组合根 `NewApplication` 构造后从未调用两个 Setter，全仓无生产调用点（`grep -rn '\.SetAssignmentService('` 仅测试命中）。三者交叉证明：生产上两字段恒 nil → 规则保存成功、页面显示启用，却既不分配也不通知、无任何日志。
+- **根因**：组合根装配遗漏，与 r97 `SetEmailService` / SSO `SetSSOService` 同属「测试注入 ≠ 生产装配」盲区——服务级测试自注入 mock 全绿掩盖生产缺口。
+- **影响范围**：工单自动化交付（场景 A 服务台自动分派、自动通知）；规则「看似配置成功但完全不生效」，可观测性为零。
+- **严重程度**：P1（商业功能静默失效，非数据错误 / 非安全越权）。
+- **修复**：在 `NewApplication` 复用已构造的 `ticketAssignmentService`（415 行）/ `ticketNotificationService`（411 行）注入自动化规则服务。零 schema / 迁移 / 路由 / 权限码 / API 契约 / 前端变更；nil 降级语义保留（未注入的测试构造不受影响）。
+- **回归方法**：装配守卫 `TestAutomationRuleServicesAreInjectedInNewApplication`（`internal/bootstrap/automation_rule_assembly_test.go`，复用 `functionSource` 范式锁定两条注入链）。
+- **反向验证**：分别中和两条注入 → 对应谓词精确红（另一条仍绿）→ `cp`+`cmp` 逐字恢复、哨兵零命中。
+
+### 18.3 本轮未修开放项（已登记）
+
+| ID | 项 | 严重度 | 处置 |
+|:---|:---|:---|:---|
+| QA-0341 | `SetPriorityMatrixService` 全仓无生产调用 → 事件优先级退化为默认 medium（impact×urgency 矩阵不生效） | P1 | 需产品确认矩阵是否启用；启用则注入 + 租户矩阵配置，另起切片 |
+| R99-2 | 组合根其余 11 个未调用 setter（`SetVirusScanner`/`SetFreshnessJudger` 等）逐项判定是否为可选降级 | P2 | 逐项审计，仅「暴露能力却静默失效」者升级 |
+
+### 18.4 测试报告（PASS / FAIL / BLOCKED / NOT_RUN）
+
+| 项 | 口径 | 结果 | 说明 |
+|:---|:---|:---:|:---|
+| 红前置：源码谓词（无两条注入） | 本地真实执行 | FAIL（精确红） | 两条注入均 MISSING，与守卫断言同逻辑 |
+| 反向验证1：中和 SetAssignmentService | 本地真实执行 | FAIL（精确红）后 `cmp` 逐字恢复 | notification 谓词仍绿，判别力独立 |
+| 反向验证2：中和 SetNotificationService | 本地真实执行 | FAIL（精确红）后 `cmp` 逐字恢复 | assignment 谓词仍绿 |
+| 哨兵残留扫描 | 本地真实执行 | PASS | `grep NEUTRALIZED` 零命中 |
+| 绿后置：源码谓词（两条注入均在） | 本地真实执行 | PASS | 两条均 FOUND，变量声明行 411/415 早于使用 567，作用域正确 |
+| `GOMAXPROCS=2 go test -p 1 ./internal/bootstrap/ -run TestAutomationRuleServicesAreInjectedInNewApplication -count=1` | 本地真实执行 | PASS | `ok itsm-backend/internal/bootstrap 0.270s`。首轮编译因并行会话同时 `go build ./ent` 挤爆内存 OOM（signal: terminated，非断言红）；低并行重跑后通过 |
+| Playwright E2E / PG 集成 | 未执行 | NOT_RUN | 分支未部署、无 PG DSN，不伪造 |
+
+### 18.5 未解决与下一轮建议
+
+1. 人工审批合并本切片 PR（唯一交付瓶颈，仓库禁自批）。
+2. QA-0341 事件优先级矩阵：产品确认后决定是否注入 + 补全租户矩阵配置。
+3. 场景 A–G E2E 证据包（前置 prod 重建 + 部署授权）。
+4. 开放 PR 19 个收敛（6 功能 CONFLICTING 需 rebase、13 dependabot 可批量）。
