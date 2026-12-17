@@ -20,6 +20,8 @@ on:
       - 'deploy/k8s/**'
       - 'scripts/check-version-consistency.js'
       - 'scripts/__tests__/version-consistency.test.js'
+      - 'scripts/check-release-completeness.js'
+      - 'scripts/__tests__/release-completeness.test.js'
       - 'scripts/version-drift-baseline.json'
       - '.github/workflows/docs.yml'
       - '.github/workflows/docs-gate.yml'
@@ -43,6 +45,8 @@ on:
       - 'deploy/k8s/**'
       - 'scripts/check-version-consistency.js'
       - 'scripts/__tests__/version-consistency.test.js'
+      - 'scripts/check-release-completeness.js'
+      - 'scripts/__tests__/release-completeness.test.js'
       - 'scripts/version-drift-baseline.json'
       - '.github/workflows/docs.yml'
       - '.github/workflows/docs-gate.yml'
@@ -110,6 +114,16 @@ jobs:
         run: node scripts/check-version-consistency.js --canonical="${{ steps.version.outputs.value }}" --strict
       - name: Run version guard tests
         run: node --test scripts/__tests__/version-consistency.test.js
+      # 发版完备性：版本表面对齐 + 能力矩阵已复核 + tag 已存在。
+      # v1.6.74 实测：发版 PR 只做了第一件事，合并后 main 同时挂两条真红，
+      # 其中 Test 是分支保护 required check → 阻塞所有在途 PR。本步把
+      # 「发版是否真的完成」变成机器判定，而不是靠流程记忆。
+      # --expect-tag-pending：main 上尚未打 tag 属正常（发版 PR 合并后才打），
+      # 因此这里只校验前两项，避免与发版顺序耦合。
+      - name: Check release completeness
+        run: node scripts/check-release-completeness.js --expect-tag-pending
+      - name: Run release completeness guard tests
+        run: node --test scripts/__tests__/release-completeness.test.js
 
   deploy:
     name: Deploy GitHub Pages

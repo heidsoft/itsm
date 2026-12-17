@@ -42,7 +42,7 @@ CloudMesh 已不是早期原型，而是一个**工程底座显著强于商业�
 | CI 工作流 | 17 | `ls .github/workflows/*.yml \| wc -l` |
 | 能力登记表 registry key | **28**（GA 15 / Pilot 13） | `grep -o 'key: "[a-zA-Z.]*"' handlers/capability/handler.go \| wc -l`；成熟度逐行计数 |
 | 最新 tag / CHANGELOG 已发布版 | `v1.6.61` / `1.6.61`（2026-11-27） | `git tag --sort=-v:refname`、`CHANGELOG.md` |
-| `acceptanceVersion`（能力矩阵对账日） | `2026.12.08` | `handlers/capability/handler.go:17`（v1.6.73 发版复核） |
+| `acceptanceVersion`（能力矩阵对账日） | `2026.12.17` | `handlers/capability/handler.go:17`（v1.6.74 发版复核） |
 
 > **测试口径分离（2026-11-27 晚复核）**：原表「前端测试文件 323」只数 `src/**/__tests__/`，不含 Playwright E2E。全口径 393 的构成已逐项对齐：**323**（`src/__tests__/` 单测）+ **68**（`tests/e2e/` 下 `*.test/spec.ts` 用例）+ **2**（`src/app/**/page.test.tsx` 与根级 `prod-button-test.spec.ts`）= 393。`tests/e2e/` 目录本身有 85 个文件，其中 17 个是 `fixtures/`、`harness.ts`、`auth-utils.ts`、`BEST_PRACTICES.md` 等辅助件，**不是用例**——直接 `grep -c tests/e2e` 会把它们计入而虚高。本表按「用例」而非「文件」分列出数。
 
@@ -309,6 +309,8 @@ itsm-backend/main.go
 - **v1.6.72 发版复核（2026-12-04）**：`TestAcceptanceVersionIsNotBehindLatestRelease` 再次变红（基线 `2026.11.27` 早于新发布日 `2026-12-04`）。这是该守卫第三次拦下发版（v1.6.60、v1.6.61、v1.6.72），说明「发版必复核矩阵」必须固化为流程动作，不能靠记忆。复核实测 `git diff 87cf29416 HEAD -- itsm-backend/handlers/capability/ README.md README.en.md`：**成熟度等级零变化**（工单与事件、变更管理等仍为「可用」），仅说明文本扩写（工作台阶段筛选、部门级变更路由）；能力域其余 19 条守卫全绿（含 `TestDomainMappingCoversReadme`、`TestReadmeStateDerivedFromRegistry`、`TestPilotReasonsAreCurrentAndActionable`、`TestUnprovenCapabilitiesAreNotDeclaredGA`）。故基线推进到 `2026.12.04`，商业契约引用同批更新；**未改动任何成熟度等级**——不是为了让测试变绿而改数字。
 - **v1.6.73 发版复核（2026-12-08）**：守卫第四次拦下发版（基线 `2026.12.04` 早于新发布日 `2026-12-08`），根因同样是 v1.6.73 发布流程只对齐版本表面、未同批复核能力矩阵。复核实测 `git diff 765e0421d（v1.6.72 对齐提交）HEAD -- itsm-backend/handlers/capability/` **为空（0 行）**，registry 成熟度、pilotReason、GA 判定逐项零变化；商业契约 `itsm-commercial-capability-contract.md` 除基线日期外无成熟度描述改动；README/README.en 成熟度关键词无变化。capability 包 31 个守卫（含 `TestDomainMappingCoversRegistry`、`TestReadmeStateDerivedFromRegistry`、`TestUnprovenCapabilitiesAreNotDeclaredGA`、`TestPilotReasonsAreCurrentAndActionable`）除本守卫外全绿。v1.6.73 的 5 条门禁收口与 OAuth code 脱敏均在既有域内加固，事件 SLA 读端点与问题关联可见性是 API 契约新增字段，不构成成熟度晋升。故基线推进到 `2026.12.08`，三处同改（handler.go / 商业契约 / 本节表格）；**未改动任何成熟度等级、未放宽任何断言**。
 - **验证**：`go test ./handlers/capability/ -count=1` 全包绿；反向验证把日期改回 `2026.12.04` 后该用例立即红在断言（`Should be false`）、恢复即绿。
+- **v1.6.74 发版复核（2026-12-17）**：守卫第五次拦下发版（基线 `2026.12.08` 早于新发布日 `2026-12-17`），根因与前四次同构——发版 PR 只对齐 10 个版本表面，未同批复核能力矩阵。复核实测：`git diff v1.6.73..origin/main -- itsm-backend/handlers/capability/` 仅 `acceptanceVersion` 一行变化，registry 成熟度 / pilotReason / GA 判定逐项零变化；README.md 与 README.en.md 成熟度表 15 行逐行机械比对（按「| 能力 | 可用/预览 |」解析）**零等级变化**，仅说明文本扩写；商业契约除基线日期外无成熟度描述改动。v1.6.74 的实际内容是工单审批归属校验、知识评审分页与版本冲突保护、人工服务履约、工作流多版本配置、跨租户数据收窄，均属既有域内加固或 API 契约新增字段，**不构成成熟度晋升**。故基线推进到 `2026.12.17`，三处同改（handler.go / 商业契约 / 本节表格）；**未改动任何成熟度等级、未放宽任何断言**。
+- **本轮把复发从「靠记忆」改为「机器检查」**：同一个坑在 v1.6.60 / v1.6.61 / v1.6.72 / v1.6.73 / v1.6.74 上复发五次，说明「发版必复核矩阵」写在 runbook 里不足以保证执行。新增 `scripts/check-release-completeness.js`：一个版本要算发版完成，必须同时满足 ①10 个版本表面对齐该版本 ②能力矩阵验收基线不早于该版本发布日（且与商业契约同源）③该版本 git tag 已存在。三条缺一即 fail-closed 并打印可操作文案。守卫测试 7 例（`scripts/__tests__/release-completeness.test.js`），三路反向中和各自精确红、互不干扰。
 
 ### 11.3 本轮修复：`Sync Labels` 四次全红——脚本执行位从未入库
 
