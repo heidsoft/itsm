@@ -154,4 +154,18 @@ function main() {
   console.log(`版本一致性检查通过（canonical=${canonical}，受控表面 ${SURFACES.length} 个，Go 徽章 2 个，已登记漂移 ${known.length} 项）`);
 }
 
-main();
+// 供姊妹守卫 check-release-completeness.js 复用：版本表面的清单与读取
+// 口径必须只有一份，否则两处各写一份就会漂移——漂移后的完备性守卫会
+// 对着一份过时的表面清单下结论，那比没有守卫更危险（它会「通过」）。
+//
+// 🔴 判定必须用 require.main === module，不能用 `typeof module !== 'undefined'`：
+// CommonJS 模块**永远**有 module.exports，直接运行时同样成立——写成
+// `if (module.exports) {...} else { main(); }` 会让 main() 永不执行，
+// 脚本变成静默 exit 0 的假绿（2026-12-17 实测踩过：表面全是 1.6.74、
+// canonical 是 1.6.73，守卫却报通过）。
+if (typeof require !== 'undefined' && require.main === module) {
+  main();
+}
+if (typeof module !== 'undefined' && module.exports) {
+  module.exports = { SURFACES, readSurface, matchOne };
+}

@@ -20,6 +20,8 @@ on:
       - 'deploy/k8s/**'
       - 'scripts/check-version-consistency.js'
       - 'scripts/__tests__/version-consistency.test.js'
+      - 'scripts/check-release-completeness.js'
+      - 'scripts/__tests__/release-completeness.test.js'
       - 'scripts/version-drift-baseline.json'
       - '.github/workflows/docs.yml'
       - '.github/workflows/docs-gate.yml'
@@ -43,6 +45,8 @@ on:
       - 'deploy/k8s/**'
       - 'scripts/check-version-consistency.js'
       - 'scripts/__tests__/version-consistency.test.js'
+      - 'scripts/check-release-completeness.js'
+      - 'scripts/__tests__/release-completeness.test.js'
       - 'scripts/version-drift-baseline.json'
       - '.github/workflows/docs.yml'
       - '.github/workflows/docs-gate.yml'
@@ -103,13 +107,28 @@ jobs:
       - uses: actions/setup-node@v4
         with:
           node-version: '22'
+      # 步骤顺序有意义：会失败（exit 1）的检查必须放在最后，否则它一失败
+      # 就会把后续步骤全部跳过——2026-12-17 实测踩过：check-version-consistency
+      # 在 tag 未创建时红，导致其后的完备性守卫与守卫测试**根本没跑**，
+      # 日志里看不到任何结论。既有的检查红不红由它自己决定，但其它检查
+      # 的结论必须可见，否则等于没有接。
+      - name: Run version guard tests
+        run: node --test scripts/__tests__/version-consistency.test.js
+      # 发版完备性：版本表面对齐 + 能力矩阵已复核 + tag 已存在。
+      # v1.6.74 实测：发版 PR 只做了第一件事，合并后 main 同时挂两条真红，
+      # 其中 Test 是分支保护 required check → 阻塞所有在途 PR。本步把
+      # 「发版是否真的完成」变成机器判定，而不是靠流程记忆。
+      # --expect-tag-pending：main 上尚未打 tag 属正常（发版 PR 合并后才打），
+      # 因此这里只校验前两项，避免与发版顺序耦合。
+      - name: Check release completeness
+        run: node scripts/check-release-completeness.js --expect-tag-pending
+      - name: Run release completeness guard tests
+        run: node --test scripts/__tests__/release-completeness.test.js
       - name: Resolve canonical version from git tag
         id: version
         run: echo "value=$(git describe --tags --abbrev=0)" >> "$GITHUB_OUTPUT"
       - name: Check all version surfaces
         run: node scripts/check-version-consistency.js --canonical="${{ steps.version.outputs.value }}" --strict
-      - name: Run version guard tests
-        run: node --test scripts/__tests__/version-consistency.test.js
 
   deploy:
     name: Deploy GitHub Pages

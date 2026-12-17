@@ -140,6 +140,28 @@ fi
 # ── Step 5: 创建 Tag ─────────────────────────────────────────────────────────
 info "Step 5/6: 创建 annotated tag"
 
+# 打 tag 之前先验「发版完备性」：版本表面是否已对齐、能力矩阵是否已复核。
+# 引入原因（2026-12-17 实测）：v1.6.74 的发版 PR 只对齐了版本表面，
+# 既没复核能力矩阵、也没打 tag，合并后 main 同时挂两条真红，其中
+# 「Test」是分支保护 required check → 阻塞所有在途 PR。守卫在**打 tag 前**
+# 拦下这类缺口，比等 CI 红再补救便宜得多。
+# --expect-tag-pending：此时 tag 还没创建是正常的，只校验另外两个条件。
+COMPLETENESS_CHECKER="$(dirname "$0")/check-release-completeness.js"
+if [[ -f "$COMPLETENESS_CHECKER" ]]; then
+  info "  校验发版完备性（版本表面对齐 + 能力矩阵复核）..."
+  if ! node "$COMPLETENESS_CHECKER" --version="${VERSION#v}" --expect-tag-pending; then
+    error "发版完备性检查未通过，拒绝打 tag。"
+    error "  能力矩阵复核：同步修改 itsm-backend/handlers/capability/handler.go、"
+    error "  docs/product/itsm-commercial-capability-contract.md 与 docs/product/current-state.md。"
+    exit 1
+  fi
+else
+  # 🔴 变量必须用 ${} 定界：bash 会把紧随其后的中文字节当作变量名的一部分
+  # （`$VAR，` 的逗号是非 ASCII 字节），`set -u` 下会抛 "unbound variable"
+  # 并把真实失败掩盖掉。static-gates/check-shell-var-boundary.sh 守这条。
+  warn "  未找到 ${COMPLETENESS_CHECKER}，跳过发版完备性检查"
+fi
+
 if $DRY_RUN; then
   info "  [DRY-RUN] 将创建 tag: $VERSION"
   info "  [DRY-RUN] 命令: git tag -a $VERSION -m \"Release $VERSION\""

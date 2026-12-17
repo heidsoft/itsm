@@ -6,6 +6,13 @@
 
 - 手动启动 BPMN 流程时使用当前登录用户作为发起人。实例和任务变量更新、任务完成均禁止改写发起人，避免后续审批回避和任务分配使用错误身份。自定义调用方请参阅 [升级指南](./UPGRADE.md)。
 
+- **Fix（发版流程不完整 / main 分支双红阻塞所有在途 PR，V4.0 r105）**：v1.6.74 的发版 PR 只做完了「对齐 10 个版本表面」这一件事，既没复核能力矩阵、也没打 tag，合并后 main 同时挂两条真红：① `backend-ci / Test` 红在 `TestAcceptanceVersionIsNotBehindLatestRelease`（能力矩阵验收基线 `2026.12.08` 早于新发布日 `2026-12-17`，守卫按设计拦下发版）；② `docs / Version Truth` 红在 canonical 版本取自 `git describe --tags` 而 `v1.6.74` tag 从未创建，10 个表面全部被判漂移。其中「Test」是 main 分支保护的 required check → **两条红一起阻塞所有在途 PR**（PR #320 / #322 全部撞这条）。本轮做两件事：
+  - **① 本轮必修（能力矩阵复核）**：按发版要求重新对账能力矩阵，复核实测 `git diff v1.6.73..origin/main -- itsm-backend/handlers/capability/` 仅 `acceptanceVersion` 一行变化（registry 成熟度 / pilotReason / GA 判定逐项零变化），README.md 与 README.en.md 成熟度表 15 行逐行机械比对**零等级变化**（仅说明文本扩写），商业契约除基线日期外无成熟度描述改动。v1.6.74 的实际内容是工单审批归属校验、知识评审分页与版本冲突保护、人工服务履约、工作流多版本配置、跨租户数据收窄，均属既有域内加固或 API 契约新增字段，**不构成成熟度晋升**。故基线推进到 `2026.12.17`，三处同改（`handlers/capability/handler.go` / 商业契约 / `docs/product/current-state.md`）；**未改动任何成熟度等级、未放宽任何断言**。
+  - **② 防复发（机器守卫）**：同一个坑已在 v1.6.60 / v1.6.61 / v1.6.72 / v1.6.73 / v1.6.74 上复发**五次**，说明「发版必复核矩阵」只写在 runbook 里不足以保证执行。新增 `scripts/check-release-completeness.js`：一个版本要算发版完成，必须同时满足 ①10 个版本表面对齐该版本 ②能力矩阵验收基线不早于该版本发布日（且与商业契约同源）③该版本 git tag 已存在；三者缺一即 fail-closed 并打印可操作文案。守卫已接入 `scripts/prepare-release.sh`（**在打 tag 之前**拦截「能力矩阵没复核就发版」）与 `docs.yml` 的 Version Truth job（CI 里校验前两项，tag 维度用 `--expect-tag-pending` 跳过，避免与「合并发版 PR 后才打 tag」的合法顺序耦合）。
+  - **③ 顺带修掉一个假绿路径**：`check-version-consistency.js` 为被姊妹守卫复用而导出 `SURFACES`/`readSurface` 时，一度写成 `if (module.exports) { exports } else { main() }`——而 CommonJS 模块**永远**有 `module.exports`，于是 `main()` 永不执行，脚本退化成静默 `exit 0` 的假绿（实测表面全是 `1.6.74`、canonical 是 `v1.6.73`，守卫却报「通过」）。改用 `require.main === module` 判定，并补 2 条回归用例把这条假绿路径钉死。
+  - **④ CI 实测暴露的两处「接上了但没跑」**（PR #323 首轮，均为本轮引入、已修）：① `backend-ci/Lint` 红在 `check-shell-var-boundary.sh`——`scripts/prepare-release.sh` 里 `$COMPLETENESS_CHECKER` 紧跟中文逗号，bash 把中文字节当作变量名的一部分，`set -u` 下抛 unbound variable 并掩盖真实失败；改 `${COMPLETENESS_CHECKER}` 定界后转绿（第二轮 `Lint`/`Test`/`Build`/`Frontend` 全 SUCCESS）。② `Version Truth` job 的日志里 `##[group]Run` 只有四步，**新接的完备性守卫与两个守卫测试根本没执行**——根因是 `check-version-consistency.js --strict` 在 tag 未创建时 exit 1，GitHub Actions 立即中止该 job；修法=把会失败的检查移到 job 最后，既有的红不因调序而消失，只是不再掩盖其它检查。
+  - 验证：能力矩阵整包绿（`go test ./handlers/capability/`）；脚本守卫测试 152/152 全绿（新增完备性守卫 7 例 + 版本守卫 2 例回归）；三路反向中和（能力基线日期判定 / 商业契约同源判定 / 版本表面对齐判定）各自精确红、互不干扰，`cp`+`cmp` 逐字恢复；假绿路径反向注入后 5 例精确红、恢复后 7/7 绿。零 schema / 迁移 / 路由 / 权限码 / API 契约 / 前端变更。
+
 ## [1.6.74] - 2026-12-17
 
 ### 发布说明

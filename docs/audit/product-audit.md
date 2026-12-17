@@ -833,3 +833,98 @@ QA-0305 场景 B 端到端证据包（基线 `ae55ad674`，2026-12-14）在真�
 1. 本 PR 经人工审批合并后，重建 prod 并复跑 QA-0305 场景 B UI（前置部署授权）；QA-0303 整体方可关闭。
 2. 横切扫描其它"无 json tag 的 API 响应 DTO"，防同族契约断裂复发。
 3. SLA 方案 B（事件优先级矩阵）待产品拍板；QA-0304 流程 WIP 治理持续。
+
+## 22. 增量：v1.6.74 发版流程不完整导致 main 双红（V4.0 r105 / QA-0347，基准 `origin/main = 321ac0f1f`，2026-12-17）
+
+> 隔离树 `/private/tmp/itsm-r105-release-truth-20261217`（分支 `fix/v4-r105-release-acceptance-matrix`）；主树 5 项并行 WIP 全程只读未碰。审计方法：全部结论回 `origin/main` 与 CI 实证取证，不采信历史文档的「已修」声明。
+
+### 22.1 发现方式：CI 实证，非命名推断
+
+开工时先看 main 的 CI 全貌（`gh run list --branch main`）——两条真红：
+
+| run | workflow | job | 结论 |
+|:---|:---|:---|:---:|
+| `49955651133` | backend-ci | `Test` | **failure** |
+| `49955651128` | docs | `Version Truth` | **failure** |
+
+`main` 的分支保护必需检查为 `[Lint, Build, Test, Frontend]`（`gh api .../branches/main/protection`）——**`Test` 是 required check**，因此这两条红直接阻塞所有在途 PR。实测在途 PR #320（变更单受指人）与 #322（评分统计租户边界）的 CI 均撞这条。
+
+### 22.2 两条红的根因是同一个：发版流程只做了一半
+
+**症状一 · Test 红**（`TestAcceptanceVersionIsNotBehindLatestRelease`）：
+
+```
+能力矩阵验收基线 2026.12.08 早于最新发布 2026-12-17（1.6.74）：发版时必须复核矩阵并同批更新
+```
+
+`handlers/capability/handler.go:17` 的 `acceptanceVersion` 停在 v1.6.73 复核后的 `2026.12.08`，而 v1.6.74 的发布日是 `2026-12-17`。守卫按设计工作——它就是要拦下「发版未复核能力矩阵」。
+
+**症状二 · Version Truth 红**：canonical 版本取自 `git describe --tags --abbrev=0`，而 **`v1.6.74` tag 从未创建**（`git ls-remote --tags origin` 确认远端最大 tag 仍是 `v1.6.73`），canonical 因此停在 `v1.6.73`，10 个已推进到 `1.6.74` 的版本表面被逐条判漂移。
+
+**共同源头**：PR #321（`chore(release): 发布 v1.6.74`）只完成了「对齐 10 个版本表面」这一件事，既没复核能力矩阵，也没打 tag。而「发版必复核矩阵 + 必打 tag」此前**只存在于 runbook 与人的记忆里**，没有任何机器在发版提交上检查过。
+
+这不是新问题——同一个坑已复发五次：
+
+| 版本 | 复发表现 | 当轮补救 |
+|:---|:---|:---|
+| v1.6.60 | 基线早于发布日 | `76e1708ca` 统一版本口径 |
+| v1.6.61 | 基线早于发布日 | `830efdd98` 复核矩阵 |
+| v1.6.72 | 基线早于发布日 | `765e0421d` 版本对齐时复核 |
+| v1.6.73 | 基线早于发布日 | PR #213 `553e971d1` 复核矩阵 |
+| **v1.6.74** | **基线早于发布日 + tag 缺失** | **本轮** |
+
+v1.6.73 当时的 PR #213 commit body 已写明「缺的只是『发版时重新确认矩阵』动作，不是测试过严」——但那个动作没有被固化成任何可执行检查，于是下一次发版原样复发。
+
+### 22.3 本轮切片：必修 + 防复发
+
+**① 必修（能力矩阵复核）**——按发版要求重新对账，**不是只改日期**：
+
+| 复核项 | 机械取证 | 结论 |
+|:---|:---|:---|
+| registry 成熟度 / pilotReason / GA 判定 | `git diff v1.6.73..origin/main -- itsm-backend/handlers/capability/` 仅 `acceptanceVersion` 一行变化 | **零变化** |
+| README 成熟度等级 | 15 行按「\| 能力 \| 可用/预览 \|」逐行机械比对（v1.6.73 vs origin/main） | **零等级变化**（仅说明文本扩写） |
+| 商业契约 | `git diff v1.6.73..origin/main -- docs/product/itsm-commercial-capability-contract.md` | 仅基线日期一行 |
+| v1.6.74 实际内容 | 工单审批归属校验、知识评审分页与版本冲突保护、人工服务履约、工作流多版本配置、跨租户收窄 | 域内加固 / API 契约新增，**不构成成熟度晋升** |
+
+故基线推进到 `2026.12.17`，三处同改（`handler.go` / 商业契约 / `current-state.md`）；**未改动任何成熟度等级、未放宽任何断言**。
+
+**② 防复发（机器守卫）**——新增 `scripts/check-release-completeness.js`：一个版本要算发版完成，必须同时满足 ①10 个版本表面对齐该版本 ②能力矩阵验收基线不早于该版本发布日（且与商业契约同源）③该版本 git tag 已存在；三者缺一即 fail-closed 并打印可操作文案。
+
+两处接入：
+- `scripts/prepare-release.sh`——**在打 tag 之前**拦截「能力矩阵没复核就发版」（`--expect-tag-pending` 跳过 tag 维度，因为此时 tag 尚未创建是合法顺序）；
+- `.github/workflows/docs.yml` 的 `Version Truth` job——CI 里校验前两项（同样用 `--expect-tag-pending`），并把新脚本加进该 workflow 的 `paths:` 门控（漏列则改脚本不触发 job，等于没接）。
+
+**③ 顺带修掉一处假绿路径**——`check-version-consistency.js` 为被姊妹守卫复用而导出 `SURFACES`/`readSurface` 时，一度写成 `if (module.exports) { exports } else { main() }`。但 CommonJS 模块**永远**有 `module.exports`，于是 `main()` 永不执行，脚本退化成静默 `exit 0` 的假绿：实测表面全是 `1.6.74`、canonical 是 `v1.6.73`，守卫却报「通过」。改用 `require.main === module` 判定，并补 2 条回归用例把这条假绿路径钉死。
+
+> 🔴 复用判据：**「守卫存在」≠「守卫生效」**。本轮第二次实测到这一族——而且这次的假绿形态极其隐蔽：退出码 0、无任何输出、CI 上表现为「绿」。判据是「把守卫的关键判定中和掉，看它是否还红」，而不是「跑一遍看它绿不绿」。
+
+**④ CI 实测暴露的第二处「接上了但没跑」**——首轮 PR #323 的 `Version Truth` job 日志里，`##[group]Run` 只有 checkout / setup-node / resolve-canonical / check-version-consistency 四步，**我新接的完备性守卫与两个守卫测试全部消失**。根因：`check-version-consistency.js --strict` 在 tag 未创建时 `exit 1`，GitHub Actions 立即中止该 job，其后步骤根本没执行。**「把守卫写进 workflow 文件」只是文件层面接上了，实际一次都没跑。** 修法：把会失败（exit 1）的检查移到 job 最后，其余提前；既有的红不因调序而消失，只是不再掩盖其它检查。
+
+### 22.4 测试报告（PASS / FAIL / BLOCKED / NOT_RUN）
+
+| 项 | 口径 | 结果 | 说明 |
+|:---|:---|:---:|:---|
+| 红前置：`node scripts/check-version-consistency.js --canonical=v1.6.73 --strict`（修复前） | 本地真实执行 | FAIL（精确红） | 与 CI 日志逐字同一批 10 条 FAIL，exit 1 |
+| 红前置：`go test ./handlers/capability/ -run TestAcceptanceVersion -count=1`（修复前） | 本地真实执行 | FAIL（精确红） | 消息逐字「能力矩阵验收基线 2026.12.08 早于最新发布 2026-12-17（1.6.74）」 |
+| 绿后置：`go test ./handlers/capability/ -count=1`（整包） | 本地真实执行 | PASS | `ok ... 0.068s` |
+| 绿后置：完备性守卫（实仓，`--expect-tag-pending`） | 本地真实执行 | PASS | 「发版完备性检查通过（版本 1.6.74，发布日 2026-12-17，tag 待创建）」 |
+| 完备性守卫测试 7 例 | 本地真实执行 | PASS | 版本推导 / 能力基线早于发布日 / 商业契约不同源 / 版本表面对齐 / `--version` 指向非最新条目 / CHANGELOG 缺失 fail-closed / 无带日期条目 fail-closed |
+| 版本守卫测试 7 例（含新增 2 例回归） | 本地真实执行 | PASS | 7/7 |
+| 全部脚本守卫测试 | 本地真实执行 | PASS | 152/152 |
+| 反向验证①：中和能力基线日期判定 | 本地真实执行 | FAIL（精确红）后 `cp`+`cmp` 逐字恢复 | 仅用例 2 变红，其余 6 例绿（判别力独立） |
+| 反向验证②：中和商业契约同源判定 | 本地真实执行 | FAIL（精确红） | 仅用例 3 变红 |
+| 反向验证③：中和版本表面对齐判定 | 本地真实执行 | FAIL（精确红） | 仅用例 4 变红 |
+| 反向验证④：重新引入假绿路径（`module.exports` 分支吞掉 `main()`） | 本地真实执行 | FAIL（精确红） | `DIRECT_EXIT=0` 而表面 `1.6.74` ≠ canonical `v1.6.73`；5 例变红，恢复后 7/7 绿 |
+| 在途 PR 三方冲突（#320 / #322） | 本地真实执行 | PASS | `git merge-tree --write-tree` 对两个 PR 均无冲突（`CHANGELOG.md` / `defect-backlog.md` 虽同文件，但插入锚点不同） |
+| 真实 PG 集成 / Playwright E2E | 未执行 | NOT_RUN | 纯版本与文档面变更，零业务行为变化；本分支未部署 |
+| CI 实测：PR #323 首轮 `backend-ci/Lint` | 远端实证 | FAIL（**本轮引入**，已修） | 红在 `check-shell-var-boundary.sh`：`scripts/prepare-release.sh:159: $COMPLETENESS_CHECKER` —— 中文逗号被 bash 当作变量名的一部分，`set -u` 下抛 unbound variable 掩盖真实失败；改 `${COMPLETENESS_CHECKER}` 后转绿 |
+| CI 实测：PR #323 首轮 `Version Truth` | 远端实证 | FAIL（tag 缺失，**需人工授权**） | 10 个版本面全 FAIL，canonical 停在 `v1.6.73`；`v1.6.74` tag 未创建 |
+| CI 实测：PR #323 第二轮 `Test` | 远端实证 | **SUCCESS** | 核心修复在 CI 上确认生效（能力矩阵守卫转绿） |
+| CI 实测：PR #323 第二轮 `Lint`/`Build`/`Frontend`/`Fresh install`/`GA Gate` | 远端实证 | SUCCESS | 变量定界修复后全绿 |
+
+### 22.5 未解决与下一轮建议
+
+1. **`v1.6.74` tag 仍未创建** → `docs / Version Truth` 在打 tag 前必然仍红。打 tag 属发布动作（触发 `release.yml` 构建产物与镜像），按协议不擅自执行；需人工授权后执行 `scripts/prepare-release.sh v1.6.74 --tag-only`，并复核 main 上该 job 转绿。这是本轮唯一未闭合项。
+2. 本 PR 经人工审批合并后，需在**最新 main 上**复跑 `node scripts/check-release-completeness.js`（不带 `--expect-tag-pending`）确认三条件全绿。
+3. `prepare-release.sh` 现在会先跑完备性守卫再打 tag——需在真实发版日验证一次（NOT_RUN，本轮无发版窗口）。
+4. QA-0341（事件优先级矩阵）待产品拍板；QA-0305 场景 A–G E2E 需 prod 重建 + 部署授权。
