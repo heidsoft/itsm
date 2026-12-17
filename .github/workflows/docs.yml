@@ -107,11 +107,11 @@ jobs:
       - uses: actions/setup-node@v4
         with:
           node-version: '22'
-      - name: Resolve canonical version from git tag
-        id: version
-        run: echo "value=$(git describe --tags --abbrev=0)" >> "$GITHUB_OUTPUT"
-      - name: Check all version surfaces
-        run: node scripts/check-version-consistency.js --canonical="${{ steps.version.outputs.value }}" --strict
+      # 步骤顺序有意义：会失败（exit 1）的检查必须放在最后，否则它一失败
+      # 就会把后续步骤全部跳过——2026-12-17 实测踩过：check-version-consistency
+      # 在 tag 未创建时红，导致其后的完备性守卫与守卫测试**根本没跑**，
+      # 日志里看不到任何结论。既有的检查红不红由它自己决定，但其它检查
+      # 的结论必须可见，否则等于没有接。
       - name: Run version guard tests
         run: node --test scripts/__tests__/version-consistency.test.js
       # 发版完备性：版本表面对齐 + 能力矩阵已复核 + tag 已存在。
@@ -124,6 +124,11 @@ jobs:
         run: node scripts/check-release-completeness.js --expect-tag-pending
       - name: Run release completeness guard tests
         run: node --test scripts/__tests__/release-completeness.test.js
+      - name: Resolve canonical version from git tag
+        id: version
+        run: echo "value=$(git describe --tags --abbrev=0)" >> "$GITHUB_OUTPUT"
+      - name: Check all version surfaces
+        run: node scripts/check-version-consistency.js --canonical="${{ steps.version.outputs.value }}" --strict
 
   deploy:
     name: Deploy GitHub Pages
