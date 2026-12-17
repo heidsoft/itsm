@@ -12,6 +12,7 @@ import "time"
 type CICertificationTaskResponse struct {
 	ID          int        `json:"id"`
 	CIID        int        `json:"ciId"`
+	IsOverdue   bool       `json:"isOverdue"`
 	CIName      string     `json:"ciName,omitempty"`
 	Status      string     `json:"status"`
 	AssigneeID  int        `json:"assigneeId,omitempty"`
@@ -28,6 +29,7 @@ type CICertificationTaskResponse struct {
 type CICertificationListResponse struct {
 	Items      []*CICertificationTaskResponse `json:"items"`
 	Total      int                            `json:"total"`
+	AllTotal   int                            `json:"allTotal"`
 	Pending    int                            `json:"pending"`
 	Overdue    int                            `json:"overdue"`
 	Confirmed  int                            `json:"confirmed"`

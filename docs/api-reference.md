@@ -4211,48 +4211,23 @@ ServiceNow CMDB Health 的 **Compliance 维度**：记录「谁在何时确认�
 读面复用 `cmdb:read`，写面（建任务、完成确认）复用 `cmdb:write`，**不新增权限码**：
 认证本质是对 CI 的写操作，与创建/更新同权。
 
-**建任务** `POST /tasks`，body 为
-`{ciId, assigneeId?, dueAt?, evidence?, source?}`：
+**建任务** `POST /tasks` 接受 `{ciId, assigneeId?, dueAt?, evidence?}`。未指定责任人时使用发起人，默认期限为 30 天。已有待办（包括逾期未确认）时返回 HTTP 409，业务码 4090。来源由服务端写入，人工任务为 `manual`，[周期任务](./operations/cmdb-certification.md)为 `schedule`。
 
-- `ciId` 必填，同一租户内的未决（`status=pending`）任务**去重**——对同一 CI 重复发起
-  返回 400 / `4000`（`ErrCITaskAlreadyPending`），避免同一资产在一个周期内堆出多条待办
-  把逾期率算虚高。
-- `dueAt` 缺省时服务端补 **当前时间 + 30 天**。🔴 这不是"友好默认值"，而是必需：
-  `overdue` 由 `due_at` 相对当前时间派生，若允许 `due_at` 为空，逾期统计恒为 0，
-  整个认证体系就没有任何约束力。
-- `assigneeId` 缺省为**发起人**（`user_id`）。跨租户 `ciId` fail-closed（404）。
-- `source` 默认 `manual`；预留 `schedule` / `discovery` 语义但当前只有 `manual`
-  写入路径（无周期生成器，能力矩阵因此定 Pilot）。
+**完成确认** `POST /tasks/{id}/confirm` 接受 `{evidence?}`。实际操作人来自认证上下文。任务和配置项的确认人、确认时间在同一事务提交，重复确认返回 HTTP 409，业务码 4090。
 
-**完成确认** `POST /tasks/{id}/confirm`，body 为 `{evidence?}`：
-
-- 必须携带操作人身份；`user_id<=0`（service 主体）直接拒绝
-  （`ErrCICertificationActorMissing`）——否则审计链会出现「系统确认了这条资产」，
-  而数据认证的意义正是「有人签字」。
-- 任务与 CI 的冗余字段 **同事务提交**：`ci_certification_tasks.confirmed_at/confirmed_by`
-  与 `configuration_items.last_confirmed_at/confirmed_by` 一起落库。分两事务会留下
-  「任务已完成但看板仍是旧值」的窗口，治理看板读的是 CI 上的字段。
-- 已确认的任务再次确认返回 400 / `4000`（`ErrCITaskAlreadyConfirmed`）。
-
-**列表** `GET /tasks`，查询参数 `status`（`pending`/`confirmed`，缺省全量）、
-`page`、`pageSize`；`status` 传非法值时按缺省处理。响应：
+**列表** `GET /tasks?page=1&pageSize=20&status=overdue` 支持 `pending`、`overdue` 和 `confirmed`，省略状态返回全部。非法状态返回 HTTP 400，业务码 1001。筛选在分页前执行。以下为响应的 `data` 示例。
 
 ```json
 {
-  "items": [{"id":1,"ciId":12,"ciName":"prod-db-01","tenantId":1,"status":"pending",
-             "assigneeId":3,"dueAt":"2026-12-19T...","confirmedAt":null,"confirmedBy":0,
-             "evidence":"","source":"manual","createdAt":"..."}],
-  "total": 10, "page": 1, "pageSize": 20, "totalPages": 1,
-  "pending": 7, "overdue": 3, "confirmed": 3
+  "items": [{"id":1,"ciId":12,"ciName":"prod-db-01","status":"pending","isOverdue":true,
+             "assigneeId":3,"dueAt":"2026-11-19T00:00:00Z","source":"schedule",
+             "createdAt":"2026-11-12T00:00:00Z","updatedAt":"2026-11-12T00:00:00Z"}],
+  "total": 1, "page": 1, "pageSize": 20, "totalPages": 1,
+  "allTotal": 10, "pending": 7, "overdue": 1, "confirmed": 3
 }
 ```
 
-🔴 `pending` / `overdue` / `confirmed` 三个计数与列表**同源同查询**下发，不由前端自算。
-前端自算的话，「筛了状态」之后三个卡片会跟着筛选一起变，运维就无法从卡片判断
-「全局还有多少逾期」——而这正是待办清单的核心信息。`overdue` = `status=pending`
-且 `due_at < now`；逾期**不落枚举**（时间一过自动变逾期，无需后台任务翻转状态）。
-`ciName` 由列表批量 IN 查询补齐，查询失败降级为空串（名称是展示信息，
-不值得让整页 500）。
+`total` 和 `totalPages` 反映当前筛选。其余四个计数始终覆盖本租户全量任务。逾期是待确认的子集，`isOverdue` 与筛选使用相同服务端时间。缺少配置项名称时可按 `ciId` 展示。
 
 `configuration_items` 同时新增 `last_confirmed_at` / `confirmed_by` 两列（冗余自
 任务表，供治理看板与列表「确认新鲜度」直接读取，不必 join 任务表）。

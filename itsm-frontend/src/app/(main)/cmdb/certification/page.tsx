@@ -7,7 +7,7 @@
 // 因此本页只做两件事：列出待办/逾期、就地完成确认，并把三个计数（待办/逾期/
 // 已完成）随列表一并展示——口径来自后端同一份查询，不在前端二次统计。
 
-import React, { useCallback, useMemo, useState } from 'react';
+import React, { useCallback, useRef, useState } from 'react';
 import {
   Alert,
   App,
@@ -27,42 +27,96 @@ import {
 } from 'antd';
 import type { ColumnsType } from 'antd/es/table';
 import dayjs from 'dayjs';
+import { useQuery, useQueryClient } from '@tanstack/react-query';
+import { usePathname, useRouter, useSearchParams } from 'next/navigation';
+import { useAuthStore } from '@/lib/store/auth-store';
+import { usePermissions } from '@/lib/hooks/use-permissions';
+import { PERM } from '@/lib/permissions';
 
 import CISearchSelect from '@/components/cmdb/CISearchSelect';
 import { kpiValue as kpi } from '@/lib/cmdb/certification-kpi';
 import { ManagementPageHeader } from '@/components/ui/ManagementPageHeader';
-import {
-  CMDBApi,
-  type CICertificationTask,
-  type CICertificationTaskListResponse,
-} from '@/lib/api/cmdb-api';
+import { CMDBApi, type CICertificationTask, type CertificationStatus } from '@/lib/api/cmdb-api';
 import { serverErrorMessage } from '@/lib/api/http-client';
 
 const PAGE_SIZE = 20;
 
-type TaskStatusFilter = 'all' | 'pending' | 'confirmed';
-
-/**
- * 把后端状态 + dueAt 折成展示用的三态。
- *
- * 后端只存 pending/confirmed 两种状态，overdue 是「pending 且 dueAt 已过」的派生。
- * 前端不自己再造第三份判定逻辑去和统计数对不上——逾期数直接用后端下发的
- * overdue 计数，行上的逾期标记只用于视觉提示。
- */
-function isOverdue(task: CICertificationTask): boolean {
-  if (task.status !== 'pending' || !task.dueAt) return false;
-  return dayjs(task.dueAt).isBefore(dayjs());
-}
-
+type TaskStatusFilter = 'all' | CertificationStatus;
 
 export default function CICertificationPage() {
-  const { message } = App.useApp();
+  const { user, currentTenant } = useAuthStore();
+  const tenantId = currentTenant?.id ?? user?.tenantId;
+  const { hasPermission } = usePermissions();
+  if (!tenantId || !user?.id || !hasPermission(PERM.cmdb.read)) {
+    return <Alert type='error' title='没有查看数据认证任务的权限' />;
+  }
+  return (
+    <CertificationQueue
+      key={`${tenantId}:${user.id}`}
+      tenantId={tenantId}
+      actorId={user.id}
+      canWrite={hasPermission(PERM.cmdb.write)}
+    />
+  );
+}
 
-  const [data, setData] = useState<CICertificationTaskListResponse | null>(null);
-  const [loading, setLoading] = useState(false);
-  const [errorText, setErrorText] = useState<string | null>(null);
-  const [page, setPage] = useState(1);
-  const [statusFilter, setStatusFilter] = useState<TaskStatusFilter>('all');
+function CertificationQueue({
+  tenantId,
+  actorId,
+  canWrite,
+}: {
+  tenantId: number;
+  actorId: number;
+  canWrite: boolean;
+}) {
+  const { message } = App.useApp();
+  const router = useRouter();
+  const pathname = usePathname();
+  const params = useSearchParams();
+  const rawPage = Number(params.get('page'));
+  const page = Number.isSafeInteger(rawPage) && rawPage > 0 ? rawPage : 1;
+  const rawStatus = params.get('status');
+  const statusFilter: TaskStatusFilter =
+    rawStatus === 'pending' || rawStatus === 'confirmed' || rawStatus === 'overdue'
+      ? rawStatus
+      : 'all';
+  const navigate = useCallback(
+    (status: TaskStatusFilter, next: number) => {
+      const query = new URLSearchParams(params.toString());
+      if (status === 'all') query.delete('status');
+      else query.set('status', status);
+      query.set('page', String(next));
+      router.replace(`${pathname}?${query}`, { scroll: false });
+    },
+    [router, pathname, params]
+  );
+  const client = useQueryClient();
+  const scope = ['cmdb', 'certification', tenantId, actorId] as const;
+  const {
+    data,
+    isFetching: loading,
+    error,
+    refetch,
+  } = useQuery({
+    queryKey: [...scope, statusFilter, page, PAGE_SIZE],
+    queryFn: () =>
+      CMDBApi.listCICertificationTasks({
+        page,
+        pageSize: PAGE_SIZE,
+        status: statusFilter === 'all' ? undefined : statusFilter,
+      }),
+    retry: false,
+  });
+  const errorText = error ? serverErrorMessage(error, '加载认证任务失败，请重试') : null;
+  React.useEffect(() => {
+    if (data && !loading && !error && page > Math.max(1, data.totalPages))
+      navigate(statusFilter, Math.max(1, data.totalPages));
+  }, [data, loading, error, page, navigate, statusFilter]);
+  const writing = useRef(false);
+  const refresh = useCallback(
+    () => client.invalidateQueries({ queryKey: ['cmdb', 'certification', tenantId, actorId] }),
+    [client, tenantId, actorId]
+  );
 
   const [createOpen, setCreateOpen] = useState(false);
   const [creating, setCreating] = useState(false);
@@ -71,33 +125,9 @@ export default function CICertificationPage() {
   const [confirming, setConfirming] = useState(false);
   const [confirmEvidence, setConfirmEvidence] = useState('');
 
-  const loadData = useCallback(
-    async (targetPage: number) => {
-      setLoading(true);
-      setErrorText(null);
-      try {
-        const res = await CMDBApi.listCICertificationTasks({
-          page: targetPage,
-          pageSize: PAGE_SIZE,
-        });
-        setData(res);
-      } catch (error) {
-        // 失败必须显式呈现：只吞掉异常会让「待办 0」看起来像「全都确认完了」，
-        // 而实际上是一次 403/500。这正是认证体系最危险的假绿。
-        setErrorText(serverErrorMessage(error, '加载认证任务失败，请重试'));
-        setData(null);
-      } finally {
-        setLoading(false);
-      }
-    },
-    []
-  );
-
-  React.useEffect(() => {
-    void loadData(page);
-  }, [loadData, page]);
-
   const handleCreate = useCallback(async () => {
+    if (!canWrite || writing.current) return;
+    writing.current = true;
     try {
       const values = await createForm.validateFields();
       setCreating(true);
@@ -109,18 +139,20 @@ export default function CICertificationPage() {
       message.success('认证任务已创建');
       setCreateOpen(false);
       createForm.resetFields();
-      setPage(1);
-      await loadData(1);
+      navigate('pending', 1);
+      await refresh();
     } catch (error) {
       if (error && typeof error === 'object' && 'errorFields' in error) return; // 表单校验失败
       message.error(serverErrorMessage(error, '创建认证任务失败'));
     } finally {
+      writing.current = false;
       setCreating(false);
     }
-  }, [createForm, loadData, message]);
+  }, [createForm, canWrite, navigate, refresh, message]);
 
   const handleConfirm = useCallback(async () => {
-    if (!confirmTarget) return;
+    if (!canWrite || !confirmTarget || writing.current) return;
+    writing.current = true;
     setConfirming(true);
     try {
       await CMDBApi.confirmCICertificationTask(confirmTarget.id, {
@@ -129,21 +161,14 @@ export default function CICertificationPage() {
       message.success('已完成认证');
       setConfirmTarget(null);
       setConfirmEvidence('');
-      await loadData(page);
+      await refresh();
     } catch (error) {
       message.error(serverErrorMessage(error, '完成认证失败'));
     } finally {
+      writing.current = false;
       setConfirming(false);
     }
-  }, [confirmEvidence, confirmTarget, loadData, message, page]);
-
-  // 状态筛选在前端做（后端只返回全量分页）；三个统计数始终取后端字段，
-  // 筛选时不清零——否则用户在「已确认」页签里会看到「已完成 0」。
-  const visibleItems = useMemo(() => {
-    const items = data?.items ?? [];
-    if (statusFilter === 'all') return items;
-    return items.filter(t => t.status === statusFilter);
-  }, [data, statusFilter]);
+  }, [canWrite, confirmEvidence, confirmTarget, refresh, message]);
 
   const columns: ColumnsType<CICertificationTask> = [
     {
@@ -162,7 +187,7 @@ export default function CICertificationPage() {
       width: 120,
       render: (_: unknown, record) => {
         if (record.status === 'confirmed') return <Tag color='green'>已确认</Tag>;
-        if (isOverdue(record)) return <Tag color='red'>已逾期</Tag>;
+        if (record.isOverdue) return <Tag color='red'>已逾期</Tag>;
         return <Tag color='blue'>待确认</Tag>;
       },
     },
@@ -173,11 +198,30 @@ export default function CICertificationPage() {
       render: (value: string | undefined, record) => {
         if (!value) return <span className='text-slate-400'>—</span>;
         return (
-          <span className={isOverdue(record) ? 'font-medium text-red-600' : undefined}>
+          <span className={record.isOverdue ? 'font-medium text-red-600' : undefined}>
             {dayjs(value).format('YYYY-MM-DD HH:mm')}
           </span>
         );
       },
+    },
+    {
+      title: '来源',
+      dataIndex: 'source',
+      width: 100,
+      render: (source?: string) =>
+        source === 'schedule'
+          ? '周期排期'
+          : source === 'manual'
+            ? '人工发起'
+            : source === 'discovery'
+              ? '自动发现'
+              : '—',
+    },
+    {
+      title: '责任人',
+      dataIndex: 'assigneeId',
+      width: 120,
+      render: (id?: number) => (id ? `用户 #${id}` : '未指派'),
     },
     {
       title: '确认人',
@@ -208,10 +252,17 @@ export default function CICertificationPage() {
     },
     {
       title: '操作',
+      hidden: !canWrite,
       width: 120,
       render: (_: unknown, record) =>
         record.status === 'pending' ? (
-          <Button type='link' onClick={() => setConfirmTarget(record)}>
+          <Button
+            type='link'
+            onClick={() => {
+              setConfirmEvidence('');
+              setConfirmTarget(record);
+            }}
+          >
             完成认证
           </Button>
         ) : (
@@ -227,12 +278,14 @@ export default function CICertificationPage() {
         description='按任务清单核对配置项是否仍然准确：谁确认、什么时候确认、依据是什么。逾期的待办在列表中单独标出。'
         actions={
           <Space wrap>
-            <Button onClick={() => void loadData(page)} loading={loading}>
+            <Button onClick={() => void refetch()} loading={loading}>
               刷新
             </Button>
-            <Button type='primary' onClick={() => setCreateOpen(true)}>
-              发起认证
-            </Button>
+            {canWrite && (
+              <Button type='primary' onClick={() => setCreateOpen(true)}>
+                发起认证
+              </Button>
+            )}
           </Space>
         }
       />
@@ -244,7 +297,7 @@ export default function CICertificationPage() {
           title='认证任务加载失败'
           description={errorText}
           action={
-            <Button size='small' onClick={() => void loadData(page)}>
+            <Button size='small' onClick={() => void refetch()}>
               重试
             </Button>
           }
@@ -274,7 +327,7 @@ export default function CICertificationPage() {
         </Col>
         <Col xs={12} md={6}>
           <Card size='small'>
-            <Statistic title='任务总数' value={kpi(data?.total)} loading={loading} />
+            <Statistic title='任务总数' value={kpi(data?.allTotal)} loading={loading} />
           </Card>
         </Col>
       </Row>
@@ -283,19 +336,25 @@ export default function CICertificationPage() {
         <Space className='mb-4' wrap>
           <Button
             type={statusFilter === 'all' ? 'primary' : 'default'}
-            onClick={() => setStatusFilter('all')}
+            onClick={() => navigate('all', 1)}
           >
             全部
           </Button>
           <Button
             type={statusFilter === 'pending' ? 'primary' : 'default'}
-            onClick={() => setStatusFilter('pending')}
+            onClick={() => navigate('pending', 1)}
           >
             待确认
           </Button>
           <Button
+            type={statusFilter === 'overdue' ? 'primary' : 'default'}
+            onClick={() => navigate('overdue', 1)}
+          >
+            已逾期
+          </Button>
+          <Button
             type={statusFilter === 'confirmed' ? 'primary' : 'default'}
-            onClick={() => setStatusFilter('confirmed')}
+            onClick={() => navigate('confirmed', 1)}
           >
             已确认
           </Button>
@@ -304,7 +363,8 @@ export default function CICertificationPage() {
         <Table<CICertificationTask>
           rowKey='id'
           columns={columns}
-          dataSource={visibleItems}
+          dataSource={error ? [] : (data?.items ?? [])}
+          scroll={{ x: 1150 }}
           loading={loading}
           locale={{
             emptyText: errorText ? (
@@ -318,13 +378,13 @@ export default function CICertificationPage() {
             pageSize: PAGE_SIZE,
             total: data?.total ?? 0,
             showSizeChanger: false,
-            onChange: next => setPage(next),
+            onChange: next => navigate(statusFilter, next),
           }}
         />
       </Card>
 
       <Modal
-        open={createOpen}
+        open={canWrite && createOpen}
         title='发起数据认证'
         onCancel={() => setCreateOpen(false)}
         onOk={() => void handleCreate()}
@@ -356,8 +416,8 @@ export default function CICertificationPage() {
       </Modal>
 
       <Modal
-        open={Boolean(confirmTarget)}
-        title='完成数据认证'
+        open={canWrite && Boolean(confirmTarget)}
+        title={`完成数据认证 · ${confirmTarget?.ciName ?? '配置项'} #${confirmTarget?.ciId ?? ''}`}
         onCancel={() => setConfirmTarget(null)}
         onOk={() => void handleConfirm()}
         confirmLoading={confirming}

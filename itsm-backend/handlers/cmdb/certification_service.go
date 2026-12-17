@@ -220,40 +220,70 @@ func (s *CICertificationService) ConfirmTask(ctx context.Context, tenantID, acto
 }
 
 // ListTasks 分页列出认证任务，附 pending/overdue/confirmed 计数。
-func (s *CICertificationService) ListTasks(ctx context.Context, tenantID, page, pageSize int) ([]*ent.CICertificationTask, int, int, int, int, error) {
+func (s *CICertificationService) ListTasks(ctx context.Context, tenantID, page, pageSize int, status string) (*dto.CICertificationListResponse, error) {
+	if tenantID <= 0 {
+		return nil, ErrCINotOwned
+	}
 	if page < 1 {
 		page = 1
 	}
 	if pageSize < 1 || pageSize > 100 {
 		pageSize = 20
 	}
+	now := time.Now()
+	result := &dto.CICertificationListResponse{Page: page, PageSize: pageSize, Items: make([]*dto.CICertificationTaskResponse, 0)}
 	base := s.client.CICertificationTask.Query().Where(cicertificationtask.TenantID(tenantID))
-
-	total, err := base.Clone().Count(ctx)
-	if err != nil {
-		return nil, 0, 0, 0, 0, err
+	pending := base.Clone().Where(cicertificationtask.StatusEQ("pending"))
+	overdue := pending.Clone().Where(cicertificationtask.DueAtLT(now))
+	confirmed := base.Clone().Where(cicertificationtask.StatusEQ("confirmed"))
+	var err error
+	if result.AllTotal, err = base.Clone().Count(ctx); err != nil {
+		return nil, err
 	}
-	pending, err := base.Clone().Where(cicertificationtask.StatusEQ("pending")).Count(ctx)
-	if err != nil {
-		return nil, 0, 0, 0, 0, err
+	if result.Pending, err = pending.Clone().Count(ctx); err != nil {
+		return nil, err
 	}
-	confirmed, err := base.Clone().Where(cicertificationtask.StatusEQ("confirmed")).Count(ctx)
-	if err != nil {
-		return nil, 0, 0, 0, 0, err
+	if result.Overdue, err = overdue.Clone().Count(ctx); err != nil {
+		return nil, err
 	}
-	// overdue = pending 且 due_at < now（派生，不存枚举）。
-	overdue, err := base.Clone().Where(
-		cicertificationtask.StatusEQ("pending"),
-		cicertificationtask.DueAtLT(time.Now()),
-	).Count(ctx)
-	if err != nil {
-		return nil, 0, 0, 0, 0, err
+	if result.Confirmed, err = confirmed.Clone().Count(ctx); err != nil {
+		return nil, err
 	}
-
-	items, err := base.Order(ent.Desc(cicertificationtask.FieldCreatedAt), ent.Desc(cicertificationtask.FieldID)).
-		Offset((page - 1) * pageSize).Limit(pageSize).All(ctx)
-	if err != nil {
-		return nil, 0, 0, 0, 0, err
+	q := base
+	result.Total = result.AllTotal
+	switch status {
+	case "pending":
+		q, result.Total = pending, result.Pending
+	case "overdue":
+		q, result.Total = overdue, result.Overdue
+	case "confirmed":
+		q, result.Total = confirmed, result.Confirmed
+	case "":
+	default:
+		return nil, common.NewValidationError("认证状态无效", nil)
 	}
-	return items, total, pending, overdue, confirmed, nil
+	result.TotalPages = (result.Total + pageSize - 1) / pageSize
+	if page > result.TotalPages {
+		return result, nil
+	}
+	tasks, err := q.Order(ent.Desc(cicertificationtask.FieldCreatedAt), ent.Desc(cicertificationtask.FieldID)).Offset((page - 1) * pageSize).Limit(pageSize).All(ctx)
+	if err != nil {
+		return nil, err
+	}
+	ids := make([]int, 0, len(tasks))
+	for _, t := range tasks {
+		ids = append(ids, t.CiID)
+	}
+	cis, err := s.client.ConfigurationItem.Query().Where(configurationitem.TenantID(tenantID), configurationitem.IDIn(ids...)).Select(configurationitem.FieldID, configurationitem.FieldName).All(ctx)
+	if err != nil {
+		return nil, err
+	}
+	names := make(map[int]string, len(cis))
+	for _, ci := range cis {
+		names[ci.ID] = ci.Name
+	}
+	for _, task := range tasks {
+		result.Items = append(result.Items, toCICertificationTaskResponse(task, names, now))
+	}
+	return result, nil
 }

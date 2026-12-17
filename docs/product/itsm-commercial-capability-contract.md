@@ -234,7 +234,7 @@ CMDB、AI、RAG、连接器和外部通知首先接入；基础 ITIL 页面不�
 | `serviceRequest` | Pilot | **CE（预览）** | 核心流程但仅 ECS、无自动回滚、无真实开通验收 | 无 edition gate；Pilot 仅报告 |
 | `workflow`（BPMN + 审批） | Pilot | **EE 候选** | 跨域签字未完成；高级审批/编排是商业价值点 | 无 edition gate；签名仅报告 |
 | `report` | Pilot | **EE 候选** | MSP 聚合与导出审计属于管理治理 | 无 edition gate |
-| `knowledge` / `cmdbDiscovery` / `cmdbReconciliation` / `cmdb.certification` | Pilot | **CE（基础）+ EE 候选（高级）** | 基础知识与检索开源；真实对账/定期认证需交付背书 | 静态 flag `knowledgeAdvancedActions=false` 仅做契约白名单，非真实门控 |
+| `knowledge` / `cmdbDiscovery` / `cmdbReconciliation` / `cmdb.certification` | Pilot | **CE（基础）+ EE 候选（高级）** | 基础知识与检索开源；周期认证已支持按租户、类型和重要性生成待办，见[排期规则与验收](../operations/cmdb-certification.md)。真实对账及周期认证仍需租户签字 | 静态 flag `knowledgeAdvancedActions=false` 仅做契约白名单，非真实门控 |
 | `ai` | Pilot（`ITSM_AI_READY`） | **EE 候选** | 执行治理、评测与模型验收是治理/承诺范畴 | readinessEnv 报告-only；无 action 门控 |
 | `connector.feishu` / `wecom` / `dingtalk` | Pilot（READY env） | **EE 候选（生产验收后）** | 入站→工单闭环已实现但无真实租户验收 | 无 edition gate；`feishu_inbound.mode` 是唯一真实开关（默认 observe_only） |
 | `identity.oidc` | Pilot | **EE 候选** | 企业身份集成是 Enterprise 典型能力 | 无 edition gate |

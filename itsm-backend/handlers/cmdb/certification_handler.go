@@ -12,7 +12,6 @@ import (
 	"itsm-backend/common/handlerctx"
 	"itsm-backend/dto"
 	"itsm-backend/ent"
-	"itsm-backend/ent/configurationitem"
 
 	"github.com/gin-gonic/gin"
 	"go.uber.org/zap"
@@ -40,9 +39,10 @@ func nilIfZero(t time.Time) *time.Time {
 	return &t
 }
 
-func toCICertificationTaskResponse(t *ent.CICertificationTask, ciNames map[int]string) *dto.CICertificationTaskResponse {
+func toCICertificationTaskResponse(t *ent.CICertificationTask, ciNames map[int]string, now time.Time) *dto.CICertificationTaskResponse {
 	return &dto.CICertificationTaskResponse{
-		ID: t.ID, CIID: t.CiID, CIName: ciNames[t.CiID], Status: t.Status,
+		IsOverdue: t.Status == "pending" && !t.DueAt.IsZero() && t.DueAt.Before(now),
+		ID:        t.ID, CIID: t.CiID, CIName: ciNames[t.CiID], Status: t.Status,
 		AssigneeID: t.AssigneeID, ConfirmedBy: t.ConfirmedBy,
 		ConfirmedAt: nilIfZero(t.ConfirmedAt), DueAt: nilIfZero(t.DueAt),
 		Evidence: t.Evidence, Source: t.Source,
@@ -66,7 +66,7 @@ func (h *CICertificationHandler) CreateTask(c *gin.Context) {
 		h.respondError(c, err, "创建认证任务失败")
 		return
 	}
-	common.Success(c, toCICertificationTaskResponse(task, nil))
+	common.Success(c, toCICertificationTaskResponse(task, nil, time.Now()))
 }
 
 // ConfirmTask POST /cmdb/certification/tasks/:id/confirm
@@ -90,7 +90,7 @@ func (h *CICertificationHandler) ConfirmTask(c *gin.Context) {
 		h.respondError(c, err, "完成认证失败")
 		return
 	}
-	common.Success(c, toCICertificationTaskResponse(task, nil))
+	common.Success(c, toCICertificationTaskResponse(task, nil, time.Now()))
 }
 
 // ListTasks GET /cmdb/certification/tasks
@@ -100,41 +100,17 @@ func (h *CICertificationHandler) ListTasks(c *gin.Context) {
 		return
 	}
 	pg := common.GetPaginationFromQuery(c)
-	items, total, pending, overdue, confirmed, err := h.svc.ListTasks(c.Request.Context(), tenantID, pg.Page, pg.PageSize)
+	status := c.Query("status")
+	switch status {
+	case "", "pending", "overdue", "confirmed":
+	default:
+		common.ParamError(c, "认证状态无效")
+		return
+	}
+	result, err := h.svc.ListTasks(c.Request.Context(), tenantID, pg.Page, pg.PageSize, status)
 	if err != nil {
 		h.respondError(c, err, "查询认证任务失败")
 		return
-	}
-
-	// 批量取 CI 名称（一次 IN 查询，避免 N+1）；失败时降级为空名，不影响任务列表本身。
-	ciIDs := make([]int, 0, len(items))
-	for _, t := range items {
-		ciIDs = append(ciIDs, t.CiID)
-	}
-	ciNames := make(map[int]string)
-	if len(ciIDs) > 0 {
-		if cis, qerr := h.svc.client.ConfigurationItem.Query().
-			Where(configurationitem.TenantID(tenantID), configurationitem.IDIn(ciIDs...)).
-			All(c.Request.Context()); qerr == nil {
-			for _, ci := range cis {
-				ciNames[ci.ID] = ci.Name
-			}
-		} else if h.logger != nil {
-			h.logger.Warnw("认证任务列表取 CI 名称失败，降级为空名", "error", qerr)
-		}
-	}
-
-	responses := make([]*dto.CICertificationTaskResponse, 0, len(items))
-	for _, t := range items {
-		responses = append(responses, toCICertificationTaskResponse(t, ciNames))
-	}
-	// 统计随列表下发，前端不必为三个计数再发请求。
-	result := &dto.CICertificationListResponse{
-		Items: responses, Total: total, Pending: pending, Overdue: overdue, Confirmed: confirmed,
-		Page: pg.Page, PageSize: pg.PageSize,
-	}
-	if pg.PageSize > 0 {
-		result.TotalPages = (total + pg.PageSize - 1) / pg.PageSize
 	}
 	common.Success(c, result)
 }

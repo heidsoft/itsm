@@ -400,6 +400,7 @@ services:
       - ITSM_AUTO_MIGRATE=false
       - ITSM_AUTO_SEED=false
       - ITSM_PROCESS_MODE=worker
+      - ITSM_CMDB_CERTIFICATION_RULES=${ITSM_CMDB_CERTIFICATION_RULES:-}
       # RLS pilot — worker 默认 off，与 backend 保持一致
       - RLS_MODE=${RLS_MODE:-off}
       - RLS_TENANT_VAR_NAME=${RLS_TENANT_VAR_NAME:-app.current_tenant}

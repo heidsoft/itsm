@@ -114,13 +114,10 @@ var registry = []definition{
 	},
 	// 数据认证（CMDB Health 的 Compliance 维度）。与「对账」区分：对账问「云上有、
 	// 库里没有」，认证问「库里有的，人确认过没有」，不是同一件事。
-	// 诚实标注：任务创建/确认/列表已闭环（确认与 CI 新鲜度同事务，逾期按 due_at
-	// 派生不存枚举，确认必须带操作人身份，跨租户一律 fail-closed），但尚无周期
-	// 生成器（source 预留 schedule/discovery 却只有 manual 写入路径），治理看板也
-	// 尚未消费「确认新鲜度」维度，因此定 Pilot 而非 GA。
+	// 手动和周期任务复用未决唯一约束，实际租户签字前维持 Pilot。
 	{
 		key: "cmdb.certification", maturity: MaturityPilot, built: true, dependencies: []string{"cmdb"},
-		pilotReason: "人工认证闭环已落地：POST /cmdb/certification/tasks 建任务并对同一 CI 的未决任务去重、POST .../:id/confirm 完成确认且与 CI 的 last_confirmed_at/confirmed_by 同事务提交（杜绝「任务已完成但看板仍是旧值」）、GET /cmdb/certification/tasks 分页列表随附 pending/overdue/confirmed 三个同源计数；逾期由 due_at 相对当前时间派生不落枚举，未指定截止时间时服务端默认 30 天（否则逾期统计恒为 0、认证体系等于没有约束）。治理看板已纳入确认新鲜度（GET /cmdb/governance/report 的 certification 块：neverConfirmed/staleConfirmed/freshConfirmed 三桶互斥完备，分母排除退役 CI，阈值 90 天随响应下发）。剩余阻断：① 无周期生成器，认证仍需人工逐条发起——CI 类型与重要性无法驱动自动排期；② 未经真实租户验收。晋升条件：接入周期生成器 + 真实租户验收签字。",
+		pilotReason: "人工认证闭环已落地：POST /cmdb/certification/tasks 建任务并对同一 CI 的未决任务去重、POST .../:id/confirm 完成确认且与 CI 的 last_confirmed_at/confirmed_by 同事务提交（杜绝「任务已完成但看板仍是旧值」）、GET /cmdb/certification/tasks 分页列表随附 pending/overdue/confirmed 三个同源计数；逾期由 due_at 相对当前时间派生不落枚举，未指定截止时间时服务端默认 30 天（否则逾期统计恒为 0、认证体系等于没有约束）。治理看板已纳入确认新鲜度（GET /cmdb/governance/report 的 certification 块：neverConfirmed/staleConfirmed/freshConfirmed 三桶互斥完备，分母排除退役 CI，阈值 90 天随响应下发）。Worker 可按租户、CI 类型和重要性周期生成认证任务，默认关闭。晋升条件：真实租户验证排期、去重、逾期和确认后重新排期，归档验收签字。",
 	},
 	// 2026-10-31 运行时降为 Pilot，与 README 成熟度表、商业能力契约对齐：
 	// 此前矩阵对客户下发 GA，而问题域创建不落 workflow.start、ServiceTask

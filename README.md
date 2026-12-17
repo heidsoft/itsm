@@ -112,7 +112,7 @@
 | 问题与 Known Error | 可用 | 根因分析、临时方案、关联事件、SLA（与工单/事件同一引擎）、评论、知识沉淀及评审结果回显（见 `TestProblemKnowledgeRouteContract`） |
 | 服务目录与请求 | 预览 | 目录管理、请求审批、服务任务，审批队列支持跨页处理，人工服务支持开始履约和确认交付（见 `ServiceQueue.test.tsx`、`TestManualDeliveryDetailAndStatus`）；审批由 BPMN 唯一编排（三级审批网关 + 审批计划变量），免审批目录项直接履约；审批入口按当前节点审批人集合门控，非本级审批人看不到审批按钮；交付链路已收口「失败即终态」——执行权原子领取（重复执行 409 不再二次交付）、失败可重试（尝试次数封顶 5 次）、可人工判定并留痕；交付已接阿里云 ECS 真实 Provider（租户凭据库 `secret://` 引用，未配置即失败关闭），目前仅覆盖 ECS，中途失败的回滚补偿尚未实现 |
 | CMDB | 可用 | 类型列表使用 `cmdb:read`，新建和编辑另需 `cmdb:write`，删除另需 `cmdb:delete`（见 `cmdb-types/__tests__/permissions.test.tsx`）。CI 类型、配置项、关系、拓扑、影响分析。关系页支持服务端搜索根配置项（见 `relationships-search.test.tsx`） |
-| CMDB 云发现 | 预览 | 阿里云/腾讯云/AWS/火山引擎/K8s 五类资源自动发现，差异落云资源后按云服务类型回写配置项（表外类型显式跳过、必填属性凑不齐时转人工补全、资源失联只标同步滞后不改生命周期）；覆盖水位线：中断 scope 断点续扫、缺失判定按窗口水位线（补采不误退役）、连续失败自动重置；主流云 API 无修改时间过滤，增量体现为覆盖进度推进；真实账号验收待做 |
+| CMDB 云发现 | 预览 | 数据认证支持[周期排期与验收](./docs/operations/cmdb-certification.md)、按租户与类型去重、逾期筛选和确认历史。PostgreSQL 并发回归见 `TestCertificationSchedulerPostgres`，仍需真实租户签字。 阿里云/腾讯云/AWS/火山引擎/K8s 五类资源自动发现，差异落云资源后按云服务类型回写配置项（表外类型显式跳过、必填属性凑不齐时转人工补全、资源失联只标同步滞后不改生命周期）；覆盖水位线：中断 scope 断点续扫、缺失判定按窗口水位线（补采不误退役）、连续失败自动重置；主流云 API 无修改时间过滤，增量体现为覆盖进度推进；真实账号验收待做 |
 | BPMN 与审批 | 预览 | 手动发起人取自登录身份（见 `TestStartProcess_AuthenticatedStarterIsImmutable`）。多版本定义、按版本读写人工审批配置与 SLA（见 `TestDesignerVersionConfiguration`）、实例、任务、变量、执行历史；审批是 BPMN 唯一编排（业务侧无直批通道），三级审批网关 + 审批计划变量驱动，会签/阈值/多级链在审批端点真实生效；审批资格由后端判定并随响应下发，前端据此决定是否渲染审批入口，越权者拿不到可点击的审批按钮 |
 | SLA | 可用 | 策略、截止时间、预警、违规统计 |
 | 知识与 RAG | 预览 | 文章管理、评审分页与版本冲突保护（见 `TestStaleReviewCannotPublishOrAppendHistory`）、关键词/向量检索、问答降级、问题→知识沉淀（`POST /problems/:id/knowledge`，草稿进评审流）、发布门禁（未过评审不可发布，通过即入检索、驳回即出检索） |

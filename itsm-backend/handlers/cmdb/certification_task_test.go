@@ -150,12 +150,12 @@ func TestListTasks_DerivesOverdueFromDueAt(t *testing.T) {
 	})
 	require.NoError(t, err)
 
-	_, total, pending, overdue, confirmed, err := f.svc.ListTasks(f.ctx, f.tenantID, 1, 20)
+	result, err := f.svc.ListTasks(f.ctx, f.tenantID, 1, 20, "")
 	require.NoError(t, err)
-	assert.Equal(t, 1, total)
-	assert.Equal(t, 1, pending)
-	assert.Equal(t, 1, overdue, "due_at 已过的 pending 必须计入逾期")
-	assert.Equal(t, 0, confirmed)
+	assert.Equal(t, 1, result.Total)
+	assert.Equal(t, 1, result.Pending)
+	assert.Equal(t, 1, result.Overdue, "due_at 已过的 pending 必须计入逾期")
+	assert.Equal(t, 0, result.Confirmed)
 }
 
 func TestCertificationAuditAssigneeTenant(t *testing.T) {

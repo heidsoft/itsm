@@ -147,7 +147,8 @@ type Application struct {
 
 	// DiscoveryScheduler 消费 discovery_sources.schedule，为到期来源排上发现任务。
 	// 与 HTTP 路由共用同一个 cmdb.Service，调度不会产出「有 job 无命令」的任务。
-	DiscoveryScheduler *cmdb.DiscoveryScheduler
+	DiscoveryScheduler   *cmdb.DiscoveryScheduler
+	CertificationService *cmdb.CICertificationService
 
 	// CloudSignal 云监控告警 / 安全漏洞的后台同步与自动建单桥。
 	CloudSignal *cloudSignalRuntime
@@ -982,8 +983,9 @@ func NewApplication() *Application {
 	// 数据认证任务（CMDB Health / Compliance）：谁在何时确认某 CI 仍准确。
 	// 单次确认落一条 ci_certification_tasks 记录并可回滚（同事务同步 CI 冗余字段），
 	// 治理看板的确认新鲜度读 CI 上的 last_confirmed_at。
+	certificationService := cmdb.NewCICertificationService(client, sugar)
 	cmdbHandler.SetCertificationHandler(cmdb.NewCICertificationHandler(
-		cmdb.NewCICertificationService(client, sugar), sugar,
+		certificationService, sugar,
 	))
 	// 云发现调度器：消费 discovery_sources.schedule。此前该字段全仓无消费者，
 	// 运维填了 cron 既不生效也无任何反馈，云发现只能手动点。
@@ -1651,7 +1653,8 @@ func NewApplication() *Application {
 		EscalationService: escalationService,
 
 		// 云发现 cron 调度器（与 HTTP 路由共用同一 Service 实例）
-		DiscoveryScheduler: discoveryScheduler,
+		DiscoveryScheduler:   discoveryScheduler,
+		CertificationService: certificationService,
 
 		// 云监控告警 / 安全漏洞同步与建单桥
 		CloudSignal: cloudSignalRuntime,
@@ -2140,6 +2143,16 @@ func (app *Application) startBackgroundTasks(ctx context.Context) {
 				return app.DBClient.Tenant.Query().IDs(sysCtx)
 			}, 5*time.Minute, 15*time.Minute, 100)
 		})
+	}
+
+	// 显式按租户开启。非法规则不执行，避免部分加载造成意外派单。
+	if app.CertificationService != nil {
+		scheduler, err := app.CertificationService.Scheduler(os.Getenv("ITSM_CMDB_CERTIFICATION_RULES"))
+		if err != nil {
+			app.Logger.Errorw("CMDB certification scheduler disabled", "error_class", "invalid_rules", "reason", err.Error())
+		} else if scheduler != nil {
+			safeGo("cmdb-certification-scheduler", func() { scheduler.Run(ctx) })
+		}
 	}
 
 	// 云发现 cron 调度：每分钟为「配置了 schedule 且到期」的来源排上发现任务。

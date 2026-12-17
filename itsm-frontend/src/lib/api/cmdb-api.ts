@@ -80,7 +80,10 @@ export interface GetCIListRequest {
 
 // ==================== 数据认证任务（后端 dto/cmdb_certification_dto.go 逐字段对齐） ====================
 
+export type CertificationStatus = 'pending' | 'confirmed' | 'overdue';
+
 export interface CICertificationTask {
+  isOverdue: boolean;
   id: number;
   ciId: number;
   /** CI 名称（后端批量回填，缺省为空串，不代表「没有 CI」） */
@@ -98,6 +101,7 @@ export interface CICertificationTask {
 }
 
 export interface CICertificationTaskListResponse {
+  allTotal: number;
   items: CICertificationTask[];
   total: number;
   pending: number;
@@ -669,6 +673,7 @@ export class CMDBApi {
    * 页面不必为统计再发三次请求（三处口径漂移是这类统计最常见的问题来源）。
    */
   static async listCICertificationTasks(params?: {
+    status?: CertificationStatus;
     page?: number;
     pageSize?: number;
   }): Promise<CICertificationTaskListResponse> {

@@ -10,6 +10,8 @@
 
 ### 2026-12-17 已落地
 
+- CMDB 周期认证接入 Worker，按规则扫描、批量去重及事务回滚，逾期筛选移到服务端。见 `TestCertificationSchedulerPostgres` 和 [验收步骤](./docs/operations/cmdb-certification.md)。
+
 - CMDB 类型管理的菜单、页面与操作按读写删除权限区分，查询缓存隔离租户及账号。见 `cmdb-types/__tests__/permissions.test.tsx`。
 
 - 工作流手动发起人绑定登录账号。真实路由测试 `TestStartProcess_AuthenticatedStarterIsImmutable` 覆盖首个任务归属及后续变量写入拒绝。
