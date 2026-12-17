@@ -1,4 +1,5 @@
 import { render, screen, waitFor } from '@testing-library/react';
+import userEvent from '@testing-library/user-event';
 import { App } from 'antd';
 import ConnectorsAdminPage from '../page';
 import connectorService from '@/lib/services/connector-service';
@@ -108,5 +109,54 @@ describe('连接器健康列', () => {
     // 飞书实例没有健康结果 → 回落到「已启用」；只有 lark 显示异常
     expect(await screen.findByText('connectors.status.error')).toBeInTheDocument();
     expect(screen.getByText('connectors.status.enabled')).toBeInTheDocument();
+  });
+
+  /**
+   * 失败原因此前完全不可见：状态列只有一个红色 Tag，运营者无从判断该查什么。
+   * 后端已把第三方原始错误脱敏为可操作文案，这里锁定它被透出（悬停可见）。
+   */
+  it('健康检查失败时透出后端给出的脱敏失败原因', async () => {
+    const user = userEvent.setup();
+    mocked.health.mockResolvedValue([
+      {
+        name: 'feishu',
+        provider: 'feishu',
+        ok: false,
+        message: '连接器健康检查失败，详情已脱敏，请查看后端日志',
+        checkedAt: '2026-12-17T12:00:00Z',
+      },
+    ] as never);
+
+    render(
+      <App>
+        <ConnectorsAdminPage />
+      </App>,
+    );
+
+    await waitFor(() => expect(mocked.health).toHaveBeenCalled());
+    expect(await screen.findByText('connectors.status.error')).toBeInTheDocument();
+
+    // 悬停状态 Tag 后应能看到失败原因。
+    await user.hover(await screen.findByText('connectors.status.error'));
+
+    expect(
+      await screen.findByText('连接器健康检查失败，详情已脱敏，请查看后端日志'),
+    ).toBeInTheDocument();
+  });
+
+  it('健康检查正常时不展示失败原因提示', async () => {
+    mocked.health.mockResolvedValue([
+      { name: 'feishu', provider: 'feishu', ok: true, latencyMs: 12 },
+    ] as never);
+
+    render(
+      <App>
+        <ConnectorsAdminPage />
+      </App>,
+    );
+
+    await waitFor(() => expect(mocked.health).toHaveBeenCalled());
+    expect(await screen.findByText('connectors.status.running')).toBeInTheDocument();
+    expect(screen.queryByText('connectors.status.healthFailed')).not.toBeInTheDocument();
   });
 });

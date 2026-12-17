@@ -4311,6 +4311,9 @@ export const translations = {
         running: '运行中',
         error: '异常',
         enabled: '已启用',
+        healthFailed: '健康检查失败',
+        healthUnavailable: '健康检查未返回该连接器的结果',
+        checkedAt: '检查时间',
       },
       buttons: {
         detail: '详情',
@@ -9397,6 +9400,9 @@ export const translations = {
         running: 'Running',
         error: 'Error',
         enabled: 'Enabled',
+        healthFailed: 'Health check failed',
+        healthUnavailable: 'Health check returned no result for this connector',
+        checkedAt: 'Checked at',
       },
       buttons: {
         detail: 'Detail',

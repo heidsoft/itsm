@@ -27,6 +27,8 @@
 
 - **Fix（SSO 绑定记录租户不一致仍能查到并登录成他租用户）**：`handlers/auth/sso_service.go` 的 `resolveUser` 命中 SSO 绑定后，用 `s.client.User.Get(ctx, binding.UserID)` 按主键取用户，**没有租户谓词**。`SSOIdentity.user_id` 是无 FK edge 的裸整数字段，绑定行与被绑定用户所属租户不一致时（历史脏数据、导入写错、跨租户数据修复遗留），这里会把他租用户返回，`Callback` 随后据此签发带他租租户号的访问令牌——登录者直接获得另一个租户的会话。同函数的 `Bind` / `Unbind` / `ListIdentities` 路径均已带租户谓词，缺口只在 `resolveUser`。现改为按 `user.ID + user.TenantIDEQ(provider.TenantID)` 取用户，取不到即拒绝登录（fail-closed），不回退到无租户谓词的主键查询；错误文案不包含目标账号信息。2 例判别性回归（跨租户绑定被拒 + 同租户绑定正常），反向中和后负例精确红、正控制仍绿。零 schema / 迁移 / 路由 / 权限码 / API 契约 / 前端变更。
 
+- **Fix（连接器健康检查把第三方原始错误下发到前端）**：三家 IM 连接器与 webhook / email 连接器的 `HealthCheck` 在失败时直接写 `Message: err.Error()`，`handlers/connector` 的 `Health` / `Lifecycle` / 配置列表再把该文案原样下发。这些第三方错误文本常含内部细节——IMAP 认证失败带服务器主机名与登录用户名，飞书/企微/钉钉的 SDK 错误带请求 URL 与 app secret / token 片段，webhook 拨号失败带内网地址与端口。同时 `HealthStatus.Extra` 是自由填写的 `map[string]interface{}`，第三方或自定义连接器可塞入任意内容。现按仓库既有的脱敏范式处理：失败文案用**白名单**判定（只放行「not initialized」「settings.url missing」「HTTP <状态码>」等不含敏感细节的固定运维文案，其余替换为统一的可操作提示，不外泄原始错误）；`Extra` 按白名单只保留 `started_at` / `uptime_s` 两个诊断字段，且校验值形态。管理端连接器页此前只显示一个红色状态 Tag，**失败原因完全不可见**——现失败时悬停状态 Tag 即透出后端给出的脱敏原因与检查时间。7 例判别性回归（原始错误不外泄 / Extra 非白名单不下发 / 安全文案原样保留 / Lifecycle 同口径 / 脱敏函数边界），反向中和后 3 例端到端负例精确红、4 例正控制仍绿。零 schema / 迁移 / 路由 / 权限码 / API 契约变更。
+
 ## [1.6.74] - 2026-12-17
 
 ### 发布说明

@@ -396,9 +396,9 @@ func (h *Handler) Health(ctx *gin.Context) {
 			Provider:  provider,
 			OK:        v.OK,
 			LatencyMs: v.LatencyMs,
-			Message:   v.Message,
+			Message:   sanitizeHealthMessage(v.Message, v.OK),
 			CheckedAt: nonZeroTime(v.CheckedAt),
-			Extra:     v.Extra,
+			Extra:     sanitizeHealthExtra(v.Extra),
 		})
 	}
 	sort.Slice(items, func(i, j int) bool {
@@ -605,6 +605,116 @@ func sortedKeys(m map[string]string) []string {
 	return keys
 }
 
+// sanitizeHealthMessage 净化连接器健康检查的失败文案。
+//
+// 根因（真实缺陷）：三家 IM 连接器与 webhook / email 连接器的 HealthCheck 在失败时
+// 直接写 `Message: err.Error()`，handler 再把 Message 原样下发到前端响应。
+// 第三方 SDK 与标准库的错误文本里常含内部细节：
+//   - IMAP 认证失败会带服务器主机名与登录用户名（email 连接器）；
+//   - 飞书 / 企微 / 钉钉的 SDK 错误会带请求 URL 与 app secret / token 片段；
+//   - webhook 拨号失败会带内网地址与端口。
+//
+// 这些内容对运营者没有可操作性，却扩大了内部拓扑与凭据片段的暴露面。
+//
+// 修法：识别到「疑似含敏感细节」的文案就替换为统一的可操作提示，
+// 纯运维状态文案（如 "not initialized"、"HTTP 502"）原样保留 —— 那不是错误泄漏。
+func sanitizeHealthMessage(msg string, ok bool) string {
+	trimmed := strings.TrimSpace(msg)
+	if trimmed == "" {
+		return ""
+	}
+	if ok {
+		// 成功路径的文案是连接器自己写的固定串，不含第三方错误。
+		return trimmed
+	}
+	if healthMessageIsSafe(trimmed) {
+		return trimmed
+	}
+	return "连接器健康检查失败，详情已脱敏，请查看后端日志"
+}
+
+// healthMessageIsSafe 判断失败文案是否为「不含敏感细节的固定运维文案」。
+//
+// 白名单式判定而不是黑名单：只有能被穷举的固定串才放行，
+// 其余（含第三方 SDK 抛出的任意文本）一律视为可能含敏感细节。
+func healthMessageIsSafe(msg string) bool {
+	safePrefixes := []string{
+		"not initialized",
+		"settings.url missing",
+		"IMAP authentication succeeded",
+	}
+	for _, p := range safePrefixes {
+		if msg == p {
+			return true
+		}
+	}
+	// "HTTP <status>" 形态：只含状态码，不含地址与凭据。
+	if strings.HasPrefix(msg, "HTTP ") {
+		rest := strings.TrimPrefix(msg, "HTTP ")
+		if rest == "" {
+			return false
+		}
+		for _, c := range rest {
+			if c < '0' || c > '9' {
+				return false
+			}
+		}
+		return true
+	}
+	return false
+}
+
+// sanitizeHealthExtra 按白名单过滤健康检查的附加信息。
+//
+// Extra 由各连接器自由填写（当前内置实现只放 started_at / uptime_s），
+// 但它是 map[string]interface{}，第三方或后续自定义连接器可能塞入任意内容，
+// 包括 token、端点地址等。对外下发前只保留明确无害的诊断字段。
+func sanitizeHealthExtra(extra map[string]interface{}) map[string]interface{} {
+	if len(extra) == 0 {
+		return nil
+	}
+	allowed := map[string]bool{
+		"started_at": true,
+		"uptime_s":   true,
+	}
+	out := make(map[string]interface{}, len(extra))
+	for k, v := range extra {
+		if !allowed[k] {
+			continue
+		}
+		switch k {
+		case "uptime_s":
+			// 数值型保留；非数值一律丢弃，避免塞进字符串载荷。
+			if n, ok := v.(int); ok {
+				out[k] = n
+				continue
+			}
+			if n, ok := v.(int64); ok {
+				out[k] = n
+				continue
+			}
+			if n, ok := v.(float64); ok {
+				out[k] = int64(n)
+				continue
+			}
+		case "started_at":
+			// 时间型保留；其余形态丢弃。
+			switch v.(type) {
+			case time.Time:
+				out[k] = v
+				continue
+			case string:
+				out[k] = v
+				continue
+			}
+		}
+	}
+	if len(out) == 0 {
+		return nil
+	}
+	return out
+}
+
 // FeishuCallback 飞书事件回调入口
 func (h *Handler) FeishuCallback(ctx *gin.Context) {
 	body, _ := ctx.GetRawData()
@@ -688,7 +798,7 @@ func healthForConfig(health map[string]connector.HealthStatus, cfg connector.Con
 	if hs.OK {
 		return true, nonZeroTime(hs.CheckedAt), ""
 	}
-	return false, nonZeroTime(hs.CheckedAt), hs.Message
+	return false, nonZeroTime(hs.CheckedAt), sanitizeHealthMessage(hs.Message, false)
 }
 
 func healthForManifest(health map[string]connector.HealthStatus, tenantID int, name string) (bool, *time.Time, string) {
@@ -698,7 +808,7 @@ func healthForManifest(health map[string]connector.HealthStatus, tenantID int, n
 			if hs.OK {
 				return true, nonZeroTime(hs.CheckedAt), ""
 			}
-			return false, nonZeroTime(hs.CheckedAt), hs.Message
+			return false, nonZeroTime(hs.CheckedAt), sanitizeHealthMessage(hs.Message, false)
 		}
 	}
 	return false, nil, ""

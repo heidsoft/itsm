@@ -225,11 +225,38 @@ export default function ConnectorsAdminPage() {
         // 健康结果按 name/provider 标识：后端只回本租户实例，
         // 不再把租户号编进 key（此前这里硬编码 `${0}/...`，租户号恒为 1 → 永远取不到值）
         const h = health.find((x) => x.name === r.name && x.provider === r.provider);
-        return h ? (
+        if (!h) {
+          return (
+            <Tooltip title={t('connectors.status.healthUnavailable')}>
+              <Tag color="green">{t('connectors.status.enabled')}</Tag>
+            </Tooltip>
+          );
+        }
+        const tag = (
           <Tag color={h.ok ? 'green' : 'red'} icon={h.ok ? <CheckCircle /> : <XCircle />}>
             {h.ok ? t('connectors.status.running') : t('connectors.status.error')}
           </Tag>
-        ) : <Tag color="green">{t('connectors.status.enabled')}</Tag>;
+        );
+        // 失败原因此前完全不可见：状态列只有一个红色 Tag，运营者无从判断该查什么。
+        // 后端已把第三方原始错误脱敏为可操作文案，这里把它透出（悬停可见）。
+        if (h.ok) return tag;
+        return (
+          <Tooltip
+            title={
+              <div>
+                <div>{t('connectors.status.healthFailed')}</div>
+                {h.message ? <div style={{ marginTop: 4 }}>{h.message}</div> : null}
+                {h.checkedAt ? (
+                  <div style={{ marginTop: 4, opacity: 0.75 }}>
+                    {t('connectors.status.checkedAt')}: {h.checkedAt}
+                  </div>
+                ) : null}
+              </div>
+            }
+          >
+            {tag}
+          </Tooltip>
+        );
       },
     },
     {
