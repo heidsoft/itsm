@@ -11,6 +11,7 @@ import (
 	"itsm-backend/dto"
 	"itsm-backend/ent"
 	"itsm-backend/ent/ticket"
+	entcategory "itsm-backend/ent/ticketcategory"
 	entuser "itsm-backend/ent/user"
 
 	"go.uber.org/zap"
@@ -287,9 +288,17 @@ func (s *TicketRatingService) GetRatingStats(
 		}
 		avg := float64(total) / float64(len(ratings))
 
-		// 获取处理人姓名
-		assignee, _ := s.client.User.Get(ctx, assigneeID)
+		// 获取处理人姓名：必须限定在报表所属租户内。历史跨租写入 bug 可能在
+		// 本租工单上留下指向他租用户的 assignee_id；用仅主键的 User.Get 会把
+		// 他租真实姓名显示进本租报表（QA-0346 读面身份泄漏）。查不到即留空，
+		// 与「引用对象已不存在/不可见」的既有降级口径一致，不抛错、不放大信息。
 		assigneeName := ""
+		assignee, err := s.client.User.Query().
+			Where(entuser.ID(assigneeID), entuser.TenantIDEQ(req.TenantID)).Only(ctx)
+		if err != nil && !ent.IsNotFound(err) {
+			s.logger.Warnw("Failed to resolve rating assignee", "error", err,
+				"assignee_id", assigneeID, "tenant_id", req.TenantID)
+		}
 		if assignee != nil {
 			assigneeName = assignee.Name
 		}
@@ -319,9 +328,14 @@ func (s *TicketRatingService) GetRatingStats(
 		}
 		avg := float64(total) / float64(len(ratings))
 
-		// 获取分类名称
-		category, _ := s.client.TicketCategory.Get(ctx, categoryID)
+		// 获取分类名称：同样限定报表租户，防止他租分类名经本租报表外泄（QA-0346）。
 		categoryName := ""
+		category, err := s.client.TicketCategory.Query().
+			Where(entcategory.ID(categoryID), entcategory.TenantIDEQ(req.TenantID)).Only(ctx)
+		if err != nil && !ent.IsNotFound(err) {
+			s.logger.Warnw("Failed to resolve rating category", "error", err,
+				"category_id", categoryID, "tenant_id", req.TenantID)
+		}
 		if category != nil {
 			categoryName = category.Name
 		}
