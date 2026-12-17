@@ -241,7 +241,6 @@ func (r *RAGService) Ask(ctx context.Context, tenantID int, query string, limit 
 	}
 
 	r.logger.Debugw("RAGService Ask called",
-		"query", query,
 		"tenantID", tenantID,
 		"hybridSearch", r.hybridSearch,
 		"useVector", r.useVector,
@@ -346,7 +345,7 @@ func (r *RAGService) AskMulti(
 		if err != nil {
 			// 补充路失败只记录不抛出：主路结果仍然可用。
 			r.logger.Warnw("RAGService AskMulti: supplemental query failed",
-				"supplemental_query", sq, "tenant_id", tenantID, "error", err)
+				"tenant_id", tenantID, "error_class", "supplemental_retrieval_failed")
 			continue
 		}
 		for _, item := range items {
@@ -1319,14 +1318,19 @@ func (r *RAGService) AskWithLLMStreamWithToolsMulti(
 		messages = append(messages, LLMMessage{Role: "assistant", ToolCalls: toolCalls})
 		for _, tc := range toolCalls {
 			var result any
-			var execErr error
-			if execTool != nil {
-				result, execErr = execTool(tc.Name, parseToolArgs(tc.Arguments))
-			} else {
-				execErr = fmt.Errorf("no tool executor provided")
-			}
-			if execErr != nil {
-				result = map[string]any{"error": execErr.Error()}
+			args, valid := parseToolArgs(tc.Arguments)
+			switch {
+			case !valid:
+				result = map[string]string{"error": "invalid_tool_arguments"}
+			case execTool == nil:
+				result = map[string]string{"error": "tool_unavailable"}
+			default:
+				var execErr error
+				result, execErr = execTool(tc.Name, args)
+				if execErr != nil {
+					// 工具错误可能含有目标系统信息，不回填到模型上下文。
+					result = map[string]string{"error": "tool_execution_failed"}
+				}
 			}
 			b, marshalErr := json.Marshal(result)
 			if marshalErr != nil {
@@ -1339,18 +1343,16 @@ func (r *RAGService) AskWithLLMStreamWithToolsMulti(
 	return fmt.Errorf("tool loop exceeded max rounds (%d)", maxToolRounds)
 }
 
-// parseToolArgs 解析模型返回的工具参数 JSON；空串/非法 JSON 时返回空 map 或降级兜底，
-// 保证工具执行不会因参数解析失败而 panic。
-func parseToolArgs(s string) map[string]any {
-	args := map[string]any{}
+// 空参数兼容无参工具；其余值必须是完整 JSON 对象，禁止部分解析后执行。
+func parseToolArgs(s string) (map[string]any, bool) {
 	if strings.TrimSpace(s) == "" {
-		return args
+		return map[string]any{}, true
 	}
-	if err := json.Unmarshal([]byte(s), &args); err != nil {
-		// 非 JSON 对象：整段作为 value 传给工具，工具内部自行容错
-		args["value"] = s
+	var args map[string]any
+	if err := json.Unmarshal([]byte(s), &args); err != nil || args == nil {
+		return nil, false
 	}
-	return args
+	return args, true
 }
 
 // IndexArticle adds a knowledge article to all available vector stores.

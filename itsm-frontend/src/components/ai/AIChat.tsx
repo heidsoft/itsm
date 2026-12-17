@@ -7,7 +7,7 @@
  *  - 左侧边栏显示会话历史列表（按时间倒序），支持切换/新建/删除
  *  - SSE 推送 token，助手气泡实时增长；期间用户可"停止生成"取消流。
  *  - 每条助手消息挂一组引用来源（RagAnswer），点击展开可查看片段与得分。
- *  - 流失败时自动降级为一次性 chat 调用，保证有可读回答。
+ *  - 不支持流式响应的浏览器使用普通问答，已发送的请求不自动重放。
  */
 
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
@@ -53,6 +53,7 @@ import {
   type ConversationSummary,
   type RagAnswer,
 } from '@/lib/api/ai-api';
+import { useAuthStore } from '@/lib/store/auth-store';
 import { formatDateTime } from '@/lib/formatters';
 
 const { Text, Paragraph } = Typography;
@@ -70,6 +71,13 @@ interface ChatMessage {
 const nextId = () => `${Date.now()}-${Math.random().toString(36).slice(2, 8)}`;
 
 const AIChat: React.FC = () => {
+  const { user, currentTenant } = useAuthStore();
+  const tenantId = currentTenant?.id ?? user?.tenantId;
+  if (!tenantId || !user?.id) return <Empty description="请先登录并选择租户" />;
+  return <ChatSession key={`${tenantId}:${user.id}`} />;
+};
+
+const ChatSession: React.FC = () => {
   const router = useRouter();
   const [sidebarOpen, setSidebarOpen] = useState(true);
   const [query, setQuery] = useState('');
@@ -79,6 +87,7 @@ const AIChat: React.FC = () => {
   const [conversations, setConversations] = useState<ConversationSummary[]>([]);
   const [loadingConvs, setLoadingConvs] = useState(false);
   const scrollRef = useRef<HTMLDivElement>(null);
+  const selection = useRef(0);
   const abortRef = useRef<AbortController | null>(null);
 
   // 加载会话列表
@@ -105,7 +114,9 @@ const AIChat: React.FC = () => {
     async (conv: ConversationSummary) => {
       if (streaming) return;
       try {
+        const requestId = ++selection.current;
         const msgs = await getConversationMessages(conv.id);
+        if (requestId !== selection.current) return;
         const mapped: ChatMessage[] = msgs.map(m => ({
           id: `saved-${m.id}`,
           role: m.role === 'user' ? 'user' : 'assistant',
@@ -124,6 +135,7 @@ const AIChat: React.FC = () => {
   // 开始新会话
   const startNewConversation = useCallback(() => {
     if (streaming) return;
+    selection.current++;
     setMessages([]);
     setConvId(undefined);
   }, [streaming]);
@@ -192,67 +204,36 @@ const AIChat: React.FC = () => {
       setStreaming(true);
 
       try {
-        const finalConvId = await aiChatStream(
-          {
-            query: userMsg.content,
-            conversationId: convId,
-            limit: 5,
-            signal: controller.signal,
-          },
-          {
-            onSources: sources => {
-              updateAssistant(assistantId, { sources });
-            },
-            onDelta: delta => {
-              appendAssistantContent(assistantId, delta);
-            },
-            onDone: newConvId => {
-              if (newConvId) {
-                setConvId(newConvId);
-                void loadConversations(); // 刷新侧边栏
-              }
-              updateAssistant(assistantId, { streaming: false });
-            },
-            onError: msg => {
-              updateAssistant(assistantId, { streaming: false, error: msg });
-            },
-          }
-        );
-        if (finalConvId) {
+        const request = { query: userMsg.content, conversationId: convId, limit: 5 };
+        let finalConvId: number | undefined;
+        if (typeof ReadableStream === 'undefined' || typeof TextDecoder === 'undefined') {
+          const res = await AIApi.chat(request);
+          if (res.degraded) throw new Error(res.message || 'AI 服务暂时不可用');
+          const answers = res.answers ?? [];
+          updateAssistant(assistantId, {
+            content: answers.map(a => typeof a === 'string' ? a : JSON.stringify(a)).join('\n\n') || '没有找到相关答案。',
+            sources: answers.filter((a): a is RagAnswer => typeof a === 'object' && a !== null),
+          });
+          finalConvId = res.conversationId;
+        } else {
+          finalConvId = await aiChatStream(
+            { ...request, signal: controller.signal },
+            {
+              onSources: sources => updateAssistant(assistantId, { sources }),
+              onDelta: delta => appendAssistantContent(assistantId, delta),
+            }
+          );
+        }
+        updateAssistant(assistantId, { streaming: false });
+        if (finalConvId && !controller.signal.aborted) {
           setConvId(finalConvId);
           void loadConversations();
         }
       } catch (err) {
-        const aborted = (err as Error)?.name === 'AbortError';
-        if (aborted) {
-          updateAssistant(assistantId, { streaming: false, error: '已停止生成' });
-          return;
-        }
-        try {
-          const res = await AIApi.chat({
-            query: userMsg.content,
-            conversationId: convId,
-            limit: 5,
-          });
-          const answers: unknown[] = Array.isArray(res?.answers) ? res.answers : [];
-          const fallbackText = answers
-            .map(a => (typeof a === 'string' ? a : JSON.stringify(a)))
-            .join('\n\n');
-          updateAssistant(assistantId, {
-            streaming: false,
-            content: fallbackText || '抱歉，我没有找到相关的答案。',
-            sources: answers.filter((a): a is RagAnswer => typeof a === 'object' && a !== null),
-          });
-          if (res?.conversationId) {
-            setConvId(res.conversationId);
-            void loadConversations();
-          }
-        } catch (fallbackErr) {
-          const fallbackMsg =
-            fallbackErr instanceof Error ? fallbackErr.message : '流式请求与降级请求均失败';
-          updateAssistant(assistantId, { streaming: false, error: fallbackMsg });
-          antdMessage.error('AI 回答失败，请稍后重试');
-        }
+        const error = controller.signal.aborted
+          ? '已停止生成'
+          : err instanceof Error ? err.message : '回答失败，请检查会话记录。';
+        updateAssistant(assistantId, { streaming: false, error });
       } finally {
         abortRef.current = null;
         setStreaming(false);
@@ -263,7 +244,8 @@ const AIChat: React.FC = () => {
 
   const handleSend = useCallback(() => {
     const trimmed = query.trim();
-    if (!trimmed || streaming) return;
+    if (!trimmed || streaming || abortRef.current) return;
+    selection.current++;
 
     const userMsg: ChatMessage = {
       id: nextId(),
@@ -289,6 +271,7 @@ const AIChat: React.FC = () => {
 
   const handleClear = useCallback(() => {
     if (streaming) return;
+    selection.current++;
     setMessages([]);
     setConvId(undefined);
   }, [streaming]);

@@ -12,6 +12,7 @@ import (
 	"github.com/gin-gonic/gin"
 	"github.com/stretchr/testify/require"
 
+	"itsm-backend/common"
 	"itsm-backend/dto"
 	"itsm-backend/ent/toolinvocation"
 	"itsm-backend/handlers/ai"
@@ -317,4 +318,35 @@ func TestReview_RepeatedReviewAuditsEachTime(t *testing.T) {
 		require.True(t, r.DryRun)
 		require.Equal(t, "none", r.ApprovalState, "复核审计不得进入审批态集合")
 	}
+}
+
+func TestReviewInvocationOwnerOrApprover(t *testing.T) {
+	f := newDryRunFixture(t, "review_scope")
+	id := pendingInvocationForReview(t, f, "probe_write_ticket", "")
+	other := f.client.User.Create().SetName("Reader").SetUsername("reader").SetEmail("reader@example.test").SetPasswordHash("h").SetRole("end_user").SetTenantID(f.tenantID).SaveX(t.Context())
+	for _, tc := range []struct {
+		user         int
+		role         string
+		status, code int
+	}{{other.ID, "end_user", 404, common.NotFoundCode}, {f.userID, "end_user", 200, 0}, {other.ID, "super_admin", 200, 0}} {
+		r := gin.New()
+		r.POST("/api/v1/agent/tools/invocations/:id/review", func(c *gin.Context) {
+			c.Set("tenant_id", f.tenantID)
+			c.Set("user_id", tc.user)
+			c.Set("role", tc.role)
+			f.handler.ReviewToolInvocation(c)
+		})
+		w := httptest.NewRecorder()
+		r.ServeHTTP(w, httptest.NewRequest("POST", fmt.Sprintf("/api/v1/agent/tools/invocations/%d/review", id), nil))
+		require.Equal(t, tc.status, w.Code)
+		var res reviewResponse
+		require.NoError(t, json.Unmarshal(w.Body.Bytes(), &res))
+		require.Equal(t, tc.code, res.Code)
+		if tc.status != 200 {
+			require.NotContains(t, w.Body.String(), "probe_write_ticket")
+		} else {
+			require.Equal(t, id, res.Data.InvocationID)
+		}
+	}
+	require.Zero(t, f.catalog.execCount)
 }

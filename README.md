@@ -116,7 +116,7 @@
 | BPMN 与审批 | 预览 | 手动发起人取自登录身份（见 `TestStartProcess_AuthenticatedStarterIsImmutable`）。多版本定义、按版本读写人工审批配置与 SLA（见 `TestDesignerVersionConfiguration`）、实例、任务、变量、执行历史；审批是 BPMN 唯一编排（业务侧无直批通道），三级审批网关 + 审批计划变量驱动，会签/阈值/多级链在审批端点真实生效；审批资格由后端判定并随响应下发，前端据此决定是否渲染审批入口，越权者拿不到可点击的审批按钮 |
 | SLA | 可用 | 策略、截止时间、预警、违规统计 |
 | 知识与 RAG | 预览 | 文章管理、评审分页与版本冲突保护（见 `TestStaleReviewCannotPublishOrAppendHistory`）、关键词/向量检索、问答降级、问题→知识沉淀（`POST /problems/:id/knowledge`，草稿进评审流）、发布门禁（未过评审不可发布，通过即入检索、驳回即出检索） |
-| AI 辅助 | 预览 | LLM Gateway、分诊、摘要、RAG |
+| AI 辅助 | 预览 | LLM Gateway、分诊、摘要、RAG。会话按租户与用户隔离，Agent 复核和工具调用有权限检查，见 `TestChatContinuationOwnership` 和 `TestAgentChatRejectsInvalidOrUnlistedTools` |
 | 通知与连接器 | 预览 | 站内通知、投递审计、渠道诊断（通知已达可用）；飞书/企微/钉钉连接器均已实现（预览，部署就绪由 READY 环境变量申报） |
 | 应用市场与扩展交付 | 可用 | 商品目录、版本行与上下架；连接器与技能是可交付类型，技能安装按版本行 `skill://<技能码>` 激活本进程已注册的运行时技能，装不上即 `status=failed` 并给出可用技能码而不是假成功；`POST /marketplace/items/:id/upgrade` 承担升级与回滚（目标版本可点名、更旧即回滚、升级前按目标版本复核依赖、运行态起不来保持原版本），界面侧以弹窗列出该商品已发布版本供选择并写明「从 vX 变更为 vY」后二次确认，换版本会重新装载运行态；`auto_upgrade` 是可生效的显式开关并由 worker 周期执行；`GET /marketplace/dependency-status` 逐条复核存量安装的前置依赖，缺版本声明的存量商品单列 `declaration_missing` 不并入健康；**插件（plugin）暂不交付**——平台没有宿主运行时，安装/升级返回 `501`、上架返回 `400`；技能随发布分发，制品仓库/签名校验/沙箱执行尚未实现 |
 | RBAC/多租户 | 可用 | 角色权限、独立只读权限目录、部门操作权限、租户分页与筛选、Endpoint ACL、租户隔离、审计日志（见 `admin-access-flows.test.tsx`、`TestTenantAdminListHonorsFiltersAndPagination`） |

@@ -2894,6 +2894,13 @@ Authorization: Bearer <accessToken>
 | `DELETE /api/v1/permissions/{id}` | `role:write` | 删除非系统码 |
 | `GET /api/v1/permissions/meta` | `permission:read` | 策略元数据（`minApprovalsMax` 等） |
 
+### AI 助手会话与 Agent 复核
+
+- `POST /api/v1/ai/chat` 和 `POST /api/v1/ai/chat/stream` 使用 `query`、可选 `pageSize` 和 `conversationId`。省略会话编号或传 0 新建会话，负值返回 400。续写他人会话、跨租户或会话不存在均返回 HTTP 404（业务码 4004）。鉴权失败在流开始前返回 JSON。
+- 流式响应以 `done` 表示完成，`error` 表示失败。网络中断且未收到结束事件时，客户端不自动重放请求。工具名必须属于本轮提供的工具集，非空参数须为 JSON 对象。
+- `POST /api/v1/agent/tools/invocations/{id}/review` 仅允许复核本人调用或由同租户具有 `ai:approve` 的用户复核，超出可见范围返回 404。调用身份失效或工具已下线返回 409。
+- `POST /api/v1/agent/tools/{id}/approve` 的 `approve` 为必填布尔字段，缺失或 null 返回 HTTP 400（业务码 1001）。显式 false 表示拒绝。缺少审批身份返回 401。
+
 **AI 工具调用的审批展示面**：`GET /api/v1/agent/tools/invocations` 与
 `GET /api/v1/agent/tools/{id}` 的每条记录新增只读字段 `riskLevel` 与
 `minApprovals`（按 `toolName` → 权限码实时从目录解析；目录不可读时降级为

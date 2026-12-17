@@ -17,6 +17,10 @@ import {
 } from '../ai-api';
 import { httpClient } from '../http-client';
 
+jest.mock('@/lib/security', () => ({
+  security: { csrf: { getToken: jest.fn().mockResolvedValue('csrf'), clearToken: jest.fn() } },
+}));
+
 jest.mock('../http-client', () => ({
   httpClient: {
     get: jest.fn(),
@@ -91,7 +95,7 @@ describe('AI API', () => {
     it('should summarize text', async () => {
       mockPost.mockResolvedValue({ answers: ['This is a summary'] });
       const result = await aiSummarize('Long text here', 100);
-      expect(mockPost).toHaveBeenCalledWith('/api/v1/ai/chat', expect.objectContaining({ limit: 1 }));
+      expect(mockPost).toHaveBeenCalledWith('/api/v1/ai/chat', expect.objectContaining({ pageSize: 1 }));
       expect(result.summary).toBe('This is a summary');
     });
 
@@ -295,7 +299,7 @@ describe('AI API', () => {
     it('chat should call post', async () => {
       mockPost.mockResolvedValue({ answers: [] });
       await AIApi.chat({ query: 'hello', limit: 5 });
-      expect(mockPost).toHaveBeenCalledWith('/api/v1/ai/chat', { query: 'hello', limit: 5, conversationId: undefined });
+      expect(mockPost).toHaveBeenCalledWith('/api/v1/ai/chat', { query: 'hello', pageSize: 5, conversationId: undefined });
     });
 
     it('searchKB should delegate', async () => {
@@ -467,6 +471,42 @@ describe('AI API', () => {
       expect(result).toBe(42);
     });
 
+    it.each([401, 403, 404, 500])('does not replay a rejected chat (%s)', async status => {
+      const { aiChatStream } = await import('../ai-api');
+      global.fetch = jest.fn().mockResolvedValue({ ok: false, status, json: async () => ({ code: 2003 }) });
+      await expect(aiChatStream({ query: 'test', conversationId: 7 })).rejects.toThrow();
+      expect(global.fetch).toHaveBeenCalledTimes(1);
+    });
+
+    it('refreshes CSRF once only for a confirmed middleware rejection', async () => {
+      const { aiChatStream } = await import('../ai-api');
+      const read = jest.fn().mockResolvedValueOnce({
+        value: encode('event:done\ndata:{"conversationId":9}\n\n'), done: false,
+      });
+      global.fetch = jest.fn()
+        .mockResolvedValueOnce({ ok: false, status: 403, json: async () => ({ code: 4031 }) })
+        .mockResolvedValueOnce({ ok: true, status: 200, body: { getReader: () => ({ read }) } });
+      await expect(aiChatStream({ query: 'test' })).resolves.toBe(9);
+      expect(global.fetch).toHaveBeenCalledTimes(2);
+    });
+
+    it('rejects interrupted streams without replaying the tool turn', async () => {
+      const { aiChatStream } = await import('../ai-api');
+      const read = jest.fn()
+        .mockResolvedValueOnce({ value: encode('event:delta\ndata:{"content":"partial"}\n\n'), done: false })
+        .mockResolvedValueOnce({ done: true });
+      global.fetch = jest.fn().mockResolvedValue({ ok: true, status: 200, body: { getReader: () => ({ read }) } });
+      const onDelta = jest.fn();
+      const onDone = jest.fn();
+      await expect(aiChatStream({ query: 'test', limit: 3 }, { onDelta, onDone })).rejects.toThrow('中断');
+      expect(onDelta).toHaveBeenCalledWith('partial');
+      expect(onDone).not.toHaveBeenCalled();
+      expect(global.fetch).toHaveBeenCalledTimes(1);
+      expect(global.fetch).toHaveBeenCalledWith('/api/v1/ai/chat/stream', expect.objectContaining({
+        body: JSON.stringify({ query: 'test', pageSize: 3 }),
+      }));
+    });
+
     it('should handle HTTP error', async () => {
       const { aiChatStream } = require('../ai-api');
       global.fetch = jest.fn().mockResolvedValue({ ok: false, status: 500, body: null });
@@ -491,7 +531,7 @@ describe('AI API', () => {
       };
       global.fetch = jest.fn().mockResolvedValue({ ok: true, status: 200, body: { getReader: () => mockReader } });
       const onError = jest.fn();
-      await aiChatStream({ query: 'test' }, { onError });
+      await expect(aiChatStream({ query: 'test' }, { onError })).rejects.toThrow('rate limited');
       expect(onError).toHaveBeenCalledWith('rate limited');
     });
 

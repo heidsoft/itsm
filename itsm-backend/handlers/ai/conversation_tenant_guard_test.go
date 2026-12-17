@@ -2,6 +2,15 @@ package ai
 
 import (
 	"context"
+	"encoding/json"
+	"fmt"
+	"net/http/httptest"
+	"strings"
+
+	"github.com/gin-gonic/gin"
+	"go.uber.org/zap"
+	"itsm-backend/common"
+	"itsm-backend/dto"
 	"testing"
 
 	"itsm-backend/ent/enttest"
@@ -114,4 +123,65 @@ func TestDeleteConversationRejectsOtherUser(t *testing.T) {
 	require.NoError(t, repo.DeleteConversation(ctx, conv.ID, tenantA, userA1))
 	_, err = repo.GetConversation(ctx, conv.ID, tenantA, userA1)
 	require.Error(t, err, "属主删除后不得再读到")
+}
+
+type guardedChatRAG struct {
+	fakeRAGChat
+	streams int
+	failure error
+	toolErr error
+}
+
+func (r *guardedChatRAG) AskWithLLMStreamWithToolsMulti(_ context.Context, _ int, _ string, _ []string, _ dto.LLMGatewayPort, _ int, _ []dto.LLMTool, _ func([]map[string]any), delta func(string), execute func(string, map[string]any) (any, error), _ []map[string]any) error {
+	r.streams++
+	if r.failure != nil {
+		return r.failure
+	}
+	_, r.toolErr = execute("unlisted_tool", nil)
+	delta("answer")
+	return nil
+}
+
+func TestChatContinuationOwnership(t *testing.T) {
+	repo, tenant, owner, other := newConversationGuardRepo(t)
+	conv, err := repo.CreateConversation(t.Context(), &Conversation{Title: "private", TenantID: tenant, UserID: owner})
+	require.NoError(t, err)
+	rag := &guardedChatRAG{}
+	h := NewHandler(NewService(repo, zap.NewNop().Sugar(), rag, nil, nil, nil, nil, nil, nil, nil))
+	request := func(path string, tid, uid, cid int) *httptest.ResponseRecorder {
+		r := gin.New()
+		r.Use(func(c *gin.Context) { c.Set("tenant_id", tid); c.Set("user_id", uid); c.Set("role", "end_user") })
+		r.POST("/api/v1/ai/chat", h.Chat)
+		r.POST("/api/v1/ai/chat/stream", h.ChatStream)
+		w := httptest.NewRecorder()
+		r.ServeHTTP(w, httptest.NewRequest("POST", path, strings.NewReader(fmt.Sprintf(`{"query":"private prompt","conversationId":%d}`, cid))))
+		return w
+	}
+	for _, path := range []string{"/api/v1/ai/chat", "/api/v1/ai/chat/stream"} {
+		for _, tc := range []struct{ tid, uid, cid, status, code int }{{tenant, other, conv.ID, 404, common.NotFoundCode}, {tenant + 1, owner, conv.ID, 404, common.NotFoundCode}, {tenant, 0, conv.ID, 401, common.AuthFailedCode}, {tenant, owner, -1, 400, common.ParamErrorCode}} {
+			w := request(path, tc.tid, tc.uid, tc.cid)
+			require.Equal(t, tc.status, w.Code)
+			require.Contains(t, w.Header().Get("Content-Type"), "application/json")
+			var res map[string]any
+			require.NoError(t, json.Unmarshal(w.Body.Bytes(), &res))
+			require.EqualValues(t, tc.code, res["code"])
+			require.NotContains(t, w.Body.String(), "private")
+		}
+	}
+	require.Zero(t, rag.askedMulti+rag.streams)
+	require.Zero(t, repo.client.Message.Query().CountX(t.Context()))
+	w := request("/api/v1/ai/chat", tenant, owner, conv.ID)
+	require.Equal(t, 200, w.Code)
+	require.Contains(t, w.Body.String(), fmt.Sprintf(`"conversationId":%d`, conv.ID))
+	w = request("/api/v1/ai/chat/stream", tenant, owner, conv.ID)
+	require.Equal(t, 200, w.Code)
+	require.Contains(t, w.Body.String(), "event: done")
+	require.ErrorIs(t, rag.toolErr, ErrToolPermissionDenied)
+	require.Equal(t, 4, repo.client.Message.Query().CountX(t.Context()))
+	rag.failure = fmt.Errorf("private upstream detail")
+	w = request("/api/v1/ai/chat/stream", tenant, owner, conv.ID)
+	require.Contains(t, w.Body.String(), "event: error")
+	require.NotContains(t, w.Body.String(), "private upstream detail")
+	require.NotContains(t, w.Body.String(), "event: done")
+	require.Equal(t, 4, repo.client.Message.Query().CountX(t.Context()))
 }

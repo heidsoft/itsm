@@ -15,10 +15,12 @@ import (
 	"go.uber.org/zap"
 
 	"itsm-backend/common"
+	"itsm-backend/dto"
 	"itsm-backend/ent"
 	"itsm-backend/ent/enttest"
 	"itsm-backend/ent/operationalcommand"
 	"itsm-backend/handlers/ai"
+	"itsm-backend/internal/authz"
 	"itsm-backend/internal/commandbus"
 	"itsm-backend/internal/services"
 )
@@ -62,7 +64,7 @@ func TestApproveToolEnqueuesDurableExecution(t *testing.T) {
 	ctx := context.Background()
 	inv := createPendingInvocation(t, client, tenantID, userID)
 
-	state, err := svc.ApproveTool(ctx, inv.ID, tenantID, userID, "", true, "允许执行")
+	state, err := svc.ApproveTool(ctx, inv.ID, tenantID, userID, "super_admin", true, "允许执行")
 	require.NoError(t, err)
 	require.Equal(t, "approved", state)
 
@@ -93,10 +95,10 @@ func TestApproveToolRejectsDuplicateDecision(t *testing.T) {
 	ctx := context.Background()
 	inv := createPendingInvocation(t, client, tenantID, userID)
 
-	_, err := svc.ApproveTool(ctx, inv.ID, tenantID, userID, "", true, "第一次")
+	_, err := svc.ApproveTool(ctx, inv.ID, tenantID, userID, "super_admin", true, "第一次")
 	require.NoError(t, err)
 
-	_, err = svc.ApproveTool(ctx, inv.ID, tenantID, userID, "", true, "第二次")
+	_, err = svc.ApproveTool(ctx, inv.ID, tenantID, userID, "super_admin", true, "第二次")
 	require.Error(t, err)
 	var bizErr *common.BusinessError
 	require.True(t, errors.As(err, &bizErr))
@@ -116,7 +118,7 @@ func TestRejectToolWritesNoCommand(t *testing.T) {
 	ctx := context.Background()
 	inv := createPendingInvocation(t, client, tenantID, userID)
 
-	state, err := svc.ApproveTool(ctx, inv.ID, tenantID, userID, "", false, "风险过高")
+	state, err := svc.ApproveTool(ctx, inv.ID, tenantID, userID, "super_admin", false, "风险过高")
 	require.NoError(t, err)
 	require.Equal(t, "rejected", state)
 
@@ -156,6 +158,22 @@ func TestApproveToolHTTPContract(t *testing.T) {
 	}
 
 	inv := createPendingInvocation(t, client, tenantID, userID)
+	for _, approve := range []bool{true, false} {
+		_, err := svc.ApproveTool(t.Context(), inv.ID, tenantID, userID, "", approve, "")
+		require.Error(t, err)
+	}
+	for _, body := range []string{`{}`, `{"approve":null}`, `{"reason":"missing decision"}`} {
+		rec, code := post(inv.ID, body)
+		require.Equal(t, http.StatusBadRequest, rec.Code)
+		require.Equal(t, common.ParamErrorCode, code)
+	}
+	require.Equal(t, "pending", client.ToolInvocation.GetX(t.Context(), inv.ID).ApprovalState)
+	require.Zero(t, client.OperationalCommand.Query().CountX(t.Context()))
+	rejection := createPendingInvocation(t, client, tenantID, userID)
+	rejected, rejectCode := post(rejection.ID, `{"approve":false}`)
+	require.Equal(t, http.StatusOK, rejected.Code)
+	require.Zero(t, rejectCode)
+	require.Equal(t, "rejected", client.ToolInvocation.GetX(t.Context(), rejection.ID).ApprovalState)
 	rec, code := post(inv.ID, `{"approve":true,"reason":"ok"}`)
 	require.Equal(t, http.StatusOK, rec.Code)
 	require.Zero(t, code)
@@ -178,7 +196,7 @@ func TestApproveToolIsTenantScoped(t *testing.T) {
 		SaveX(ctx)
 	inv := createPendingInvocation(t, client, otherTenant.ID, userID)
 
-	_, err := svc.ApproveTool(ctx, inv.ID, tenantID, userID, "", true, "")
+	_, err := svc.ApproveTool(ctx, inv.ID, tenantID, userID, "super_admin", true, "")
 	require.Error(t, err)
 	require.True(t, ent.IsNotFound(err), "跨租户审批必须表现为资源不存在")
 
@@ -190,7 +208,7 @@ func TestApproveToolIsTenantScoped(t *testing.T) {
 
 // Phase A（2026-11-17）审批人资格矩阵：
 // 路由 ai:approve 之外，service 层还要求审批人持有目标工具的 resource:action。
-// 空角色（测试/内部调用）沿用旧语义直接放行；super_admin 由 HasResourcePermission
+// 空角色拒绝处理；super_admin 由 HasResourcePermission
 // 直通。拒绝票不校验资格（宽进严出：叫停不需要资格，放行才需要）。
 func TestApproveToolRequiresToolPermissionWhenRolePresent(t *testing.T) {
 	client, tenantID, userID, svc := newToolDecisionFixture(t)
@@ -213,4 +231,59 @@ func TestApproveToolRequiresToolPermissionWhenRolePresent(t *testing.T) {
 	state, err := svc.ApproveTool(ctx, inv.ID, tenantID, userID, "end_user", false, "风险过高")
 	require.NoError(t, err, "拒绝票不做资格校验（宽进严出）")
 	require.Equal(t, "rejected", state)
+}
+
+type chatToolProbe struct {
+	investigationLLMStub
+	receipts []string
+}
+
+func (g *chatToolProbe) SupportsToolCalling() bool { return true }
+func (g *chatToolProbe) ChatStreamWithTools(_ context.Context, _ string, messages []dto.LLMMessage, _ []dto.LLMTool, delta func(string), calls func([]dto.LLMToolCall)) error {
+	if g.chats == 0 {
+		g.chats++
+		calls([]dto.LLMToolCall{
+			{ID: "bad", Name: "probe_read_ticket", Arguments: "null"},
+			{ID: "broken", Name: "probe_read_ticket", Arguments: `{"ticketId":`},
+			{ID: "hidden", Name: "probe_write_ticket", Arguments: "{}"},
+			{ID: "read", Name: "probe_read_ticket", Arguments: "{}"},
+		})
+		return nil
+	}
+	for _, m := range messages {
+		if m.Role == "tool" {
+			g.receipts = append(g.receipts, m.Content)
+		}
+	}
+	delta("answer")
+	return nil
+}
+
+func TestAgentChatRejectsInvalidOrUnlistedTools(t *testing.T) {
+	f := newDryRunFixture(t, "agent_stream_scope")
+	logger := zap.NewNop().Sugar()
+	rag := service.NewRAGService(f.client, nil, nil, logger, service.RAGConfig{UseKeyword: true})
+	svc := ai.NewService(ai.NewEntRepository(f.client), logger, rag, f.catalog, nil, nil, nil, nil, nil, nil)
+	svc.SetEntClient(f.client)
+	svc.SetPermissionCatalog(authz.NewRegistry(f.client))
+	gateway := &chatToolProbe{}
+	svc.SetLLMGateway(gateway)
+	r := gin.New()
+	r.POST("/api/v1/ai/chat/stream", func(c *gin.Context) {
+		c.Set("tenant_id", f.tenantID)
+		c.Set("user_id", f.userID)
+		c.Set("role", "super_admin")
+		ai.NewHandler(svc).ChatStream(c)
+	})
+	w := httptest.NewRecorder()
+	r.ServeHTTP(w, httptest.NewRequest("POST", "/api/v1/ai/chat/stream", bytes.NewBufferString(`{"query":"check ticket"}`)))
+	require.Equal(t, 200, w.Code)
+	require.Contains(t, w.Body.String(), "event: done")
+	require.Len(t, gateway.receipts, 4)
+	for _, r := range gateway.receipts[:2] {
+		require.JSONEq(t, `{"error":"invalid_tool_arguments"}`, r)
+	}
+	require.JSONEq(t, `{"error":"tool_execution_failed"}`, gateway.receipts[2])
+	require.Equal(t, []string{"probe_read_ticket"}, f.catalog.execNames)
+	require.Zero(t, f.client.OperationalCommand.Query().CountX(t.Context()))
 }

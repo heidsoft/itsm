@@ -231,7 +231,7 @@ export async function aiSimilarIncidents(
 export async function aiSummarize(text: string, maxLen = 200): Promise<{ summary: string }> {
   const res = await httpClient.post<{ answers: unknown[] }>(`/api/v1/ai/chat`, {
     query: `请在${maxLen}字以内总结以下内容：\n\n${text}`,
-    limit: 1,
+    pageSize: 1,
   });
   const answers = Array.isArray(res?.answers) ? res.answers : [];
   const summary = answers
@@ -810,6 +810,8 @@ interface GlobalSearchRawResult {
  * 「字符串条目」这种合法形态在类型层面消失。
  */
 export interface AiChatResponse {
+  degraded?: boolean;
+  message?: string;
   answers?: unknown[];
   conversationId?: number;
 }
@@ -944,31 +946,13 @@ export interface AIChatStreamRequest {
   signal?: AbortSignal;
 }
 
-/**
- * Stream a RAG-backed answer over SSE. Falls back to the plain /ai/chat
- * endpoint if streaming is unsupported by the environment (e.g. legacy
- * browsers without ReadableStream). Returns the final conversationId once the
- * stream finishes.
- */
+/** 工具调用可能已经入队，网络中断或服务错误时不可自动重放本轮。 */
 export async function aiChatStream(
   req: AIChatStreamRequest,
   callbacks: AIChatStreamCallbacks = {}
 ): Promise<number> {
-  const baseUrl = httpClient.getBaseURL();
   const token = httpClient.getAuthToken();
   const tenantId = httpClient.getTenantId();
-
-  // 优先走前端同源代理，避开直连后端的 CORS/CSRF 问题。
-  const candidates: Array<{ url: string; useCredentials: boolean; appendCSRF: boolean }> = [
-    { url: '/api/v1/ai/chat/stream', useCredentials: true, appendCSRF: true },
-  ];
-  if (baseUrl && !baseUrl.startsWith('/')) {
-    candidates.push({
-      url: `${baseUrl}/api/v1/ai/chat/stream`,
-      useCredentials: true,
-      appendCSRF: true,
-    });
-  }
 
   // 获取 CSRF token。后端的 csrf cookie 是 HttpOnly，document.cookie 读不到，
   // 必须与 httpClient 一致走 security 抽象（GET /api/v1/csrf-token）。
@@ -998,136 +982,132 @@ export async function aiChatStream(
 
   const body = JSON.stringify({
     query: req.query,
-    limit: req.limit,
+    pageSize: req.limit,
     conversationId: req.conversationId,
   });
 
-  let lastError: Error | null = null;
-  for (const candidate of candidates) {
-    const controller = new AbortController();
-    if (req.signal) {
-      if (req.signal.aborted) {
-        controller.abort();
-      } else {
-        req.signal.addEventListener('abort', () => controller.abort(), { once: true });
-      }
-    }
-
-    try {
-      const doFetch = () =>
-        fetch(candidate.url, {
-          method: 'POST',
-          headers,
-          credentials: candidate.useCredentials ? 'include' : 'omit',
-          signal: controller.signal,
-          body,
-        });
-
-      let response = await doFetch();
-
-      // CSRF token 可能已被后端轮换导致 403，取新 token 原地重试一次。
-      if (response.status === 403) {
+  try {
+    const doFetch = () =>
+      fetch('/api/v1/ai/chat/stream', {
+        method: 'POST',
+        headers,
+        credentials: 'include',
+        signal: req.signal,
+        body,
+      });
+    let response = await doFetch();
+    // 只重试明确在进入 handler 前被 CSRF 中间件拒绝的请求。
+    if (response.status === 403) {
+      const denied = await response.json().catch(() => null);
+      if (denied?.code === 4031 || (denied?.code === 403 && /^CSRF token (missing|mismatch)$/.test(denied.message))) {
         const freshToken = await refreshCsrfToken();
         if (freshToken) {
           headers['X-CSRF-Token'] = freshToken;
           response = await doFetch();
         }
       }
-
-      if (!response.ok || !response.body) {
-        // 4xx/5xx 走 fallback 而非抛错
-        lastError = new Error(`AI chat stream failed: HTTP ${response.status}`);
-        continue;
-      }
-
-      const reader = response.body.getReader();
-      const decoder = new TextDecoder('utf-8');
-      let buffer = '';
-      let finalConversationId = 0;
-
-      const dispatch = (event: string, dataRaw: string) => {
-        let data: unknown;
-        try {
-          data = JSON.parse(dataRaw);
-        } catch {
-          return;
-        }
-        switch (event) {
-          case 'sources': {
-            const sources = Array.isArray(data) ? (data as RagAnswer[]) : [];
-            callbacks.onSources?.(sources);
-            break;
-          }
-          case 'delta': {
-            const payload = data as { content?: string };
-            if (payload && typeof payload.content === 'string') {
-              callbacks.onDelta?.(payload.content);
-            }
-            break;
-          }
-          case 'done': {
-            const payload = data as { conversationId?: number };
-            finalConversationId = payload?.conversationId ?? finalConversationId;
-            callbacks.onDone?.(finalConversationId);
-            break;
-          }
-          case 'error': {
-            const payload = data as { message?: string };
-            callbacks.onError?.(payload?.message ?? 'unknown stream error');
-            break;
-          }
-          default:
-            break;
-        }
-      };
-
-      const flushBlock = (block: string) => {
-        let event = 'message';
-        const dataLines: string[] = [];
-        for (const line of block.split('\n')) {
-          if (line.startsWith('event:')) {
-            event = line.slice(6).trim();
-          } else if (line.startsWith('data:')) {
-            dataLines.push(line.slice(5).trim());
-          }
-        }
-        if (dataLines.length > 0) {
-          dispatch(event, dataLines.join('\n'));
-        }
-      };
-
-      while (true) {
-        const { value, done } = await reader.read();
-        if (done) break;
-        buffer += decoder.decode(value, { stream: true });
-
-        let boundary = buffer.indexOf('\n\n');
-        while (boundary !== -1) {
-          const block = buffer.slice(0, boundary);
-          buffer = buffer.slice(boundary + 2);
-          if (block.trim().length > 0) {
-            flushBlock(block);
-          }
-          boundary = buffer.indexOf('\n\n');
-        }
-      }
-      if (buffer.trim().length > 0) {
-        flushBlock(buffer);
-      }
-
-      return finalConversationId;
-    } catch (err) {
-      const aborted = (err as Error)?.name === 'AbortError';
-      if (aborted) throw err;
-      lastError = err instanceof Error ? err : new Error('stream request failed');
-      // 继续尝试下一个 candidate
     }
-  }
+    if (!response.ok || !response.body) {
+      const messages: Record<number,string> = {
+        400: '请求参数无效，请检查会话和问题。',
+        401: '登录已失效，请重新登录。',
+        403: '没有使用 AI 助手的权限，请检查账号和会话。',
+        404: '会话不存在或无权访问，请新建会话。',
+        429: '请求过于频繁，请稍后重试。',
+      };
+      throw new Error(messages[response.status] ?? '未能确认本轮结果，请先检查会话和工具调用记录。');
+    }
 
-  // 走到这里表示所有 candidate 都失败，抛给调用方做 fallback
-  const message = lastError?.message || 'AI chat stream failed: no candidate succeeded';
-  callbacks.onError?.(message);
-  throw lastError || new Error(message);
+    const reader = response.body.getReader();
+    const decoder = new TextDecoder('utf-8');
+    let buffer = '';
+    let finalConversationId: number | undefined;
+
+    const dispatch = (event: string, dataRaw: string) => {
+      let data: unknown;
+      try {
+        data = JSON.parse(dataRaw);
+      } catch {
+        return;
+      }
+      switch (event) {
+        case 'sources': {
+          const sources = Array.isArray(data) ? (data as RagAnswer[]) : [];
+          callbacks.onSources?.(sources);
+          break;
+        }
+        case 'delta': {
+          const payload = data as { content?: string };
+          if (payload && typeof payload.content === 'string') {
+            callbacks.onDelta?.(payload.content);
+          }
+          break;
+        }
+        case 'done': {
+          const payload = data as { conversationId?: number };
+          if (!Number.isSafeInteger(payload?.conversationId) || !payload?.conversationId || payload.conversationId < 1) {
+            throw new Error('会话保存未确认，请检查会话记录。');
+          }
+          finalConversationId = payload.conversationId;
+          callbacks.onDone?.(finalConversationId);
+          break;
+        }
+        case 'error': {
+          const payload = data as { message?: string };
+          throw new Error(payload?.message || 'AI 服务暂时不可用');
+        }
+        default:
+          break;
+      }
+    };
+
+    const flushBlock = (block: string) => {
+      let event = 'message';
+      const dataLines: string[] = [];
+      for (const line of block.split('\n')) {
+        if (line.startsWith('event:')) {
+          event = line.slice(6).trim();
+        } else if (line.startsWith('data:')) {
+          dataLines.push(line.slice(5).trim());
+        }
+      }
+      if (dataLines.length > 0) {
+        dispatch(event, dataLines.join('\n'));
+      }
+    };
+
+    while (true) {
+      const { value, done } = await reader.read();
+      if (done) break;
+      buffer += decoder.decode(value, { stream: true });
+
+      let boundary = buffer.indexOf('\n\n');
+      while (boundary !== -1) {
+        const block = buffer.slice(0, boundary);
+        buffer = buffer.slice(boundary + 2);
+        if (block.trim().length > 0) {
+          flushBlock(block);
+        }
+        if (finalConversationId !== undefined) return finalConversationId;
+        boundary = buffer.indexOf('\n\n');
+      }
+    }
+    if (buffer.trim().length > 0) {
+      flushBlock(buffer);
+    }
+
+    if (finalConversationId === undefined) {
+      throw new Error('回答中断，请先检查会话和工具调用记录。');
+    }
+    return finalConversationId;
+  } catch (err) {
+    if (req.signal?.aborted || (err instanceof Error && err.name === 'AbortError')) throw err;
+    const message = err instanceof Error && !(err instanceof TypeError)
+      ? err.message
+      : '连接中断，请先检查会话和工具调用记录。';
+    callbacks.onError?.(message);
+    throw new Error(message);
+  }
 }
 
 /** 列出当前用户的 AI 会话历史 */
@@ -1206,7 +1186,7 @@ export class AIApi {
   }): Promise<AiChatResponse> {
     return httpClient.post<AiChatResponse>(`/api/v1/ai/chat`, {
       query: params.query,
-      limit: params.limit,
+      pageSize: params.limit,
       conversationId: params.conversationId,
     });
   }

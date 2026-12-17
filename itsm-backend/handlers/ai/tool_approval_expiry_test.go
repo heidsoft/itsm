@@ -43,7 +43,7 @@ func TestApproveToolRejectsExpiredPendingInvocation(t *testing.T) {
 	ctx := context.Background()
 	inv := createAgedPendingInvocation(t, client, tenantID, userID, 25*time.Hour)
 
-	_, err := svc.ApproveTool(ctx, inv.ID, tenantID, userID, "", true, "过期后批准")
+	_, err := svc.ApproveTool(ctx, inv.ID, tenantID, userID, "super_admin", true, "过期后批准")
 	require.Error(t, err)
 	var bizErr *common.BusinessError
 	require.True(t, errors.As(err, &bizErr))
@@ -70,7 +70,7 @@ func TestApproveToolAllowsInvocationInsideWindow(t *testing.T) {
 	ctx := context.Background()
 	inv := createAgedPendingInvocation(t, client, tenantID, userID, time.Hour)
 
-	state, err := svc.ApproveTool(ctx, inv.ID, tenantID, userID, "", true, "及时批准")
+	state, err := svc.ApproveTool(ctx, inv.ID, tenantID, userID, "super_admin", true, "及时批准")
 	require.NoError(t, err)
 	require.Equal(t, "approved", state)
 
@@ -90,7 +90,7 @@ func TestRejectExpiredInvocationStillAllowed(t *testing.T) {
 	ctx := context.Background()
 	inv := createAgedPendingInvocation(t, client, tenantID, userID, 25*time.Hour)
 
-	state, err := svc.ApproveTool(ctx, inv.ID, tenantID, userID, "", false, "清理过期请求")
+	state, err := svc.ApproveTool(ctx, inv.ID, tenantID, userID, "super_admin", false, "清理过期请求")
 	require.NoError(t, err)
 	require.Equal(t, "rejected", state)
 	require.Zero(t, client.OperationalCommand.Query().CountX(ctx))
@@ -124,7 +124,7 @@ func TestSecondApproverCannotCompleteExpiredAwaitingSecond(t *testing.T) {
 		SetCreatedAt(time.Now().Add(-26 * time.Hour)).
 		SaveX(ctx)
 
-	_, err := svc.ApproveTool(ctx, inv.ID, tenantID, secondApprover.ID, "", true, "补第二票")
+	_, err := svc.ApproveTool(ctx, inv.ID, tenantID, secondApprover.ID, "super_admin", true, "补第二票")
 	require.Error(t, err)
 	var bizErr *common.BusinessError
 	require.True(t, errors.As(err, &bizErr))

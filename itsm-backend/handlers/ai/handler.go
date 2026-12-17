@@ -239,7 +239,7 @@ func (h *Handler) ReviewToolInvocation(c *gin.Context) {
 		return
 	}
 
-	resp, reviewErr := h.svc.ReviewInvocation(c.Request.Context(), invocationID, tenantID, userID, c.GetString("role"))
+	resp, reviewErr := h.svc.ReviewInvocation(c.Request.Context(), invocationID, tenantID, h.invocationReadScope(c, tenantID, userID))
 	if reviewErr != nil {
 		switch {
 		case errors.Is(reviewErr, ErrToolUnavailable):
@@ -247,9 +247,9 @@ func (h *Handler) ReviewToolInvocation(c *gin.Context) {
 		case errors.Is(reviewErr, ErrUnknownTool):
 			// 工具已下线或记录参数损坏：不是「被拒」，也不该伪装成 404
 			// （记录本身可能存在）。用 409 表达「当前不可复核」。
-			common.FailWithErr(c, reviewErr, "该调用当前不可复核")
+			common.Fail(c, common.ConflictCode, "该调用当前不可复核")
 		case errors.Is(reviewErr, ErrToolPermissionDenied):
-			common.Fail(c, common.ParamErrorCode, "缺少调用记录标识")
+			common.Fail(c, common.ConflictCode, "发起人或调用身份已失效，请重新发起")
 		case ent.IsNotFound(reviewErr):
 			common.Fail(c, common.NotFoundCode, "invocation not found")
 		default:
@@ -348,8 +348,13 @@ func (h *Handler) Chat(c *gin.Context) {
 	// 生成模型——写成模型名就是伪造归因。
 	result, err := h.svc.ChatWithTrace(chatCtx, tenantID, userID, req.Query, req.PageSize, req.ConversationID)
 	if err != nil {
+		var access *chatAccessError
+		if errors.As(err, &access) {
+			respondConversationError(c, access.cause)
+			return
+		}
 		// RAG 失败时降级处理：返回空结果而非 500 错误，避免前端崩溃
-		h.svc.logger.Warnw("AI Chat RAG 检索失败，返回降级响应", "error", err, "tenantID", tenantID)
+		h.svc.logger.Warnw("AI Chat RAG 检索失败，返回降级响应", "error_class", "retrieval_failed", "tenantID", tenantID)
 		common.Success(c, gin.H{
 			"answers":        []interface{}{},
 			"conversationId": 0,
@@ -389,17 +394,10 @@ func (h *Handler) ChatStream(c *gin.Context) {
 	tenantID := c.GetInt("tenant_id")
 	userID := c.GetInt("user_id")
 	role := c.GetString("role")
-	if tenantID == 0 {
-		common.Fail(c, common.AuthFailedCode, "租户信息缺失")
+	if tenantID <= 0 || userID <= 0 || strings.TrimSpace(role) == "" {
+		common.AuthFailed(c, "缺少有效身份上下文")
 		return
 	}
-
-	// SSE headers. Nginx-friendly: X-Accel-Buffering:no disables proxy buffering.
-	c.Writer.Header().Set("Content-Type", "text/event-stream")
-	c.Writer.Header().Set("Cache-Control", "no-cache")
-	c.Writer.Header().Set("Connection", "keep-alive")
-	c.Writer.Header().Set("X-Accel-Buffering", "no")
-	c.Writer.WriteHeader(http.StatusOK)
 
 	flusher, ok := c.Writer.(http.Flusher)
 	if !ok {
@@ -417,6 +415,11 @@ func (h *Handler) ChatStream(c *gin.Context) {
 	}
 
 	writeEvent := func(event string, payload interface{}) {
+		if !c.Writer.Written() {
+			c.Header("Content-Type", "text/event-stream")
+			c.Header("Cache-Control", "no-cache")
+			c.Header("X-Accel-Buffering", "no")
+		}
 		buf, err := json.Marshal(payload)
 		if err != nil {
 			return
@@ -439,15 +442,21 @@ func (h *Handler) ChatStream(c *gin.Context) {
 		knowledgeaccess.WithViewer(c.Request.Context(), knowledgeaccess.Viewer{UserID: userID, Role: role}),
 		tenantID, userID, role, req.Query, req.PageSize, req.ConversationID, onSources, onDelta)
 	if err != nil {
-		h.svc.logger.Warnw("AI ChatStream 失败", "error", err, "tenantID", tenantID)
+		var access *chatAccessError
+		if errors.As(err, &access) {
+			respondConversationError(c, access.cause)
+			return
+		}
+		h.svc.logger.Warnw("AI ChatStream 失败", "error_class", "stream_failed", "tenantID", tenantID)
 		// 配额/限流拒绝携带可行动文案：SSE 已 200 开头，客户端只能靠 event 里
 		// 的语义字段区分「稍后再试（预算）」与「服务故障」。
-		payload := map[string]string{"message": err.Error()}
+		payload := map[string]string{"message": "AI 服务暂时不可用，请稍后重试"}
 		if errors.Is(err, dto.ErrQuotaExceeded) {
 			payload["reason"] = "quota_exceeded"
 			payload["message"] = "本月 AI token 配额已用完，请联系管理员调整配额或下月再试"
 		} else if errors.Is(err, dto.ErrRateLimited) {
 			payload["reason"] = "rate_limited"
+			payload["message"] = "请求过于频繁，请稍后重试"
 		}
 		writeEvent("error", payload)
 		return
@@ -1534,7 +1543,7 @@ func (h *Handler) ApproveTool(c *gin.Context) {
 		return
 	}
 	var req struct {
-		Approve bool   `json:"approve"`
+		Approve *bool  `json:"approve" binding:"required"`
 		Reason  string `json:"reason"`
 	}
 	if err := c.ShouldBindJSON(&req); err != nil {
@@ -1542,7 +1551,7 @@ func (h *Handler) ApproveTool(c *gin.Context) {
 		return
 	}
 	tenantID := c.GetInt("tenant_id")
-	if tenantID == 0 {
+	if tenantID <= 0 {
 		common.Fail(c, common.AuthFailedCode, "租户信息缺失")
 		return
 	}
@@ -1550,7 +1559,7 @@ func (h *Handler) ApproveTool(c *gin.Context) {
 	// Phase A：角色传入审批资格矩阵——审批人须持目标工具 resource:action。
 	role := c.GetString("role")
 
-	state, err := h.svc.ApproveTool(c.Request.Context(), id, tenantID, userID, role, req.Approve, req.Reason)
+	state, err := h.svc.ApproveTool(c.Request.Context(), id, tenantID, userID, role, *req.Approve, req.Reason)
 	if err != nil {
 		// 不存在是 404，重复审批是 409，其余内部错误 500——不能一律折叠成 404。
 		common.RespondError(c, err, "工具调用审批失败")

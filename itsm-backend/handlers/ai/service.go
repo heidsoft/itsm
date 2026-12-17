@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"slices"
 	"strconv"
 	"strings"
 	"time"
@@ -636,14 +637,12 @@ func (s *Service) DryRunTool(ctx context.Context, userID, tenantID int, role, na
 // ——审批人通常是管理员，永远 allowed=true，复核就失去意义。
 //
 // 不做任何越权扩张：复核只读判定，零副作用，且不修改被复核记录的任何字段。
-func (s *Service) ReviewInvocation(ctx context.Context, invocationID, tenantID, userID int, role string) (*dto.ToolDryRunResponse, error) {
+func (s *Service) ReviewInvocation(ctx context.Context, invocationID, tenantID, ownerUserID int) (*dto.ToolDryRunResponse, error) {
 	if invocationID <= 0 {
 		return nil, fmt.Errorf("%w: invocation id is required", ErrToolPermissionDenied)
 	}
-	// 租户谓词在仓储层强制：只按 id 查会让任何人都能复核别人的调用。
-	// 查不到时返回 ent.NotFoundError，由 handler 映射成 404——「记录不存在」
-	// 与「记录存在但不可复核」是两种处置，不能合并。
-	inv, err := s.repo.GetToolInvocation(ctx, invocationID, tenantID)
+	// 使用与详情、队列相同的可见范围，避免复核泄露他人的工具和策略。
+	inv, err := s.repo.GetToolInvocationScoped(ctx, invocationID, tenantID, ownerUserID)
 	if err != nil {
 		return nil, err
 	}
@@ -909,6 +908,12 @@ func (s *Service) recordToolAudit(ctx context.Context, tenantID, userID int, rol
 // 该工具的人，不应有权放行 AI 代人执行。拒绝票不改变任何业务状态，
 // 不做资格校验（宽进严出：任何人可叫停 AI，放行才需资格）。
 func (s *Service) ApproveTool(ctx context.Context, id int, tenantID, userID int, role string, approve bool, reason string) (string, error) {
+	if tenantID <= 0 || userID <= 0 || strings.TrimSpace(role) == "" {
+		return "", common.NewBusinessError(common.AuthFailedCode, "缺少审批身份", "")
+	}
+	if approve && s.tools == nil {
+		return "", common.NewBusinessError(common.ServiceUnavailableCode, "AI 工具注册表未就绪", "")
+	}
 	if approve {
 		inv, err := s.repo.GetToolInvocation(ctx, id, tenantID)
 		if err != nil {
@@ -920,7 +925,7 @@ func (s *Service) ApproveTool(ctx context.Context, id int, tenantID, userID int,
 			return "", common.NewBusinessError(common.ConflictCode,
 				fmt.Sprintf("工具 %s 定义缺失，无法校验审批资格，拒绝处理", inv.ToolName), "")
 		}
-		if role != "" && !middleware.HasResourcePermission(ctx, s.entClient, role, toolDef.Resource, toolDef.Action, tenantID) {
+		if !middleware.HasResourcePermission(ctx, s.entClient, role, toolDef.Resource, toolDef.Action, tenantID) {
 			s.logger.Warnw("AI tool approval denied: approver lacks tool permission",
 				"user_id", userID, "tenant_id", tenantID, "role", role,
 				"tool", inv.ToolName, "resource", toolDef.Resource, "action", toolDef.Action)
@@ -934,19 +939,45 @@ func (s *Service) ApproveTool(ctx context.Context, id int, tenantID, userID int,
 	if err != nil {
 		return "", err
 	}
-	if decided != nil && decided.ApprovalState != "" {
-		return decided.ApprovalState, nil
+	if decided == nil || decided.ApprovalState == "" {
+		return "", common.NewInternalError("未能确认审批结果", nil)
 	}
-	if approve {
-		return "approved", nil
-	}
-	return "rejected", nil
+	return decided.ApprovalState, nil
 }
 
-// Chat and RAG
+// 区分会话授权失败与检索降级。授权失败必须在输出任何 SSE 事件前返回。
+type chatAccessError struct{ cause error }
+
+func (e *chatAccessError) Error() string { return "conversation access failed" }
+func (e *chatAccessError) Unwrap() error { return e.cause }
+
+func (s *Service) checkChatAccess(ctx context.Context, tenantID, userID, convID int) error {
+	if tenantID <= 0 || userID <= 0 {
+		return &chatAccessError{common.NewBusinessError(common.AuthFailedCode, "缺少有效身份上下文", "")}
+	}
+	if convID < 0 {
+		return &chatAccessError{common.NewBusinessError(common.ParamErrorCode, "会话编号无效", "")}
+	}
+	if convID == 0 {
+		return nil
+	}
+	if s.repo == nil {
+		return &chatAccessError{common.NewBusinessError(common.ServiceUnavailableCode, "会话服务不可用", "")}
+	}
+	conv, err := s.repo.GetConversation(ctx, convID, tenantID, userID)
+	if err != nil {
+		return &chatAccessError{err}
+	}
+	if conv == nil || conv.TenantID != tenantID || conv.UserID != userID || conv.ID != convID {
+		return &chatAccessError{&ent.NotFoundError{}}
+	}
+	return nil
+}
 
 func (s *Service) Chat(ctx context.Context, tenantID, userID int, query string, limit int, convID int) (interface{}, int, error) {
-	s.logger.Infow("AI Chat", "query", query, "tenantID", tenantID)
+	if err := s.checkChatAccess(ctx, tenantID, userID, convID); err != nil {
+		return nil, 0, err
+	}
 
 	// RAG 未装配时返回错误而不是 panic：此前直接 s.rag.Ask(...) 在 rag 为 nil
 	// 时解引用崩溃（nil receiver 上的字段访问）。生产装配一定会注入，但装配
@@ -1277,7 +1308,9 @@ func (s *Service) ChatStream(
 	onSources func([]map[string]any),
 	onDelta func(string),
 ) (int, string, error) {
-	s.logger.Infow("AI ChatStream", "query", query, "tenantID", tenantID, "convID", convID, "role", role)
+	if err := s.checkChatAccess(ctx, tenantID, userID, convID); err != nil {
+		return 0, "", err
+	}
 
 	// 一轮对话 = 一个运行轮次。LLM 在这一轮里可能发起多次工具调用（查单、
 	// 检索知识、挂 CI），它们必须共享同一个 run_id，否则「这个 Agent 这一轮
@@ -1333,6 +1366,13 @@ func (s *Service) ChatStream(
 	// 写工具经审批流会返回 (res=nil, invID!=0, err=nil)，这里将其转译为结构化
 	// approval_pending 提示，让 LLM 明确告知用户"操作已提交、待人工审批"。
 	execTool := func(name string, args map[string]any) (any, error) {
+		// 模型只能从本轮实际提供的工具中选择。后续执行仍由 ExecuteTool 重新授权。
+		if !slices.ContainsFunc(tools, func(tool dto.LLMTool) bool { return tool.Name == name }) {
+			return nil, ErrToolPermissionDenied
+		}
+		if args == nil {
+			args = make(map[string]any)
+		}
 		// LLM 自报的 user_id/requester_id 不可信，一律以认证上下文覆盖。
 		args["user_id"] = float64(userID)
 		args["requester_id"] = float64(userID)
@@ -1944,7 +1984,7 @@ func (s *Service) GetMetrics(ctx context.Context, tenantID int, lookbackDays int
 
 // SearchKnowledge handles RAG search over knowledge base
 func (s *Service) SearchKnowledge(ctx context.Context, tenantID int, query string, searchType string, limit int) (interface{}, error) {
-	s.logger.Infow("Knowledge Search", "query", query, "type", searchType, "tenantID", tenantID)
+	s.logger.Infow("Knowledge Search", "type", searchType, "tenantID", tenantID)
 
 	if s.rag == nil {
 		return nil, fmt.Errorf("RAG 服务未配置")
