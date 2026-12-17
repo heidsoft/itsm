@@ -21,6 +21,7 @@ import (
 	"itsm-backend/ent"
 	"itsm-backend/ent/enttest"
 	"itsm-backend/handlers/ai"
+	"itsm-backend/handlers/incident"
 	"itsm-backend/internal/services"
 )
 
@@ -270,6 +271,8 @@ func setupKnowledgeSearchRouter(client *ent.Client) *gin.Engine {
 	})
 	r.POST("/api/v1/ai/rag/search", func(c *gin.Context) {
 		c.Set("tenant_id", c.GetInt("req_tenant"))
+		c.Set("user_id", 10)
+		c.Set("role", "agent")
 		h.KnowledgeSearch(c)
 	})
 	return r
@@ -340,7 +343,7 @@ func TestKnowledgeSearch_VisibilityEndToEnd(t *testing.T) {
 		return w.Code, resp
 	}
 
-	code, resp := post(tenant1.ID, `{"query":"邮箱","limit":10,"type":"kb"}`)
+	code, resp := post(tenant1.ID, `{"query":"邮箱","pageSize":10,"type":"kb"}`)
 	require.Equal(t, http.StatusOK, code)
 	require.Equal(t, float64(0), resp["code"], "响应码应为 0: %v", resp)
 
@@ -352,7 +355,7 @@ func TestKnowledgeSearch_VisibilityEndToEnd(t *testing.T) {
 	first := results[0].(map[string]interface{})
 	assert.Equal(t, float64(pub1.ID), first["id"])
 	assert.Equal(t, "邮箱无法发送", first["title"])
-	assert.Equal(t, "kb", first["object_type"])
+	assert.Equal(t, "kb", first["objectType"])
 }
 
 // 端到端：跨租户隔离——租户2 检索不到租户1 的任何文章。
@@ -384,7 +387,7 @@ func TestKnowledgeSearch_TenantIsolationEndToEnd(t *testing.T) {
 	require.NoError(t, err)
 
 	router := setupKnowledgeSearchRouter(client)
-	req := httptest.NewRequest(http.MethodPost, "/api/v1/ai/rag/search", bytes.NewBufferString(`{"query":"DNS","limit":10,"type":"kb"}`))
+	req := httptest.NewRequest(http.MethodPost, "/api/v1/ai/rag/search", bytes.NewBufferString(`{"query":"DNS","pageSize":10,"type":"kb"}`))
 	req.Header.Set("Content-Type", "application/json")
 	req.Header.Set("X-Test-Tenant", fmt.Sprintf("%d", tenant2.ID))
 	w := httptest.NewRecorder()
@@ -394,12 +397,66 @@ func TestKnowledgeSearch_TenantIsolationEndToEnd(t *testing.T) {
 	var resp struct {
 		Code int `json:"code"`
 		Data struct {
-			Results  []interface{} `json:"results"`
+			Results  []interface{} `json:"items"`
 			Degraded bool          `json:"degraded"`
 		} `json:"data"`
 	}
 	require.NoError(t, json.Unmarshal(w.Body.Bytes(), &resp))
 	assert.Equal(t, 0, resp.Code)
+	require.NotNil(t, resp.Data.Results)
 	assert.Empty(t, resp.Data.Results, "租户2 不得看到租户1 的文章")
 	assert.False(t, resp.Data.Degraded)
+}
+
+func TestIncidentSearchUsesIncidentScope(t *testing.T) {
+	f := newDryRunFixture(t, "incident_search")
+	client := f.client
+	ctx := t.Context()
+	logger := zap.NewNop().Sugar()
+	f.svc.SetIncidentLister(incident.NewService(incident.NewEntRepository(client), client, nil, nil, nil, nil, nil, logger))
+	otherTenant := client.Tenant.Create().SetName("Other").SetCode("other-search").SaveX(ctx)
+	role := client.Role.Create().SetTenantID(f.tenantID).SetName("reader").SetCode("incident-reader").SaveX(ctx)
+	permission := client.Permission.Create().SetTenantID(f.tenantID).SetName("read").SetCode("incident:read").SetResource("incident").SetAction("read").SaveX(ctx)
+	client.RolePermission.Create().SetTenantID(f.tenantID).SetRoleID(role.ID).SetPermissionID(permission.ID).SaveX(ctx)
+	seed := func(tenant, user int, number string) {
+		client.Incident.Create().SetTenantID(tenant).SetTitle("DNS " + number).SetIncidentNumber(number).SetDescription("处理说明").SetStatus("open").SetSeverity("medium").SetPriority("medium").SetReporterID(user).SaveX(ctx)
+	}
+	makeUser := func(tid int, name string) int {
+		return client.User.Create().SetTenantID(tid).SetName(name).SetUsername(name).SetEmail(name + "@test.example").SetPasswordHash("h").SaveX(ctx).ID
+	}
+	seed(f.tenantID, f.userID, "owned")
+	seed(f.tenantID, makeUser(f.tenantID, "colleague"), "colleague")
+	seed(otherTenant.ID, makeUser(otherTenant.ID, "foreign"), "foreign")
+	for _, tc := range []struct {
+		role                      string
+		size, status, code, count int
+	}{{"incident-reader", 5, 200, 0, 1}, {"super_admin", 5, 200, 0, 2}, {"super_admin", 1, 200, 0, 1}, {"no-permission", 5, 403, common.ForbiddenCode, 0}, {"super_admin", 101, 400, common.ParamErrorCode, 0}} {
+		r := gin.New()
+		r.POST("/api/v1/ai/rag/search", func(c *gin.Context) {
+			c.Set("user_id", f.userID)
+			c.Set("tenant_id", f.tenantID)
+			c.Set("role", tc.role)
+			f.handler.KnowledgeSearch(c)
+		})
+		w := httptest.NewRecorder()
+		r.ServeHTTP(w, httptest.NewRequest("POST", "/api/v1/ai/rag/search", bytes.NewBufferString(fmt.Sprintf(`{"query":"DNS","type":"incident","pageSize":%d}`, tc.size))))
+		require.Equal(t, tc.status, w.Code, w.Body.String())
+		var res struct {
+			Code int `json:"code"`
+			Data struct {
+				Items []map[string]any `json:"items"`
+			} `json:"data"`
+		}
+		require.NoError(t, json.Unmarshal(w.Body.Bytes(), &res))
+		require.Equal(t, tc.code, res.Code)
+		require.Len(t, res.Data.Items, tc.count)
+		require.NotContains(t, w.Body.String(), "foreign")
+		for _, item := range res.Data.Items {
+			require.Equal(t, "incident", item["objectType"])
+			require.NotContains(t, item, "reporterId")
+			if tc.role == "incident-reader" {
+				require.Equal(t, "DNS owned", item["title"])
+			}
+		}
+	}
 }

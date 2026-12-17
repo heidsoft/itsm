@@ -64,7 +64,7 @@ beforeEach(() => {
     categories: [],
   });
   mockGetArticles.mockResolvedValue({ items: [] });
-  mockPost.mockResolvedValue({ results: [] });
+  mockPost.mockResolvedValue({ items: [] });
 });
 
 describe('知识库 AI 搜索 — 双发与防重入', () => {
@@ -77,7 +77,7 @@ describe('知识库 AI 搜索 — 双发与防重入', () => {
     await waitFor(() => expect(mockPost).toHaveBeenCalledTimes(1));
     expect(mockPost).toHaveBeenCalledWith('/api/v1/ai/rag/search', {
       query: '什么是SLA',
-      limit: 10,
+      pageSize: 10,
       type: 'kb',
     });
   });
@@ -106,7 +106,7 @@ describe('知识库 AI 搜索 — 双发与防重入', () => {
 
     // 放行首个请求，等 finally 复位 ref
     await act(async () => {
-      release({ results: [] });
+      release({ items: [] });
     });
 
     // 完成后恢复可搜
@@ -128,7 +128,7 @@ describe('知识库 AI 搜索 — 双发与防重入', () => {
 
 it('更换搜索词后不再展示旧答案，失败时单独显示重试入口', async () => {
   const input = await renderPageAndGetInput();
-  mockPost.mockResolvedValueOnce({ results: [{ id: 42, title: '原有答案' }] });
+  mockPost.mockResolvedValueOnce({ items: [{ objectType: 'kb', id: 42, title: '原有答案', snippet: 'VPN' }] });
   fireEvent.change(input, { target: { value: '网络' } });
   pressEnter(input);
   expect(await screen.findByText('原有答案')).toBeInTheDocument();
@@ -140,4 +140,13 @@ it('更换搜索词后不再展示旧答案，失败时单独显示重试入口'
   expect(screen.queryByText('knowledgeBase.aiSearchEmpty')).toBeNull();
   fireEvent.click(screen.getByText('common.retry'));
   await waitFor(() => expect(mockPost).toHaveBeenCalledTimes(3));
+});
+
+it('检索降级与无匹配分开显示', async () => {
+  const input = await renderPageAndGetInput();
+  mockPost.mockResolvedValueOnce({ items: [], degraded: true });
+  fireEvent.change(input, { target: { value: '网络' } });
+  pressEnter(input);
+  expect(await screen.findByText('knowledgeBase.aiSearchDegraded')).toBeInTheDocument();
+  expect(screen.queryByText('knowledgeBase.aiSearchEmpty')).toBeNull();
 });

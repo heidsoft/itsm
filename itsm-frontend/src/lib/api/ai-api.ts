@@ -65,6 +65,9 @@ export interface TicketInvestigationResponse {
 }
 
 export interface RagAnswer {
+  searchType?: string;
+  truncated?: boolean;
+  degraded?: boolean;
   objectType: string;
   id: number;
   title?: string;
@@ -200,32 +203,27 @@ export async function recordAIAudit(req: AIAuditRequest): Promise<void> {
   await httpClient.post<{ message: string }>(`/api/v1/ai/audit`, req);
 }
 
-export async function aiSearchKB(query: string, limit = 5): Promise<{ answers: RagAnswer[] }> {
-  // 后端契约：POST /api/v1/ai/rag/search 返回 { items, degraded }（见 handlers/ai KnowledgeSearch）
-  const res = await httpClient.post<{ items: RagAnswer[]; degraded?: boolean }>(
-    `/api/v1/ai/rag/search`,
-    {
-      query,
-      limit,
-      type: 'kb',
-    }
+async function searchReferences(query: string, pageSize: number, type: 'kb' | 'incident') {
+  const response = await httpClient.post<{ items: RagAnswer[]; degraded: boolean }>(
+    '/api/v1/ai/rag/search',
+    { query, pageSize, type }
   );
-  return { answers: Array.isArray(res?.items) ? res.items : [] };
+  if (!Array.isArray(response?.items)) throw new Error('检索响应格式错误');
+  if (response.items.some(item => item.objectType !== type || !Number.isSafeInteger(item.id) || item.id <= 0)) {
+    throw new Error('检索结果与请求的资源类型不符');
+  }
+  return response;
 }
 
-export async function aiSimilarIncidents(
-  query: string,
-  limit = 5
-): Promise<{ incidents: RagAnswer[] }> {
-  const res = await httpClient.post<{ items: RagAnswer[]; degraded?: boolean }>(
-    `/api/v1/ai/rag/search`,
-    {
-      query,
-      limit,
-      type: 'incident',
-    }
-  );
-  return { incidents: Array.isArray(res?.items) ? res.items : [] };
+export async function aiSearchKB(query: string, limit = 5) {
+  const { items, degraded } = await searchReferences(query, limit, 'kb');
+  return { answers: items, degraded: Boolean(degraded) };
+}
+
+export async function aiSimilarIncidents(query: string, limit = 5): Promise<{ incidents: RagAnswer[] }> {
+  const { items, degraded } = await searchReferences(query, limit, 'incident');
+  if (degraded) throw new Error('历史事件检索暂时不可用');
+  return { incidents: items };
 }
 
 export async function aiSummarize(text: string, maxLen = 200): Promise<{ summary: string }> {
@@ -774,22 +772,6 @@ export interface SolutionSearchRequest {
   limit?: number;
 }
 
-/**
- * 知识库检索返回的原始条目形状（`POST /api/v1/ai/rag/search` 的 items[]）。
- *
- * 后端对同一语义有过三种字段名（content / snippet / text），前端必须全部兼容，
- * 但此前用 `any[]` 表达，读代码的人看不出到底要兼容哪几个。
- */
-interface RagSearchRawItem {
-  id?: number | string;
-  title?: string;
-  source?: string;
-  snippet?: string;
-  content?: string;
-  text?: string;
-  score?: number;
-}
-
 /** 全局搜索返回的原始结果条目（`GET /api/v1/global-search` 的 results[]）。 */
 interface GlobalSearchRawResult {
   id?: number | string;
@@ -866,22 +848,14 @@ export async function aiSuggestSolutions(
   request: SolutionSearchRequest
 ): Promise<SolutionSuggestion[]> {
   const limit = request.limit && request.limit > 0 ? request.limit : 5;
-  const res = await httpClient.post<{ items: RagSearchRawItem[]; degraded?: boolean }>(
-    `/api/v1/ai/rag/search`,
-    {
-      query: request.query,
-      limit,
-      type: 'kb',
-    }
-  );
-
-  const list = Array.isArray(res?.items) ? res.items : [];
+  const { answers: list, degraded } = await aiSearchKB(request.query, limit);
+  if (degraded) throw new Error('知识检索暂时不可用');
   return list.map((item, idx) => {
     const title = String(item?.title || item?.source || `知识项 ${idx + 1}`);
-    const snippet = String(item?.snippet || item?.content || item?.text || '');
+    const snippet = String(item.snippet || '');
     const score = typeof item?.score === 'number' ? item.score : undefined;
     return {
-      solutionId: String(item?.id ?? `${Date.now()}_${idx}`),
+      solutionId: String(item.id),
       title,
       description: snippet,
       steps: [],
@@ -1191,7 +1165,7 @@ export class AIApi {
     });
   }
 
-  static async searchKB(query: string, limit = 5): Promise<{ answers: RagAnswer[] }> {
+  static async searchKB(query: string, limit = 5) {
     return aiSearchKB(query, limit);
   }
 

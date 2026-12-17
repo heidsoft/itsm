@@ -10,6 +10,8 @@
 
 ### 2026-12-17 已落地
 
+- 知识库搜索和事件创建页共用检索客户端。历史事件复用事件列表的数据范围，知识检索按分类可见性过滤。验收见 `TestIncidentSearchUsesIncidentScope`、`TestKnowledgeSearch_VisibilityEndToEnd` 和 `ai-search-double-fire.test.tsx`。
+
 - AI 助手续写先核对会话归属，复核接口按本人或租户审批权限过滤。流式工具调用拒绝本轮未开放的工具及非法参数。回归见 `TestReviewInvocationOwnerOrApprover`、`TestAgentChatRejectsInvalidOrUnlistedTools` 与 `TestChatContinuationOwnership`。
 
 - CMDB 云资源核对提供退役复核依据。`TestReconciliationRetirementReview` 覆盖同账号不同来源、重复地域、阈值变化、租户隔离、重新发现及旧快照写冲突。仍需在实际云账号验证。

@@ -112,6 +112,7 @@ export default function CreateIncidentPage() {
   // 说明：AI 建议一律「显式采纳」，不自动回填表单，避免用户不知情被改写输入
   const [aiLoading, setAiLoading] = useState(false);
   const [aiSuggestion, setAiSuggestion] = useState<TriageResult | null>(null);
+  const [historyNotice, setHistoryNotice] = useState('');
   const [similarIncidents, setSimilarIncidents] = useState<RagAnswer[]>([]);
 
   /**
@@ -130,25 +131,37 @@ export default function CreateIncidentPage() {
     setAiLoading(true);
     setAiSuggestion(null);
     setSimilarIncidents([]);
+    setHistoryNotice('');
 
     const [triageRes, similarRes] = await Promise.allSettled([
       AIApi.triage(title, description),
-      AIApi.similarIncidents(`${title} ${description}`.trim(), 3),
+      AIApi.similarIncidents(title.trim() || description.trim(), 3),
     ]);
 
+    if (title !== (form.getFieldValue('title') || '') || description !== (form.getFieldValue('description') || '')) {
+      setAiLoading(false);
+      setHistoryNotice('内容已变更，请重新获取建议。');
+      return;
+    }
     let hasResult = false;
     if (triageRes.status === 'fulfilled' && triageRes.value) {
       setAiSuggestion(triageRes.value);
       hasResult = true;
     }
-    if (similarRes.status === 'fulfilled' && similarRes.value?.incidents?.length) {
+    if (similarRes.status === 'rejected') {
+      setHistoryNotice(isPermissionDeniedError(similarRes.reason)
+        ? '没有查看历史事件的权限。'
+        : '历史事件检索暂时不可用，请稍后重试。');
+    } else if (similarRes.value.incidents.length === 0) {
+      setHistoryNotice('未找到匹配的历史事件。');
+    } else {
       setSimilarIncidents(similarRes.value.incidents);
       hasResult = true;
     }
 
     setAiLoading(false);
 
-    if (!hasResult) {
+    if (!hasResult && triageRes.status === 'rejected') {
       notify.aiUnavailable('AI 智能分析');
     }
   };
@@ -241,7 +254,14 @@ export default function CreateIncidentPage() {
               data-testid='incident-create-form'
               layout='vertical'
               onFinish={handleSubmit}
-              onValuesChange={markDirty}
+              onValuesChange={changed => {
+                markDirty();
+                if ('title' in changed || 'description' in changed) {
+                  setAiSuggestion(null);
+                  setSimilarIncidents([]);
+                  setHistoryNotice('');
+                }
+              }}
               disabled={actionLoading}
               scrollToFirstError={{ focus: true }}
               initialValues={{
@@ -289,7 +309,7 @@ export default function CreateIncidentPage() {
                   {aiLoading ? 'AI 分析中…' : '获取 AI 建议'}
                 </Button>
                 <Text type='secondary' className='ml-2' style={{ fontSize: 12 }}>
-                  根据标题与描述推荐优先级/分类，并检索相似历史事件作为参考
+                  根据标题与描述推荐优先级/分类，并按标题关键词检索历史事件，标题为空时使用描述
                 </Text>
               </div>
 
@@ -353,8 +373,9 @@ export default function CreateIncidentPage() {
                 </Card>
               )}
 
+              {historyNotice && <p role="status" className="mb-4 text-sm text-gray-600">{historyNotice}</p>}
               {similarIncidents.length > 0 && (
-                <Card size='small' className='mb-4' title='相似历史事件'>
+                <Card size='small' className='mb-4' title='关键词匹配的历史事件'>
                   <Space orientation='vertical' size={8} style={{ width: '100%' }}>
                     {similarIncidents.map(item => (
                       <div

@@ -33,7 +33,7 @@ import { formatDateTime } from '@/lib/formatters';
 import ArticleList from '@/components/knowledge/ArticleList';
 import { KnowledgeBaseApi } from '@/lib/api/knowledge-base-api';
 import { ArticleStatus, type KnowledgeArticle } from '@/types/knowledge-base';
-import { httpClient } from '@/lib/api/http-client';
+import { aiSearchKB, type RagAnswer } from '@/lib/api/ai-api';
 import { useI18n } from '@/lib/i18n/useI18n';
 import { useOperationPermissions } from '@/lib/hooks/use-permissions';
 
@@ -75,7 +75,7 @@ export default function KnowledgePage() {
 
   // AI 智能搜索
   const [aiSearchQuery, setAiSearchQuery] = useState('');
-  const [aiSearchResults, setAiSearchResults] = useState<Array<Record<string, unknown>>>([]);
+  const [aiSearchResults, setAiSearchResults] = useState<RagAnswer[]>([]);
   const [aiSearchLoading, setAiSearchLoading] = useState(false);
   const [aiSearchError, setAiSearchError] = useState<string | null>(null);
   const [showAiSearch, setShowAiSearch] = useState(false);
@@ -180,17 +180,8 @@ export default function KnowledgePage() {
     setAiSearchError(null);
 
     try {
-      const response = await httpClient.post<{ results: Array<Record<string, unknown>>; degraded?: boolean }>(
-        '/api/v1/ai/rag/search',
-        {
-          query: aiSearchQuery.trim(),
-          limit: 10,
-          type: 'kb',
-        }
-      );
-
-      if (!Array.isArray(response.results)) throw new Error('Invalid search response');
-      setAiSearchResults(response.results);
+      const response = await aiSearchKB(aiSearchQuery.trim(), 10);
+      setAiSearchResults(response.answers);
       setShowAiSearch(true);
       if (response.degraded) setAiSearchError(t('knowledgeBase.aiSearchDegraded'));
     } catch {
@@ -413,7 +404,7 @@ export default function KnowledgePage() {
           )}
           {aiSearchResults.length > 0 ? (
             <div className="space-y-3">
-              {aiSearchResults.map((result, index) => {
+              {aiSearchResults.map((result) => {
                 const resultId = String(result.id ?? '');
                 const resultTitle = String(result.title ?? t('knowledgeBase.aiSearchUnnamed'));
                 const resultCategory = result.category ? String(result.category) : undefined;
@@ -424,7 +415,7 @@ export default function KnowledgePage() {
 
                 return (
                 <Card
-                  key={index}
+                  key={result.id}
                   size="small"
                   hoverable={!!resultId}
                   onClick={resultId ? () => router.push(`/knowledge/articles/${resultId}`) : undefined}
@@ -468,9 +459,9 @@ export default function KnowledgePage() {
                     </Text>
                   )}
                   {/* 可信 RAG：时效标签（L1 已过滤失效/未生效/逾期复核，此处展示有效期窗口） */}
-                  {freshnessLabel(result as { validFrom?: string; validUntil?: string }) && (
+                  {freshnessLabel(result) && (
                     <div className="mt-2">
-                      <Tag color="cyan">{freshnessLabel(result as { validFrom?: string; validUntil?: string })}</Tag>
+                      <Tag color="cyan">{freshnessLabel(result)}</Tag>
                     </div>
                   )}
                 </Card>

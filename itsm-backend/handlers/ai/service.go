@@ -15,6 +15,7 @@ import (
 	"itsm-backend/dto"
 	"itsm-backend/ent"
 	"itsm-backend/ent/ticket"
+	"itsm-backend/handlers/incident"
 	"itsm-backend/internal/authz"
 	"itsm-backend/internal/datascope"
 	"itsm-backend/internal/invocationid"
@@ -24,7 +25,12 @@ import (
 	"itsm-backend/middleware"
 )
 
+type incidentLister interface {
+	List(context.Context, int, int, int, map[string]interface{}, int, string) ([]*incident.Incident, int, error)
+}
+
 type Service struct {
+	incidents          incidentLister
 	repo               Repository
 	logger             *zap.SugaredLogger
 	rag                RAGChatService
@@ -1982,8 +1988,58 @@ func (s *Service) GetMetrics(ctx context.Context, tenantID int, lookbackDays int
 	return s.aiTelemetryService.GetMetrics(ctx, tenantID, lookbackDays)
 }
 
+func (s *Service) SetIncidentLister(lister incidentLister) { s.incidents = lister }
+
+// SearchIncidentHistory 复用事件列表的行级范围和关键词查询，不能将知识文章 ID 用作事件 ID。
+func (s *Service) SearchIncidentHistory(ctx context.Context, tenantID int, keyword string, limit int, roles []string) ([]map[string]any, error) {
+	viewer, ok := knowledgeaccess.ViewerFrom(ctx)
+	if !ok || viewer.UserID <= 0 || tenantID <= 0 || viewer.Role == "" {
+		return nil, common.NewUnauthorizedError("缺少访问者身份")
+	}
+	if s.incidents == nil || s.entClient == nil {
+		return nil, common.NewBusinessError(common.ServiceUnavailableCode, "事件检索服务不可用", "")
+	}
+	if !middleware.AuthorizeResource(ctx, s.entClient, roles, "incident", "read", tenantID) {
+		return nil, common.NewForbiddenError("没有查看历史事件的权限")
+	}
+	rows, _, err := s.incidents.List(ctx, tenantID, 1, limit, map[string]interface{}{"keyword": keyword}, viewer.UserID, viewer.Role)
+	if err != nil {
+		return nil, err
+	}
+	items := make([]map[string]any, 0, len(rows))
+	for _, row := range rows {
+		text := []rune(row.Description)
+		items = append(items, map[string]any{"objectType": "incident", "id": row.ID, "title": row.Title, "snippet": string(text[:min(len(text), 160)]), "category": row.Category})
+	}
+	return items, nil
+}
+
+// 仅投影知识引用字段。向量召回的其他对象不能链接到文章详情。
+func knowledgeSearchItems(rows []map[string]any, limit int) []map[string]any {
+	items := make([]map[string]any, 0, min(limit, len(rows)))
+	for _, row := range rows {
+		if row["object_type"] != "kb" {
+			continue
+		}
+		item := map[string]any{"objectType": "kb"}
+		for _, key := range []string{"id", "title", "snippet", "category", "source", "score", "authorityLevel", "validFrom", "validUntil", "lastReviewedAt", "reviewIntervalDays", "isRestricted", "truncated", "degraded"} {
+			if value, ok := row[key]; ok {
+				item[key] = value
+			}
+		}
+		if method, ok := row["search_type"]; ok {
+			item["searchType"] = method
+		}
+		items = append(items, item)
+		if len(items) == limit {
+			break
+		}
+	}
+	return items
+}
+
 // SearchKnowledge handles RAG search over knowledge base
-func (s *Service) SearchKnowledge(ctx context.Context, tenantID int, query string, searchType string, limit int) (interface{}, error) {
+func (s *Service) SearchKnowledge(ctx context.Context, tenantID int, query string, searchType string, limit int) ([]map[string]any, error) {
 	s.logger.Infow("Knowledge Search", "type", searchType, "tenantID", tenantID)
 
 	if s.rag == nil {

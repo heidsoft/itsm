@@ -1138,6 +1138,7 @@ func NewApplication() *Application {
 	aiServiceDomain.SetSummarizeService(summarizeService)
 	// ent client 供 AI 工具 RBAC 校验复用 hasResourcePermission
 	aiServiceDomain.SetEntClient(client)
+	aiServiceDomain.SetIncidentLister(incidentHandlerService)
 	// AI 主体零信任判定共享同一个注册表：权限策略改完，AI 执行链立即生效。
 	aiServiceDomain.SetPermissionCatalog(authz.Shared())
 	toolExecutor.SetApprovedToolGuard(aiServiceDomain)

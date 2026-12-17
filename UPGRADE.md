@@ -5,6 +5,12 @@
 > 当前稳定版本：`1.6.74`（见 `CHANGELOG.md` 最新发布条目与 `git tag`；生产部署镜像标签见 `.env.prod` 的 `VERSION`，需与发布版本一致）。
 > 本文档同时适用于 Docker Compose 与私有化（k8s / 二进制）部署。
 
+## 未发布版本的知识和事件检索
+
+请同步升级前后端并刷新旧页面。调用 `POST /api/v1/ai/rag/search` 时用 `pageSize` 设置条数，旧客户端的 `limit` 不生效。读取 `data.items`，把引用中的 `object_type`、`search_type` 改为 `objectType`、`searchType`。先检查 `data.degraded` 再提示无匹配项。
+
+`type=incident` 现在只返回当前用户可见的历史事件。除 `ai:read` 外还需 `incident:read`。按岗位核对已有授权，禁止将旧缓存中的知识文章编号用作事件编号。
+
 ## 未发布版本的 AI 助手与工具审批
 
 自定义客户端调用工具审批接口时必须明确发送 `{"approve":true}` 或 `{"approve":false}`，省略或传入 null 返回 HTTP 400。复核他人调用需要同租户的 `ai:approve` 权限。问答客户端请使用 `pageSize` 指定检索数量。流式问答开始前可能直接返回 JSON 错误，客户端应先检查 HTTP 状态。流中断时先核对会话及调用记录，避免重复提交。

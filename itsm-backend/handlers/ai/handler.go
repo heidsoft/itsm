@@ -1094,8 +1094,8 @@ func (h *Handler) GetMetrics(c *gin.Context) {
 func (h *Handler) KnowledgeSearch(c *gin.Context) {
 	var req struct {
 		Query    string `json:"query" binding:"required"`
-		PageSize int    `json:"pageSize"`
-		Type     string `json:"type"` // kb|incident
+		PageSize int    `json:"pageSize" binding:"min=0,max=100"`
+		Type     string `json:"type" binding:"omitempty,oneof=kb incident"` // kb|incident
 	}
 	if err := c.ShouldBindJSON(&req); err != nil {
 		common.ParamErrorWithErr(c, err, "请求参数错误")
@@ -1103,25 +1103,35 @@ func (h *Handler) KnowledgeSearch(c *gin.Context) {
 	}
 
 	tenantID := c.GetInt("tenant_id")
-	if tenantID == 0 {
-		common.Fail(c, common.AuthFailedCode, "租户信息缺失")
-		return
-	}
 	userID := c.GetInt("user_id")
 	role := c.GetString("role")
-
+	if tenantID <= 0 || userID <= 0 || strings.TrimSpace(role) == "" {
+		common.AuthFailed(c, "缺少有效身份上下文")
+		return
+	}
+	req.Query = strings.TrimSpace(req.Query)
+	if req.Query == "" {
+		common.ParamError(c, "请输入检索关键词")
+		return
+	}
 	limit := req.PageSize
 	if limit <= 0 {
 		limit = 5
 	}
 
-	// Use the service's RAG search capability
-	// 注入访问者身份，使知识分类可见性过滤生效（L0 权限边界）
-	result, err := h.svc.SearchKnowledge(
-		knowledgeaccess.WithViewer(c.Request.Context(), knowledgeaccess.Viewer{UserID: userID, Role: role}),
-		tenantID, req.Query, req.Type, limit)
+	ctx := knowledgeaccess.WithViewer(c.Request.Context(), knowledgeaccess.Viewer{UserID: userID, Role: role})
+	if req.Type == "incident" {
+		rows, err := h.svc.SearchIncidentHistory(ctx, tenantID, req.Query, limit, middleware.GetContextRoles(c))
+		if err != nil {
+			common.RespondError(c, err, "检索历史事件失败")
+			return
+		}
+		common.Success(c, gin.H{"items": rows, "degraded": false})
+		return
+	}
+	result, err := h.svc.SearchKnowledge(ctx, tenantID, req.Query, req.Type, limit)
 	if err != nil {
-		h.svc.logger.Warnw("AI知识搜索失败，返回降级响应", "error", err, "tenantID", tenantID)
+		h.svc.logger.Warnw("AI知识搜索失败，返回降级响应", "error_class", "retrieval_failed", "tenantID", tenantID)
 		common.Success(c, gin.H{
 			"items":    []interface{}{},
 			"degraded": true,
@@ -1130,7 +1140,7 @@ func (h *Handler) KnowledgeSearch(c *gin.Context) {
 		return
 	}
 	common.Success(c, gin.H{
-		"items":    result,
+		"items":    knowledgeSearchItems(result, limit),
 		"degraded": false,
 	})
 }

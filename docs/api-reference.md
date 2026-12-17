@@ -2894,6 +2894,15 @@ Authorization: Bearer <accessToken>
 | `DELETE /api/v1/permissions/{id}` | `role:write` | 删除非系统码 |
 | `GET /api/v1/permissions/meta` | `permission:read` | 策略元数据（`minApprovalsMax` 等） |
 
+### 知识和历史事件检索
+
+`POST /api/v1/ai/rag/search` 需要 `ai:read`。示例请求为 `{"query":"网络中断","type":"incident","pageSize":5}`。关键词去除首尾空白后不能为空。`pageSize` 支持 1 到 100，省略或传 0 时取 5。类型或参数非法返回 HTTP 400。
+
+- `kb` 为默认类型。知识引用受租户和分类可见性限制，可能附带 `searchType` 和 `score`。检索失败时 `data.degraded=true`，客户端应提示服务降级。
+- `incident` 还需要 `incident:read`，权限不足返回 HTTP 403，缺少事件服务依赖返回 HTTP 503。按事件列表可见范围匹配标题、描述或编号，摘要最多 160 字符，不提供语义相似度评分。
+
+成功时 `code=0`，`data.items` 为引用数组，每项用 `objectType` 和 `id` 定位文章或事件，展示字段包括 `title`、`snippet` 和 `category`。正常无匹配时返回 `{"items":[],"degraded":false}` 作为 `data`。
+
 ### AI 助手会话与 Agent 复核
 
 - `POST /api/v1/ai/chat` 和 `POST /api/v1/ai/chat/stream` 使用 `query`、可选 `pageSize` 和 `conversationId`。省略会话编号或传 0 新建会话，负值返回 400。续写他人会话、跨租户或会话不存在均返回 HTTP 404（业务码 4004）。鉴权失败在流开始前返回 JSON。

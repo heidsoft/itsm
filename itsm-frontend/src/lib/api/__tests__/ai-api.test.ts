@@ -61,24 +61,28 @@ describe('AI API', () => {
 
   describe('aiSearchKB', () => {
     it('should search knowledge base', async () => {
-      mockPost.mockResolvedValue({ items: [{ id: 1, objectType: 'article', snippet: 'found' }] });
+      mockPost.mockResolvedValue({ items: [{ id: 1, objectType: 'kb', snippet: 'found' }] });
       const result = await aiSearchKB('password reset', 3);
-      expect(mockPost).toHaveBeenCalledWith('/api/v1/ai/rag/search', { query: 'password reset', limit: 3, type: 'kb' });
+      expect(mockPost).toHaveBeenCalledWith('/api/v1/ai/rag/search', { query: 'password reset', pageSize: 3, type: 'kb' });
       expect(result.answers).toHaveLength(1);
     });
 
     it('should handle missing results', async () => {
       mockPost.mockResolvedValue({});
-      const result = await aiSearchKB('test');
-      expect(result.answers).toEqual([]);
+      await expect(aiSearchKB('test')).rejects.toThrow('检索响应格式错误');
     });
   });
 
   describe('aiSimilarIncidents', () => {
+    it('never links knowledge article ids to incidents', async () => {
+      mockPost.mockResolvedValue({ items: [{ id: 9, objectType: 'kb', snippet: 'article' }] });
+      await expect(aiSimilarIncidents('DNS')).rejects.toThrow('资源类型不符');
+    });
+
     it('should find similar incidents', async () => {
       mockPost.mockResolvedValue({ items: [{ id: 1, objectType: 'incident', snippet: 'similar' }] });
       const result = await aiSimilarIncidents('server crash', 5);
-      expect(mockPost).toHaveBeenCalledWith('/api/v1/ai/rag/search', { query: 'server crash', limit: 5, type: 'incident' });
+      expect(mockPost).toHaveBeenCalledWith('/api/v1/ai/rag/search', { query: 'server crash', pageSize: 5, type: 'incident' });
       expect(result.incidents).toHaveLength(1);
     });
   });
@@ -365,14 +369,14 @@ describe('AI API', () => {
 
   describe('aiSuggestSolutions (merged from legacy AIService)', () => {
     const answers = [
-      { id: 1, title: '重置密码指南', snippet: '通过SSO重置', score: 0.9, source: 'kb/1' },
-      { id: 2, title: 'VPN连接排查', snippet: '检查客户端版本', score: 0.7 },
+      { objectType: 'kb', id: 1, title: '重置密码指南', snippet: '通过SSO重置', score: 0.9, source: 'kb/1' },
+      { objectType: 'kb', id: 2, title: 'VPN连接排查', snippet: '检查客户端版本', score: 0.7 },
     ];
 
     it('should map rag results to solution suggestions', async () => {
       mockPost.mockResolvedValue({ items: answers });
       const result = await aiSuggestSolutions({ query: 'password reset', limit: 5 });
-      expect(mockPost).toHaveBeenCalledWith('/api/v1/ai/rag/search', { query: 'password reset', limit: 5, type: 'kb' });
+      expect(mockPost).toHaveBeenCalledWith('/api/v1/ai/rag/search', { query: 'password reset', pageSize: 5, type: 'kb' });
       expect(result).toHaveLength(2);
       expect(result[0].solutionId).toBe('1');
       expect(result[0].title).toBe('重置密码指南');
@@ -383,13 +387,12 @@ describe('AI API', () => {
     it('should default limit to 5 when not provided or invalid', async () => {
       mockPost.mockResolvedValue({ items: [] });
       await aiSuggestSolutions({ query: 'test', limit: 0 });
-      expect(mockPost).toHaveBeenCalledWith('/api/v1/ai/rag/search', { query: 'test', limit: 5, type: 'kb' });
+      expect(mockPost).toHaveBeenCalledWith('/api/v1/ai/rag/search', { query: 'test', pageSize: 5, type: 'kb' });
     });
 
     it('should handle non-array response', async () => {
       mockPost.mockResolvedValue(null);
-      const result = await aiSuggestSolutions({ query: 'test' });
-      expect(result).toEqual([]);
+      await expect(aiSuggestSolutions({ query: 'test' })).rejects.toThrow('检索响应格式错误');
     });
   });
 
