@@ -6,6 +6,7 @@ import (
 	"strings"
 	"time"
 
+	"itsm-backend/common"
 	"itsm-backend/database"
 	"itsm-backend/ent"
 	"itsm-backend/ent/citype"
@@ -1394,34 +1395,40 @@ func (r *EntRepository) ListCloudResourcesByAccountService(ctx context.Context, 
 	return results, nil
 }
 
-// UpdateDiscoveredCloudResource 发现执行器专用写回：全字段 + seen 时间戳。
+// UpdateDiscoveredCloudResource 发现执行器专用写回：区分实际发现和缺失扫描。
 func (r *EntRepository) UpdateDiscoveredCloudResource(ctx context.Context, cr *CloudResource) error {
-	if cr == nil || cr.ID <= 0 {
-		return fmt.Errorf("update discovered cloud resource: id required")
+	if cr == nil || cr.ID <= 0 || cr.TenantID <= 0 || cr.UpdatedAt.IsZero() {
+		return fmt.Errorf("update discovered cloud resource: tenant, id and revision required")
 	}
 	now := time.Now()
 	update := r.client.CloudResource.Update().
-		Where(cloudresource.TenantID(cr.TenantID), cloudresource.ID(cr.ID)).
-		SetSourceID(cr.SourceID).
-		SetSourceFingerprint(cr.SourceFingerprint).
-		SetMissingCount(cr.MissingCount).
-		SetResourceName(cr.ResourceName).
-		SetRegion(cr.Region).
-		SetZone(cr.Zone).
-		SetStatus(cr.Status).
-		SetTags(cr.Tags).
-		SetMetadata(cr.Metadata).
-		SetLifecycleState(cr.LifecycleState).
-		SetLastSeenAt(now).
-		SetUpdatedAt(now)
+		Where(cloudresource.TenantID(cr.TenantID), cloudresource.ID(cr.ID), cloudresource.UpdatedAtEQ(cr.UpdatedAt)).
+		SetMissingCount(cr.MissingCount).SetLifecycleState(cr.LifecycleState).SetUpdatedAt(now)
+	if cr.MissingCount > 0 {
+		// 缺席不是一次发现，保留上次观测时间及原始快照。
+		update.Where(cloudresource.SourceID(cr.SourceID), cloudresource.MissingCount(cr.MissingCount-1))
+	} else {
+		update.SetSourceID(cr.SourceID).
+			SetSourceFingerprint(cr.SourceFingerprint).
+			SetResourceName(cr.ResourceName).
+			SetRegion(cr.Region).
+			SetZone(cr.Zone).
+			SetStatus(cr.Status).
+			SetTags(cr.Tags).
+			SetMetadata(cr.Metadata).
+			SetLastSeenAt(now)
+	}
 	e, err := update.Save(ctx)
 	if err != nil {
 		return err
 	}
 	if e == 0 {
-		return &ent.NotFoundError{}
+		return common.NewStateConflictError("云资源", "发现快照已变更，请重新采集")
 	}
-	cr.LastSeenAt = &now
+	cr.UpdatedAt = now
+	if cr.MissingCount == 0 {
+		cr.LastSeenAt = &now
+	}
 	return nil
 }
 

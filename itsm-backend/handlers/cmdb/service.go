@@ -6,6 +6,7 @@ import (
 	"encoding/hex"
 	"encoding/json"
 	"fmt"
+	"sort"
 	"strings"
 	"time"
 
@@ -647,6 +648,9 @@ func (s *Service) DeleteCloudResource(ctx context.Context, id int, tenantID int)
 }
 
 func (s *Service) GetReconciliation(ctx context.Context, tenantID int) (*ReconciliationResult, error) {
+	if tenantID <= 0 {
+		return nil, common.NewUnauthorizedError("缺少租户上下文")
+	}
 	resources, err := s.repo.ListCloudResources(ctx, tenantID, CloudResourceFilter{})
 	if err != nil {
 		return nil, err
@@ -684,7 +688,12 @@ func (s *Service) GetReconciliation(ctx context.Context, tenantID int) (*Reconci
 		}
 	}
 
+	reviews, err := s.retirementReviews(ctx, tenantID, cis, resourceIndex)
+	if err != nil {
+		return nil, err
+	}
 	result := &ReconciliationResult{
+		RetirementReviews: reviews,
 		Summary: ReconciliationSummary{
 			ResourceTotal:        len(resources),
 			BoundResourceCount:   len(usedResources),
@@ -697,6 +706,57 @@ func (s *Service) GetReconciliation(ctx context.Context, tenantID int) (*Reconci
 		UnlinkedCIs:      unlinkedCIs,
 	}
 	return result, nil
+}
+
+// retirementReviews 只读。每次复核当前来源及阈值，资源重新出现后自动移出。
+func (s *Service) retirementReviews(ctx context.Context, tenantID int, cis []*ConfigurationItem, resources map[int]*CloudResource) ([]dto.RetirementReview, error) {
+	reviews := make([]dto.RetirementReview, 0)
+	var sources map[string]*DiscoverySource
+	for _, ci := range cis {
+		r := resources[ci.CloudResourceRefID]
+		if ci.TenantID != tenantID || ci.LifecycleStatus == common.CILifecycleStatusScrapped || r == nil || r.TenantID != tenantID || r.LifecycleState != "stale" || r.SourceID == "" || r.LastSeenAt == nil || strings.TrimSpace(r.Region) == "" {
+			continue
+		}
+		if sources == nil {
+			all, err := s.repo.ListDiscoverySources(ctx, tenantID)
+			if err != nil {
+				return nil, err
+			}
+			sources = make(map[string]*DiscoverySource, len(all))
+			for _, source := range all {
+				if source.TenantID == tenantID && source.IsActive && source.StaleThreshold > 0 {
+					sources[source.ID] = source
+				}
+			}
+		}
+		src := sources[r.SourceID]
+		if src == nil || src.CloudAccountID != r.CloudAccountID || src.CloudAccountID <= 0 || r.MissingCount < src.StaleThreshold || cloud.NormalizeProvider(src.Provider) != cloud.NormalizeProvider(r.Provider) {
+			continue
+		}
+		if !includesDiscoveryValue(src.ServiceCodes, r.ServiceCode) || (len(src.Regions) > 0 && !includesDiscoveryValue(src.Regions, r.Region)) {
+			continue
+		}
+		reviews = append(reviews, dto.RetirementReview{
+			CIID: ci.ID, CIName: ci.Name, SourceName: src.Name, ResourceID: r.ResourceID,
+			Region: r.Region, MissingCount: r.MissingCount, StaleThreshold: src.StaleThreshold, LastSeenAt: *r.LastSeenAt,
+		})
+	}
+	sort.Slice(reviews, func(i, j int) bool {
+		if reviews[i].LastSeenAt.Equal(reviews[j].LastSeenAt) {
+			return reviews[i].CIID < reviews[j].CIID
+		}
+		return reviews[i].LastSeenAt.Before(reviews[j].LastSeenAt)
+	})
+	return reviews, nil
+}
+
+func includesDiscoveryValue(values []string, want string) bool {
+	for _, v := range values {
+		if strings.EqualFold(strings.TrimSpace(v), strings.TrimSpace(want)) {
+			return true
+		}
+	}
+	return false
 }
 
 // GetGovernanceReport 产出单租户 CMDB 治理看板。

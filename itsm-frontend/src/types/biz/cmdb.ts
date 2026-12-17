@@ -223,7 +223,19 @@ export interface ReconciliationSummary {
   unlinkedCICount: number;
 }
 
+export interface RetirementReview {
+  ciId: number;
+  ciName: string;
+  sourceName: string;
+  resourceId: string;
+  region: string;
+  missingCount: number;
+  staleThreshold: number;
+  lastSeenAt: string;
+}
+
 export interface ReconciliationResponse {
+  retirementReviews: RetirementReview[];
   summary: ReconciliationSummary;
   unboundResources: CloudResource[];
   orphanCIs: ConfigurationItem[];

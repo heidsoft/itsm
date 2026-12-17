@@ -22,9 +22,10 @@ import CISearchSelect, { type CISelectOption } from '@/components/cmdb/CISearchS
 import { CMDBApi } from '@/lib/api/cmdb-api';
 import { CMDB_KEYS, useCloudServicesQuery, useReconciliationQuery } from '@/lib/hooks/useCMDB';
 import { usePermissions } from '@/lib/hooks/use-permissions';
+import { useAuthStore } from '@/lib/store/auth-store';
 import { PERM } from '@/lib/permissions';
 import { serverErrorMessage } from '@/lib/api/http-client';
-import type { CloudResource, ConfigurationItem } from '@/types/biz/cmdb';
+import type { CloudResource, ConfigurationItem, RetirementReview } from '@/types/biz/cmdb';
 
 const summaryLabels = [
   { key: 'resourceTotal', label: '资源总数' },
@@ -35,6 +36,16 @@ const summaryLabels = [
 ];
 
 export default function ReconciliationPage() {
+  const { user, currentTenant } = useAuthStore();
+  const tenantId = currentTenant?.id ?? user?.tenantId;
+  const { hasPermission } = usePermissions();
+  if (!tenantId || !user?.id || !hasPermission(PERM.cmdb.read)) {
+    return <Alert type="error" title="没有查看云资源核对的权限" />;
+  }
+  return <ReconciliationView key={`${tenantId}:${user.id}`} />;
+}
+
+function ReconciliationView() {
   const router = useRouter();
   const queryClient = useQueryClient();
   const { message } = App.useApp();
@@ -250,6 +261,37 @@ export default function ReconciliationPage() {
           ))}
         </Space>
       </Card>
+
+      {!reconError && reconQuery.data?.retirementReviews && (
+        <Card title={`退役复核（${reconQuery.data.retirementReviews.length}）`} className="mb-4"
+          extra={<Button loading={reconQuery.isFetching} onClick={() => reconQuery.refetch()}>刷新核对结果</Button>}>
+          <p className="mb-3 text-sm text-gray-600">
+            连续缺失可能由采集范围或权限变化引起。请核对云端状态和业务依赖，再决定是否退役。系统不会自动退役。
+          </p>
+          <Table<RetirementReview>
+            rowKey="ciId"
+            size="small"
+            dataSource={reconQuery.data.retirementReviews}
+            locale={{ emptyText: '暂无需要复核的配置项' }}
+            pagination={{ pageSize: 8, hideOnSinglePage: true }}
+            scroll={{ x: 900 }}
+            columns={[
+              { title: '配置项', render: (_, row) => (
+                <Button type="link" onClick={() => router.push(`/cmdb/cis/${row.ciId}`)}>
+                  {row.ciName} #{row.ciId}
+                </Button>
+              ) },
+              { title: '云资源 ID', dataIndex: 'resourceId' },
+              { title: '发现源', dataIndex: 'sourceName' },
+              { title: '地域', dataIndex: 'region' },
+              { title: '连续缺失 / 阈值', render: (_, row) => (
+                <Tag color="orange">{row.missingCount} / {row.staleThreshold} 次</Tag>
+              ) },
+              { title: '最近发现', render: (_, row) => dayjs(row.lastSeenAt).format('YYYY-MM-DD HH:mm') },
+            ]}
+          />
+        </Card>
+      )}
 
       <Card title="待绑定云资源" style={{ marginBottom: 16 }} loading={loading}>
         <Table

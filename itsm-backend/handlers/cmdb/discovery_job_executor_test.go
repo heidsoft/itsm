@@ -3,6 +3,7 @@ package cmdb
 import (
 	"bytes"
 	"context"
+	"encoding/json"
 	"errors"
 	"net/http"
 	"net/http/httptest"
@@ -644,4 +645,84 @@ func TestDiscoveryJobExecutor_EmptyScopeReasons(t *testing.T) {
 			require.Contains(t, reason, tt.expected)
 		})
 	}
+}
+
+func TestReconciliationRetirementReview(t *testing.T) {
+	ctx := t.Context()
+	db := enttest.Open(t, "sqlite3", "file:retirement_review?mode=memory&cache=shared&_fk=1")
+	defer db.Close()
+	repo := NewEntRepository(db)
+	tenant, account, _ := seedDiscoveryEnv(t, repo, "review")
+	svc := NewService(repo, nil, nopLogger())
+	adapter := &fakeDiscoveryAdapter{provider: "aliyun", serviceCode: "ecs", regions: []string{"cn-hangzhou"}}
+	exec := NewDiscoveryJobExecutor(repo, &fakeRegistry{adapter: adapter}, &fakeResolver{}, nil, nopLogger())
+	run := func(source string) {
+		t.Helper()
+		job, err := svc.CreateDiscoveryJob(ctx, tenant, 9, &dto.DiscoveryJobRequest{SourceID: source})
+		require.NoError(t, err)
+		require.NoError(t, exec.Execute(ctx, tenant, job.ID))
+	}
+	seen := []cloud.DiscoveredResource{{BaseResource: cloud.BaseResource{ResourceID: "vm-1", Region: "cn-hangzhou", Status: "Running"}, CloudServiceCode: "ecs"}}
+	adapter.resources = seen
+	run("ds-review")
+	resource := db.CloudResource.Query().OnlyX(ctx)
+	typ := db.CIType.Create().SetName("Server").SetTenantID(tenant).SaveX(ctx)
+	owner := db.User.Create().SetUsername("owner").SetName("Owner").SetEmail("review@example.test").SetPasswordHash("h").SetTenantID(tenant).SaveX(ctx)
+	ci := db.ConfigurationItem.Create().SetTenantID(tenant).SetName("支付主机").SetCiTypeID(typ.ID).SetOwnerID(owner.ID).SetLifecycleStatus(common.CILifecycleStatusOnline).SetCloudResourceRefID(resource.ID).SaveX(ctx)
+	_, err := repo.CreateDiscoverySource(ctx, &DiscoverySource{ID: "other-source", Name: "second", SourceType: "api", Provider: "aliyun", CloudAccountID: account, ServiceCodes: []string{"ecs"}, Regions: []string{"cn-hangzhou"}, ReconcilePolicy: "discovered_wins", StaleThreshold: 2, IsActive: true, TenantID: tenant})
+	require.NoError(t, err)
+	adapter.resources = nil
+	run("other-source")
+	require.Zero(t, db.CloudResource.GetX(ctx, resource.ID).MissingCount)
+	db.DiscoverySource.UpdateOneID("ds-review").SetRegions([]string{"cn-hangzhou", " CN-HANGZHOU "}).ExecX(ctx)
+	check := func(scope, count int) {
+		t.Helper()
+		r := gin.New()
+		r.Use(withTestTenant(scope))
+		r.GET("/api/v1/cmdb/reconciliation", NewHandler(svc).GetReconciliation)
+		w := httptest.NewRecorder()
+		r.ServeHTTP(w, httptest.NewRequest("GET", "/api/v1/cmdb/reconciliation?tenantId=1", nil))
+		require.Equal(t, 200, w.Code)
+		var envelope struct {
+			Code *int `json:"code"`
+			Data struct {
+				Reviews []map[string]any `json:"retirementReviews"`
+			} `json:"data"`
+		}
+		require.NoError(t, json.Unmarshal(w.Body.Bytes(), &envelope))
+		require.NotNil(t, envelope.Code)
+		require.Zero(t, *envelope.Code)
+		require.NotNil(t, envelope.Data.Reviews)
+		require.Len(t, envelope.Data.Reviews, count)
+		require.NotContains(t, w.Body.String(), "secret://")
+		if count > 0 {
+			row := envelope.Data.Reviews[0]
+			require.EqualValues(t, ci.ID, row["ciId"])
+			require.EqualValues(t, 2, row["missingCount"])
+			require.Equal(t, "vm-1", row["resourceId"])
+			require.NotContains(t, row, "metadata")
+		}
+	}
+	run("ds-review")
+	require.Equal(t, 1, db.CloudResource.GetX(ctx, resource.ID).MissingCount)
+	check(tenant, 0)
+	run("ds-review")
+	check(tenant, 1)
+	stale, err := repo.GetCloudResourceByIdentity(ctx, tenant, resource.IdentityHash)
+	require.NoError(t, err)
+	require.NotNil(t, stale.LastSeenAt)
+	require.True(t, resource.LastSeenAt.Equal(*stale.LastSeenAt), "missing scans cannot move lastSeenAt")
+	check(tenant+1, 0)
+	require.Equal(t, common.CILifecycleStatusOnline, db.ConfigurationItem.GetX(ctx, ci.ID).LifecycleStatus)
+	db.DiscoverySource.UpdateOneID("ds-review").SetStaleThreshold(3).ExecX(ctx)
+	check(tenant, 0)
+	db.DiscoverySource.UpdateOneID("ds-review").SetStaleThreshold(2).ExecX(ctx)
+	adapter.resources = seen
+	run("ds-review")
+	stale.MissingCount++
+	require.Error(t, repo.UpdateDiscoveredCloudResource(ctx, stale))
+	current := db.CloudResource.GetX(ctx, resource.ID)
+	require.Zero(t, current.MissingCount)
+	require.Equal(t, "active", current.LifecycleState)
+	check(tenant, 0)
 }

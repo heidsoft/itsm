@@ -585,11 +585,24 @@ type ReconciliationSummary struct {
 	UnlinkedCICount      int `json:"unlinkedCICount"`
 }
 
+// RetirementReview 只提供复核依据，不携带云凭据、原始快照或写操作。
+type RetirementReview struct {
+	CIID           int       `json:"ciId"`
+	CIName         string    `json:"ciName"`
+	SourceName     string    `json:"sourceName"`
+	ResourceID     string    `json:"resourceId"`
+	Region         string    `json:"region"`
+	MissingCount   int       `json:"missingCount"`
+	StaleThreshold int       `json:"staleThreshold"`
+	LastSeenAt     time.Time `json:"lastSeenAt"`
+}
+
 type ReconciliationResponse struct {
-	Summary          ReconciliationSummary    `json:"summary"`
-	UnboundResources []*CloudResourceResponse `json:"unboundResources"`
-	OrphanCIs        []*CIResponse            `json:"orphanCIs"`
-	UnlinkedCIs      []*CIResponse            `json:"unlinkedCIs"`
+	RetirementReviews []RetirementReview       `json:"retirementReviews"`
+	Summary           ReconciliationSummary    `json:"summary"`
+	UnboundResources  []*CloudResourceResponse `json:"unboundResources"`
+	OrphanCIs         []*CIResponse            `json:"orphanCIs"`
+	UnlinkedCIs       []*CIResponse            `json:"unlinkedCIs"`
 }
 
 // GovernanceQuality 治理看板质量指标（与 handlers/cmdb.QualityMetrics 同构）。

@@ -343,6 +343,7 @@ func (e *DiscoveryJobExecutor) resolveScopes(ctx context.Context, source *Discov
 		whitelist[strings.ToLower(strings.TrimSpace(r))] = struct{}{}
 	}
 	var scopes []discoveryScope
+	seenScopes := make(map[discoveryScope]bool)
 	// 被账号白名单挡掉的地域单独记账：否则「地域写错」会伪装成「适配器缺失」。
 	var excludedByWhitelist []string
 	// 未声明 regions 且 provider 侧查不到地域的 serviceCode，同样单独记账。
@@ -381,7 +382,11 @@ func (e *DiscoveryJobExecutor) resolveScopes(ctx context.Context, source *Discov
 					continue
 				}
 			}
-			scopes = append(scopes, discoveryScope{serviceCode: code, region: region})
+			scope := discoveryScope{serviceCode: code, region: region}
+			if !seenScopes[scope] {
+				seenScopes[scope] = true
+				scopes = append(scopes, scope)
+			}
 		}
 	}
 	if len(scopes) > 0 {
@@ -503,10 +508,8 @@ func (e *DiscoveryJobExecutor) runScope(ctx context.Context, job *DiscoveryJob, 
 	}
 	missingNow := 0
 	for _, ex := range existing {
-		// 缺失扫描的 scope 是“账号 + 服务 + Region”。此前查询只按账号/服务，
-		// 多 Region 来源会把其它 Region 的资源全部当作本轮缺失，连续几次后
-		// 误置 stale。空 Region 的历史数据保留兼容；有 Region 的必须精确匹配。
-		if region := strings.TrimSpace(ex.Region); region != "" && !strings.EqualFold(region, sc.region) {
+		// 其他来源或地域归属不明的记录不能从本轮缺席推断消失。
+		if ex.SourceID != source.ID || !strings.EqualFold(strings.TrimSpace(ex.Region), sc.region) {
 			continue
 		}
 		if _, seen := seenIdentities[ex.IdentityHash]; seen {
@@ -523,8 +526,7 @@ func (e *DiscoveryJobExecutor) runScope(ctx context.Context, job *DiscoveryJob, 
 			turnedStale = true
 		}
 		if err := e.repo.UpdateDiscoveredCloudResource(ctx, ex); err != nil {
-			e.logger.Warnw("missing scan update failed", "resource", ex.ID, "error", err)
-			continue
+			return scopeFailure("missing_update_failed", "missing scan update failed for resource %d: %w", ex.ID, err)
 		}
 		missingNow++
 		if turnedStale {

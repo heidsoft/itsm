@@ -11,6 +11,7 @@ import type { PaginationResponse } from './types';
 import type {
   CIType,
   CIHistoryItem,
+  ReconciliationResponse,
   CloudService,
   CloudAccount,
   CloudResource,
@@ -541,8 +542,8 @@ export class CMDBApi {
 
   static async getReconciliationResults(
     params?: Record<string, unknown>
-  ): Promise<Record<string, unknown>> {
-    return httpClient.get(`${CMDB_BASE}/reconciliation`, params);
+  ): Promise<ReconciliationResponse> {
+    return httpClient.get<ReconciliationResponse>(`${CMDB_BASE}/reconciliation`, params);
   }
 
   /**

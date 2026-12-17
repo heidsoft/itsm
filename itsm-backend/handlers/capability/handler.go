@@ -110,7 +110,7 @@ var registry = []definition{
 	},
 	{
 		key: "cmdbReconciliation", maturity: MaturityPilot, built: true, dependencies: []string{"cmdb", "cmdbDiscovery"}, readinessEnv: "ITSM_CMDB_DISCOVERY_READY",
-		pilotReason: "差异能算、能决策（POST /discovery/results/:id/apply|reject），应用后同步刷新配置项并把反查 ID 记在差异上；但回写目前只覆盖基线内的云主机/Pod 类型，云上连续缺失只把配置项标成同步滞后、不给出退役建议，且缺少真实数据验收。晋升条件：真实数据对账验收 + 覆盖更多资源类型。",
+		pilotReason: "差异能算、能决策（POST /discovery/results/:id/apply|reject），应用后同步刷新配置项并把反查 ID 记在差异上；云资源核对页按发现源阈值列出连续缺失的配置项，供人工复核退役。回写目前只覆盖基线内的云主机/Pod 类型，尚缺真实数据验收。晋升条件：真实数据对账验收 + 覆盖更多资源类型。",
 	},
 	// 数据认证（CMDB Health 的 Compliance 维度）。与「对账」区分：对账问「云上有、
 	// 库里没有」，认证问「库里有的，人确认过没有」，不是同一件事。

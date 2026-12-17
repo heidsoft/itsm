@@ -12,7 +12,6 @@ import type {
   RegisterPendingDiscoveryResourceRequest,
 } from '@/lib/api/cmdb-api';
 import type { GraphQuery, ImpactAnalysisRequest } from '@/types/cmdb';
-import type { ReconciliationResponse } from '@/types/biz/cmdb';
 
 import { useAuthStore } from '@/lib/store/auth-store';
 
@@ -233,8 +232,9 @@ export function useAllCloudResourcesQuery() {
 }
 
 export function useCloudServicesQuery(provider?: string) {
+  const scope = useCIScope();
   return useQuery({
-    queryKey: [...CMDB_KEYS.all, 'cloud-services', provider],
+    queryKey: [...CMDB_KEYS.all, 'cloud-services', provider, ...scope],
     queryFn: () => CMDBApi.getCloudServices(provider),
     staleTime: 300000,
   });
@@ -268,10 +268,10 @@ export function useCapabilitiesQuery() {
 
 // 云资源对账结果（summary + 待绑定/孤儿/未关联列表）
 export function useReconciliationQuery() {
+  const scope = useCIScope();
   return useQuery({
-    queryKey: [...CMDB_KEYS.all, 'reconciliation'] as const,
-    queryFn: () =>
-      CMDBApi.getReconciliationResults() as unknown as Promise<ReconciliationResponse>,
+    queryKey: [...CMDB_KEYS.all, 'reconciliation', ...scope] as const,
+    queryFn: () => CMDBApi.getReconciliationResults(),
     staleTime: 60000,
   });
 }

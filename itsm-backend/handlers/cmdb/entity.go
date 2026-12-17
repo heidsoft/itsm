@@ -2,6 +2,8 @@ package cmdb
 
 import (
 	"time"
+
+	"itsm-backend/dto"
 )
 
 // ConfigurationItem representing a CI in the CMDB
@@ -204,10 +206,11 @@ type ReconciliationSummary struct {
 
 // ReconciliationResult represents CMDB reconciliation output.
 type ReconciliationResult struct {
-	Summary          ReconciliationSummary `json:"summary"`
-	UnboundResources []*CloudResource      `json:"unboundResources"`
-	OrphanCIs        []*ConfigurationItem  `json:"orphanCis"`
-	UnlinkedCIs      []*ConfigurationItem  `json:"unlinkedCis"`
+	RetirementReviews []dto.RetirementReview
+	Summary           ReconciliationSummary `json:"summary"`
+	UnboundResources  []*CloudResource      `json:"unboundResources"`
+	OrphanCIs         []*ConfigurationItem  `json:"orphanCis"`
+	UnlinkedCIs       []*ConfigurationItem  `json:"unlinkedCis"`
 }
 
 // GovernanceReport 治理看板快照：质量指标（属性级完整率）+ 确认新鲜度（认证）

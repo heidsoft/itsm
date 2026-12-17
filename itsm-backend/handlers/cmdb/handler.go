@@ -315,6 +315,7 @@ func (h *Handler) GetReconciliation(c *gin.Context) {
 	}
 
 	resp := &dto.ReconciliationResponse{
+		RetirementReviews: result.RetirementReviews,
 		Summary: dto.ReconciliationSummary{
 			ResourceTotal:        result.Summary.ResourceTotal,
 			BoundResourceCount:   result.Summary.BoundResourceCount,

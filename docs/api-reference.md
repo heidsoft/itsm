@@ -4204,6 +4204,14 @@ GET /api/v1/cmdb/governance/report
 前端 `reports/cmdb-quality` 已改为消费本接口（改造前用硬编码 9 字段在前端自算，
 与后端口径互不相通）。CLI 侧 `cmdb.governance report` 同步接入。
 
+### 云资源核对与退役复核
+
+`GET /api/v1/cmdb/reconciliation` 要求 `cmdb:read`，租户来自登录上下文。原有统计和列表保持不变。`data.retirementReviews` 按最近发现时间升序排列，同一时间按配置项 ID 排列。无候选时返回空数组。
+
+每一行包含 `ciId`、`ciName`、`sourceName`、`resourceId`、`region`、`missingCount`、`staleThreshold` 和 `lastSeenAt`。仅展示仍绑定配置项、来源启用且账号、云厂商、服务和地域匹配、已标记 stale 且达到当前缺失阈值的资源。已报废配置项不进入清单。
+
+发现任务合并重复服务和地域组合。缺失扫描不更新最近发现时间，其他发现源或地域不明的资源不计入本轮缺失。重新采集到资源后，刷新清单即可移除提示。升级前累计的计数和时间不会重算。请核实云端记录、采集权限、业务依赖及责任人意见，再决定是否办理退役。此查询不会变更生命周期。
+
 ### CMDB 数据认证任务
 
 ```http

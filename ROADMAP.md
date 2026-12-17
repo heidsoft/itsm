@@ -10,6 +10,8 @@
 
 ### 2026-12-17 已落地
 
+- CMDB 云资源核对提供退役复核依据。`TestReconciliationRetirementReview` 覆盖同账号不同来源、重复地域、阈值变化、租户隔离、重新发现及旧快照写冲突。仍需在实际云账号验证。
+
 - 规则预测按周排列日期，按类型或优先级保留分组。回归 `TestPredictionWeeklyBuckets` 覆盖跨年、短窗口和缺少经办人，`TestReportArtifact` 覆盖实际 CSV 列。
 
 - 工单分析与趋势预测导出记录可见范围、来源工单数、明细行数和文件摘要。生产路由回归 `TestReportArtifact` 覆盖 CSV、Excel 和审计不可用时拒绝下载，`TestReportExports_InheritViewerScope` 核对本人和租户口径。MSP 汇总仍待验收。
