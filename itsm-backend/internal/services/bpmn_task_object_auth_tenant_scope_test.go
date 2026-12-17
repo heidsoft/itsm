@@ -4,6 +4,7 @@ import (
 	"context"
 	"database/sql"
 	"errors"
+	"fmt"
 	"os"
 	"strconv"
 	"strings"
@@ -15,6 +16,7 @@ import (
 	entsql "entgo.io/ent/dialect/sql"
 	_ "github.com/lib/pq"
 	_ "github.com/mattn/go-sqlite3"
+	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 	"go.uber.org/zap/zaptest"
 
@@ -287,4 +289,180 @@ func openTaskAuthScopePGClient(t *testing.T) *ent.Client {
 
 func TestTaskObjectAuth_TenantScope_Postgres(t *testing.T) {
 	taskAuthScopeContract(t, openTaskAuthScopePGClient(t))
+}
+
+// GetTaskStatistics 的租户范围错误。
+//
+// 根因（真实缺陷）：service 层原实现是
+//
+//	if req.TenantID > 0 { query = query.Where(processtask.TenantID(req.TenantID)) }
+//
+// 租户为 0 时过滤谓词整体被跳过，统计口径从「本租户任务」退化为「全部租户任务」，
+// 且结果会回吐各租户的 assignee 分布（同域的 GetInstanceStatistics 早已用
+// requireBPMNTenantContext 取上下文租户并拒绝不一致，两者口径不一致）。
+//
+// 修复后：租户只认上下文（引擎侧注入），缺上下文即 fail-closed；
+// 请求体里的 tenant_id 与上下文不一致时直接拒绝。
+//
+// 本文件覆盖三个子用例：跨租户不泄漏、无上下文 fail-closed、口径不一致被拒。
+
+func newTaskStatsFixture(t *testing.T) (*ent.Client, *CustomProcessEngine, context.Context) {
+	t.Helper()
+	ctx := context.Background()
+	client := enttest.Open(t, "sqlite3", fmt.Sprintf("file:bpmn_task_stats_scope_%s?mode=memory&cache=shared&_fk=1", t.Name()))
+	engine := NewCustomProcessEngine(client, zaptest.NewLogger(t).Sugar()).(*CustomProcessEngine)
+	return client, engine, ctx
+}
+
+// seedTenantUser 建一个租户并返回其 ID。
+func seedTenantUser(t *testing.T, client *ent.Client, ctx context.Context, code string) int {
+	t.Helper()
+	tenantEntity, err := client.Tenant.Create().
+		SetName("统计租户 " + code).
+		SetCode(code).
+		SetDomain(code + ".example.com").
+		SetStatus("active").
+		Save(ctx)
+	require.NoError(t, err)
+	return tenantEntity.ID
+}
+
+// seedTask 建一条流程任务（ProcessTask），返回其 ID。
+//
+// ProcessTask.process_instance_id 有真实 FK 指向 ProcessInstance，
+// ProcessInstance.process_definition_id 又指向 ProcessDefinition，
+// 因此必须建完整链路（Deployment → Definition → Instance → Task），
+// 不能伪造主键。
+func seedTask(t *testing.T, client *ent.Client, ctx context.Context, tenantID int, taskID, assignee string) int {
+	t.Helper()
+
+	dep, err := client.ProcessDeployment.Create().
+		SetDeploymentID("DEP-STATS-" + taskID).
+		SetDeploymentName("统计夹具部署").
+		SetDeploymentTime(time.Now()).
+		SetTenantID(tenantID).
+		SetDeployedBy("test").
+		Save(ctx)
+	require.NoError(t, err)
+
+	def, err := client.ProcessDefinition.Create().
+		SetKey("stats-flow-" + taskID).
+		SetName("统计夹具定义").
+		SetVersion("1").
+		SetBpmnXML([]byte("<bpmn/>")).
+		SetIsActive(true).
+		SetIsLatest(true).
+		SetTenantID(tenantID).
+		SetDeploymentID(dep.ID).
+		SetDeployedAt(time.Now()).
+		Save(ctx)
+	require.NoError(t, err)
+
+	instance, err := client.ProcessInstance.Create().
+		SetProcessInstanceID("PI-STATS-" + taskID).
+		SetProcessDefinitionKey(def.Key).
+		SetProcessDefinitionID(def.ID).
+		SetStatus("running").
+		SetTenantID(tenantID).
+		SetStartTime(time.Now()).
+		Save(ctx)
+	require.NoError(t, err)
+
+	task, err := client.ProcessTask.Create().
+		SetTaskID(taskID).
+		SetTenantID(tenantID).
+		SetProcessInstanceID(instance.ID).
+		SetProcessDefinitionKey(def.Key).
+		SetTaskDefinitionKey("stats-node").
+		SetTaskName("统计夹具任务").
+		SetTaskType("user_task").
+		SetAssignee(assignee).
+		SetStatus("pending").
+		SetPriority("normal").
+		SetCreatedTime(time.Now()).
+		Save(ctx)
+	require.NoError(t, err)
+	return task.ID
+}
+
+// tenantCtx 构造带租户上下文的 context（模拟 handler 侧 getBPMNTenantContext 的注入）。
+func tenantCtx(ctx context.Context, tenantID int) context.Context {
+	return context.WithValue(ctx, bpmn.BPMNTenantIDContextKey, tenantID)
+}
+
+// 核心不变式：任务统计只能看见本租户的任务。
+//
+// 真实漏洞路径：请求体的 tenant_id 为 0（旧 handler 用 `ctx.Get("tenant_id")`
+// 裸取值，只判 exists 不判 >0，tenant_id=0 时原样塞进 req.TenantID），
+// service 层 `if req.TenantID > 0 { ... }` 的过滤谓词整体被跳过，
+// 统计口径从「本租户任务」退化为「全部租户任务」，并把各租户的 assignee 回吐出来。
+//
+// 因此本用例必须用 TenantID=0（而不是显式传本租户 ID），
+// 否则旧代码在这一场景下本来就过滤正确，测不出缺陷。
+func TestGetTaskStatistics_ExcludesOtherTenantTasks(t *testing.T) {
+	client, engine, ctx := newTaskStatsFixture(t)
+
+	tenantA := seedTenantUser(t, client, ctx, "stats-a")
+	tenantB := seedTenantUser(t, client, ctx, "stats-b")
+
+	seedTask(t, client, ctx, tenantA, "task-a-1", "agent-a")
+	seedTask(t, client, ctx, tenantA, "task-a-2", "agent-a")
+	seedTask(t, client, ctx, tenantB, "task-b-1", "agent-b")
+
+	stats, err := engine.TaskService().GetTaskStatistics(
+		tenantCtx(ctx, tenantA),
+		&TaskStatisticsRequest{TenantID: 0},
+	)
+	require.NoError(t, err)
+
+	assert.Equal(t, 2, stats.TotalTasks, "统计总数只能含本租户任务，他租任务不得混入")
+	assert.Equal(t, 2, stats.AssigneeBreakdown["agent-a"], "本租户处理人分布应完整")
+	assert.NotContains(t, stats.AssigneeBreakdown, "agent-b", "他租处理人不得出现在分配分布里")
+}
+
+// fail-closed：没有租户上下文时必须拒绝，不得退化成「统计全部租户」。
+func TestGetTaskStatistics_WithoutTenantContextFailsClosed(t *testing.T) {
+	client, engine, ctx := newTaskStatsFixture(t)
+
+	tenantA := seedTenantUser(t, client, ctx, "stats-nocontext-a")
+	tenantB := seedTenantUser(t, client, ctx, "stats-nocontext-b")
+	seedTask(t, client, ctx, tenantA, "task-na-1", "agent-a")
+	seedTask(t, client, ctx, tenantB, "task-nb-1", "agent-b")
+
+	stats, err := engine.TaskService().GetTaskStatistics(ctx, &TaskStatisticsRequest{})
+	require.Error(t, err, "缺少租户上下文时必须拒绝，不得统计全租户任务")
+	assert.Nil(t, stats, "失败时不得返回统计结果")
+}
+
+// 口径不一致即拒绝：请求体的 tenant_id 与上下文租户不符时必须报错。
+func TestGetTaskStatistics_TenantMismatchRejected(t *testing.T) {
+	client, engine, ctx := newTaskStatsFixture(t)
+
+	tenantA := seedTenantUser(t, client, ctx, "stats-mismatch-a")
+	tenantB := seedTenantUser(t, client, ctx, "stats-mismatch-b")
+	seedTask(t, client, ctx, tenantA, "task-ma-1", "agent-a")
+
+	stats, err := engine.TaskService().GetTaskStatistics(
+		tenantCtx(ctx, tenantA),
+		&TaskStatisticsRequest{TenantID: tenantB},
+	)
+	require.Error(t, err, "请求租户与上下文租户不一致时必须拒绝")
+	assert.Nil(t, stats)
+}
+
+// 正控制：同租户统计正常工作（防止「一律拒绝」的假修复）。
+func TestGetTaskStatistics_SameTenantWorks(t *testing.T) {
+	client, engine, ctx := newTaskStatsFixture(t)
+
+	tenantA := seedTenantUser(t, client, ctx, "stats-same-a")
+	seedTask(t, client, ctx, tenantA, "task-same-1", "agent-a")
+	seedTask(t, client, ctx, tenantA, "task-same-2", "agent-a")
+
+	stats, err := engine.TaskService().GetTaskStatistics(
+		tenantCtx(ctx, tenantA),
+		&TaskStatisticsRequest{TenantID: tenantA},
+	)
+	require.NoError(t, err, "同租户统计必须正常工作")
+	assert.Equal(t, 2, stats.TotalTasks)
+	assert.Equal(t, 2, stats.PendingTasks)
 }

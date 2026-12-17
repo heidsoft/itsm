@@ -1302,15 +1302,21 @@ func (c *WorkflowHandler) GetTaskStats(ctx *gin.Context) {
 		return
 	}
 
-	// 从JWT获取租户ID
-	tenantID, exists := ctx.Get("tenant_id")
-	if !exists {
-		common.AuthFailed(ctx, "未授权访问")
+	// 租户范围必须与 GetInstanceStats 对称：走 getBPMNTenantContext（引擎侧 fail-closed），
+	// 不得用 ctx.Get("tenant_id") 裸取值。
+	//
+	// 原实现的两个漏洞：
+	//  ① 裸断言 `tenantID.(int)` 在 tenant_id 缺失或类型不符时 panic；
+	//  ② 只判 exists 不判 >0，tenant_id=0 会被放行，而 service 层的过滤是
+	//     `if req.TenantID > 0 { query.Where(...) }` —— 0 时过滤整体跳过，
+	//     统计口径变成「全租户任务」，同域实例统计则由 requireBPMNTenantContext 拒绝。
+	reqCtx, tenantID, ok := getBPMNTenantContext(ctx)
+	if !ok {
 		return
 	}
-	req.TenantID = tenantID.(int)
+	req.TenantID = tenantID
 
-	stats, err := c.processEngine.TaskService().GetTaskStatistics(ctx, &req)
+	stats, err := c.processEngine.TaskService().GetTaskStatistics(reqCtx, &req)
 	if err != nil {
 		common.RespondError(ctx, err, "获取任务统计失败")
 		return

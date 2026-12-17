@@ -1262,7 +1262,22 @@ func (s *bpmnTaskService) BatchAssignTasks(ctx context.Context, taskIDs []string
 }
 
 func (s *bpmnTaskService) GetTaskStatistics(ctx context.Context, req *TaskStatisticsRequest) (*TaskStatistics, error) {
-	query := s.client.ProcessTask.Query()
+	// 租户范围与 GetInstanceStatistics 同构：租户只认上下文，不认请求体。
+	//
+	// 原实现的漏洞：`if req.TenantID > 0 { query.Where(...) }` —— 租户为 0 时
+	// 过滤谓词整体被跳过，统计口径从「本租户任务」退化为「全部租户任务」，
+	// 且统计结果会回吐各租户的 assignee 分布。请求体里的 tenant_id 本就不可信，
+	// 真正权威是引擎侧注入的租户上下文。
+	ctxTenantID, err := requireBPMNTenantContext(ctx)
+	if err != nil {
+		return nil, err
+	}
+	if req.TenantID > 0 && req.TenantID != ctxTenantID {
+		return nil, fmt.Errorf("请求租户 %d 与上下文租户 %d 不一致，已拒绝", req.TenantID, ctxTenantID)
+	}
+
+	query := s.client.ProcessTask.Query().
+		Where(processtask.TenantID(ctxTenantID))
 
 	if req.ProcessDefinitionKey != "" {
 		query = query.Where(processtask.ProcessDefinitionKey(req.ProcessDefinitionKey))
@@ -1272,9 +1287,6 @@ func (s *bpmnTaskService) GetTaskStatistics(ctx context.Context, req *TaskStatis
 	}
 	if req.Status != "" {
 		query = query.Where(processtask.Status(req.Status))
-	}
-	if req.TenantID > 0 {
-		query = query.Where(processtask.TenantID(req.TenantID))
 	}
 	if req.StartDate != nil {
 		query = query.Where(processtask.CreatedTimeGTE(*req.StartDate))
