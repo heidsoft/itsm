@@ -928,3 +928,67 @@ v1.6.73 当时的 PR #213 commit body 已写明「缺的只是『发版时重新
 2. 本 PR 经人工审批合并后，需在**最新 main 上**复跑 `node scripts/check-release-completeness.js`（不带 `--expect-tag-pending`）确认三条件全绿。
 3. `prepare-release.sh` 现在会先跑完备性守卫再打 tag——需在真实发版日验证一次（NOT_RUN，本轮无发版窗口）。
 4. QA-0341（事件优先级矩阵）待产品拍板；QA-0305 场景 A–G E2E 需 prod 重建 + 部署授权。
+
+---
+
+## 23. main 两处 required check 真红：Swagger 契约漂移 + gofumpt 格式（V4.0 r108 / QA-0349，基准 `origin/main = 8f6f90c11`，2026-12-17）
+
+> 隔离树 `/private/tmp/itsm-r108-main-ci-red-20261217`（分支 `fix/v4-r108-main-ci-red`）；主树 7 项并行 WIP 全程只读未碰。审计方法：先查 main CI 实际结论，再回 `origin/main` 源码/生成物双向取证，不采信历史文档的「已绿」声明。
+
+### 23.1 发现方式：main CI 实证，非命名推断
+
+开工时 `gh api repos/heidsoft/itsm/actions/runs?branch=main` 显示最新提交 `8f6f90c110` 上两条真红（且前一次 `aa2ba732f8` 同样红 = 持续存在，非新抖动）：
+
+| run | workflow | job | 结论 | 根因（取自 job 日志） |
+|:---|:---|:---|:---:|:---|
+| `50040502265` | backend-ci | `Lint` | **failure** | `Run 'gofumpt -w .' to fix formatting`；diff 命中 `handlers/ai/conversation_tenant_guard_test.go`、`internal/services/report_export_service.go` |
+| `50040502419` | api-contract-check | `Swagger Docs Freshness` | **failure** | `itsm-backend/docs is stale`；重生成 diff 显示 `/api/v1/analytics/export` → `/api/v1/tickets/analytics/export` |
+
+`main` 分支保护必需检查含 `Lint`（`backend-ci`），因此第一条红**阻塞全部在途 PR**（开工时 #320/#322 均 CONFLICTING/DIRTY，CI 无法转绿）。这是当前对商业交付影响最大的真实 P0：任何修复 PR 都无法合入 main。
+
+### 23.2 根因：源码已改、生成物/格式未同步，两份守卫按设计工作
+
+**① Swagger 契约漂移**：`f03819414`（fix reports）把导出端点的注解与路由从 `/api/v1/analytics/export` 改为 `/api/v1/tickets/analytics/export`——源码三处权威一致：`handlers/analytics/handler.go:38` 的 `@Router`、`router/ticket_routes.go:304` 的注册、`handlers/analytics/export_format_contract_test.go` 的契约测试，全部是新路径；但 `docs/{swagger.json,swagger.yaml,docs.go}` 停在旧路径。`Swagger Docs Freshness` job 用 `swag init` 重生成后 `git diff --exit-code` 检出漂移，fail-closed。守卫本身正确，问题在合入时漏跑 `make swagger-gen`。
+
+**② gofumpt 格式**：`6d6eb37e6`（fix ai）与 `b92a46279`（fix reports）合入的两个文件未过 gofumpt——`conversation_tenant_guard_test.go` 的 `testing` import 落在错误分组、`report_export_service.go` 的两个方法间缺空行。`Lint` job 的 gofumpt v0.7.0 检出，fail-closed。
+
+两份都是**生成物/格式与源码的同步缺口**，零业务逻辑缺陷；但挂在 main required check 上即为交付阻塞。
+
+### 23.3 本轮切片：同步生成物 + 格式化，最小修复
+
+| 文件 | 改动 | 语义 |
+|:---|:---|:---:|
+| `itsm-backend/docs/swagger.json` | `/api/v1/analytics/export` → `/api/v1/tickets/analytics/export`（含端点描述块重排，+68/−68 对称） | 纯契约路径同步 |
+| `itsm-backend/docs/swagger.yaml` | 同上（+44/−44 对称） | 纯契约路径同步 |
+| `itsm-backend/docs/docs.go` | 同上（+68/−68 对称） | 纯契约路径同步 |
+| `handlers/ai/conversation_tenant_guard_test.go` | `testing` import 归位到标准库组 | 纯格式 |
+| `internal/services/report_export_service.go` | 两个方法间补空行 | 纯格式 |
+
+零 schema / 迁移 / 路由 / 权限码 / API 契约（路径以源码为准，生成物只是对齐）/ 前端 / 业务逻辑变更。修复方式严格复用 CI 同源命令：`go run github.com/swaggo/swag/cmd/swag init -d . -g main.go -o docs --parseDependency --parseInternal`（go.mod pin 版本）+ `gofumpt v0.7.0 -w`。
+
+### 23.4 测试报告（PASS / FAIL / BLOCKED / NOT_RUN）
+
+| 项 | 口径 | 结果 | 说明 |
+|:---|:---|:---:|:---|
+| main CI 实证：`backend-ci/Lint`（run 50040502265） | 远端实证 | FAIL（修复前） | `Run 'gofumpt -w .'`，diff 命中两文件 |
+| main CI 实证：`Swagger Docs Freshness`（run 50040502419） | 远端实证 | FAIL（修复前） | `docs is stale`，路径漂移 |
+| 红前置① `gofumpt -l` 两文件（修复前） | 隔离树真实执行 | FAIL（精确红） | 两文件逐字被列出，与 CI 同一批 |
+| 红前置② `swag init` 重生成后 `git diff`（修复前） | 隔离树真实执行 | FAIL（精确红） | diff 逐字显示旧→新路径，与 CI 日志一致；3 文件 +90/−90 |
+| 绿后置① `gofumpt -l` 两文件（修复后） | 隔离树真实执行 | PASS | 0 文件输出，exit 0 |
+| 绿后置② 全后端 `gofumpt -l .` | 隔离树真实执行 | PASS | 0 文件 |
+| diff 对称性审查 | 隔离树真实执行 | PASS | 三件套每个变化行 +N/−N 对称，仅一处路径变更，无意外内容 |
+| `git diff --check` | 隔离树真实执行 | PASS | 无空白错误 |
+| `go build ./docs/`（swagger docs.go 语法） | 隔离树真实执行 | PASS | EXIT=0，3s |
+| `gofmt -e` 两改动文件语法检查 | 隔离树真实执行 | PASS | 两文件均 EXIT=0 |
+| `go build ./...` 全量 / `go test`（受影响包） | 隔离树尝试 | BLOCKED（本机环境） | 本机 12 个并发编译进程 + `Pages free=1660` + swap 5 亿次，内存 thrashing；单包编译卡 20min 无输出（非断言红）。本批改动是纯格式化 + import 分组 + swag 生成物数据（swag init 已成功生成=语法正确），编译语义未变；全量编译正确性由 CI Build/Test job 保证 |
+| 反向验证：swagger 三件套还原为旧路径 → CI 判定 | 逻辑等价 | FAIL（精确红） | 红前置②即反向证据（HEAD 旧态 + 重生成 = diff 红） |
+| 反向验证：两文件还原为未格式化 → `gofumpt -l` | 逻辑等价 | FAIL（精确红） | 红前置①即反向证据 |
+| 真实 PG 集成 / Playwright E2E | 未执行 | NOT_RUN | 纯生成物与格式变更、零业务行为变化；本分支未部署 |
+| PR CI（合并前） | 待远端 | NOT_RUN | push 后 CI 刚触发，未预判；合并需人工审批 |
+
+### 23.5 未解决与下一轮建议
+
+1. **根因是流程而非守卫**：两份守卫都在 CI 上按设计工作，问题在于这些提交合入 main 前漏跑 `swagger-gen` / `gofumpt`。可考虑在 PR 合并门禁加一条「改 handler 注解必须带 swagger 生成物」的前置（但需在下一轮评估是否会与现有 Freshness job 重复）。
+2. 本 PR 经人工审批合并后，需在**最新 main 上**确认 `backend-ci/Lint` 与 `api-contract-check/Swagger Docs Freshness` 两条 job 转绿（PR head 绿 ≠ main 绿，参考 r100 教训）。
+3. 开放 PR #320/#322 长期 CONFLICTING（CHANGELOG 同锚点 + 基线过旧），需作者 rebase；本 PR 不改变其状态。
+4. QA-0341（优先级矩阵）待产品拍板；QA-0305 场景 A–G E2E 需 prod 重建 + 部署授权。

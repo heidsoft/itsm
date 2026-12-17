@@ -23,6 +23,8 @@
   - **④ CI 实测暴露的两处「接上了但没跑」**（PR #323 首轮，均为本轮引入、已修）：① `backend-ci/Lint` 红在 `check-shell-var-boundary.sh`——`scripts/prepare-release.sh` 里 `$COMPLETENESS_CHECKER` 紧跟中文逗号，bash 把中文字节当作变量名的一部分，`set -u` 下抛 unbound variable 并掩盖真实失败；改 `${COMPLETENESS_CHECKER}` 定界后转绿（第二轮 `Lint`/`Test`/`Build`/`Frontend` 全 SUCCESS）。② `Version Truth` job 的日志里 `##[group]Run` 只有四步，**新接的完备性守卫与两个守卫测试根本没执行**——根因是 `check-version-consistency.js --strict` 在 tag 未创建时 exit 1，GitHub Actions 立即中止该 job；修法=把会失败的检查移到 job 最后，既有的红不因调序而消失，只是不再掩盖其它检查。
   - 验证：能力矩阵整包绿（`go test ./handlers/capability/`）；脚本守卫测试 152/152 全绿（新增完备性守卫 7 例 + 版本守卫 2 例回归）；三路反向中和（能力基线日期判定 / 商业契约同源判定 / 版本表面对齐判定）各自精确红、互不干扰，`cp`+`cmp` 逐字恢复；假绿路径反向注入后 5 例精确红、恢复后 7/7 绿。零 schema / 迁移 / 路由 / 权限码 / API 契约 / 前端变更。
 
+- **Fix（main required check 双红阻塞所有在途 PR，V4.0 r108 / QA-0349）**：`origin/main@8f6f90c11` 上两条 required check 持续失败——① `backend-ci / Lint` 红在 `handlers/ai/conversation_tenant_guard_test.go` 与 `internal/services/report_export_service.go` 未过 gofumpt；② `api-contract-check / Swagger Docs Freshness` 红在 swagger 三件套仍是旧路径 `/api/v1/analytics/export`，而源码注解、路由注册与契约测试已统一为 `/api/v1/tickets/analytics/export`。因 `Lint` 是 main 分支保护必需检查，两条红阻塞所有在途 PR 合入。修复=按 CI 同源命令重生成 swagger 三件套（仅路径同步，零契约语义变化）+ gofumpt v0.7.0 格式化两文件（纯格式）。零 schema / 迁移 / 路由 / 权限码 / API 契约 / 前端 / 业务逻辑变更。
+
 ## [1.6.74] - 2026-12-17
 
 ### 发布说明
