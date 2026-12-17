@@ -156,7 +156,10 @@ if [[ -f "$COMPLETENESS_CHECKER" ]]; then
     exit 1
   fi
 else
-  warn "  未找到 $COMPLETENESS_CHECKER，跳过发版完备性检查"
+  # 🔴 变量必须用 ${} 定界：bash 会把紧随其后的中文字节当作变量名的一部分
+  # （`$VAR，` 的逗号是非 ASCII 字节），`set -u` 下会抛 "unbound variable"
+  # 并把真实失败掩盖掉。static-gates/check-shell-var-boundary.sh 守这条。
+  warn "  未找到 ${COMPLETENESS_CHECKER}，跳过发版完备性检查"
 fi
 
 if $DRY_RUN; then
