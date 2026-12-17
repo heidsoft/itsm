@@ -703,4 +703,4 @@ fix(incident): keep business recovery confirmation retryable)
 - **涉及代码**：`itsm-backend/docs/{docs.go,swagger.json,swagger.yaml}`（纯路径同步）、`handlers/ai/conversation_tenant_guard_test.go` 与 `internal/services/report_export_service.go`（纯格式）。零 schema / 迁移 / 路由 / 权限码 / API 契约 / 前端 / 业务逻辑变更。
 - **修复**：按 CI 同源命令重生成 swagger 三件套（go.mod pin 版本 `swag init`）+ gofumpt v0.7.0 格式化两文件。
 - **验收证据**：红前置两处精确红（与 CI 逐字一致）、绿后置 `gofumpt -l` 全后端 0 文件、`git diff --check` 干净、diff 对称性审查通过（每个变化行 +N/−N 对称，仅一处路径变更）；build/vet 与 PR CI 见 `docs/audit/product-audit.md` §23.4。真实 PG / Playwright NOT_RUN（纯生成物与格式变更、零行为变化、分支未部署）。
-- **未闭合**：本 PR 需人工审批合并；合并后须在**最新 main 上**确认两条 job 转绿（PR head 绿 ≠ main 绿，参考 r100 教训）。根因是流程——建议下一轮评估在 PR 合并门禁前置「改 handler 注解必须带 swagger 生成物」检查（需确认与现有 Freshness job 不重复）。
+- **未闭合**：PR #324 head CI 已全绿（2026-12-18 核实 28 pass / 2 skip，`Lint` 与 `Swagger Docs Freshness` 均转绿，run `50082962569` / `50082962649`），但仍需人工审批合并；合并后须在**最新 main 上**确认两条 job 转绿（PR head 绿 ≠ main 绿，参考 r100 教训）。当前 BLOCKED 仅因 GitHub 禁自批（required approving review=1），非检查红。根因是流程——建议下一轮评估在 PR 合并门禁前置「改 handler 注解必须带 swagger 生成物」检查（需确认与现有 Freshness job 不重复）。

@@ -933,7 +933,7 @@ v1.6.73 当时的 PR #213 commit body 已写明「缺的只是『发版时重新
 
 ## 23. main 两处 required check 真红：Swagger 契约漂移 + gofumpt 格式（V4.0 r108 / QA-0349，基准 `origin/main = 8f6f90c11`，2026-12-17）
 
-> 隔离树 `/private/tmp/itsm-r108-main-ci-red-20261217`（分支 `fix/v4-r108-main-ci-red`）；主树 7 项并行 WIP 全程只读未碰。审计方法：先查 main CI 实际结论，再回 `origin/main` 源码/生成物双向取证，不采信历史文档的「已绿」声明。
+> 隔离树 `/private/tmp/itsm-r108-main-ci-red-20261217`（分支 `fix/v4-r108-main-ci-red`，后被临时清理，2026-12-18 于主树 `.worktrees/r108` 重建同一分支继续更新本报告）；主树 7 项并行 WIP 全程只读未碰。审计方法：先查 main CI 实际结论，再回 `origin/main` 源码/生成物双向取证，不采信历史文档的「已绿」声明。远端 CI 复核：2026-12-18 核实 PR #324 全套检查 28 pass / 2 skip（详见 §23.4）。
 
 ### 23.1 发现方式：main CI 实证，非命名推断
 
@@ -980,15 +980,18 @@ v1.6.73 当时的 PR #213 commit body 已写明「缺的只是『发版时重新
 | `git diff --check` | 隔离树真实执行 | PASS | 无空白错误 |
 | `go build ./docs/`（swagger docs.go 语法） | 隔离树真实执行 | PASS | EXIT=0，3s |
 | `gofmt -e` 两改动文件语法检查 | 隔离树真实执行 | PASS | 两文件均 EXIT=0 |
-| `go build ./...` 全量 / `go test`（受影响包） | 隔离树尝试 | BLOCKED（本机环境） | 本机 12 个并发编译进程 + `Pages free=1660` + swap 5 亿次，内存 thrashing；单包编译卡 20min 无输出（非断言红）。本批改动是纯格式化 + import 分组 + swag 生成物数据（swag init 已成功生成=语法正确），编译语义未变；全量编译正确性由 CI Build/Test job 保证 |
+| `go build ./...` 全量 / `go test`（受影响包，本机） | 本机隔离树尝试 | BLOCKED（本机环境） | 本机 12 个并发编译进程 + `Pages free=1660` + swap 5 亿次，内存 thrashing；单包编译卡 20min 无输出（非断言红、非断言失败） |
+| `Build` / `Test`（远端 CI，同一 diff `47d6e26d8`） | 远端实证 run `50082962569` | **PASS** | Build 2m37s、Test 14m29s 全 pass；按判据「本机负载拖住时远端同 diff success 为等价结论」覆盖上一行本机 BLOCKED |
 | 反向验证：swagger 三件套还原为旧路径 → CI 判定 | 逻辑等价 | FAIL（精确红） | 红前置②即反向证据（HEAD 旧态 + 重生成 = diff 红） |
 | 反向验证：两文件还原为未格式化 → `gofumpt -l` | 逻辑等价 | FAIL（精确红） | 红前置①即反向证据 |
-| 真实 PG 集成 / Playwright E2E | 未执行 | NOT_RUN | 纯生成物与格式变更、零业务行为变化；本分支未部署 |
-| PR CI（合并前） | 待远端 | NOT_RUN | push 后 CI 刚触发，未预判；合并需人工审批 |
+| 真实 PG 集成 / Playwright E2E（本地） | 未执行 | NOT_RUN | 纯生成物与格式变更、零业务行为变化；本分支未部署 |
+| `Real PostgreSQL integration guards` / `Fresh install · empty volume`（远端 CI） | 远端实证 run `50082962703` / `50082962653` | **PASS** | 分别 4m49s / 5m50s pass；本地未跑但远端同 diff 已覆盖 |
+| PR #324 全套 required check（合并前） | 远端实证 | **PASS（28 pass / 2 skip）** | 本轮两处修复目标均远端转绿：`Lint` pass 7m47s（run `50082962569`）、`Swagger Docs Freshness` pass 32s（run `50082962649`）；另 Build / Test / Frontend / GA Gate·Approved / Docs Gate / Secret Detection / Version Truth 全 pass；`Deploy GitHub Pages`、`Go Security Scan` 预期 skipping |
+| PR #324 合并态 | 远端实证 | BLOCKED（仅 review） | OPEN / base=main / MERGEABLE；GitHub 禁自批，required approving review=1，非检查红 |
 
 ### 23.5 未解决与下一轮建议
 
 1. **根因是流程而非守卫**：两份守卫都在 CI 上按设计工作，问题在于这些提交合入 main 前漏跑 `swagger-gen` / `gofumpt`。可考虑在 PR 合并门禁加一条「改 handler 注解必须带 swagger 生成物」的前置（但需在下一轮评估是否会与现有 Freshness job 重复）。
-2. 本 PR 经人工审批合并后，需在**最新 main 上**确认 `backend-ci/Lint` 与 `api-contract-check/Swagger Docs Freshness` 两条 job 转绿（PR head 绿 ≠ main 绿，参考 r100 教训）。
+2. **PR #324 head CI 已全绿**（2026-12-18 核实：28 pass / 2 skip，本轮两处修复目标 `Lint` 与 `Swagger Docs Freshness` 均远端转绿）。但 PR head 绿 ≠ main 绿：经人工审批合并后，仍需在**最新 main 上**复核这两条 job 转绿（参考 r100 教训）。当前 BLOCKED 仅因 GitHub 禁自批（required approving review=1），非检查红；**本 PR 未合并、未部署、未打 tag、未迁移**。
 3. 开放 PR #320/#322 长期 CONFLICTING（CHANGELOG 同锚点 + 基线过旧），需作者 rebase；本 PR 不改变其状态。
 4. QA-0341（优先级矩阵）待产品拍板；QA-0305 场景 A–G E2E 需 prod 重建 + 部署授权。
