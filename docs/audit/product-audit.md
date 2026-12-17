@@ -898,6 +898,8 @@ v1.6.73 当时的 PR #213 commit body 已写明「缺的只是『发版时重新
 
 > 🔴 复用判据：**「守卫存在」≠「守卫生效」**。本轮第二次实测到这一族——而且这次的假绿形态极其隐蔽：退出码 0、无任何输出、CI 上表现为「绿」。判据是「把守卫的关键判定中和掉，看它是否还红」，而不是「跑一遍看它绿不绿」。
 
+**④ CI 实测暴露的第二处「接上了但没跑」**——首轮 PR #323 的 `Version Truth` job 日志里，`##[group]Run` 只有 checkout / setup-node / resolve-canonical / check-version-consistency 四步，**我新接的完备性守卫与两个守卫测试全部消失**。根因：`check-version-consistency.js --strict` 在 tag 未创建时 `exit 1`，GitHub Actions 立即中止该 job，其后步骤根本没执行。**「把守卫写进 workflow 文件」只是文件层面接上了，实际一次都没跑。** 修法：把会失败（exit 1）的检查移到 job 最后，其余提前；既有的红不因调序而消失，只是不再掩盖其它检查。
+
 ### 22.4 测试报告（PASS / FAIL / BLOCKED / NOT_RUN）
 
 | 项 | 口径 | 结果 | 说明 |
@@ -915,6 +917,10 @@ v1.6.73 当时的 PR #213 commit body 已写明「缺的只是『发版时重新
 | 反向验证④：重新引入假绿路径（`module.exports` 分支吞掉 `main()`） | 本地真实执行 | FAIL（精确红） | `DIRECT_EXIT=0` 而表面 `1.6.74` ≠ canonical `v1.6.73`；5 例变红，恢复后 7/7 绿 |
 | 在途 PR 三方冲突（#320 / #322） | 本地真实执行 | PASS | `git merge-tree --write-tree` 对两个 PR 均无冲突（`CHANGELOG.md` / `defect-backlog.md` 虽同文件，但插入锚点不同） |
 | 真实 PG 集成 / Playwright E2E | 未执行 | NOT_RUN | 纯版本与文档面变更，零业务行为变化；本分支未部署 |
+| CI 实测：PR #323 首轮 `backend-ci/Lint` | 远端实证 | FAIL（**本轮引入**，已修） | 红在 `check-shell-var-boundary.sh`：`scripts/prepare-release.sh:159: $COMPLETENESS_CHECKER` —— 中文逗号被 bash 当作变量名的一部分，`set -u` 下抛 unbound variable 掩盖真实失败；改 `${COMPLETENESS_CHECKER}` 后转绿 |
+| CI 实测：PR #323 首轮 `Version Truth` | 远端实证 | FAIL（tag 缺失，**需人工授权**） | 10 个版本面全 FAIL，canonical 停在 `v1.6.73`；`v1.6.74` tag 未创建 |
+| CI 实测：PR #323 第二轮 `Test` | 远端实证 | **SUCCESS** | 核心修复在 CI 上确认生效（能力矩阵守卫转绿） |
+| CI 实测：PR #323 第二轮 `Lint`/`Build`/`Frontend`/`Fresh install`/`GA Gate` | 远端实证 | SUCCESS | 变量定界修复后全绿 |
 
 ### 22.5 未解决与下一轮建议
 
