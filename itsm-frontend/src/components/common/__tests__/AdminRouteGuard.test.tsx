@@ -4,7 +4,7 @@
  * 锁定准入口径：/admin 页面对非 admin/super_admin 角色按后端菜单判定——
  * 菜单树里有该路径即放行（服务端已按权限码过滤菜单），否则 403。
  * 例外：ADMIN_ROUTE_PERMISSIONS 声明的页面（如 /admin/cmdb-types）按
- * 后端路由同款权限码放行——该页真实授权码是 cmdb:write，与「系统管理」
+ * 后端路由同款权限码放行——该页真实授权码是 cmdb:read，与「系统管理」
  * 分组自 2026-10-26 起统一取的 system_config:read 不同，
  * 菜单树不会向只持单页权限码的用户返回该子路径。
  */
@@ -117,7 +117,7 @@ describe('AdminRouteGuard', () => {
     }
   );
 
-  it('cmdb-types 持 cmdb:write 时放行，菜单树无需包含该路径', () => {
+  it('cmdb-types 持 cmdb:read 时放行，菜单树无需包含该路径', () => {
     mockUsePathname.mockReturnValue('/admin/cmdb-types');
     mockPermissions.hasPermission = jest.fn().mockReturnValue(true);
 
@@ -127,11 +127,11 @@ describe('AdminRouteGuard', () => {
       </AdminRouteGuard>
     );
 
-    expect(mockPermissions.hasPermission).toHaveBeenCalledWith('cmdb:write');
+    expect(mockPermissions.hasPermission).toHaveBeenCalledWith('cmdb:read');
     expect(screen.getByText('PAGE_CONTENT')).toBeInTheDocument();
   });
 
-  it('cmdb-types 无 cmdb:write 时 403，不等待菜单请求', () => {
+  it('cmdb-types 无 cmdb:read 时 403，不等待菜单请求', () => {
     mockUsePathname.mockReturnValue('/admin/cmdb-types');
     mockMenusQuery.isLoading = true;
 

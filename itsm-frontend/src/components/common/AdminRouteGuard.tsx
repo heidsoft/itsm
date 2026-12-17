@@ -16,11 +16,11 @@ function menuContainsPath(nodes: MenuItem[] | undefined, pathname: string): bool
 }
 
 // 「系统管理」分组节点自 2026-10-26 起统一取 system_config:read（不再用 system:write），
-// 但个别子页面的真实授权码与分组不同（如 /admin/cmdb-types 后端路由要求 cmdb:write）。
+// 但个别子页面的真实授权码与分组不同（如 /admin/cmdb-types 列表要求 cmdb:read）。
 // 这类页面在此按后端路由同款权限码单独放行，避免为个别页面放宽整个菜单分组语义。
 // 值类型是生成的权限码：引用码空间不存在的码会编译失败（幽灵码零容忍）。
 const PAGE_PERMISSIONS: Record<string, PermissionCode> = {
-  '/admin/cmdb-types': PERM.cmdb.write,
+  '/admin/cmdb-types': PERM.cmdb.read,
   '/admin/tickets/automation-rules': PERM.automation_rule.read,
   // 运维命令台独有的后端路由要求 system:write；菜单分组取 system_config:read，
   // 只持 system:write 的 sysadmin 会「菜单可见、页面 403」，直连 URL 也必须同口径放行。

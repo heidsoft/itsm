@@ -91,8 +91,9 @@ export function useImpactAnalysisQuery(request: ImpactAnalysisRequest, enabled =
 }
 
 export function useCITypesQuery() {
+  const scope = useCIScope();
   return useQuery({
-    queryKey: CMDB_KEYS.ciTypes(),
+    queryKey: [...CMDB_KEYS.ciTypes(), ...scope],
     queryFn: () => CMDBApi.getCITypes(),
     staleTime: 600000,
   });

@@ -177,7 +177,7 @@ func MenuDefinitions() []MenuSpec {
 		// 认证问的是「库里有的，人确认过没有」。
 		{Name: "数据认证", Path: "/cmdb/certification", Icon: "ShieldCheck", ParentPath: "/cmdb", PermissionCode: "cmdb:read", SortOrder: 760, Description: "配置项数据认证与确认新鲜度"},
 		// ===== 子菜单：CMDB · 配置面（2026-10-25 从系统管理归位）=====
-		{Name: "配置项类型", Path: "/admin/cmdb-types", Icon: "Database", ParentPath: "/cmdb", PermissionCode: "cmdb:write", SortOrder: 770},
+		{Name: "配置项类型", Path: "/admin/cmdb-types", Icon: "Database", ParentPath: "/cmdb", PermissionCode: "cmdb:read", SortOrder: 770},
 
 		// ===== 子菜单：资产管理 =====
 		{Name: "新建资产", Path: "/assets/new", Icon: "Plus", ParentPath: "/assets", PermissionCode: "asset:write", SortOrder: 82},

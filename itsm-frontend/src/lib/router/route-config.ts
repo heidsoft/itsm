@@ -626,10 +626,9 @@ export const routes: RouteConfig[] = [
         name: 'cmdb-types',
         title: 'CMDB 类型',
         component: 'CMDBTypesManagement',
-        permissions: rp(PERM.cmdb.write),
+        permissions: rp(PERM.cmdb.read),
         meta: {
           requireAuth: true,
-          roles: ['admin', 'super_admin'],
         },
       },
       {

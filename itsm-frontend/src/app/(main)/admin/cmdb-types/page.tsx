@@ -12,7 +12,7 @@ import {
   Layers,
 } from 'lucide-react';
 
-import React, { useState, useEffect } from 'react';
+import React, { useState, useRef } from 'react';
 import {
   Card,
   Table,
@@ -33,6 +33,10 @@ import {
   Tag,
   Switch,
 } from 'antd';
+import { useCITypesQuery } from '@/lib/hooks/useCMDB';
+import { usePermissions } from '@/lib/hooks/use-permissions';
+import { useAuthStore } from '@/lib/store/auth-store';
+import { PERM } from '@/lib/permissions';
 import { CMDBApi } from '@/lib/api/cmdb-api';
 import { formatDateTime } from '@/lib/formatters';
 import type { CIType } from '@/types/biz/cmdb';
@@ -51,10 +55,27 @@ import type { AttributeTemplateField } from './attributeSchemaUtils';
 const { Title, Text } = Typography;
 
 const CMDBTypesManagement = () => {
+  const { hasPermission } = usePermissions();
+  const { user, currentTenant } = useAuthStore();
+  if (!hasPermission(PERM.cmdb.read)) {
+    return <Alert type='error' title='没有查看配置项类型的权限' />;
+  }
+  return (
+    <TypeWorkspace
+      key={`${currentTenant?.id ?? user?.tenantId}:${user?.id}`}
+      canWrite={hasPermission(PERM.cmdb.write)}
+      canDelete={hasPermission(PERM.cmdb.delete)}
+    />
+  );
+};
+
+function TypeWorkspace({ canWrite, canDelete }: { canWrite: boolean; canDelete: boolean }) {
   const { message } = App.useApp();
   const formId = 'cmdb-type-form';
-  const [ciTypes, setCiTypes] = useState<CIType[]>([]);
-  const [loading, setLoading] = useState(true);
+  const { data: ciTypes = [], isFetching: loading, isError, refetch } = useCITypesQuery();
+  const busy = useRef(false);
+  const [saving, setSaving] = useState(false);
+  const [deleting, setDeleting] = useState<number>();
   const [showModal, setShowModal] = useState(false);
   const [editingType, setEditingType] = useState<CIType | null>(null);
   const [hasUnsupportedSchema, setHasUnsupportedSchema] = useState(false);
@@ -96,46 +117,22 @@ const CMDBTypesManagement = () => {
   ];
 
   // 统计数据
-  const [stats, setStats] = useState({
-    total: 0,
-    active: 0,
-    inactive: 0,
-  });
-
-  // 获取CI类型列表
-  const fetchCITypes = async () => {
-    try {
-      setLoading(true);
-      const types = await CMDBApi.getCMDBTypes();
-      setCiTypes(types);
-
-      // 计算统计数据
-      const activeCount = types.filter((t: CIType) => t.isActive).length;
-
-      setStats({
-        total: types.length,
-        active: activeCount,
-        inactive: types.length - activeCount,
-      });
-    } catch (error) {
-      message.error('获取CI类型失败');
-    } finally {
-      setLoading(false);
-    }
-  };
-
-  useEffect(() => {
-    fetchCITypes();
-  }, []);
+  const active = ciTypes.filter(type => type.isActive).length;
+  const stats = { total: ciTypes.length, active, inactive: ciTypes.length - active };
 
   // 处理表单提交
   const handleSubmit = async (values: Record<string, unknown>) => {
+    if (!canWrite || busy.current) return;
+    busy.current = true;
+    setSaving(true);
     try {
       if (editingType && hasUnsupportedSchema) {
         message.error('该类型包含当前可视化编辑器不支持的历史属性格式，请先迁移模板后再编辑');
         return;
       }
-      const normalizedFields = normalizeAttributeTemplateFields(values.schemaFields as AttributeTemplateField[]);
+      const normalizedFields = normalizeAttributeTemplateFields(
+        values.schemaFields as AttributeTemplateField[]
+      );
       const duplicateKeys = normalizedFields
         .map(field => field.key)
         .filter((key, index, keys): key is string => Boolean(key) && keys.indexOf(key) !== index);
@@ -144,7 +141,9 @@ const CMDBTypesManagement = () => {
         return;
       }
 
-      const schemaText = buildAttributeSchemaFromFields(values.schemaFields as AttributeTemplateField[]);
+      const schemaText = buildAttributeSchemaFromFields(
+        values.schemaFields as AttributeTemplateField[]
+      );
       const schemaError = validateAttributeSchema(schemaText);
       if (schemaError) {
         message.error(schemaError);
@@ -173,9 +172,15 @@ const CMDBTypesManagement = () => {
       setEditingType(null);
       setHasUnsupportedSchema(false);
       form.resetFields();
-      fetchCITypes();
+      await refetch();
     } catch (error: unknown) {
-      message.error((error instanceof Error ? error.message : undefined) || (editingType ? '更新失败' : '创建失败'));
+      message.error(
+        (error instanceof Error ? error.message : undefined) ||
+          (editingType ? '更新失败' : '创建失败')
+      );
+    } finally {
+      busy.current = false;
+      setSaving(false);
     }
   };
 
@@ -197,12 +202,18 @@ const CMDBTypesManagement = () => {
 
   // 删除CI类型
   const handleDelete = async (id: number) => {
+    if (!canDelete || busy.current) return;
+    busy.current = true;
+    setDeleting(id);
     try {
       await CMDBApi.deleteCITypes(id);
       message.success('删除成功');
-      fetchCITypes();
+      await refetch();
     } catch (error: unknown) {
       message.error((error instanceof Error ? error.message : undefined) || '删除失败');
+    } finally {
+      busy.current = false;
+      setDeleting(undefined);
     }
   };
 
@@ -318,41 +329,67 @@ const CMDBTypesManagement = () => {
       key: 'createdAt',
       width: 150,
       render: (date: string) => (
-        <span className='text-sm text-gray-600'>
-          {formatDateTime(date) || '-'}
-        </span>
+        <span className='text-sm text-gray-600'>{formatDateTime(date) || '-'}</span>
       ),
     },
     {
       title: '操作',
       key: 'action',
+      hidden: !canWrite && !canDelete,
       width: 120,
       render: (_: unknown, record: CIType) => (
         <Space>
-          <Tooltip title='编辑'>
-            <Button
-              aria-label="编辑"
-              type='text'
-              icon={<Edit className='w-4 h-4' />}
-              onClick={() => handleEdit(record)}
-              size='small'
-            />
-          </Tooltip>
-          <Popconfirm
-            title='确定要删除这个CI类型吗？'
-            description='如果存在使用该类型的CI实例，将无法删除'
-            onConfirm={() => handleDelete(record.id)}
-            okText='确定'
-            cancelText='取消'
-          >
-            <Tooltip title='删除'>
-              <Button aria-label="删除" type='text' icon={<Trash2 className='w-4 h-4' />} danger size='small' />
+          {canWrite && (
+            <Tooltip title='编辑'>
+              <Button
+                aria-label='编辑'
+                type='text'
+                icon={<Edit className='w-4 h-4' />}
+                onClick={() => handleEdit(record)}
+                size='small'
+              />
             </Tooltip>
-          </Popconfirm>
+          )}
+          {canDelete && (
+            <Popconfirm
+              title={`确认删除配置项类型「${record.name}」 (#${record.id})？`}
+              description='如果存在使用该类型的CI实例，将无法删除'
+              onConfirm={() => handleDelete(record.id)}
+              okText='确定'
+              cancelText='取消'
+            >
+              <Tooltip title='删除'>
+                <Button
+                  loading={deleting === record.id}
+                  disabled={saving || deleting !== undefined}
+                  aria-label='删除'
+                  type='text'
+                  icon={<Trash2 className='w-4 h-4' />}
+                  danger
+                  size='small'
+                />
+              </Tooltip>
+            </Popconfirm>
+          )}
         </Space>
       ),
     },
   ];
+
+  if (isError) {
+    return (
+      <Alert
+        type='error'
+        title='配置项类型加载失败'
+        showIcon
+        action={
+          <Button loading={loading} onClick={() => void refetch()}>
+            重试
+          </Button>
+        }
+      />
+    );
+  }
 
   return (
     <div className='p-6'>
@@ -420,25 +457,34 @@ const CMDBTypesManagement = () => {
               allowClear
               style={{ width: '100%' }}
               size='middle'
-              options={[{ value: 'active', label: '激活' }, { value: 'inactive', label: '停用' }]}
+              options={[
+                { value: 'active', label: '激活' },
+                { value: 'inactive', label: '停用' },
+              ]}
             />
           </Col>
           <Col xs={24} sm={24} md={12}>
             <Space>
+              {canWrite && (
+                <Button
+                  type='primary'
+                  icon={<Plus className='w-4 h-4' />}
+                  onClick={() => {
+                    setEditingType(null);
+                    setHasUnsupportedSchema(false);
+                    form.resetFields();
+                    form.setFieldsValue({ isActive: true, color: '#1890ff', schemaFields: [] });
+                    setShowModal(true);
+                  }}
+                >
+                  新建CI类型
+                </Button>
+              )}
               <Button
-                type='primary'
-                icon={<Plus className='w-4 h-4' />}
-                onClick={() => {
-                  setEditingType(null);
-                  setHasUnsupportedSchema(false);
-                  form.resetFields();
-                  form.setFieldsValue({ isActive: true, color: '#1890ff', schemaFields: [] });
-                  setShowModal(true);
-                }}
+                icon={<RefreshCw className='w-4 h-4' />}
+                loading={loading}
+                onClick={() => void refetch()}
               >
-                新建CI类型
-              </Button>
-              <Button icon={<RefreshCw className='w-4 h-4' />} onClick={fetchCITypes}>
                 刷新
               </Button>
             </Space>
@@ -470,7 +516,10 @@ const CMDBTypesManagement = () => {
             {editingType ? '编辑CI类型' : '新建CI类型'}
           </span>
         }
-        open={showModal}
+        open={showModal && canWrite}
+        closable={!saving}
+        maskClosable={!saving}
+        keyboard={!saving}
         onCancel={() => {
           setShowModal(false);
           setEditingType(null);
@@ -480,6 +529,7 @@ const CMDBTypesManagement = () => {
         footer={
           <Space>
             <Button
+              disabled={saving}
               onClick={() => {
                 setShowModal(false);
                 setEditingType(null);
@@ -489,7 +539,7 @@ const CMDBTypesManagement = () => {
             >
               取消
             </Button>
-            <Button type='primary' htmlType='submit' form={formId}>
+            <Button loading={saving} type='primary' htmlType='submit' form={formId}>
               {editingType ? '更新' : '创建'}
             </Button>
           </Space>
@@ -702,7 +752,10 @@ const CMDBTypesManagement = () => {
             </Col>
             <Col span={12}>
               <Form.Item name='color' label='颜色'>
-                <Select placeholder='选择颜色' options={colorOptions.map(opt => ({ value: opt.value, label: opt.label }))} />
+                <Select
+                  placeholder='选择颜色'
+                  options={colorOptions.map(opt => ({ value: opt.value, label: opt.label }))}
+                />
               </Form.Item>
             </Col>
           </Row>
@@ -714,6 +767,6 @@ const CMDBTypesManagement = () => {
       </Modal>
     </div>
   );
-};
+}
 
 export default CMDBTypesManagement;

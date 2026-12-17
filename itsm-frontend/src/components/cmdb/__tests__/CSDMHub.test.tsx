@@ -4,8 +4,7 @@
  * 锁定两件事：
  * 1. stats 契约字段：后端 GET /cmdb/cis/stats 返回 data.total（dto.CIStatsResponse），
  *    曾因读取 totalCount/totalCIs 兜底键导致「配置项总数」恒为 0。
- * 2. 管理面入口按权限展示：无 cmdb:write 时不得渲染跳 /admin/cmdb-types 的入口，
- *    否则 cmdb:read 用户（如 it_admin）会被导航进 403 页。
+ * 2. 管理面入口按权限展示：类型列表按 cmdb:read 开放，维护快捷操作仍要求 cmdb:write。
  */
 
 import React from 'react';
@@ -98,7 +97,7 @@ describe('CSDMHub', () => {
         email: 'admin1@example.com',
         name: 'Admin',
         role: 'admin',
-        permissions: ['cmdb:write'],
+        permissions: ['cmdb:read', 'cmdb:write'],
       },
     });
 

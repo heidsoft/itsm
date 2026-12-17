@@ -58,7 +58,7 @@ export function CSDMHub() {
       item.requiredPermission.slice(separatorIndex + 1),
     );
   });
-  const canMaintainCITypes = hasPermission(PERM.cmdb.write);
+  const canMaintainCITypes = hasPermission(PERM.cmdb.read) && hasPermission(PERM.cmdb.write);
   const [overview, setOverview] = React.useState<CMDBOverview>({
     totalCIs: 0,
     ciTypes: 0,

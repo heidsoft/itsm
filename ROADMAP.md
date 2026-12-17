@@ -10,6 +10,8 @@
 
 ### 2026-12-17 已落地
 
+- CMDB 类型管理的菜单、页面与操作按读写删除权限区分，查询缓存隔离租户及账号。见 `cmdb-types/__tests__/permissions.test.tsx`。
+
 - 工作流手动发起人绑定登录账号。真实路由测试 `TestStartProcess_AuthenticatedStarterIsImmutable` 覆盖首个任务归属及后续变量写入拒绝。
 
 - 流程定义按版本加载审批配置与 SLA，拒绝跨租户审批人，批量删除按流程标识和版本选择。见 `TestDesignerVersionConfiguration`、`admin/workflows/__tests__/page.test.tsx`。

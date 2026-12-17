@@ -25,7 +25,7 @@ export const CMDB_CAPABILITIES = [
     description: '维护类型、字段模板和数据约束。',
     href: '/admin/cmdb-types',
     capabilityKey: 'cmdb.ciTypes',
-    requiredPermission: 'cmdb:write',
+    requiredPermission: 'cmdb:read',
   },
   {
     key: 'relationships',
