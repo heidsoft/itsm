@@ -5,6 +5,8 @@ import (
 	"context"
 	"encoding/csv"
 	"fmt"
+	"maps"
+	"slices"
 	"time"
 
 	"itsm-backend/common"
@@ -96,10 +98,11 @@ func (s *PredictionService) getTrendPrediction(ctx context.Context, req *dto.Tre
 	switch req.PredictionType {
 	case "volume":
 		predictions = s.predictVolume(historyTickets, startTime, endTime)
-	case "type":
-		predictions = s.predictByType(historyTickets, startTime, endTime)
-	case "priority":
-		predictions = s.predictByPriority(historyTickets, startTime, endTime)
+	case "type", "priority":
+		predictions, err = groupedWeeklyPredictions(historyTickets, startTime, endTime, req.PredictionType)
+		if err != nil {
+			return nil, err
+		}
 	case "resource":
 		predictions = s.predictResourceDemand(historyTickets, startTime, endTime)
 	default:
@@ -141,7 +144,8 @@ func (s *PredictionService) predictVolume(tickets []*ent.Ticket, startTime, endT
 
 	for current.Before(endTime) || current.Equal(endTime) {
 		dateStr := current.Format("2006-01-02")
-		predictedValue := float64(avgCount) * (1.0 + float64(current.Month()-startTime.Month())*0.05) // 简单线性增长
+		months := (current.Year()-startTime.Year())*12 + int(current.Month()-startTime.Month())
+		predictedValue := float64(avgCount) * (1 + float64(months)*0.05)
 
 		predictions = append(predictions, dto.PredictionDataPoint{
 			Date:           dateStr,
@@ -157,91 +161,45 @@ func (s *PredictionService) predictVolume(tickets []*ent.Ticket, startTime, endT
 	return predictions
 }
 
-// predictByType 按类型预测
-func (s *PredictionService) predictByType(tickets []*ent.Ticket, startTime, endTime time.Time) []dto.PredictionDataPoint {
-	// 统计各类型工单的历史分布
-	typeCounts := make(map[string]int)
+// groupedWeeklyPredictions 使用工单自身的类型或优先级，按组名、日期稳定排序。
+// 起始日也有一个点，不足一周仍有一个桶。
+func groupedWeeklyPredictions(tickets []*ent.Ticket, start, end time.Time, kind string) ([]dto.PredictionDataPoint, error) {
+	counts := make(map[string]int)
 	for _, t := range tickets {
-		// 使用分类或默认类型
-		typeKey := "general"
-		if len(t.Edges.Category) > 0 {
-			typeKey = t.Edges.Category[0].Name
+		key := t.Type
+		if kind == "priority" {
+			key = t.Priority
 		}
-		typeCounts[typeKey]++
+		if key == "" {
+			key = "未指定"
+		}
+		counts[key]++
 	}
-
-	// 生成预测
-	predictions := make([]dto.PredictionDataPoint, 0)
-	current := startTime
-	totalTickets := len(tickets)
-	weeks := int(endTime.Sub(startTime).Hours() / (24 * 7))
-
-	if totalTickets == 0 {
-		return predictions
+	buckets := int(end.Sub(start)/(7*24*time.Hour)) + 1
+	if len(counts) > maxReportTickets/buckets {
+		return nil, common.NewBadRequestError("分组预测点过多，请缩短时间范围", nil)
 	}
-
-	// 按类型生成预测
-	for typeName, count := range typeCounts {
-		baseCount := float64(count) / float64(weeks)
-		for i := 0; i <= weeks; i++ {
-			dateStr := current.Format("2006-01-02")
-			// 添加一些波动
-			variation := 1.0 + float64(i)*0.02 - 0.1 + float64(i%3)*0.05
-			predictedValue := baseCount * variation
-
-			predictions = append(predictions, dto.PredictionDataPoint{
-				Date:           dateStr,
-				PredictedValue: predictedValue,
-				LowerBound:     predictedValue * 0.8,
-				UpperBound:     predictedValue * 1.2,
+	points := make([]dto.PredictionDataPoint, 0, len(counts)*buckets)
+	for _, key := range slices.Sorted(maps.Keys(counts)) {
+		base := float64(counts[key]) / float64(buckets)
+		for i := 0; i < buckets; i++ {
+			value := base * (0.9 + float64(i)*0.02 + float64(i%3)*0.05)
+			point := dto.PredictionDataPoint{
+				Date:           start.AddDate(0, 0, 7*i).Format(time.DateOnly),
+				PredictedValue: value,
+				LowerBound:     value * 0.8,
+				UpperBound:     value * 1.2,
 				Confidence:     0.75,
-				Category:       typeName,
-			})
+			}
+			if kind == "priority" {
+				point.Priority = key
+			} else {
+				point.Category = key
+			}
+			points = append(points, point)
 		}
 	}
-
-	return predictions
-}
-
-// predictByPriority 按优先级预测
-func (s *PredictionService) predictByPriority(tickets []*ent.Ticket, startTime, endTime time.Time) []dto.PredictionDataPoint {
-	// 统计各优先级的历史分布
-	priorityCounts := make(map[string]int)
-	for _, t := range tickets {
-		priorityCounts[t.Priority]++
-	}
-
-	// 生成预测
-	predictions := make([]dto.PredictionDataPoint, 0)
-	current := startTime
-	totalTickets := len(tickets)
-	weeks := int(endTime.Sub(startTime).Hours() / (24 * 7))
-
-	if totalTickets == 0 {
-		return predictions
-	}
-
-	// 按优先级生成预测
-	for priority, count := range priorityCounts {
-		baseCount := float64(count) / float64(weeks)
-		for i := 0; i <= weeks; i++ {
-			dateStr := current.Format("2006-01-02")
-			// 添加一些波动
-			variation := 1.0 + float64(i)*0.02 - 0.1 + float64(i%3)*0.05
-			predictedValue := baseCount * variation
-
-			predictions = append(predictions, dto.PredictionDataPoint{
-				Date:           dateStr,
-				PredictedValue: predictedValue,
-				LowerBound:     predictedValue * 0.8,
-				UpperBound:     predictedValue * 1.2,
-				Confidence:     0.75,
-				Priority:       priority,
-			})
-		}
-	}
-
-	return predictions
+	return points, nil
 }
 
 // predictResourceDemand 预测资源需求
@@ -259,11 +217,11 @@ func (s *PredictionService) predictResourceDemand(tickets []*ent.Ticket, startTi
 
 	// 生成预测
 	predictions := make([]dto.PredictionDataPoint, 0)
-	current := startTime
+
 	totalTickets := len(tickets)
 	weeks := int(endTime.Sub(startTime).Hours() / (24 * 7))
 
-	if totalTickets == 0 {
+	if len(assigneeCounts) == 0 {
 		return predictions
 	}
 
@@ -272,7 +230,7 @@ func (s *PredictionService) predictResourceDemand(tickets []*ent.Ticket, startTi
 	baseResourceDemand := avgTicketsPerAssignee * 1.2 // 预留20%缓冲
 
 	for i := 0; i <= weeks; i++ {
-		dateStr := current.Format("2006-01-02")
+		dateStr := startTime.AddDate(0, 0, i*7).Format(time.DateOnly)
 		// 预测值随时间略有增长
 		predictedValue := baseResourceDemand * (1.0 + float64(i)*0.03)
 
@@ -341,7 +299,8 @@ func (s *PredictionService) exportPredictionToCSV(response *dto.TrendPredictionR
 	buf.Write([]byte{0xEF, 0xBB, 0xBF})
 	w := csv.NewWriter(&buf)
 
-	if err := w.Write([]string{"日期", "预测值", "下限", "上限", "置信度"}); err != nil {
+	cols := predictionColumns(response.Predictions)
+	if err := w.Write(cols.headers()); err != nil {
 		return nil, "", fmt.Errorf("write csv header: %w", err)
 	}
 	for _, point := range response.Predictions {
@@ -352,6 +311,7 @@ func (s *PredictionService) exportPredictionToCSV(response *dto.TrendPredictionR
 			fmt.Sprintf("%.2f", point.UpperBound),
 			fmt.Sprintf("%.2f", point.Confidence),
 		}
+		row = append(row, cols.values(point)...)
 		if err := w.Write(row); err != nil {
 			return nil, "", fmt.Errorf("write csv row: %w", err)
 		}
@@ -361,8 +321,8 @@ func (s *PredictionService) exportPredictionToCSV(response *dto.TrendPredictionR
 		return nil, "", fmt.Errorf("write csv separator: %w", err)
 	}
 	meta := [][]string{
-		{"预测信息"},
-		{"模型", neutralizeSpreadsheetFormula(response.Model)},
+		{"预测信息", predictionNotice},
+		{"请求或默认模型名", neutralizeSpreadsheetFormula(response.Model)},
 		{"整体置信度", fmt.Sprintf("%.2f", response.Confidence)},
 		{"生成时间", response.GeneratedAt.Format("2006-01-02 15:04:05")},
 	}

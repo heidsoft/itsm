@@ -138,6 +138,39 @@ func neutralizeSpreadsheetFormula(value string) string {
 	return value
 }
 
+const predictionNotice = "历史数据规则估算，置信度为预设值，未经校准"
+
+type predictionDimensions struct{ category, priority bool }
+
+func predictionColumns(points []dto.PredictionDataPoint) predictionDimensions {
+	var cols predictionDimensions
+	for _, p := range points {
+		cols.category = cols.category || p.Category != ""
+		cols.priority = cols.priority || p.Priority != ""
+	}
+	return cols
+}
+func (cols predictionDimensions) headers() []string {
+	h := []string{"日期", "预测值", "下限", "上限", "置信度"}
+	if cols.category {
+		h = append(h, "分类")
+	}
+	if cols.priority {
+		h = append(h, "优先级")
+	}
+	return h
+}
+func (cols predictionDimensions) values(p dto.PredictionDataPoint) []string {
+	var values []string
+	if cols.category {
+		values = append(values, neutralizeSpreadsheetFormula(p.Category))
+	}
+	if cols.priority {
+		values = append(values, neutralizeSpreadsheetFormula(p.Priority))
+	}
+	return values
+}
+
 // ExportPredictionToExcel 导出预测报告为Excel
 func (s *ReportExportService) ExportPredictionToExcel(ctx context.Context, prediction *dto.TrendPredictionResponse) ([]byte, string, error) {
 	f := excelize.NewFile()
@@ -163,22 +196,15 @@ func (s *ReportExportService) ExportPredictionToExcel(ctx context.Context, predi
 	// Model 完全来自请求参数（dto 无 oneof 约束），是公式注入的可达入口：
 	// 传 "=HYPERLINK(...)" 时 Excel/WPS 打开即执行。所有用户可控字符串
 	// 落单元格前必须过 neutralizeSpreadsheetFormula（R4）。
-	f.SetCellValue(sheet, "A2", fmt.Sprintf("预测模型: %s", neutralizeSpreadsheetFormula(prediction.Model)))
+	f.SetCellValue(sheet, "A2", fmt.Sprintf("请求或默认模型名: %s", neutralizeSpreadsheetFormula(prediction.Model)))
 	f.SetCellValue(sheet, "A3", fmt.Sprintf("置信度: %.2f%%", prediction.Confidence*100))
 	f.SetCellValue(sheet, "A4", fmt.Sprintf("生成时间: %s", prediction.GeneratedAt.Format("2006-01-02 15:04:05")))
 
+	f.SetCellValue(sheet, "A5", predictionNotice)
+	f.MergeCell(sheet, "A5", "F5")
 	// 表头
-	headers := []string{"日期", "预测值", "下限", "上限", "置信度"}
-	if len(prediction.Predictions) > 0 {
-		p := prediction.Predictions[0]
-		if p.Category != "" {
-			headers = append(headers, "分类")
-		}
-		if p.Priority != "" {
-			headers = append(headers, "优先级")
-		}
-	}
-
+	cols := predictionColumns(prediction.Predictions)
+	headers := cols.headers()
 	for i, h := range headers {
 		cell := fmt.Sprintf("%c%d", 'A'+i, 6)
 		f.SetCellValue(sheet, cell, h)
@@ -193,13 +219,8 @@ func (s *ReportExportService) ExportPredictionToExcel(ctx context.Context, predi
 		f.SetCellValue(sheet, fmt.Sprintf("C%d", row), fmt.Sprintf("%.2f", p.LowerBound))
 		f.SetCellValue(sheet, fmt.Sprintf("D%d", row), fmt.Sprintf("%.2f", p.UpperBound))
 		f.SetCellValue(sheet, fmt.Sprintf("E%d", row), fmt.Sprintf("%.2f%%", p.Confidence*100))
-		col := 'F'
-		if p.Category != "" {
-			f.SetCellValue(sheet, fmt.Sprintf("%c%d", col, row), neutralizeSpreadsheetFormula(p.Category))
-			col++
-		}
-		if p.Priority != "" {
-			f.SetCellValue(sheet, fmt.Sprintf("%c%d", col, row), neutralizeSpreadsheetFormula(p.Priority))
+		for i, v := range cols.values(p) {
+			f.SetCellValue(sheet, fmt.Sprintf("%c%d", 'F'+i, row), v)
 		}
 		row++
 	}

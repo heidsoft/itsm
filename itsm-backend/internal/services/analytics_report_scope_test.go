@@ -205,5 +205,39 @@ func TestReportExports_InheritViewerScope(t *testing.T) {
 		require.Equal(t, want.count, meta.SourceCount)
 		require.Positive(t, meta.RowCount)
 	}
+}
 
+func TestPredictionWeeklyBuckets(t *testing.T) {
+	f := newReportScopeFixture(t)
+	f.created = time.Date(2023, 12, 27, 0, 0, 0, 0, time.UTC)
+	f.seed(t, "WEEK-01", f.viewerID, 0, false)
+	svc := NewPredictionService(f.client, zaptest.NewLogger(t).Sugar())
+	viewer := DashboardViewer{UserID: f.viewerID, Role: "agent"}
+	run := func(kind, end string) []dto.PredictionDataPoint {
+		t.Helper()
+		result, err := svc.GetTrendPrediction(f.ctx, &dto.TrendPredictionRequest{TimeRange: []string{"2024-01-01", end}, PredictionType: kind}, f.tenantID, viewer)
+		require.NoError(t, err)
+		_, err = json.Marshal(result)
+		require.NoError(t, err)
+		return result.Predictions
+	}
+	year, err := svc.GetTrendPrediction(f.ctx, &dto.TrendPredictionRequest{TimeRange: []string{"2023-12-27", "2024-01-03"}, PredictionType: "volume"}, f.tenantID, viewer)
+	require.NoError(t, err)
+	require.Len(t, year.Predictions, 2)
+	require.InDelta(t, 1.05, year.Predictions[1].PredictedValue, 0.0001)
+	require.Empty(t, run("resource", "2024-01-31"))
+	f.seed(t, "WEEK-02", f.viewerID, f.otherID, false)
+	for _, kind := range []string{"priority", "type", "resource"} {
+		short := run(kind, "2024-01-04")
+		require.Len(t, short, 1)
+		require.Positive(t, short[0].PredictedValue)
+		if kind == "type" {
+			require.Equal(t, "incident", short[0].Category)
+		}
+		full := run(kind, "2024-01-31")
+		require.Len(t, full, 5)
+		for i, p := range full {
+			require.Equal(t, fmt.Sprintf("2024-01-%02d", 1+i*7), p.Date)
+		}
+	}
 }

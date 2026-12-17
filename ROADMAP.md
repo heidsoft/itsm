@@ -10,6 +10,8 @@
 
 ### 2026-12-17 已落地
 
+- 规则预测按周排列日期，按类型或优先级保留分组。回归 `TestPredictionWeeklyBuckets` 覆盖跨年、短窗口和缺少经办人，`TestReportArtifact` 覆盖实际 CSV 列。
+
 - 工单分析与趋势预测导出记录可见范围、来源工单数、明细行数和文件摘要。生产路由回归 `TestReportArtifact` 覆盖 CSV、Excel 和审计不可用时拒绝下载，`TestReportExports_InheritViewerScope` 核对本人和租户口径。MSP 汇总仍待验收。
 
 - CMDB 周期认证接入 Worker，按规则扫描、批量去重及事务回滚，逾期筛选移到服务端。见 `TestCertificationSchedulerPostgres` 和 [验收步骤](./docs/operations/cmdb-certification.md)。

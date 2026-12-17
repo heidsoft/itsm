@@ -61,13 +61,13 @@ func TestPredictionCSVExport_NeutralizesUserControlledCells(t *testing.T) {
 func TestPredictionCSVExport_NeutralizesCategoryAndPriority(t *testing.T) {
 	svc := &PredictionService{}
 	resp := newPredictionExportFixture()
-	// CSV 主表只导出日期/数值列，category/priority 不落 CSV——
-	// 但 Excel 路径落。这里锁「CSV 不引入新列、也不回归」。
 	data, _, err := svc.exportPredictionToCSV(resp)
 	require.NoError(t, err)
 	text := string(data)
-	assert.NotContains(t, text, "=cmd|", "CSV 不得出现未中性化的公式载荷")
-	assert.NotContains(t, text, "+7060045", "CSV 不得出现未中性化的公式载荷")
+	require.Contains(t, text, "置信度,分类,优先级")
+	require.Contains(t, text, ",'=cmd|")
+	require.Contains(t, text, ",'+7060045")
+	require.Contains(t, text, "未经校准")
 }
 
 func TestPredictionCSVExport_QuotesCommasAndNewlines(t *testing.T) {
@@ -104,6 +104,7 @@ func TestPredictionExcelExport_NeutralizesMetadataAndCells(t *testing.T) {
 	// xlsx 是 zip 容器，共享字符串以 XML 明文存储在 xl/sharedStrings.xml；
 	// 整体字节流是压缩流，直接 Contains 不可靠——解包后校验。
 	text := html.UnescapeString(sharedStringsXML(t, data))
+	require.Contains(t, text, "未经校准")
 	require.Contains(t, text, "'=HYPERLINK", "Model 元数据必须中性化")
 	require.Contains(t, text, "'=cmd|", "Category 单元格必须中性化")
 	require.Contains(t, text, "'+7060045", "Priority 单元格必须中性化")

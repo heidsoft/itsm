@@ -29,9 +29,10 @@ func TestReportArtifact(t *testing.T) {
 	logger := zap.NewNop().Sugar()
 	r := gin.New()
 	actor := 42
+	tenantID := 7
 	r.Use(func(c *gin.Context) {
 		c.Set("client", client)
-		c.Set("tenant_id", 7)
+		c.Set("tenant_id", tenantID)
 		c.Set("user_id", actor)
 		c.Set("role", "admin")
 	})
@@ -74,6 +75,23 @@ func TestReportArtifact(t *testing.T) {
 			client.AuditLog.Delete().ExecX(t.Context())
 		}
 	}
+	ctx := t.Context()
+	tenant := client.Tenant.Create().SetName("预测").SetCode("pred").SetDomain("pred.test").SetStatus("active").SaveX(ctx)
+	tenantID = tenant.ID
+	user := client.User.Create().SetUsername("pred").SetName("Report").SetEmail("pred@pred.test").SetRole("admin").SetActive(true).SetPasswordHash("h").SetTenantID(tenant.ID).SaveX(ctx)
+	actor = user.ID
+	client.Ticket.Create().SetTicketNumber("P-1").SetTitle("预测").SetDescription("test").SetType("incident").SetPriority("high").SetStatus("open").SetRequesterID(actor).SetTenantID(tenant.ID).SetCreatedAt(time.Date(2025, 12, 20, 0, 0, 0, 0, time.UTC)).SaveX(ctx)
+	for _, tc := range []struct{ kind, header, value string }{{"type", "分类", "incident"}, {"priority", "优先级", "high"}} {
+		w := httptest.NewRecorder()
+		body := fmt.Sprintf(`{"timeRange":["2026-01-01","2026-01-04"],"predictionType":%q}`, tc.kind)
+		r.ServeHTTP(w, httptest.NewRequest(http.MethodPost, "/api/v1/tickets/prediction/export?format=csv", strings.NewReader(body)))
+		require.Equal(t, 200, w.Code)
+		require.Contains(t, w.Body.String(), "置信度,"+tc.header)
+		require.Contains(t, w.Body.String(), ","+tc.value+"\n")
+		require.Contains(t, w.Body.String(), "未经校准")
+		require.NotContains(t, w.Body.String(), "Inf")
+	}
+
 	client.AuditLog.Use(func(ent.Mutator) ent.Mutator {
 		return ent.MutateFunc(func(context.Context, ent.Mutation) (ent.Value, error) {
 			return nil, fmt.Errorf("audit_logs unavailable")

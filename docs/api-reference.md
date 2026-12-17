@@ -2226,7 +2226,9 @@ Authorization: Bearer <accessToken>
 
 **口径版本契约**：响应携带 `metricVersion`（总体）与 `metricVersions`（各块独立）——任何指标的计算语义变更（窗口、过滤、分母、环比基线）都必须递增对应版本，下游管理层月报与对账脚本以版本号感知口径变化，禁止凭数字猜语义。空集合一律序列化为 `[]` 而非 `null`。导出通道 `POST /api/v1/analytics/export` 的审计由全局审计中间件承载（`export` 动作 + 请求体摘要入 `audit_logs`）。
 
-**导出审计**  工单分析要求 `ticket:export`，趋势预测要求 `report:read`。服务端在发送附件前写入 `export_generated`，表示文件已生成，不能证明客户端下载完成。缺少有效租户或用户身份时返回 HTTP 401，无法写入审计时返回 HTTP 503（`code=5003`），均不返回附件。
+**趋势预测导出**  `POST /api/v1/tickets/prediction/export` 根据可见历史工单进行规则估算，导出不调用 AI 预测技能，结果可能与 `/tickets/prediction/trend` 不同。模型名是请求值或默认标签，置信度为预设值，未经校准。分组预测按工单 `type` 或 `priority` 统计，按组名和周起点排序。无可用经办人时资源预测为零行。分组预测点超过报表行数上限时返回 HTTP 400。
+
+**下载权限与失败处理**  工单分析要求 `ticket:export`，趋势预测要求 `report:read`。服务端在发送附件前写入 `export_generated`，表示文件已生成，不能证明客户端下载完成。缺少有效租户或用户身份时返回 HTTP 401，无法写入审计时返回 HTTP 503（`code=5003`），均不返回附件。
 
 审计摘要包含 `format`、`scope`（`own` 或 `tenant`）、源工单窗口 `windowStart` 和 `windowEnd`（UTC）、`endInclusive`、源工单数 `sourceCount`、明细或预测点行数 `rowCount`（排除表头和汇总）、`byteCount` 和 `sha256`。工单分析的结束边界为结束日期次日零点，不含该时间点。预测源窗口在预测起点前延六个月，包含结束时间。
 
