@@ -25,6 +25,8 @@
 
 - **Fix（工作流任务统计口径未按租户收窄 / 跨租户统计泄漏）**：`GET /api/v1/bpmn/stats/tasks` 是 BPMN 域唯一的任务统计入口，但它的租户收窄方式与同域的实例统计**不对称**——实例统计走 `getBPMNTenantContext`（引擎侧 fail-closed，`tenant_id<=0` 直接拒绝），任务统计却用 `ctx.Get("tenant_id")` 裸取值，只判 `exists` 不判 `>0`。配合 service 层的 `if req.TenantID > 0 { query.Where(租户谓词) }`，`tenant_id=0` 时过滤谓词**整体被跳过**，统计口径从「本租户任务」退化为「全部租户任务」，并在 `assigneeBreakdown` 里回吐各租户的处理人分布。同一 handler 的 `tenantID.(int)` 还是裸类型断言，上下文缺失或类型不符时直接 panic。现改为与实例统计同构：handler 走 `getBPMNTenantContext`，service 层改用 `requireBPMNTenantContext` 取上下文租户作为唯一权威（无上下文即拒绝），请求体 `tenant_id` 与上下文不一致时明确报错。4 例判别性回归（跨租户不混入 / 无上下文 fail-closed / 口径不一致被拒 / 同租户正常），反向中和后 3 例负例精确红、正控制仍绿，`cp`+`cmp` 逐字恢复。零 schema / 迁移 / 路由 / 权限码 / API 契约 / 前端变更。
 
+- **Fix（SSO 绑定记录租户不一致仍能查到并登录成他租用户）**：`handlers/auth/sso_service.go` 的 `resolveUser` 命中 SSO 绑定后，用 `s.client.User.Get(ctx, binding.UserID)` 按主键取用户，**没有租户谓词**。`SSOIdentity.user_id` 是无 FK edge 的裸整数字段，绑定行与被绑定用户所属租户不一致时（历史脏数据、导入写错、跨租户数据修复遗留），这里会把他租用户返回，`Callback` 随后据此签发带他租租户号的访问令牌——登录者直接获得另一个租户的会话。同函数的 `Bind` / `Unbind` / `ListIdentities` 路径均已带租户谓词，缺口只在 `resolveUser`。现改为按 `user.ID + user.TenantIDEQ(provider.TenantID)` 取用户，取不到即拒绝登录（fail-closed），不回退到无租户谓词的主键查询；错误文案不包含目标账号信息。2 例判别性回归（跨租户绑定被拒 + 同租户绑定正常），反向中和后负例精确红、正控制仍绿。零 schema / 迁移 / 路由 / 权限码 / API 契约 / 前端变更。
+
 ## [1.6.74] - 2026-12-17
 
 ### 发布说明

@@ -399,9 +399,23 @@ func (s *SSOService) resolveUser(ctx context.Context, provider *ent.SSOProvider,
 		return nil, false, fmt.Errorf("查询身份绑定失败")
 	}
 	if err == nil {
-		userEntity, userErr := s.client.User.Get(ctx, binding.UserID)
+		// 绑定行的租户与被绑定用户的租户必须一致，取用户时必须带租户谓词。
+		//
+		// 原实现用 `s.client.User.Get(ctx, binding.UserID)` 按主键取用户，
+		// 没有租户谓词。SSOIdentity.user_id 是无 FK edge 的裸整数字段，
+		// 绑定记录若与目标用户所属租户不一致（历史脏数据、导入写错、
+		// 跨租户数据修复遗留），这里会把**他租用户**返回并据此签发访问令牌，
+		// 登录者直接获得另一个租户的会话。
+		//
+		// 取不到即拒绝登录（fail-closed），不得回退到无租户谓词的主键查询。
+		userEntity, userErr := s.client.User.Query().
+			Where(user.ID(binding.UserID), user.TenantIDEQ(provider.TenantID)).
+			Only(ctx)
 		if userErr != nil {
-			return nil, false, fmt.Errorf("绑定的本地用户不存在，请联系管理员")
+			if ent.IsNotFound(userErr) {
+				return nil, false, fmt.Errorf("绑定的本地用户不存在或不属于当前租户，请联系管理员")
+			}
+			return nil, false, fmt.Errorf("查询绑定的本地用户失败")
 		}
 		return userEntity, false, nil
 	}
