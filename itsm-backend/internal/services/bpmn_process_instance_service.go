@@ -138,6 +138,9 @@ func (s *bpmnProcessInstanceService) SetProcessInstanceVariables(ctx context.Con
 		return err
 	}
 
+	if err := rejectStarterVariableChanges(variables); err != nil {
+		return err
+	}
 	_, err = updateProcessInstanceVariablesCAS(ctx, s.client, instance.ID, instance.TenantID, func(vars map[string]interface{}) error {
 		for key := range variables {
 			if strings.HasPrefix(key, "_") {

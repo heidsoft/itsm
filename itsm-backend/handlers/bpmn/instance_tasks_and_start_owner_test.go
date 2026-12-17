@@ -5,6 +5,7 @@ import (
 	"net/http"
 	"testing"
 
+	"itsm-backend/common"
 	"itsm-backend/ent/enttest"
 	"itsm-backend/ent/processinstance"
 	"itsm-backend/ent/processtask"
@@ -18,7 +19,6 @@ import (
 // 手动「发起流程」创建实例时必须把发起人写进 triggered_by，
 // 否则首个用户任务 assignee 为空（待指派），任何角色都看不到，
 // 实例启动即成为无人可推进的空洞。
-// 调用方显式传入的 triggered_by 不得被覆盖。
 func TestStartProcess_AssignsFirstTaskToStarter(t *testing.T) {
 	client := enttest.Open(t, "sqlite3", "file:bpmn_start_triggered_by?mode=memory&cache=shared&_fk=1")
 	t.Cleanup(func() { client.Close() })
@@ -83,8 +83,7 @@ func TestStartProcess_HonorsRequestedVersion(t *testing.T) {
 	assert.Equal(t, "running", instance.Status, "v1 停在用户任务，不应启动即完成")
 }
 
-// 显式传入的 triggered_by 优先：平台代发起场景不能被认证身份覆盖。
-func TestStartProcess_KeepsExplicitTriggeredBy(t *testing.T) {
+func TestStartProcess_AuthenticatedStarterIsImmutable(t *testing.T) {
 	client := enttest.Open(t, "sqlite3", "file:bpmn_start_triggered_by_explicit?mode=memory&cache=shared&_fk=1")
 	t.Cleanup(func() { client.Close() })
 	ctx := context.Background()
@@ -92,15 +91,31 @@ func TestStartProcess_KeepsExplicitTriggeredBy(t *testing.T) {
 	seedStartableDefinition(t, client, "start-owner-explicit", instanceStartWireBPMN)
 
 	status, env := doInstanceAction(t, r, http.MethodPost, "/api/v1/bpmn/process-instances",
-		`{"processDefinitionKey":"start-owner-explicit","businessKey":"wf-explicit","variables":{"triggered_by":42}}`, "1")
+		`{"processDefinitionKey":"start-owner-explicit","businessKey":"wf-explicit","variables":{"triggered_by":42,"requester_id":42,"note":"ok"}}`, "1")
 	require.Equal(t, http.StatusOK, status, "%v", env)
 	data := env["data"].(map[string]interface{})
 	key, _ := data["instanceId"].(string)
 
 	instance := client.ProcessInstance.Query().
 		Where(processinstance.ProcessInstanceID(key)).OnlyX(ctx)
-	assert.EqualValues(t, 42, instance.Variables["triggered_by"],
-		"调用方显式传入的 triggered_by 不得被认证身份覆盖")
+	assert.EqualValues(t, 0, env["code"])
+	assert.EqualValues(t, 7, instance.Variables["triggered_by"])
+	assert.EqualValues(t, 7, instance.Variables["requester_id"])
+	assert.Equal(t, "ok", instance.Variables["note"])
+	task := client.ProcessTask.Query().Where(processtask.ProcessInstanceID(instance.ID)).OnlyX(ctx)
+	require.Equal(t, "7", task.Assignee)
+	for _, path := range []string{"/process-instances/" + key + "/variables", "/tasks/" + task.TaskID + "/variables", "/tasks/" + task.TaskID + "/complete"} {
+		for _, field := range []string{"triggered_by", "requester_id"} {
+			status, env = doInstanceAction(t, r, http.MethodPut, "/api/v1/bpmn"+path, `{"variables":{"`+field+`":42,"note":"changed"}}`, "1")
+			require.Equal(t, http.StatusBadRequest, status, "%s %v", path, env)
+			assert.EqualValues(t, common.BadRequestCode, env["code"])
+			assert.Nil(t, env["data"])
+		}
+	}
+	assert.Equal(t, instance.Variables, reloadInstance(t, client, instance.ID).Variables)
+	saved := client.ProcessTask.GetX(ctx, task.ID)
+	assert.Equal(t, task.Status, saved.Status)
+	assert.Equal(t, task.TaskVariables, saved.TaskVariables)
 }
 
 // W5 回归锁：实例详情「节点任务」端点必须返回该实例的全部任务
@@ -114,8 +129,8 @@ func TestListInstanceTasks_ReturnsAllTasksRegardlessOfAssignee(t *testing.T) {
 	r := newTaskActorTestRouter(t, client, 7)
 	seedStartableDefinition(t, client, "instance-tasks", instanceStartWireBPMN)
 
-	status, env := doInstanceAction(t, r, http.MethodPost, "/api/v1/bpmn/process-instances",
-		`{"processDefinitionKey":"instance-tasks","businessKey":"wf-tasks","variables":{"triggered_by":42}}`, "1")
+	status, env := doInstanceAction(t, newTaskActorTestRouter(t, client, 42), http.MethodPost, "/api/v1/bpmn/process-instances",
+		`{"processDefinitionKey":"instance-tasks","businessKey":"wf-tasks"}`, "1")
 	require.Equal(t, http.StatusOK, status, "%v", env)
 	key, _ := env["data"].(map[string]interface{})["instanceId"].(string)
 	require.NotEmpty(t, key)
@@ -135,4 +150,15 @@ func TestListInstanceTasks_ReturnsAllTasksRegardlessOfAssignee(t *testing.T) {
 	first := items[0].(map[string]interface{})
 	assert.Equal(t, "Task_Approve", first["taskDefinitionKey"])
 	assert.Equal(t, "42", first["assignee"], "受理人必须是任务真实归属人（发起人回落），不是调用者")
+}
+
+func TestStartProcess_RequiresAuthenticatedActor(t *testing.T) {
+	client := enttest.Open(t, "sqlite3", "file:bpmn_missing_starter?mode=memory&cache=shared&_fk=1")
+	t.Cleanup(func() { client.Close() })
+	seedStartableDefinition(t, client, "missing-actor", instanceStartWireBPMN)
+	status, env := doInstanceAction(t, newTaskActorTestRouter(t, client, 0), http.MethodPost, "/api/v1/bpmn/process-instances", `{"processDefinitionKey":"missing-actor","variables":{"triggered_by":42}}`, "1")
+	require.Equal(t, http.StatusUnauthorized, status, "%v", env)
+	assert.EqualValues(t, common.AuthFailedCode, env["code"])
+	assert.Nil(t, env["data"])
+	assert.Zero(t, client.ProcessInstance.Query().CountX(context.Background()))
 }

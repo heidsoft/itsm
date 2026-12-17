@@ -2502,6 +2502,7 @@ GET /api/v1/bpmn/tasks?status=&processDefinitionKey=&page=1&pageSize=20
 - 生命周期端点 `suspend`/`resume`/`terminate` 校验源状态：`suspend←running`、`resume←suspended`、
   `terminate←running|suspended`，非法迁移返回 **409/`4090`**（实例状态与审计均不变），实例不存在
   或跨租户返回 **404/`4004`**，不再对已完成的实例返回 200。
+- 手动启动流程需要有效的认证用户和租户。服务端写入 `variables.triggered_by`，如请求含 `requester_id`，也以当前用户 ID 覆盖。缺少用户身份返回 HTTP 401（2001）。实例或任务变量更新、完成任务和审批决定的变量中包含这两个字段之一时，返回 HTTP 400（4000），不保存同一请求中的其他变更。
 - `POST /api/v1/bpmn/process-instances` 的请求体支持可选 `processVersion`：传入时在该 Key 的**已激活**
   定义中按此版本精确启动（供「试运行此版本」使用）；版本不存在或未激活按业务错误返回，不会静默回退到
   active+latest。省略时按 active+latest 选版。

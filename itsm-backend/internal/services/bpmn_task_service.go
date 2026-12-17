@@ -846,6 +846,9 @@ func (s *bpmnTaskService) SetTaskVariables(ctx context.Context, taskID string, v
 		return err
 	}
 
+	if err := rejectStarterVariableChanges(variables); err != nil {
+		return err
+	}
 	merged := make(map[string]interface{}, len(task.TaskVariables)+len(variables))
 	for key, value := range task.TaskVariables {
 		merged[key] = value

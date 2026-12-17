@@ -574,18 +574,18 @@ func (c *WorkflowHandler) StartProcess(ctx *gin.Context) {
 		return
 	}
 
-	// 手动起流的归属兜底：把发起人写进 triggered_by，引擎在无静态 assignee/
-	// 候选池/分配规则时会回落到它，首个用户任务因此有受理人。
-	// 此前不写该变量时首个任务 assignee 为空（待指派），任何角色都看不到，
-	// 实例启动即成为无人可推进的“空洞”（2026-12-05 实测）。
-	// 调用方显式传入的 triggered_by 优先，不覆盖。
-	if userID := ctx.GetInt("user_id"); userID > 0 {
-		if req.Variables == nil {
-			req.Variables = make(map[string]interface{})
-		}
-		if _, exists := req.Variables["triggered_by"]; !exists {
-			req.Variables["triggered_by"] = userID
-		}
+	// 手动起流的首个任务归属及审批回避规则都依赖发起人，不能使用请求体代发起。
+	userID := ctx.GetInt("user_id")
+	if userID <= 0 {
+		common.AuthFailed(ctx, "缺少有效的流程发起人")
+		return
+	}
+	if req.Variables == nil {
+		req.Variables = make(map[string]interface{})
+	}
+	req.Variables["triggered_by"] = userID
+	if _, supplied := req.Variables["requester_id"]; supplied {
+		req.Variables["requester_id"] = userID
 	}
 
 	// 指定版本用于「试运行此版本」：引擎只在 active 定义中按版本精确匹配，

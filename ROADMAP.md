@@ -10,6 +10,8 @@
 
 ### 2026-12-17 已落地
 
+- 工作流手动发起人绑定登录账号。真实路由测试 `TestStartProcess_AuthenticatedStarterIsImmutable` 覆盖首个任务归属及后续变量写入拒绝。
+
 - 流程定义按版本加载审批配置与 SLA，拒绝跨租户审批人，批量删除按流程标识和版本选择。见 `TestDesignerVersionConfiguration`、`admin/workflows/__tests__/page.test.tsx`。
 - CMDB 关系页服务端搜索、部门负责人跨页选择、只读权限目录、系统配置按修改项提交和租户范围内分页。见 `relationships-search.test.tsx`、`department-tree.test.tsx`、`admin-access-flows.test.tsx`、`TestTenantAdminListHonorsFiltersAndPagination`。
 

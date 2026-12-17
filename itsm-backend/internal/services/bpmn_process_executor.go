@@ -223,6 +223,16 @@ func (e *CustomProcessEngine) CompleteTaskWithClient(ctx context.Context, txc *e
 	return nil
 }
 
+// 发起人参与任务分配与审批回避，实例和任务的后续写入不得更换该身份。
+func rejectStarterVariableChanges(variables map[string]interface{}) error {
+	for _, key := range []string{"triggered_by", "requester_id"} {
+		if _, ok := variables[key]; ok {
+			return common.NewBadRequestError("不允许修改流程发起人变量 "+key, nil)
+		}
+	}
+	return nil
+}
+
 // rejectProtectedCompletionVariables 任务完成边界的变量守卫（codex 审计 P1-02）。
 //
 // PUT /bpmn/tasks/:id/complete 与业务桥接的完成调用都会走到 completeTaskWithClient，
@@ -256,6 +266,9 @@ func rejectProtectedCompletionVariables(variables map[string]interface{}) error 
 func (e *CustomProcessEngine) completeTaskWithClient(ctx context.Context, txc *ent.Client, tenantID int, taskID string, variables map[string]interface{}) (*ent.ProcessTask, error) {
 	// 完成边界守卫放在最前：被拒绝的请求不得产生任何库交互（任务状态、
 	// 实例变量、命令、审计全无变化）。
+	if err := rejectStarterVariableChanges(variables); err != nil {
+		return nil, err
+	}
 	if err := rejectProtectedCompletionVariables(variables); err != nil {
 		return nil, err
 	}
