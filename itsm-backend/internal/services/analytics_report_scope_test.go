@@ -2,6 +2,7 @@ package service
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"testing"
@@ -168,6 +169,11 @@ func TestReportExports_InheritViewerScope(t *testing.T) {
 	f := newReportScopeFixture(t)
 	f.seedAll(t)
 
+	otherTenant := f.client.Tenant.Create().SetName("其他租户").SetCode("report-other").SetDomain("other.example.com").SetStatus("active").SaveX(f.ctx)
+	foreign := f.client.User.Create().SetUsername("foreign").SetEmail("foreign@example.com").SetName("Foreign").SetPasswordHash("h").SetRole("agent").SetActive(true).SetTenantID(otherTenant.ID).SaveX(f.ctx)
+	other := *f
+	other.tenantID = otherTenant.ID
+	other.seed(t, "RPT-FOREIGN", foreign.ID, 0, false)
 	analyticsSvc := NewAnalyticsService(f.client, zaptest.NewLogger(t).Sugar())
 	csvOwn, _, err := analyticsSvc.ExportAnalytics(f.ctx, analyticsReportRequest(), "csv", f.tenantID,
 		DashboardViewer{UserID: f.viewerID, Role: "agent"})
@@ -175,7 +181,7 @@ func TestReportExports_InheritViewerScope(t *testing.T) {
 	require.Contains(t, string(csvOwn), "总计,2", "导出必须与页面同一行级口径")
 
 	csvAll, _, err := analyticsSvc.ExportAnalytics(f.ctx, analyticsReportRequest(), "csv", f.tenantID,
-		DashboardViewer{ScopeAll: true})
+		DashboardViewer{UserID: f.viewerID, ScopeAll: true})
 	require.NoError(t, err)
 	require.Contains(t, string(csvAll), "总计,3")
 
@@ -184,4 +190,20 @@ func TestReportExports_InheritViewerScope(t *testing.T) {
 	_, _, err = predSvc.ExportPredictionReport(f.ctx, predReq, "csv", f.tenantID,
 		DashboardViewer{UserID: f.viewerID, Role: "agent"})
 	require.NoError(t, err)
+	logs := f.client.AuditLog.Query().Order(ent.Asc("id")).AllX(f.ctx)
+	require.Len(t, logs, 3)
+	for i, want := range []struct {
+		scope string
+		count int
+	}{{"own", 2}, {"tenant", 3}, {"own", 2}} {
+		require.Equal(t, f.tenantID, logs[i].TenantID)
+		require.Equal(t, f.viewerID, logs[i].UserID)
+		var meta reportArtifact
+		require.NotNil(t, logs[i].RequestBody)
+		require.NoError(t, json.Unmarshal([]byte(*logs[i].RequestBody), &meta))
+		require.Equal(t, want.scope, meta.Scope)
+		require.Equal(t, want.count, meta.SourceCount)
+		require.Positive(t, meta.RowCount)
+	}
+
 }

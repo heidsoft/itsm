@@ -275,7 +275,7 @@ func TestAnalyticsService_ExportAnalytics_CSV(t *testing.T) {
 		Metrics:    []string{"count"},
 	}
 
-	data, filename, err := service.ExportAnalytics(ctx, req, "csv", testTenant.ID, DashboardViewer{ScopeAll: true})
+	data, filename, err := service.ExportAnalytics(ctx, req, "csv", testTenant.ID, DashboardViewer{UserID: testUser.ID, ScopeAll: true})
 	require.NoError(t, err)
 	assert.NotEmpty(t, data)
 	assert.Contains(t, filename, "analytics_")

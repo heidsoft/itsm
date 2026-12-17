@@ -35,6 +35,10 @@ func NewPredictionService(client *ent.Client, logger *zap.SugaredLogger) *Predic
 // R1/R7/R9：与 GetDeepAnalytics 同一套读面基线——行级 DataScope、软删过滤、
 // 窗口上限与行数上限。此前只有 TenantID，非管理角色可导出全租户历史工单量。
 func (s *PredictionService) GetTrendPrediction(ctx context.Context, req *dto.TrendPredictionRequest, tenantID int, viewer DashboardViewer) (*dto.TrendPredictionResponse, error) {
+	return s.getTrendPrediction(ctx, req, tenantID, viewer, nil)
+}
+
+func (s *PredictionService) getTrendPrediction(ctx context.Context, req *dto.TrendPredictionRequest, tenantID int, viewer DashboardViewer, artifact *reportArtifact) (*dto.TrendPredictionResponse, error) {
 	s.logger.Infow("Getting trend prediction", "tenant_id", tenantID, "type", req.PredictionType)
 
 	// 解析时间范围:若客户端未传 timeRange,默认「过去 6 个月 → 今天」(与 handlers/ai 的
@@ -110,6 +114,14 @@ func (s *PredictionService) GetTrendPrediction(ctx context.Context, req *dto.Tre
 		Scope:       scopeKey(viewer),
 	}
 
+	if artifact != nil {
+		artifact.WindowStart = historyStart.UTC()
+		artifact.WindowEnd = endTime.UTC()
+		artifact.EndInclusive = true
+		artifact.Scope = response.Scope
+		artifact.SourceCount = len(historyTickets)
+		artifact.RowCount = len(response.Predictions)
+	}
 	return response, nil
 }
 
@@ -290,26 +302,31 @@ func (s *PredictionService) calculateAverage(counts map[string]int) int {
 
 // ExportPredictionReport 导出预测报告
 func (s *PredictionService) ExportPredictionReport(ctx context.Context, req *dto.TrendPredictionRequest, format string, tenantID int, viewer DashboardViewer) ([]byte, string, error) {
-	s.logger.Infow("Exporting prediction report", "format", format, "tenant_id", tenantID)
-
-	// 获取预测数据
-	response, err := s.GetTrendPrediction(ctx, req, tenantID, viewer)
+	if format != "csv" && format != "excel" {
+		return nil, "", common.NewBadRequestError("unsupported format: 仅支持 CSV 和 Excel", nil)
+	}
+	if viewer.UserID <= 0 || tenantID <= 0 {
+		return nil, "", common.NewUnauthorizedError("导出需要有效的租户和用户身份")
+	}
+	artifact := reportArtifact{Format: format}
+	response, err := s.getTrendPrediction(ctx, req, tenantID, viewer, &artifact)
 	if err != nil {
-		// 不用裸 fmt.Errorf 包装：保留 AppError 的 400 语义与文案。
 		return nil, "", err
 	}
-
-	// 根据格式生成文件
-	switch format {
-	case "csv":
-		return s.exportPredictionToCSV(response)
-	case "excel":
-		return s.exportPredictionToExcel(response)
-	case "pdf":
-		return nil, "", common.NewBadRequestError("PDF 导出暂未开放，请使用 Excel 或 CSV", nil)
-	default:
-		return nil, "", fmt.Errorf("unsupported format: %s", format)
+	var content []byte
+	var name string
+	if format == "csv" {
+		content, name, err = s.exportPredictionToCSV(response)
+	} else {
+		content, name, err = s.reportExport.ExportPredictionToExcel(ctx, response)
 	}
+	if err != nil {
+		return nil, "", err
+	}
+	if err = artifact.record(ctx, s.client, tenantID, viewer.UserID, "prediction", content); err != nil {
+		return nil, "", err
+	}
+	return content, name, nil
 }
 
 // exportPredictionToCSV 导出预测为CSV格式。
@@ -361,9 +378,4 @@ func (s *PredictionService) exportPredictionToCSV(response *dto.TrendPredictionR
 
 	filename := fmt.Sprintf("prediction_%s.csv", time.Now().Format("20060102_150405"))
 	return buf.Bytes(), filename, nil
-}
-
-// exportPredictionToExcel 导出预测为Excel格式
-func (s *PredictionService) exportPredictionToExcel(response *dto.TrendPredictionResponse) ([]byte, string, error) {
-	return s.reportExport.ExportPredictionToExcel(context.Background(), response)
 }

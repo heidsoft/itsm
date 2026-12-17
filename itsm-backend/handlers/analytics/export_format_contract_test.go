@@ -35,7 +35,7 @@ func TestExportAnalyticsRejectsUnsupportedPDF(t *testing.T) {
 	stub := &exportStub{}
 	r := gin.New()
 	r.Use(func(c *gin.Context) { c.Set("tenant_id", 1); c.Set("user_id", 1); c.Set("role", "admin") })
-	r.POST("/api/v1/analytics/export", NewHandler(stub).ExportAnalytics)
+	r.POST("/api/v1/tickets/analytics/export", NewHandler(stub).ExportAnalytics)
 
 	for _, tc := range []struct {
 		format string
@@ -51,7 +51,7 @@ func TestExportAnalyticsRejectsUnsupportedPDF(t *testing.T) {
 			before := stub.called
 			w := httptest.NewRecorder()
 			r.ServeHTTP(w, httptest.NewRequest(http.MethodPost,
-				"/api/v1/analytics/export?format="+tc.format,
+				"/api/v1/tickets/analytics/export?format="+tc.format,
 				strings.NewReader(`{"timeRange":["2026-01-01","2026-01-31"]}`)))
 			require.Equal(t, tc.status, w.Code, w.Body.String())
 			if tc.status == http.StatusOK {

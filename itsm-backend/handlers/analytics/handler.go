@@ -35,7 +35,7 @@ func NewHandler(analyticsService AnalyticsService) *Handler {
 // @Produce json
 // @Param request body dto.DeepAnalyticsRequest true "导出请求"
 // @Success 200 {object} common.Response
-// @Router /api/v1/analytics/export [post]
+// @Router /api/v1/tickets/analytics/export [post]
 func (h *Handler) ExportAnalytics(ctx *gin.Context) {
 	var req dto.DeepAnalyticsRequest
 	if err := ctx.ShouldBindJSON(&req); err != nil {
@@ -49,19 +49,17 @@ func (h *Handler) ExportAnalytics(ctx *gin.Context) {
 		return
 	}
 
-	tenantID, exists := ctx.Get("tenant_id")
-	if !exists {
-		common.Fail(ctx, common.UnauthorizedCode, "未授权访问: 租户信息缺失")
+	tenantID := ctx.GetInt("tenant_id")
+	userID, role := handlerctx.ReportViewer(ctx)
+	if tenantID <= 0 || userID <= 0 {
+		common.AuthFailed(ctx, "导出需要有效的租户和用户身份")
 		return
 	}
-
-	// R1：导出必须与列表/工作台同一行级口径；viewer 只取认证上下文。
-	userID, role := handlerctx.ReportViewer(ctx)
 	viewer := dto.DashboardViewer{UserID: userID, Role: role}
 
 	exportCtx, cancel := context.WithTimeout(ctx.Request.Context(), 60*time.Second)
 	defer cancel()
-	data, filename, err := h.analyticsService.ExportAnalytics(exportCtx, &req, format, tenantID.(int), viewer)
+	data, filename, err := h.analyticsService.ExportAnalytics(exportCtx, &req, format, tenantID, viewer)
 	if err != nil {
 		// Fail/FailWithErr 会覆盖 AppError 文案，400 参数错误会变 500。
 		common.RespondError(ctx, err, "导出分析数据失败")

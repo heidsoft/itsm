@@ -49,17 +49,15 @@ func (h *Handler) ExportPredictionReport(ctx *gin.Context) {
 		return
 	}
 
-	tenantID, exists := ctx.Get("tenant_id")
-	if !exists {
-		common.Fail(ctx, common.UnauthorizedCode, "未授权访问: 租户信息缺失")
+	tenantID := ctx.GetInt("tenant_id")
+	userID, role := handlerctx.ReportViewer(ctx)
+	if tenantID <= 0 || userID <= 0 {
+		common.AuthFailed(ctx, "导出需要有效的租户和用户身份")
 		return
 	}
-
-	// R1：预测导出与列表/工作台同一行级口径；viewer 只取认证上下文。
-	userID, role := handlerctx.ReportViewer(ctx)
 	viewer := dto.DashboardViewer{UserID: userID, Role: role}
 
-	data, filename, err := h.predictionService.ExportPredictionReport(ctx.Request.Context(), &req, format, tenantID.(int), viewer)
+	data, filename, err := h.predictionService.ExportPredictionReport(ctx.Request.Context(), &req, format, tenantID, viewer)
 	if err != nil {
 		common.RespondError(ctx, err, "导出预测报告失败")
 		return

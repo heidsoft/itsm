@@ -62,6 +62,10 @@ func validateReportWindow(start, end time.Time) error {
 // 现在与 /tickets 列表、/tickets/export 共用 repository/ticket.DataScopePredicates
 // 与 DeletedAtIsNil，viewer 由认证上下文构造，缺失身份按空集收窄。
 func (s *AnalyticsService) GetDeepAnalytics(ctx context.Context, req *dto.DeepAnalyticsRequest, tenantID int, viewer DashboardViewer) (*dto.DeepAnalyticsResponse, error) {
+	return s.getDeepAnalytics(ctx, req, tenantID, viewer, nil)
+}
+
+func (s *AnalyticsService) getDeepAnalytics(ctx context.Context, req *dto.DeepAnalyticsRequest, tenantID int, viewer DashboardViewer, artifact *reportArtifact) (*dto.DeepAnalyticsResponse, error) {
 	s.logger.Infow("Getting deep analytics", "tenant_id", tenantID, "dimensions", req.Dimensions, "scope", scopeKey(viewer))
 
 	// 解析时间范围
@@ -145,6 +149,14 @@ func (s *AnalyticsService) GetDeepAnalytics(ctx context.Context, req *dto.DeepAn
 		Scope: scopeKey(viewer),
 	}
 
+	if artifact != nil {
+		artifact.WindowStart = startTime.UTC()
+		artifact.WindowEnd = endTime.UTC()
+		artifact.EndInclusive = false
+		artifact.Scope = response.Scope
+		artifact.SourceCount = len(allTickets)
+		artifact.RowCount = len(response.Data)
+	}
 	return response, nil
 }
 
@@ -330,26 +342,31 @@ func (s *AnalyticsService) calculateSummary(ctx context.Context, tenantID int, t
 
 // ExportAnalytics 导出分析数据
 func (s *AnalyticsService) ExportAnalytics(ctx context.Context, req *dto.DeepAnalyticsRequest, format string, tenantID int, viewer DashboardViewer) ([]byte, string, error) {
-	s.logger.Infow("Exporting analytics", "format", format, "tenant_id", tenantID)
-
-	// 获取分析数据
-	response, err := s.GetDeepAnalytics(ctx, req, tenantID, viewer)
+	if format != "csv" && format != "excel" {
+		return nil, "", common.NewBadRequestError("unsupported format: 仅支持 CSV 和 Excel", nil)
+	}
+	if viewer.UserID <= 0 || tenantID <= 0 {
+		return nil, "", common.NewUnauthorizedError("导出需要有效的租户和用户身份")
+	}
+	artifact := reportArtifact{Format: format}
+	response, err := s.getDeepAnalytics(ctx, req, tenantID, viewer, &artifact)
 	if err != nil {
-		// 不能用裸 fmt.Errorf 包装：会把 400 参数错误退化成 500。
 		return nil, "", err
 	}
-
-	// 根据格式生成文件
-	switch format {
-	case "csv":
-		return s.exportToCSV(response)
-	case "excel":
-		return s.exportToExcel(response)
-	case "pdf":
-		return s.exportToPDF(response)
-	default:
-		return nil, "", fmt.Errorf("unsupported format: %s", format)
+	var content []byte
+	var name string
+	if format == "csv" {
+		content, name, err = s.exportToCSV(response)
+	} else {
+		content, name, err = s.reportExport.ExportToExcel(ctx, response)
 	}
+	if err != nil {
+		return nil, "", err
+	}
+	if err = artifact.record(ctx, s.client, tenantID, viewer.UserID, "analytics", content); err != nil {
+		return nil, "", err
+	}
+	return content, name, nil
 }
 
 // exportToCSV 导出为CSV格式
@@ -388,16 +405,6 @@ func (s *AnalyticsService) exportToCSV(response *dto.DeepAnalyticsResponse) ([]b
 
 	filename := fmt.Sprintf("analytics_%s.csv", time.Now().Format("20060102_150405"))
 	return csvData.Bytes(), filename, nil
-}
-
-// exportToExcel 导出为Excel格式
-func (s *AnalyticsService) exportToExcel(response *dto.DeepAnalyticsResponse) ([]byte, string, error) {
-	return s.reportExport.ExportToExcel(context.Background(), response)
-}
-
-// exportToPDF 导出为PDF格式
-func (s *AnalyticsService) exportToPDF(response *dto.DeepAnalyticsResponse) ([]byte, string, error) {
-	return s.reportExport.ExportToPDF(context.Background(), response)
 }
 
 // GetTicketStats 获取工单分析概览（轻量聚合，/api/v1/analytics/tickets 用）

@@ -139,7 +139,7 @@ var registry = []definition{
 	// 统计），并挂 report:read + 域 read 双闸门——报表页不是权限的旁路。
 	{
 		key: "report", maturity: MaturityPilot, built: true,
-		pilotReason: "管理者服务质量视图（GET /reports/service-quality）已把 KPI/SLA/事件分布/满意度/趋势/工单统计聚合成单请求并携带 metricVersion 口径版本，2026-11-07 起问题/变更域统计块接入同一响应（复用两域 GetStats 端点的同一份映射），报表页也有真实消费入口（前端「报表中心」顶部总览，含窗口切换与块缺省的显式降级展示）；报表目录也不再有死链（清单与路由共用同一份 reportCatalog，守卫测试逐条断言每个 path 都已注册）。但 MSP 跨租户汇总边界仍未定义（服务商视角拿不到下属租户的合并口径），导出只有动作级审计、缺少导出行数与数据范围摘要。晋升条件：MSP 汇总口径 + 导出产物审计。",
+		pilotReason: "管理者服务质量视图（GET /reports/service-quality）已把 KPI/SLA/事件分布/满意度/趋势/工单统计聚合成单请求并携带 metricVersion 口径版本，2026-11-07 起问题/变更域统计块接入同一响应（复用两域 GetStats 端点的同一份映射），报表页也有真实消费入口（前端「报表中心」顶部总览，含窗口切换与块缺省的显式降级展示）；报表目录也不再有死链（清单与路由共用同一份 reportCatalog，守卫测试逐条断言每个 path 都已注册）。但 MSP 跨租户汇总边界仍未定义（服务商视角拿不到下属租户的合并口径）。工单分析和趋势预测的 CSV、Excel 导出已记录行数、范围和文件摘要。晋升条件：验证 MSP 汇总权限与统计口径，核对其他报表导出入口的审计覆盖。",
 	},
 	// 2026-10-30 「线上是哪个版本」已收敛到 published_version 指针：发布时
 	// （评审通过 /publish / PUT status 三条入口）在同一事务内为即将上线的正文

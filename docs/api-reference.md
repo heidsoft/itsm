@@ -2226,7 +2226,11 @@ Authorization: Bearer <accessToken>
 
 **口径版本契约**：响应携带 `metricVersion`（总体）与 `metricVersions`（各块独立）——任何指标的计算语义变更（窗口、过滤、分母、环比基线）都必须递增对应版本，下游管理层月报与对账脚本以版本号感知口径变化，禁止凭数字猜语义。空集合一律序列化为 `[]` 而非 `null`。导出通道 `POST /api/v1/analytics/export` 的审计由全局审计中间件承载（`export` 动作 + 请求体摘要入 `audit_logs`）。
 
-**导出格式契约**：`POST /api/v1/analytics/export` 与 `POST /api/v1/tickets/prediction/export` 的 `format` 只接受 `csv` / `excel`；`pdf` 与其他值返回 HTTP 400 / `code=1001`。旧版本手拼的 PDF 缺字体对象与可校验的 xref 偏移，预测导出还把置信度写成「SLA 合规率」，不能作为可下载报告交付；真实 PDF 渲染器（含中文字体与校验）接入前不得重新开放该参数。前端 API 客户端类型与后端保持一致。
+**导出审计**  工单分析要求 `ticket:export`，趋势预测要求 `report:read`。服务端在发送附件前写入 `export_generated`，表示文件已生成，不能证明客户端下载完成。缺少有效租户或用户身份时返回 HTTP 401，无法写入审计时返回 HTTP 503（`code=5003`），均不返回附件。
+
+审计摘要包含 `format`、`scope`（`own` 或 `tenant`）、源工单窗口 `windowStart` 和 `windowEnd`（UTC）、`endInclusive`、源工单数 `sourceCount`、明细或预测点行数 `rowCount`（排除表头和汇总）、`byteCount` 和 `sha256`。工单分析的结束边界为结束日期次日零点，不含该时间点。预测源窗口在预测起点前延六个月，包含结束时间。
+
+**导出格式契约**：`POST /api/v1/tickets/analytics/export` 与 `POST /api/v1/tickets/prediction/export` 的 `format` 只接受 `csv` / `excel`；`pdf` 与其他值返回 HTTP 400 / `code=1001`。旧版本手拼的 PDF 缺字体对象与可校验的 xref 偏移，预测导出还把置信度写成「SLA 合规率」，不能作为可下载报告交付；真实 PDF 渲染器（含中文字体与校验）接入前不得重新开放该参数。前端 API 客户端类型与后端保持一致。
 
 ### 报表目录（GET /api/v1/reports）
 

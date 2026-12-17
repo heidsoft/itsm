@@ -3,14 +3,18 @@ package service
 import (
 	"bytes"
 	"context"
+	"crypto/sha256"
+	"encoding/json"
 	"fmt"
 	"strings"
 	"time"
 
 	"itsm-backend/common"
 	"itsm-backend/dto"
+	"itsm-backend/ent"
 
 	"github.com/xuri/excelize/v2"
+	"go.uber.org/zap"
 )
 
 // ReportExportService 报告导出服务
@@ -213,4 +217,35 @@ func (s *ReportExportService) ExportPredictionToExcel(ctx context.Context, predi
 
 	filename := fmt.Sprintf("prediction_report_%s.xlsx", time.Now().Format("20060102_150405"))
 	return buf.Bytes(), filename, nil
+}
+
+// reportArtifact 保存查询实际使用的源工单窗口和生成文件的摘要。只记录生成，不推断下载成功。
+type reportArtifact struct {
+	Format       string    `json:"format"`
+	Scope        string    `json:"scope"`
+	WindowStart  time.Time `json:"windowStart"`
+	WindowEnd    time.Time `json:"windowEnd"`
+	EndInclusive bool      `json:"endInclusive"`
+	SourceCount  int       `json:"sourceCount"`
+	RowCount     int       `json:"rowCount"`
+	ByteCount    int       `json:"byteCount"`
+	SHA256       string    `json:"sha256"`
+}
+
+func (a reportArtifact) record(ctx context.Context, client *ent.Client, tenantID, actorID int, kind string, content []byte) error {
+	a.ByteCount = len(content)
+	a.SHA256 = fmt.Sprintf("%x", sha256.Sum256(content))
+	metadata, err := json.Marshal(a)
+	if err != nil {
+		return common.NewInternalError("导出摘要生成失败", err)
+	}
+	err = client.AuditLog.Create().SetTenantID(tenantID).SetUserID(actorID).
+		SetResource("ticket_" + kind).SetAction("export_generated").
+		SetPath("/api/v1/tickets/" + kind + "/export").SetMethod("POST").SetStatusCode(200).
+		SetRequestBody(string(metadata)).Exec(ctx)
+	if err != nil {
+		zap.S().Errorw("report export audit failed", "tenant_id", tenantID, "actor_id", actorID, "report", kind, "error_class", "audit_write_failed")
+		return common.NewBusinessError(common.ServiceUnavailableCode, "导出审计不可用，请稍后重试", "")
+	}
+	return nil
 }
