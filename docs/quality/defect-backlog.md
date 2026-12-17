@@ -694,3 +694,13 @@ fix(incident): keep business recovery confirmation retryable)
 - **CI 实证（PR #323）**：首轮 `backend-ci/Lint` FAIL——红在 `scripts/static-gates/check-shell-var-boundary.sh`：`scripts/prepare-release.sh:159: $COMPLETENESS_CHECKER` 的中文逗号被 bash 当作变量名的一部分，`set -u` 下抛 unbound variable 掩盖真实失败（本轮引入）；改 `${COMPLETENESS_CHECKER}` 定界后第二轮 `Lint` SUCCESS、`Test` SUCCESS（核心修复在 CI 上确认生效）、`Build`/`Frontend`/`Fresh install`/`GA Gate` 全绿。首轮 `Version Truth` 的 job 日志里 `##[group]Run` 只有四步——**新接的完备性守卫与两个守卫测试根本没跑**：根因是 `check-version-consistency.js --strict` 在 tag 未创建时 exit 1，GitHub Actions 立即中止 job，其后步骤未执行；修法=把会失败的检查移到 job 最后（既有的红不因调序消失，只是不再掩盖其它检查）。
 
 - **未闭合（需人工审批）**：`v1.6.74` tag 仍未创建 → `docs / Version Truth` 在打 tag 前必然仍红。打 tag 属发布动作，按协议不擅自执行；执行后需复核 main 上该 job 转绿。
+
+## QA-0348 — 非分页下拉「取前 100 条」导致选项静默缺失（P2，跨 30+ 调用点的系统性截断）
+
+- **严重程度**：P2（不破坏数据正确性，但让用户在界面上找不到本应可选的对象）。
+- **影响范围**：前端 34 处 `pageSize: 100` 的硬编码调用点（`tickets/create` 的工单类型下拉、`admin/ticket-categories` 与 `admin/process-routing` 的流程定义下拉、`admin/teams` 与 `components/cmdb/CIEditorForm` 的选人、`ApprovalChainModal` 的审批人、`admin/escalation-rules` 的 SLA 定义、`workflow/audit` 的流程定义名映射、`notifications` 三路计数、`cmdb/relationships` 的根 CI 选择、`on-call` 的组选择等）。典型场景是「选人/选 CI/选流程」这类**非分页下拉**。
+- **复现步骤**：① 准备 >100 条工单类型（或用户 / 流程定义 / SLA 定义）；② 打开创建工单页的类型下拉；③ 前端请求 `GET /api/v1/ticket-types?page=1&pageSize=100`；④ 后端 `common.MaxPageSize = 100`（`common/constants.go:351`），`GetPaginationFromQuery` 接受 `ps <= MaxPageSize`，第 101 条之后的类型永远不出现在下拉里，界面上**没有任何提示**。
+- **根因**：后端分页上限 100 是硬约束（`common.MaxPageSize`），超出部分不会报错、不会返回 `truncated` 标记，信封里的 `total` 仍是真实总数。前端把 `pageSize: 100` 当成「取全量」来用；仓库其实已有完整的应对方案——`src/lib/api/pagination.ts` 的 `isTruncated` / `truncationHint` 与 `src/lib/utils/csv-export` 的 `fetchAllPages`，且 `UserSelect` 与 `useUserListQuery` 已接入——但**这 34 处调用点多数既没用 `BACKEND_MAX_PAGE_SIZE` 常量、也没接截断提示**。另有一处反向问题：后端有**两套**分页处理且行为不一致——`common.GetPaginationFromQuery`（多数列表端点走这条）是 `ps > 0 && ps <= MaxPageSize` 才采纳，**超限值整体回落缺省 20**；`common.ValidatePagination` 才是 `pageSize > MaxPageSize` 时**压成 100**。而 `src/lib/api/pagination.ts` 的注释只描述了后者（"静默截断成 100"），与多数端点的真实行为（回落 20）不符——注释与实现需一并对齐，否则调用方按注释理解会算错条数。
+- **已核实的边界**：`admin/ticket-categories` 与 `admin/process-routing` 等页面的主列表本身走服务端分页，**不受影响**；受影响的只有「把前 100 条当全集用」的下拉与映射场景。导出类路径已用 `fetchAllPages` 分页循环，不受影响。
+- **建议修法（未实施，需排期）**：① 把 34 处硬编码 `pageSize: 100` 换成 `BACKEND_MAX_PAGE_SIZE` 常量，让上限在调用处显式可见；② 对**非分页下拉**接 `truncationHint` 显式提示「仅显示前 N 条（共 M 条），请用搜索缩小范围」，参照 `UserSelect` 既有做法；③ 需要真全量的路径改用 `fetchAllPages` 分页循环；④ 修正 `src/lib/api/pagination.ts` 关于「超限压成 100」的注释（实际是回落缺省 20）；⑤ 加静态守卫：新增 `pageSize: 100` 字面量时提示改用常量（避免继续扩散）。
+- **本轮状态**：本批三项修复（工作流统计租户范围 / SSO 绑定跨租 / 连接器健康脱敏）**未触碰本项**；本条仅登记，不在同批修改，避免把 30+ 文件的改动混进安全修复批次。
