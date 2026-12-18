@@ -27,6 +27,13 @@ on:
     paths:
       - '**.md'
       - '**.mdx'
+      # CHANGELOG 分片治理（C.9）：分片、配置、校验脚本、归档与发布流程任一变化
+      # 都必须触发 docs-gate，否则「改了分片却不校验」会静默假绿。
+      - 'CHANGELOG.md'
+      - '.changie.yaml'
+      - '.changes/**'
+      - 'scripts/changelog/**'
+      - 'docs/changelog/**'
       - '.env'
       - '.env.dev'
       - '.env.prod'
@@ -87,6 +94,13 @@ on:
     paths:
       - '**.md'
       - '**.mdx'
+      # CHANGELOG 分片治理（C.9）：分片、配置、校验脚本、归档与发布流程任一变化
+      # 都必须触发 docs-gate，否则「改了分片却不校验」会静默假绿。
+      - 'CHANGELOG.md'
+      - '.changie.yaml'
+      - '.changes/**'
+      - 'scripts/changelog/**'
+      - 'docs/changelog/**'
       - '.env'
       - '.env.dev'
       - '.env.prod'
@@ -225,7 +239,13 @@ jobs:
         with:
           node-version: ${{ env.NODE_VERSION }}
 
+      - name: Install pinned Changie
+        id: changie
+        run: echo "bin=$(bash scripts/changelog/install-changie.sh)" >> "$GITHUB_OUTPUT"
+
       - name: Run all script guard tests
+        env:
+          CHANGIE_BIN: ${{ steps.changie.outputs.bin }}
         run: node --test scripts/__tests__/*.test.js
 
   gate:
@@ -241,17 +261,26 @@ jobs:
       - name: Setup Bash
         run: bash --version
 
+      - name: Install pinned Changie
+        id: changie
+        run: echo "bin=$(bash scripts/changelog/install-changie.sh)" >> "$GITHUB_OUTPUT"
+
       - name: Run docs-gate
         id: gate
+        env:
+          CHANGIE_BIN: ${{ steps.changie.outputs.bin }}
+          # PR 用 base sha；push 用 before sha；全 0/空时 C.9 跳过差异检查但仍做完整性检查。
+          CHANGELOG_BASE_REF: ${{ github.event.pull_request.base.sha || github.event.before }}
+          CHANGELOG_HEAD_REF: HEAD
         run: |
           set -uo pipefail
           # Default hard since 2026-09-23 backlog cleared.
           # workflow_dispatch input `strict=false` overrides to advisory mode.
           if [ "${{ inputs.strict }}" = "false" ]; then
-            echo "[docs-gate] Advisory mode (strict=false). C.1–C.5 will not block."
+            echo "[docs-gate] Advisory mode (strict=false). C.1–C.5 will not block; C.6–C.9 remain hard."
             ./scripts/docs-gate/run-all.sh | tee docs-gate-report.txt
           else
-            echo "[docs-gate] Hard mode (--strict). All 8 gates block on violation (C.6/C.7 always; C.1-C.5 under --strict)."
+            echo "[docs-gate] Hard mode (--strict). All 9 gates block on violation (C.6–C.9 always; C.1-C.5 under --strict)."
             ./scripts/docs-gate/run-all.sh --strict | tee docs-gate-report.txt
           fi
 

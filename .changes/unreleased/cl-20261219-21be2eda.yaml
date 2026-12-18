@@ -1,0 +1,11 @@
+kind: Fixed
+body: |-
+    CMDB 配置项类型页按读取、写入、删除权限显示操作。切换租户时重新查询，加载失败可以重试，删除前显示类型名称与编号。
+time: 2026-12-17T13:06:00+08:00
+custom:
+    Breaking: "false"
+    Domain: "cmdb"
+    ID: "cl-20261219-21be2eda"
+    PR: "commit:21be2eda4"
+    QA: "N/A"
+    Upgrade: ""

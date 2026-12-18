@@ -94,6 +94,13 @@ check_links_in_file() {
 while IFS= read -r -d '' f; do
   # 模板/指南文件中的"链接"是样例，目标文件不一定存在
   [[ "${f}" =~ (-template\.md$|-guide\.md$) ]] && continue
+  # CHANGELOG 分片治理（v5.7）：
+  #   - docs/changelog/archive/*.md 是历史 CHANGELOG 原文的冻结副本，链接在写作时
+  #     相对仓库根有效；移动目录后不改写原文（保持逐字节可追溯），因此不做相对解析；
+  #   - .changes/** 是生成根 CHANGELOG.md 的源片段（版本段与 header 模板），其中的
+  #     链接按仓库根书写，只在渲染进 CHANGELOG.md 后生效。
+  # 根 CHANGELOG.md 本身仍照常校验。
+  [[ "${f}" == .changes/* || "${f}" == docs/changelog/archive/* ]] && continue
   HITS="$(check_links_in_file "${f}" 2>/dev/null || true)"
   if [ -n "${HITS}" ]; then
     echo "${HITS}"

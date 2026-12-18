@@ -1,0 +1,180 @@
+name: Changelog Release
+
+# 唯一 Release PR 流程（V5.7）：
+#   mode=prepare：核对 main、运行分片/治理测试与 docs-gate、生成候选变更日志，
+#                 创建或更新唯一的 release/changelog-v<version> 分支与 PR（不 tag、不发布）。
+#   mode=publish：需在 GitHub environment `release`（建议配置 required reviewers）人工审批，
+#                 核对 PR 已合入 main、版本表面/能力矩阵就绪、发布说明合规后打 tag，
+#                 由现有 release.yml 在 tag 上构建并创建 GitHub Release / 镜像。
+# 禁止：自动合并 PR、自动打 tag、为让 Version Truth 变绿而提前发布。
+
+on:
+  workflow_dispatch:
+    inputs:
+      mode:
+        description: 'prepare（生成/更新 Release PR）或 publish（人工审批后打 tag）'
+        required: true
+        type: choice
+        options:
+          - prepare
+          - publish
+      version:
+        description: '目标版本 x.y.z（不带 v）'
+        required: true
+        type: string
+
+permissions:
+  contents: write
+  pull-requests: write
+
+concurrency:
+  group: changelog-release-${{ inputs.version }}-${{ inputs.mode }}
+  cancel-in-progress: false
+
+env:
+  NODE_VERSION: '22'
+
+jobs:
+  prepare:
+    name: Prepare Release PR
+    if: inputs.mode == 'prepare'
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - name: Checkout main
+        uses: actions/checkout@v7
+        with:
+          ref: main
+          fetch-depth: 0
+
+      - name: Setup Node.js
+        uses: actions/setup-node@v6
+        with:
+          node-version: ${{ env.NODE_VERSION }}
+
+      - name: Install pinned Changie
+        id: changie
+        run: echo "bin=$(bash scripts/changelog/install-changie.sh)" >> "$GITHUB_OUTPUT"
+
+      - name: Verify main is current
+        run: |
+          set -euo pipefail
+          git fetch origin main
+          if [ "$(git rev-parse HEAD)" != "$(git rev-parse origin/main)" ]; then
+            echo "::error::main 在运行期间已前进，请重新触发 prepare"
+            exit 1
+          fi
+          echo "main=$(git rev-parse HEAD)"
+
+      - name: Run pre-release checks
+        env:
+          CHANGIE_BIN: ${{ steps.changie.outputs.bin }}
+        run: |
+          set -euo pipefail
+          node --test scripts/__tests__/changelog-governance.test.js
+          ./scripts/docs-gate/run-all.sh --strict
+          node scripts/changelog/generate.js --version "${{ inputs.version }}" --date "$(date -u +%F)" --dry-run
+
+      - name: Create or update unique Release PR
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          VERSION: ${{ inputs.version }}
+          CHANGIE_BIN: ${{ steps.changie.outputs.bin }}
+        run: |
+          set -euo pipefail
+          BRANCH="release/changelog-v${VERSION}"
+          OTHER="$(gh pr list --state open --json headRefName --jq '.[].headRefName' | grep '^release/changelog-v' | grep -vx "${BRANCH}" | head -1 || true)"
+          if [ -n "${OTHER}" ]; then
+            echo "::error::已有另一个开放的 Release PR（${OTHER}），禁止同时创建多个 Release PR"
+            exit 1
+          fi
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          BRANCH_EXISTS=false
+          if git ls-remote --exit-code --heads origin "${BRANCH}" >/dev/null 2>&1; then
+            BRANCH_EXISTS=true
+            git checkout -B "${BRANCH}" "origin/${BRANCH}"
+            git reset --hard origin/main
+          else
+            git checkout -B "${BRANCH}" origin/main
+          fi
+          node scripts/changelog/generate.js --version "${VERSION}" --date "$(date -u +%F)"
+          node scripts/changelog/validate.js --base origin/main
+          git add .changes CHANGELOG.md docs/changelog
+          if git diff --cached --quiet; then
+            echo "候选变更日志与 main 无差异"
+          else
+            git commit -m "chore(release): 生成 v${VERSION} 候选变更日志"
+          fi
+          if [ "${BRANCH_EXISTS}" = "true" ]; then
+            git push --force-with-lease origin "${BRANCH}"
+          else
+            git push origin "${BRANCH}"
+          fi
+          if gh pr list --head "${BRANCH}" --state open --json number --jq '.[0].number' | grep -q .; then
+            echo "Release PR 已存在并已更新：${BRANCH}"
+          else
+            gh pr create --base main --head "${BRANCH}" \
+              --title "chore(release): v${VERSION} 候选变更日志" \
+              --body "由 changelog-release.yml 自动生成/更新。合并前请核对版本表面与发布就绪度；合并后再以 mode=publish 人工审批打 tag。"
+          fi
+
+  publish:
+    name: Publish Release Tag
+    if: inputs.mode == 'publish'
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    # 需仓库管理员在 Settings → Environments 创建 `release` 并配置 required reviewers；
+    # 未配置时仍需人工触发 + 二次确认，但不会自动执行。
+    environment: release
+    steps:
+      - name: Checkout main
+        uses: actions/checkout@v7
+        with:
+          ref: main
+          fetch-depth: 0
+
+      - name: Setup Node.js
+        uses: actions/setup-node@v6
+        with:
+          node-version: ${{ env.NODE_VERSION }}
+
+      - name: Install pinned Changie
+        id: changie
+        run: echo "bin=$(bash scripts/changelog/install-changie.sh)" >> "$GITHUB_OUTPUT"
+
+      - name: Verify release readiness
+        env:
+          CHANGIE_BIN: ${{ steps.changie.outputs.bin }}
+          VERSION: ${{ inputs.version }}
+        run: |
+          set -euo pipefail
+          git fetch origin main --tags
+          if [ "$(git rev-parse HEAD)" != "$(git rev-parse origin/main)" ]; then
+            echo "::error::本地 HEAD 与 origin/main 不一致，拒绝打 tag"
+            exit 1
+          fi
+          if [[ ! "${VERSION}" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]]; then
+            echo "::error::版本号必须是 x.y.z"
+            exit 1
+          fi
+          if git rev-parse "v${VERSION}" >/dev/null 2>&1; then
+            echo "::error::tag v${VERSION} 已存在，拒绝重复发布"
+            exit 1
+          fi
+          # 发布提交必须通过 CHANGELOG 治理校验（历史保护 + 生成确定性 + 归档完整）
+          node scripts/changelog/validate.js --base origin/main~1 --head HEAD
+          grep -q "^## \[${VERSION}\] - " CHANGELOG.md
+          test -f ".changes/${VERSION}.md"
+          # 版本表面 + 能力矩阵复核 + 发版完备性（tag 由本 job 在通过后创建）
+          node scripts/check-release-completeness.js --version="${VERSION}" --expect-tag-pending
+          bash scripts/release-notes.sh "v${VERSION}" > release-notes.md
+          bash scripts/check-release-notes-quality.sh release-notes.md
+
+      - name: Create and push release tag
+        env:
+          VERSION: ${{ inputs.version }}
+        run: |
+          set -euo pipefail
+          git tag -a "v${VERSION}" -m "Release v${VERSION}"
+          git push origin "v${VERSION}"
