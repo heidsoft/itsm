@@ -695,10 +695,10 @@ fix(incident): keep business recovery confirmation retryable)
 
 - **未闭合（需人工审批）**：`v1.6.74` tag 仍未创建 → `docs / Version Truth` 在打 tag 前必然仍红。打 tag 属发布动作，按协议不擅自执行；执行后需复核 main 上该 job 转绿。
 
-> r110 验收更新：本轮基于 `origin/main@8f6f90c11`（真实环境第四阶段验收），新增 QA-0353~QA-0357。
-> 编号 0348~0352 已被在途分支占用（fix/v4-r106/r108/r109/r110/r111、pr/324~329），故从 0353 起。
+> r110 验收更新：本轮基于 `origin/main@8f6f90c11`（真实环境第四阶段验收），新增 QA-0358~QA-0362。
+> 编号 0348~0353 已被在途分支占用（fix/v4-r106/r108/r109/r110/r111、pr/324~329；0353=PR#326 工单幂等键），故从 0358 起。
 
-## QA-0353 — 非默认端口部署下通知 WebSocket 被 CheckOrigin 恒 403（P1，实时通知全失效）
+## QA-0358 — 非默认端口部署下通知 WebSocket 被 CheckOrigin 恒 403（P1，实时通知全失效）
 
 - **严重程度**：P1（所有非 80/443 端口部署的通知推送失效；REST 轮询兜底仍可用，故非 P0）。
 - **影响范围**：`itsm-backend/internal/services/websocket_service.go` 的 `CheckOrigin`；nginx `proxy_set_header Host $host`（`deploy/` 与 `nginx/` 下 conf）。凡以外部端口暴露的部署（本验收栈 `localhost:18080` 即中招）全部命中。
@@ -709,7 +709,7 @@ fix(incident): keep business recovery confirmation retryable)
 - **回归（方案，待回填）**：路由级测试断言「带端口 Origin 经 Host 无端口头 → 101」「跨域 Origin → 403」；nginx conf 静态守卫断言 `proxy_set_header Host` 使用 `$http_host`。
 - **验收证据**：curl 对照（101/403）+ 浏览器 console 三组 403 + 后端日志 `CheckOrigin` 刷屏，三路互证；80 端口对照不复现。
 
-## QA-0354 — 新建工单后立即接单与流程实例异步启动竞态，工单永久卡死（P1，核心流程阻断）
+## QA-0359 — 新建工单后立即接单与流程实例异步启动竞态，工单永久卡死（P1，核心流程阻断）
 
 - **严重程度**：P1（接单本身 200，但工单进入无法 resolve/close 的死态；触发窗口取决于流程实例启动耗时，正常使用也可能命中）。
 - **影响范围**：`itsm-backend/internal/services/ticket_workflow_service.go`——`AcceptTicket`（L120 事务内调 `advanceTicketWorkflowTx`）与 `advanceTicketWorkflowSteer`（L2263-2269 `if !lookup.bound || lookup.task == nil { return nil }`）。所有绑定 BPMN 流程的工单类型。
@@ -720,7 +720,7 @@ fix(incident): keep business recovery confirmation retryable)
 - **回归（方案，待回填）**：竞态窗口内 accept → 断言要么整体回滚（工单仍 open、实例未动）要么两者同进（in_progress + 流程过 Activity_Assign）；正常延迟 accept 正控制仍绿。
 - **验收证据**：复现/对照实验（t2/t3 立即接单复现卡死、t1/t4 延迟接单全生命周期通过）+ `state-v2` 状态取证 + 后端 GIN 日志 403 归因。
 
-## QA-0355 — 工单域「重新打开」无任何 UI 入口，API 能力前端不可达（P2，跨域能力不对称）
+## QA-0360 — 工单域「重新打开」无任何 UI 入口，API 能力前端不可达（P2，跨域能力不对称）
 
 - **严重程度**：P2（后端 API 可用、前端状态机允许 `resolved→open`，仅缺按钮；员工自助重开需绕过 UI 走 API）。
 - **影响范围**：前端 `TicketDetail.tsx` 无任何 reopen 渲染；`itsm-frontend/src/lib/api/ticket-api.ts` L750 `reopenTicket()` **全前端零调用者**。对照：incident、problem 详情页均有「重新打开」按钮。
@@ -731,7 +731,7 @@ fix(incident): keep business recovery confirmation retryable)
 - **回归（方案，待回填）**：组件测试断言 resolved 态出现按钮且调用 `reopenTicket`；closed 态不出现（终态不可逆）；open/in_progress 态不出现。
 - **验收证据**：API 生命周期 reopen 实测 200 且 status 回 `open`；前端 grep `reopenTicket` 零调用者；incident/problem 按钮对照存在。
 
-## QA-0356 — 新建用户密码 min=12 前端无提示，400 只回「请求参数错误」不指字段（P2，错误信息不可操作）
+## QA-0361 — 新建用户密码 min=12 前端无提示，400 只回「请求参数错误」不指字段（P2，错误信息不可操作）
 
 - **严重程度**：P2（不损坏数据，但新管理员首次建用户高概率踩坑且报错无法定位）。
 - **影响范围**：`itsm-backend/dto/user_dto.go` L19 `Password string binding:"required,min=12,max=128"`；用户管理创建表单；`common.ParamError(ctx, "请求参数错误")` 吞掉 binding error detail（同类：`handlers/cmdb/production_service.go` L493 CreateCI 缺 `status` 同样只回「请求参数错误」）。
@@ -742,7 +742,7 @@ fix(incident): keep business recovery confirmation retryable)
 - **回归（方案，待回填）**：组件测试短密码被前端拦截并显示「至少 12 位」；API 短密码 400 文案含 `password`/长度信息。
 - **验收证据**：UI 实测 400 泛化文案；`dto/user_dto.go` binding 约束取证；对照组正确密码 200。
 
-## QA-0357 — 全新安装服务目录「申请服务」因审批链无审批人 400，配置引导缺失（P2，装完即用目标缺口）
+## QA-0362 — 全新安装服务目录「申请服务」因审批链无审批人 400，配置引导缺失（P2，装完即用目标缺口）
 
 - **严重程度**：P2（报错自解释且修复动作明确，但违背「新用户按文档装完即可用」的最终目标——服务申请是核心流程入口）。
 - **影响范围**：`POST /api/v1/service-requests`（`handlers/service_request/service.go` L254/L1262）；种子数据仅创建 `admin`（super_admin），默认审批链为 L1 `manager` / L2 `it_admin` / L3 `security_admin` 三级。
