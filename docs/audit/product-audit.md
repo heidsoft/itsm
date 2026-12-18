@@ -979,7 +979,10 @@ v1.6.73 当时的 PR #213 commit body 已写明「缺的只是『发版时重新
 | gofumpt v0.7.0（CI 版）/ vet | 本地真实执行 | PASS | 无输出 / exit 0 |
 | `go build ./...`（限流） | 本地真实执行 | 见提交前复核 | `-p 1 GOMAXPROCS=2` |
 | 真实 PG 集成 / Playwright E2E | 未执行 | NOT_RUN | 分支未部署、零前端改动；SQLite 内存库 HTTP 全栈夹具（router+JWT+handler+service+ent）已覆盖判别路径 |
-| 远端 CI | 未触发 | NOT_RUN | 见提交后 PR checks |
+| CI 实测：`frontend-ci`/`fresh-install-gate`/`ga-gate`/`docs-gate`/`docs`/`test-coverage-guard`/`Security Scan` | 远端实证 | SUCCESS | 7 个 workflow 全绿（PR #329 head `dff871982`） |
+| CI 实测：`backend-ci / Lint` | 远端实证 | FAIL（**既有红**，非本轮引入） | 红在两文件 gofumpt：`handlers/ai/conversation_tenant_guard_test.go`、`internal/services/report_export_service.go`，与 main 基线 run `50040502265`、在途 #327/#328 逐字一致；本 PR 零触碰这两文件；修复在 PR #324（未合并） |
+| CI 实测：`api-contract-check / Swagger Docs Freshness` | 远端实证 | FAIL（**既有红**，非本轮引入） | 红在 swagger 旧路径 `/api/v1/analytics/export` → `/api/v1/tickets/analytics/export`，与 main 基线 run `50040502419`、`§23` 逐字一致；修复在 PR #324（未合并） |
+| PR 状态 | 远端实证 | OPEN / MERGEABLE / base=main | BLOCKED 仅因仓库禁自批；与 #327/#328 在 CHANGELOG/台账段末有同锚点冲突（历史已知结构性问题，合并时保留双方即可），审计 §25 用独立编号不冲突 |
 
 ### 25.6 未解决与下一轮建议
 
