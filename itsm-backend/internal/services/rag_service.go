@@ -251,11 +251,13 @@ func (r *RAGService) Ask(ctx context.Context, tenantID int, query string, limit 
 	seen := map[string]struct{}{}
 
 	// Collect results from different sources
+	degraded := false
 	if r.hybridSearch {
 		// Hybrid search: vector + keyword
 		vectorResults, err := r.vectorSearch(ctx, tenantID, query, limit)
 		if err != nil {
-			r.logger.Warnw("RAGService: vector search failed", "error", err)
+			degraded = true
+			r.logger.Warnw("RAGService: vector search failed", "tenant_id", tenantID, "error_class", "vector_unavailable")
 		} else {
 			for _, item := range vectorResults {
 				key := fmt.Sprintf("%s:%d", item["object_type"], item["id"])
@@ -269,7 +271,11 @@ func (r *RAGService) Ask(ctx context.Context, tenantID int, query string, limit 
 		if len(results) < limit {
 			keywordResults, err := r.keywordSearch(ctx, tenantID, query, limit-len(results))
 			if err != nil {
-				r.logger.Warnw("RAGService: keyword search failed", "error", err)
+				if len(results) == 0 {
+					return nil, fmt.Errorf("knowledge retrieval unavailable")
+				}
+				degraded = true
+				r.logger.Warnw("RAGService: keyword search failed", "tenant_id", tenantID, "error_class", "keyword_unavailable")
 			} else {
 				for _, item := range keywordResults {
 					key := fmt.Sprintf("%s:%d", item["object_type"], item["id"])
@@ -282,12 +288,15 @@ func (r *RAGService) Ask(ctx context.Context, tenantID int, query string, limit 
 		}
 	} else if r.useVector {
 		// Vector-only search
-		results, err := r.vectorSearch(ctx, tenantID, query, limit)
+		var err error
+		results, err = r.vectorSearch(ctx, tenantID, query, limit)
 		if err != nil {
-			r.logger.Warnw("RAGService: vector search failed, falling back to keyword", "error", err)
-			return r.keywordSearch(ctx, tenantID, query, limit)
+			degraded = true
+			results, err = r.keywordSearch(ctx, tenantID, query, limit)
+			if err != nil {
+				return nil, err
+			}
 		}
-		return r.rankByAuthority(ctx, tenantID, results), nil
 	} else if r.useKeyword {
 		// Keyword-only search
 		kwResults, err := r.keywordSearch(ctx, tenantID, query, limit)
@@ -295,6 +304,16 @@ func (r *RAGService) Ask(ctx context.Context, tenantID int, query string, limit 
 			return nil, err
 		}
 		return r.rankByAuthority(ctx, tenantID, kwResults), nil
+	} else {
+		return nil, fmt.Errorf("knowledge retrieval is not configured")
+	}
+	if degraded {
+		if len(results) == 0 {
+			return nil, fmt.Errorf("knowledge retrieval incomplete")
+		}
+		for _, item := range results {
+			item["degraded"] = true
+		}
 	}
 
 	return r.rankByAuthority(ctx, tenantID, results), nil
@@ -1302,7 +1321,17 @@ func (r *RAGService) AskWithLLMStreamWithToolsMulti(
 	}
 
 	// 工具循环：模型发起调用 → 执行 → 结果回填 → 再请求，直到模型给出最终回答
+	// 同一轮流式问答可能跨多次模型调用。保留首次回执（包括失败），
+	// 防止模型重发同一个工具调用时重复执行。不得跨请求或跨租户缓存。
+	type toolReceipt struct {
+		call    LLMToolCall
+		content string
+	}
+	receipts := make(map[string]toolReceipt)
 	for round := 0; round < maxToolRounds; round++ {
+		if err := ctx.Err(); err != nil {
+			return err
+		}
 		var toolCalls []LLMToolCall
 		if err := gateway.ChatStreamWithTools(ctx, "", messages, tools, onDelta, func(tcs []LLMToolCall) {
 			toolCalls = tcs
@@ -1317,9 +1346,22 @@ func (r *RAGService) AskWithLLMStreamWithToolsMulti(
 		// 回填 assistant 的工具调用消息与各工具的执行结果
 		messages = append(messages, LLMMessage{Role: "assistant", ToolCalls: toolCalls})
 		for _, tc := range toolCalls {
+			if err := ctx.Err(); err != nil {
+				return err
+			}
+			if cached, exists := receipts[tc.ID]; exists {
+				content := cached.content
+				if cached.call.Name != tc.Name || cached.call.Arguments != tc.Arguments {
+					content = `{"error":"tool_call_id_conflict"}`
+				}
+				messages = append(messages, LLMMessage{Role: "tool", ToolCallID: tc.ID, Content: content})
+				continue
+			}
 			var result any
 			args, valid := parseToolArgs(tc.Arguments)
 			switch {
+			case strings.TrimSpace(tc.ID) == "":
+				result = map[string]string{"error": "missing_tool_call_id"}
 			case !valid:
 				result = map[string]string{"error": "invalid_tool_arguments"}
 			case execTool == nil:
@@ -1335,6 +1377,9 @@ func (r *RAGService) AskWithLLMStreamWithToolsMulti(
 			b, marshalErr := json.Marshal(result)
 			if marshalErr != nil {
 				b = []byte(`{"error":"failed to serialize tool result"}`)
+			}
+			if strings.TrimSpace(tc.ID) != "" {
+				receipts[tc.ID] = toolReceipt{call: tc, content: string(b)}
 			}
 			messages = append(messages, LLMMessage{Role: "tool", ToolCallID: tc.ID, Content: string(b)})
 		}

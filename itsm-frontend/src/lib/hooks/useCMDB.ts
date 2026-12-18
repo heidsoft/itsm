@@ -50,8 +50,9 @@ export function useCIsQuery(query?: GetCIListRequest) {
 }
 
 export function useCIQuery(id: string, enabled = true) {
+  const scope = useCIScope();
   return useQuery({
-    queryKey: CMDB_KEYS.ciDetail(id),
+    queryKey: [...CMDB_KEYS.ciDetail(id), ...scope],
     queryFn: () => CMDBApi.getCI(id),
     enabled: enabled && !!id,
     staleTime: 300000,
@@ -63,8 +64,9 @@ export function useCIRelationshipsQuery(
   params?: { direction?: 'incoming' | 'outgoing' | 'both'; types?: string[] },
   enabled = true
 ) {
+  const scope = useCIScope();
   return useQuery({
-    queryKey: [...CMDB_KEYS.ciRelationships(ciId), params],
+    queryKey: [...CMDB_KEYS.ciRelationships(ciId), params, ...scope],
     queryFn: () => CMDBApi.getCIRelationships(ciId, params),
     enabled: enabled && !!ciId,
     staleTime: 60000,
@@ -72,8 +74,9 @@ export function useCIRelationshipsQuery(
 }
 
 export function useRelationshipGraphQuery(query: GraphQuery, enabled = true) {
+  const scope = useCIScope();
   return useQuery({
-    queryKey: CMDB_KEYS.graph(query),
+    queryKey: [...CMDB_KEYS.graph(query), ...scope],
     queryFn: () => CMDBApi.getCITopology(Number(query.rootCI), query.depth),
     enabled: enabled && !!query.rootCI,
     staleTime: 60000,
@@ -81,8 +84,9 @@ export function useRelationshipGraphQuery(query: GraphQuery, enabled = true) {
 }
 
 export function useImpactAnalysisQuery(request: ImpactAnalysisRequest, enabled = true) {
+  const scope = useCIScope();
   return useQuery({
-    queryKey: [...CMDB_KEYS.impactAnalysis(request.ciId), request],
+    queryKey: [...CMDB_KEYS.impactAnalysis(request.ciId), request, ...scope],
     queryFn: () => CMDBApi.analyzeImpact(request),
     enabled: enabled && !!request.ciId,
     staleTime: 300000,
@@ -102,8 +106,9 @@ export function useCITypesQuery() {
 // name/description/direction/reverse/icon；lib/cmdb/relationship-vocabulary.ts
 // 会把它加工成本地缓存，后端不可达时回退静态默认值。
 export function useRelationshipTypesQuery() {
+  const scope = useCIScope();
   return useQuery({
-    queryKey: [...CMDB_KEYS.all, 'relationship-types'] as const,
+    queryKey: [...CMDB_KEYS.all, 'relationship-types', ...scope],
     queryFn: () => CMDBApi.getRelationshipTypes(),
     staleTime: 600000,
   });
@@ -140,8 +145,9 @@ export function useCIChangeHistoryQuery(
   },
   enabled = true
 ) {
+  const scope = useCIScope();
   return useQuery({
-    queryKey: [...CMDB_KEYS.ciChanges(ciId), params],
+    queryKey: [...CMDB_KEYS.ciChanges(ciId), params, ...scope],
     queryFn: () => CMDBApi.getCIChangeHistory(Number(ciId), params),
     enabled: enabled && !!ciId,
     staleTime: 60000,
@@ -149,24 +155,27 @@ export function useCIChangeHistoryQuery(
 }
 
 export function useCMDBStatsQuery(params?: { startDate?: string; endDate?: string }) {
+  const scope = useCIScope();
   return useQuery({
-    queryKey: [...CMDB_KEYS.stats(), params],
+    queryKey: [...CMDB_KEYS.stats(), params, ...scope],
     queryFn: () => CMDBApi.getCMDBStats(params),
     staleTime: 300000,
   });
 }
 
 export function useDiscoveryRulesQuery() {
+  const scope = useCIScope();
   return useQuery({
-    queryKey: [...CMDB_KEYS.discovery(), 'rules'],
+    queryKey: [...CMDB_KEYS.discovery(), 'rules', ...scope],
     queryFn: () => CMDBApi.getDiscoveryRules(),
     staleTime: 300000,
   });
 }
 
 export function useDiscoveryHistoryQuery() {
+  const scope = useCIScope();
   return useQuery({
-    queryKey: [...CMDB_KEYS.discovery(), 'history'],
+    queryKey: [...CMDB_KEYS.discovery(), 'history', ...scope],
     queryFn: () => CMDBApi.getDiscoveryHistory(),
     staleTime: 60000,
   });
@@ -212,8 +221,9 @@ export function useTopologyGraphQuery(ciId: number, depth = 5, enabled = true) {
 // 云资源 / 云服务 / 云账号（CI 表单的级联选择数据源）
 // 返回值就是后端信封：云资源是分页页，云账号/云服务是整份的 {items,total}。
 export function useCloudResourcesQuery(params?: GetCloudResourcesRequest) {
+  const scope = useCIScope();
   return useQuery({
-    queryKey: [...CMDB_KEYS.all, 'cloud-resources', params],
+    queryKey: [...CMDB_KEYS.all, 'cloud-resources', params, ...scope],
     queryFn: () => CMDBApi.getCloudResources(params),
     staleTime: 300000,
   });
@@ -224,8 +234,9 @@ export function useCloudResourcesQuery(params?: GetCloudResourcesRequest) {
  * 选择器不能只拿第一页冒充全部，所以这里翻页读满 200 条并返回扁平数组。
  */
 export function useAllCloudResourcesQuery() {
+  const scope = useCIScope();
   return useQuery({
-    queryKey: [...CMDB_KEYS.all, 'cloud-resources', 'all'] as const,
+    queryKey: [...CMDB_KEYS.all, 'cloud-resources', 'all', ...scope],
     queryFn: () => CMDBApi.getAllCloudResources(),
     staleTime: 300000,
   });
@@ -241,8 +252,9 @@ export function useCloudServicesQuery(provider?: string) {
 }
 
 export function useCloudAccountsQuery() {
+  const scope = useCIScope();
   return useQuery({
-    queryKey: [...CMDB_KEYS.all, 'cloud-accounts'] as const,
+    queryKey: [...CMDB_KEYS.all, 'cloud-accounts', ...scope],
     queryFn: () => CMDBApi.getCloudAccounts(),
     staleTime: 300000,
   });
@@ -250,8 +262,9 @@ export function useCloudAccountsQuery() {
 
 // 发现源（注册中心页，与 discovery rules 同端点但语义独立）
 export function useDiscoverySourcesQuery() {
+  const scope = useCIScope();
   return useQuery({
-    queryKey: [...CMDB_KEYS.discovery(), 'sources'],
+    queryKey: [...CMDB_KEYS.discovery(), 'sources', ...scope],
     queryFn: () => CMDBApi.getDiscoverySources(),
     staleTime: 300000,
   });
@@ -259,8 +272,9 @@ export function useDiscoverySourcesQuery() {
 
 // 后端能力开关（cmdbDiscovery 就绪状态等，注册中心告警条用）
 export function useCapabilitiesQuery() {
+  const scope = useCIScope();
   return useQuery({
-    queryKey: [...CMDB_KEYS.all, 'capabilities'] as const,
+    queryKey: [...CMDB_KEYS.all, 'capabilities', ...scope],
     queryFn: () => CMDBApi.getCapabilities(),
     staleTime: 60000,
   });
@@ -278,8 +292,9 @@ export function useReconciliationQuery() {
 
 // 云发现人工补全队列（必填属性凑不齐的 deferred 资源）
 export function usePendingDiscoveryResourcesQuery(params?: { page?: number; pageSize?: number }) {
+  const scope = useCIScope();
   return useQuery({
-    queryKey: [...CMDB_KEYS.discovery(), 'pending-resources', params],
+    queryKey: [...CMDB_KEYS.discovery(), 'pending-resources', params, ...scope],
     queryFn: () => CMDBApi.getPendingDiscoveryResources(params),
     staleTime: 30000,
   });
@@ -292,9 +307,9 @@ export function useRegisterPendingDiscoveryResourceMutation() {
     mutationFn: ({ id, data }: { id: number; data: RegisterPendingDiscoveryResourceRequest }) =>
       CMDBApi.registerPendingDiscoveryResource(id, data),
     onSuccess: () => {
-      queryClient.invalidateQueries({
-        queryKey: [...CMDB_KEYS.discovery(), 'pending-resources'],
-      });
+      queryClient.invalidateQueries({ queryKey: CMDB_KEYS.discovery() });
+      queryClient.invalidateQueries({ queryKey: [...CMDB_KEYS.all, 'reconciliation'] });
+      queryClient.invalidateQueries({ queryKey: [...CMDB_KEYS.all, 'cloud-resources'] });
       queryClient.invalidateQueries({ queryKey: CMDB_KEYS.cis() });
       queryClient.invalidateQueries({ queryKey: CMDB_KEYS.stats() });
     },

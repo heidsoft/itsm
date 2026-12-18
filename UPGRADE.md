@@ -5,6 +5,10 @@
 > 当前稳定版本：`1.6.74`（见 `CHANGELOG.md` 最新发布条目与 `git tag`；生产部署镜像标签见 `.env.prod` 的 `VERSION`，需与发布版本一致）。
 > 本文档同时适用于 Docker Compose 与私有化（k8s / 二进制）部署。
 
+## 未发布版本的审批与身份接口
+
+工作流统计传入 `status` 时，状态分项也使用此筛选。需要全状态分布时请省略 `status`。组织标签无记录时返回空数组。SSO 自助解绑找不到绑定时返回 HTTP 404，客户端可重新查询身份列表。自定义模型适配器应为每次独立工具调用提供唯一、非空的 ID。连接器监控请读取健康布尔值和时间戳，避免依赖错误原文。
+
 ## 未发布版本的知识和事件检索
 
 请同步升级前后端并刷新旧页面。调用 `POST /api/v1/ai/rag/search` 时用 `pageSize` 设置条数，旧客户端的 `limit` 不生效。读取 `data.items`，把引用中的 `object_type`、`search_type` 改为 `objectType`、`searchType`。先检查 `data.degraded` 再提示无匹配项。

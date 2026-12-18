@@ -2,6 +2,7 @@
 
 import { usePermissions } from '@/lib/hooks/use-permissions';
 import { PERM } from '@/lib/permissions';
+import { useAuthStore } from '@/lib/store/auth-store';
 import React, { Suspense, useEffect, useMemo, useState } from 'react';
 import { App, Button, Card, Input, Modal, Select, Space, Table, Tag, Typography } from 'antd';
 import { Eye, PauseCircle, PlayCircle, RefreshCw, StopCircle } from 'lucide-react';
@@ -61,6 +62,11 @@ const statusTextMap: Record<string, string> = {
 };
 
 export default function WorkflowInstancesPage() {
+  const { currentTenant, user } = useAuthStore();
+  return <ScopedView key={`${currentTenant?.id ?? user?.tenantId}:${user?.id}`} />;
+}
+
+function ScopedView() {
   return (
     <Suspense fallback={<div className="p-6 text-center text-gray-500">加载中…</div>}>
       <WorkflowInstancesContent />
@@ -126,6 +132,7 @@ function WorkflowInstancesContent() {
           pageSize: INSTANCE_PAGE_SIZE,
         }),
         WorkflowApi.getInstanceStats({
+          businessKey: urlBusinessKey || undefined,
           processDefinitionKey: queryKeyword || undefined,
           status,
         }),
@@ -152,9 +159,8 @@ function WorkflowInstancesContent() {
       setTotal(instanceResponse.total ?? rows.length);
       setStats(statsResponse);
       setListError(false);
-    } catch (error) {
+    } catch {
       if (seq !== loadSeqRef.current) return;
-      console.error('Failed to load workflow instances:', error);
       message.error('加载工作流实例失败');
       // 接口失败 ≠ 没有实例：必须显示错误态，并清掉上一次的列表与统计，
       // 避免「空列表 + 旧统计」互相矛盾，误导运维判断。

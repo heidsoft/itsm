@@ -8,7 +8,16 @@ import { httpClient } from './http-client';
 // 使用 any 类型避免导入错误
 type User = any;
 type Department = any;
-type Tag = any;
+export interface OrganizationTag {
+  id: number;
+  name: string;
+  code: string;
+  description: string;
+  color: string;
+  tenantId: number;
+  createdAt: string;
+  updatedAt: string;
+}
 type AuditLog = any;
 
 export class CommonApi {
@@ -50,8 +59,10 @@ export class CommonApi {
   /**
    * 获取标签列表
    */
-  static async getTags(): Promise<Tag[]> {
-    return httpClient.get('/api/v1/tags');
+  static async getTags(): Promise<OrganizationTag[]> {
+    const items = await httpClient.get<OrganizationTag[]>('/api/v1/tags');
+    if (!Array.isArray(items)) throw new Error('组织标签响应格式错误');
+    return items;
   }
 
   /**

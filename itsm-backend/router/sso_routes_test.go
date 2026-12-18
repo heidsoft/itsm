@@ -363,6 +363,13 @@ func TestSetupRoutes_SSOBindAndUnbindRoundTrip(t *testing.T) {
 	_, err = ssoService.CreateProvider(ctx, tenant.ID, idp.createProviderRequest("mock"))
 	require.NoError(t, err)
 
+	// 提供方编码只在租户内唯一，租户 B 的同名配置不得阻断 A 的绑定或解绑。
+	otherTenant := client.Tenant.Create().SetName("Other").SetCode("other-bind").SetDomain("other-bind.example.com").SetStatus("active").SaveX(ctx)
+	otherProvider, err := ssoService.CreateProvider(ctx, otherTenant.ID, idp.createProviderRequest("mock"))
+	require.NoError(t, err)
+	otherUser := client.User.Create().SetUsername("other-bind").SetEmail("other-bind@example.com").SetName("Other").SetPasswordHash("unused").SetTenantID(otherTenant.ID).SetActive(true).SaveX(ctx)
+	otherBinding := client.SSOIdentity.Create().SetTenantID(otherTenant.ID).SetUserID(otherUser.ID).SetProviderID(otherProvider.ID).SetSubject("other-subject").SaveX(ctx)
+
 	token, err := middleware.GenerateAccessToken(sessionUser.ID, sessionUser.Username, string(sessionUser.Role), tenant.ID, "sso-router-secret", 15*time.Minute)
 	require.NoError(t, err)
 
@@ -415,6 +422,12 @@ func TestSetupRoutes_SSOBindAndUnbindRoundTrip(t *testing.T) {
 	// 上面 GET identities 带了 cookie，此处不带就是测试自身的疏漏。
 	unbindResponse := postJSONWithToken(t, router, "/api/v1/auth/sso/unbind", map[string]string{"provider": "mock"}, token)
 	require.Equal(t, http.StatusOK, unbindResponse.Code, unbindResponse.Body.String())
+
+	require.True(t, client.SSOIdentity.GetX(ctx, otherBinding.ID).UserID == otherUser.ID)
+	var envelope struct{ Code int }
+	require.NoError(t, json.Unmarshal(unbindResponse.Body.Bytes(), &envelope))
+	require.Zero(t, envelope.Code)
+	require.NotContains(t, unbindResponse.Body.String(), "other-subject")
 
 	identitiesResponse2 := httptest.NewRecorder()
 	router.ServeHTTP(identitiesResponse2, identitiesRequest)

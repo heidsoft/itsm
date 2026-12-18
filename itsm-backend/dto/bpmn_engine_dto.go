@@ -102,6 +102,7 @@ type ListProcessInstancesRequest struct {
 // StartDate/EndDate 的 wire 格式尚未收敛，保持不绑定：按时间过滤当前不生效，
 // 但不会因为猜错格式把统计请求变成 400。
 type InstanceStatisticsRequest struct {
+	BusinessKey          string     `form:"businessKey" json:"businessKey"`
 	ProcessDefinitionKey string     `form:"processDefinitionKey" json:"processDefinitionKey"`
 	Status               string     `form:"status" json:"status"`
 	TenantID             int        `form:"-" json:"tenantId"`

@@ -230,10 +230,7 @@ func (p *Prober) HealthFor(ctx context.Context, key string, tenantID int) *Healt
 		health.CheckedAt = status.CheckedAt
 		if !status.OK {
 			health.OK = false
-			health.Reason = status.Message
-			if health.Reason == "" {
-				health.Reason = "连接器健康检查失败"
-			}
+			health.Reason = "连接器健康检查失败"
 		}
 	case key == "identity.oidc":
 		configured, err := p.ssoConfigured(ctx, tenantID)
@@ -266,6 +263,6 @@ func (p *Prober) ssoConfigured(ctx context.Context, tenantID int) (bool, error) 
 		return false, nil
 	}
 	return p.client.SSOProvider.Query().
-		Where(ssoprovider.TenantIDEQ(tenantID), ssoprovider.EnabledEQ(true)).
+		Where(ssoprovider.TenantIDEQ(tenantID), ssoprovider.ProtocolEQ("oidc"), ssoprovider.EnabledEQ(true)).
 		Exist(ctx)
 }

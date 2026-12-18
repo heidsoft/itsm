@@ -68,8 +68,11 @@ func NewSSOService(
 //
 // bindUserID > 0 表示「已登录用户绑定外部身份」：state 记录该用户，
 // 回调时校验当前会话仍是同一人，避免把绑定流程变成登录流程。
-func (s *SSOService) Initiate(ctx context.Context, providerCode, tenantCode string, bindUserID int) (*dto.SSOInitiateResponse, error) {
-	provider, err := s.resolveProviderForLogin(ctx, providerCode, tenantCode)
+func (s *SSOService) Initiate(ctx context.Context, providerCode, tenantCode string, bindUserID, bindTenantID int) (*dto.SSOInitiateResponse, error) {
+	if bindUserID > 0 && bindTenantID <= 0 {
+		return nil, common.NewUnauthorizedError("绑定需要有效的租户身份")
+	}
+	provider, err := s.resolveProviderForLogin(ctx, providerCode, tenantCode, bindTenantID)
 	if err != nil {
 		return nil, err
 	}
@@ -82,7 +85,7 @@ func (s *SSOService) Initiate(ctx context.Context, providerCode, tenantCode stri
 
 	endpoints, err := s.oidc.resolveEndpoints(ctx, provider.ID, provider.Issuer, provider.AuthorizationEndpoint, provider.TokenEndpoint, provider.UserinfoEndpoint, provider.JwksURI)
 	if err != nil {
-		s.markProviderError(ctx, provider.ID, err)
+		s.markProviderError(ctx, provider)
 		return nil, common.NewBusinessError(common.ServiceUnavailableCode, fmt.Sprintf("提供方 %s 端点解析失败，请稍后重试或联系管理员", provider.Code), "")
 	}
 
@@ -147,7 +150,7 @@ func (s *SSOService) Callback(ctx context.Context, providerCode, code, state str
 	if err != nil {
 		return nil, fmt.Errorf("登录状态无效或已过期，请重新发起 SSO 登录")
 	}
-	provider, err := s.client.SSOProvider.Get(ctx, record.ProviderID)
+	provider, err := s.client.SSOProvider.Query().Where(ssoprovider.TenantIDEQ(record.TenantID), ssoprovider.IDEQ(record.ProviderID)).Only(ctx)
 	if err != nil {
 		return nil, fmt.Errorf("提供方不存在")
 	}
@@ -163,7 +166,7 @@ func (s *SSOService) Callback(ctx context.Context, providerCode, code, state str
 
 	identity, err := s.exchangeAndIdentify(ctx, provider, code, record)
 	if err != nil {
-		s.markProviderError(ctx, provider.ID, err)
+		s.markProviderError(ctx, provider)
 		return nil, err
 	}
 
@@ -194,7 +197,7 @@ func (s *SSOService) Callback(ctx context.Context, providerCode, code, state str
 		return nil, fmt.Errorf("生成刷新令牌失败")
 	}
 
-	if err := s.touchIdentity(ctx, provider.ID, userEntity.ID, identity); err != nil {
+	if err := s.touchIdentity(ctx, provider, userEntity.ID, identity); err != nil {
 		// 会话已签发，登录元数据写失败只记录：回滚会话比丢一条 last_login_at 更糟。
 		s.logger.Errorw("failed to record sso identity login", "user_id", userEntity.ID, "provider_id", provider.ID, "error", err)
 	}
@@ -211,7 +214,7 @@ func (s *SSOService) Callback(ctx context.Context, providerCode, code, state str
 
 // Bind 把已认证用户的会话绑定到外部身份。
 // sessionUserID 必须来自本请求的有效会话，且与 state 记录的一致。
-func (s *SSOService) Bind(ctx context.Context, sessionUserID int, providerCode, code, state string) error {
+func (s *SSOService) Bind(ctx context.Context, tenantID, sessionUserID int, providerCode, code, state string) error {
 	record, err := s.states.Consume(ctx, state)
 	if err != nil {
 		return fmt.Errorf("登录状态无效或已过期，请重新发起绑定")
@@ -219,10 +222,10 @@ func (s *SSOService) Bind(ctx context.Context, sessionUserID int, providerCode, 
 	if record.Mode != "bind" || record.BindUserID <= 0 {
 		return fmt.Errorf("该 state 不属于绑定流程")
 	}
-	if record.BindUserID != sessionUserID {
+	if tenantID <= 0 || record.TenantID != tenantID || record.BindUserID != sessionUserID {
 		return fmt.Errorf("会话与绑定请求不匹配，请重新发起绑定")
 	}
-	provider, err := s.client.SSOProvider.Get(ctx, record.ProviderID)
+	provider, err := s.client.SSOProvider.Query().Where(ssoprovider.TenantIDEQ(record.TenantID), ssoprovider.IDEQ(record.ProviderID)).Only(ctx)
 	if err != nil {
 		return fmt.Errorf("提供方不存在")
 	}
@@ -233,18 +236,18 @@ func (s *SSOService) Bind(ctx context.Context, sessionUserID int, providerCode, 
 		return fmt.Errorf("提供方 %s 已停用", provider.Code)
 	}
 
-	identity, err := s.exchangeAndIdentify(ctx, provider, code, record)
-	if err != nil {
-		s.markProviderError(ctx, provider.ID, err)
-		return err
-	}
-
-	sessionUser, err := s.client.User.Get(ctx, sessionUserID)
+	sessionUser, err := s.client.User.Query().Where(user.IDEQ(sessionUserID), user.TenantIDEQ(tenantID)).Only(ctx)
 	if err != nil {
 		return fmt.Errorf("用户不存在")
 	}
 	if sessionUser.TenantID != provider.TenantID {
 		return fmt.Errorf("不能绑定其他租户的提供方")
+	}
+
+	identity, err := s.exchangeAndIdentify(ctx, provider, code, record)
+	if err != nil {
+		s.markProviderError(ctx, provider)
+		return err
 	}
 
 	// 该外部身份已被同租户其他用户占用时拒绝：静默改绑会把原主人的登录路径偷走。
@@ -258,7 +261,7 @@ func (s *SSOService) Bind(ctx context.Context, sessionUserID int, providerCode, 
 		return fmt.Errorf("查询绑定关系失败")
 	}
 
-	if _, err := s.upsertIdentity(ctx, provider.ID, sessionUserID, identity); err != nil {
+	if _, err := s.upsertIdentity(ctx, provider, sessionUserID, identity); err != nil {
 		return fmt.Errorf("保存绑定关系失败: %w", err)
 	}
 	s.logger.Infow("sso identity bound", "user_id", sessionUserID, "provider_id", provider.ID, "subject", maskSubject(identity.Subject))
@@ -266,27 +269,38 @@ func (s *SSOService) Bind(ctx context.Context, sessionUserID int, providerCode, 
 }
 
 // Unbind 删除当前用户与指定提供方的绑定。
-func (s *SSOService) Unbind(ctx context.Context, sessionUserID int, providerCode string) error {
-	provider, err := s.resolveProviderByCode(ctx, providerCode)
+func (s *SSOService) Unbind(ctx context.Context, tenantID, sessionUserID int, providerCode string) error {
+	code := strings.TrimSpace(providerCode)
+	if tenantID <= 0 || sessionUserID <= 0 {
+		return common.NewUnauthorizedError("缺少登录身份")
+	}
+	if code == "" {
+		return common.NewBusinessError(common.ParamErrorCode, "缺少提供方编码", "")
+	}
+	// 禁用提供方后仍允许用户解除历史绑定。
+	provider, err := s.client.SSOProvider.Query().Where(ssoprovider.TenantIDEQ(tenantID), ssoprovider.CodeEQ(code)).Only(ctx)
+	if ent.IsNotFound(err) {
+		return common.NewBusinessError(common.NotFoundCode, "尚未绑定该提供方", "")
+	}
 	if err != nil {
-		return err
+		return common.NewBusinessError(common.InternalErrorCode, "查询提供方失败", "")
 	}
 	affected, err := s.client.SSOIdentity.Delete().
-		Where(ssoidentity.TenantIDEQ(mustUserTenant(ctx, s, sessionUserID)), ssoidentity.ProviderIDEQ(provider.ID), ssoidentity.UserIDEQ(sessionUserID)).
+		Where(ssoidentity.TenantIDEQ(tenantID), ssoidentity.ProviderIDEQ(provider.ID), ssoidentity.UserIDEQ(sessionUserID)).
 		Exec(ctx)
 	if err != nil {
-		return fmt.Errorf("解除绑定失败")
+		return common.NewBusinessError(common.InternalErrorCode, "解除绑定失败", "")
 	}
 	if affected == 0 {
-		return fmt.Errorf("尚未绑定该提供方")
+		return common.NewBusinessError(common.NotFoundCode, "尚未绑定该提供方", "")
 	}
-	s.logger.Infow("sso identity unbound", "user_id", sessionUserID, "provider_id", provider.ID)
+	s.logger.Infow("sso identity unbound", "tenant_id", tenantID, "user_id", sessionUserID, "provider_id", provider.ID)
 	return nil
 }
 
 // ListIdentities 返回当前用户的全部身份绑定。
-func (s *SSOService) ListIdentities(ctx context.Context, sessionUserID int) ([]dto.SSOIdentityResponse, error) {
-	sessionUser, err := s.client.User.Get(ctx, sessionUserID)
+func (s *SSOService) ListIdentities(ctx context.Context, tenantID, sessionUserID int) ([]dto.SSOIdentityResponse, error) {
+	sessionUser, err := s.client.User.Query().Where(user.IDEQ(sessionUserID), user.TenantIDEQ(tenantID)).Only(ctx)
 	if err != nil {
 		return nil, fmt.Errorf("用户不存在")
 	}
@@ -303,7 +317,7 @@ func (s *SSOService) ListIdentities(ctx context.Context, sessionUserID int) ([]d
 	for _, identity := range identities {
 		providerIDs = append(providerIDs, identity.ProviderID)
 	}
-	providers, err := s.client.SSOProvider.Query().Where(ssoprovider.IDIn(providerIDs...)).All(ctx)
+	providers, err := s.client.SSOProvider.Query().Where(ssoprovider.TenantIDEQ(sessionUser.TenantID), ssoprovider.IDIn(providerIDs...)).All(ctx)
 	if err != nil {
 		return nil, fmt.Errorf("查询提供方失败")
 	}
@@ -399,7 +413,7 @@ func (s *SSOService) resolveUser(ctx context.Context, provider *ent.SSOProvider,
 		return nil, false, fmt.Errorf("查询身份绑定失败")
 	}
 	if err == nil {
-		userEntity, userErr := s.client.User.Get(ctx, binding.UserID)
+		userEntity, userErr := s.client.User.Query().Where(user.IDEQ(binding.UserID), user.TenantIDEQ(provider.TenantID)).Only(ctx)
 		if userErr != nil {
 			return nil, false, fmt.Errorf("绑定的本地用户不存在，请联系管理员")
 		}
@@ -417,7 +431,7 @@ func (s *SSOService) resolveUser(ctx context.Context, provider *ent.SSOProvider,
 			Where(user.EmailEQ(identity.Email), user.TenantIDEQ(provider.TenantID)).
 			Only(ctx)
 		if emailErr == nil {
-			if _, upsertErr := s.upsertIdentity(ctx, provider.ID, existing.ID, identity); upsertErr != nil {
+			if _, upsertErr := s.upsertIdentity(ctx, provider, existing.ID, identity); upsertErr != nil {
 				s.logger.Errorw("failed to auto-link sso identity by verified email", "user_id", existing.ID, "error", upsertErr)
 			}
 			return existing, false, nil
@@ -437,7 +451,7 @@ func (s *SSOService) resolveUser(ctx context.Context, provider *ent.SSOProvider,
 	if provisionErr != nil {
 		return nil, false, provisionErr
 	}
-	if _, upsertErr := s.upsertIdentity(ctx, provider.ID, userEntity.ID, identity); upsertErr != nil {
+	if _, upsertErr := s.upsertIdentity(ctx, provider, userEntity.ID, identity); upsertErr != nil {
 		s.logger.Errorw("failed to persist sso identity after provisioning", "user_id", userEntity.ID, "error", upsertErr)
 	}
 	return userEntity, true, nil
@@ -545,19 +559,16 @@ func (s *SSOService) checkEmailDomain(provider *ent.SSOProvider, email string) e
 }
 
 // upsertIdentity 写入或刷新绑定（同一用户+提供方只保留一条）。
-func (s *SSOService) upsertIdentity(ctx context.Context, providerID, userID int, identity *oidcIdentity) (*ent.SSOIdentity, error) {
-	provider, err := s.client.SSOProvider.Get(ctx, providerID)
-	if err != nil {
-		return nil, err
-	}
+func (s *SSOService) upsertIdentity(ctx context.Context, provider *ent.SSOProvider, userID int, identity *oidcIdentity) (*ent.SSOIdentity, error) {
+
 	existing, err := s.client.SSOIdentity.Query().
-		Where(ssoidentity.TenantIDEQ(provider.TenantID), ssoidentity.UserIDEQ(userID), ssoidentity.ProviderIDEQ(providerID)).
+		Where(ssoidentity.TenantIDEQ(provider.TenantID), ssoidentity.UserIDEQ(userID), ssoidentity.ProviderIDEQ(provider.ID)).
 		Only(ctx)
 	if err != nil && !ent.IsNotFound(err) {
 		return nil, err
 	}
 	if err == nil {
-		return s.client.SSOIdentity.UpdateOneID(existing.ID).
+		return s.client.SSOIdentity.UpdateOneID(existing.ID).Where(ssoidentity.TenantIDEQ(provider.TenantID), ssoidentity.UserIDEQ(userID), ssoidentity.ProviderIDEQ(provider.ID)).
 			SetSubject(identity.Subject).
 			SetExternalUsername(identity.PreferredUsername).
 			SetExternalEmail(identity.Email).
@@ -565,7 +576,7 @@ func (s *SSOService) upsertIdentity(ctx context.Context, providerID, userID int,
 	}
 	return s.client.SSOIdentity.Create().
 		SetTenantID(provider.TenantID).
-		SetProviderID(providerID).
+		SetProviderID(provider.ID).
 		SetUserID(userID).
 		SetSubject(identity.Subject).
 		SetExternalUsername(identity.PreferredUsername).
@@ -573,21 +584,18 @@ func (s *SSOService) upsertIdentity(ctx context.Context, providerID, userID int,
 		Save(ctx)
 }
 
-func (s *SSOService) touchIdentity(ctx context.Context, providerID, userID int, identity *oidcIdentity) error {
-	provider, err := s.client.SSOProvider.Get(ctx, providerID)
-	if err != nil {
-		return err
-	}
-	_, err = s.client.SSOIdentity.Update().
-		Where(ssoidentity.TenantIDEQ(provider.TenantID), ssoidentity.ProviderIDEQ(providerID), ssoidentity.SubjectEQ(identity.Subject)).
+func (s *SSOService) touchIdentity(ctx context.Context, provider *ent.SSOProvider, userID int, identity *oidcIdentity) error {
+
+	_, err := s.client.SSOIdentity.Update().
+		Where(ssoidentity.TenantIDEQ(provider.TenantID), ssoidentity.ProviderIDEQ(provider.ID), ssoidentity.UserIDEQ(userID), ssoidentity.SubjectEQ(identity.Subject)).
 		SetLastLoginAt(time.Now()).
 		Save(ctx)
 	return err
 }
 
-func (s *SSOService) markProviderError(ctx context.Context, providerID int, cause error) {
-	if _, err := s.client.SSOProvider.UpdateOneID(providerID).SetStatus("error").SetLastError(truncateForLog(cause.Error(), 500)).Save(ctx); err != nil {
-		s.logger.Errorw("failed to mark sso provider error", "provider_id", providerID, "error", err)
+func (s *SSOService) markProviderError(ctx context.Context, provider *ent.SSOProvider) {
+	if _, err := s.client.SSOProvider.Update().Where(ssoprovider.IDEQ(provider.ID), ssoprovider.TenantIDEQ(provider.TenantID)).SetStatus("error").SetLastError("OIDC 请求失败，请核对身份提供方配置与可用性").Save(ctx); err != nil {
+		s.logger.Errorw("failed to mark sso provider error", "provider_id", provider.ID, "tenant_id", provider.TenantID, "error_class", "status_update_failed")
 	}
 }
 
@@ -618,13 +626,16 @@ func (s *SSOService) loginUserResponse(userEntity *ent.User) *dto.LoginUserRespo
 // resolveProviderForLogin 按编码解析启用中的提供方。
 // 未指定租户时全局匹配，命中多个启用中的同编码提供方则拒绝（fail-closed），
 // 与「用户名跨租户重名必须消歧」同一口径。
-func (s *SSOService) resolveProviderForLogin(ctx context.Context, providerCode, tenantCode string) (*ent.SSOProvider, error) {
+func (s *SSOService) resolveProviderForLogin(ctx context.Context, providerCode, tenantCode string, bindTenantID int) (*ent.SSOProvider, error) {
 	code := strings.TrimSpace(providerCode)
 	if code == "" {
 		code = "default"
 	}
 	query := s.client.SSOProvider.Query().Where(ssoprovider.CodeEQ(code), ssoprovider.EnabledEQ(true))
-	if strings.TrimSpace(tenantCode) != "" {
+	if bindTenantID > 0 {
+		// 已登录用户只能发起本租户绑定，不允许请求体选择其他租户。
+		query = query.Where(ssoprovider.TenantIDEQ(bindTenantID))
+	} else if strings.TrimSpace(tenantCode) != "" {
 		tenantEntity, err := s.client.Tenant.Query().Where(tenant.CodeEQ(tenantCode)).Only(ctx)
 		if err != nil {
 			return nil, common.NewBusinessError(common.NotFoundCode, "租户不存在", "")
@@ -643,41 +654,6 @@ func (s *SSOService) resolveProviderForLogin(ctx context.Context, providerCode, 
 	default:
 		return nil, common.NewBusinessError(common.BadRequestCode, fmt.Sprintf("提供方编码 %s 在多个租户下启用，请携带租户编码后重试", code), "")
 	}
-}
-
-func (s *SSOService) resolveProviderByCode(ctx context.Context, providerCode string) (*ent.SSOProvider, error) {
-	code := strings.TrimSpace(providerCode)
-	if code == "" {
-		return nil, fmt.Errorf("缺少提供方编码")
-	}
-	providers, err := s.client.SSOProvider.Query().Where(ssoprovider.CodeEQ(code)).Order(ent.Asc(ssoprovider.FieldID)).All(ctx)
-	if err != nil {
-		return nil, fmt.Errorf("查询提供方失败")
-	}
-	switch len(providers) {
-	case 0:
-		return nil, fmt.Errorf("SSO 提供方 %s 不存在", code)
-	case 1:
-		return providers[0], nil
-	default:
-		return nil, fmt.Errorf("提供方编码 %s 在多个租户下存在，请联系管理员", code)
-	}
-}
-
-// mustUserTenant 读取用户租户；用户已由调用方会话保证存在。
-func mustUserTenant(ctx context.Context, s *SSOService, userID int) int {
-	userEntity, err := s.client.User.Get(ctx, userID)
-	if err != nil {
-		return 0
-	}
-	return userEntity.TenantID
-}
-
-func truncateForLog(s string, max int) string {
-	if len(s) <= max {
-		return s
-	}
-	return s[:max] + "…"
 }
 
 func maskSubject(subject string) string {

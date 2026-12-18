@@ -1,4 +1,8 @@
 import React from 'react';
+import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
+jest.mock('@/lib/store/auth-store', () => ({
+  useAuthStore: () => ({ user: { id: 5, tenantId: 7 } }),
+}));
 import { render, screen, waitFor } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
 import { App } from 'antd';
@@ -53,7 +57,7 @@ import { serviceRequestAPI } from '@/lib/api/service-request-api';
 async function renderPage() {
   render(
     <App>
-      <ServiceRequestsPage />
+      <QueryClientProvider client={new QueryClient()}><ServiceRequestsPage /></QueryClientProvider>
     </App>
   );
   await waitFor(() => expect(serviceRequestAPI.getUserServiceRequests).toHaveBeenCalled());
@@ -80,4 +84,23 @@ describe('服务请求列表创建入口', () => {
 
     expect(screen.queryByRole('button', { name: /新建服务请求/ })).not.toBeInTheDocument();
   });
+});
+
+it('审批收件箱可以翻到第二页，统计读取服务器总数', async () => {
+  const pending = serviceRequestAPI.getPendingApprovals as jest.Mock;
+  pending.mockResolvedValue({ items: [{ id: 22, requestNumber: 'SR22' }], total: 21 });
+  await renderPage();
+  await userEvent.click(await screen.findByRole('tab', { name: /待我审批.*21/ }));
+  await userEvent.click(await screen.findByTitle('2'));
+  await waitFor(() => expect(pending).toHaveBeenCalledWith({ page: 2, pageSize: 20 }));
+  expect(serviceRequestAPI.getUserServiceRequests).toHaveBeenCalledWith(
+    { page: 1, pageSize: 1, status: 'delivered' });
+});
+
+it('审批失败不显示零待办且能重试', async () => {
+  const pending = serviceRequestAPI.getPendingApprovals as jest.Mock;
+  pending.mockRejectedValueOnce(new Error('offline'));
+  await renderPage();
+  await userEvent.click(await screen.findByText('重试审批'));
+  await waitFor(() => expect(screen.queryByText('审批收件箱加载失败')).toBeNull());
 });

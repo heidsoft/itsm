@@ -1,7 +1,10 @@
 'use client';
 
+import { useQuery } from '@tanstack/react-query';
+import { CommonApi, type OrganizationTag } from '@/lib/api/common-api';
+import { useAuthStore } from '@/lib/store/auth-store';
 import React, { useState, useEffect } from 'react';
-import { App, Button, ColorPicker, Form, Input, Modal, Space, Switch, Table, Tag } from 'antd';
+import { Alert, Segmented, App, Button, ColorPicker, Form, Input, Modal, Space, Switch, Table, Tag } from 'antd';
 import { Pencil, Plus, RefreshCw, Trash2 } from 'lucide-react';
 import { PageContainer } from '@/app/components/PageContainer';
 import { usePermissions } from '@/lib/hooks/use-permissions';
@@ -32,6 +35,57 @@ function toHex(value: unknown): string | undefined {
 }
 
 export default function TagsPage() {
+  const { currentTenant, user } = useAuthStore();
+  const tenantId = currentTenant?.id ?? user?.tenantId;
+  const { hasPermission } = usePermissions();
+  const [view, setView] = useState('ticket');
+  if (!tenantId || !user?.id || !hasPermission(PERM.ticket_tag.read)) {
+    return <Alert type="warning" title="当前账户无权读取标签" />;
+  }
+  const scope = `${tenantId}:${user.id}`;
+  return (
+    <>
+      <Segmented className="mx-6 mt-4" value={view} onChange={setView}
+        options={[{ label: '工单标签', value: 'ticket' }, { label: '组织标签', value: 'organization' }]} />
+      {view === 'ticket'
+        ? <ScopedView key={scope} />
+        : <OrganizationTags key={scope} tenantId={tenantId} actorId={user.id} />}
+    </>
+  );
+}
+
+function OrganizationTags({ tenantId, actorId }: { tenantId: number; actorId: number }) {
+  const [search, setSearch] = useState('');
+  const { data, isFetching, isError, refetch } = useQuery({
+    queryKey: ['organization-tags', tenantId, actorId],
+    queryFn: () => CommonApi.getTags(),
+    retry: false,
+  });
+  const keyword = search.trim().toLowerCase();
+  const rows = data?.filter(tag =>
+    [tag.name, tag.code, tag.description].some(value => value?.toLowerCase().includes(keyword))
+  );
+  return (
+    <PageContainer header={{ title: '组织标签查询' }}
+      extra={<Button onClick={() => void refetch()} loading={isFetching}>刷新组织标签</Button>}>
+      <p className="mb-3">组织标签用于项目、应用和部门等资源。此处仅供查询，工单标签可在另一页签维护。</p>
+      <Input className="mb-3" placeholder="搜索名称、编码或描述" allowClear
+        value={search} onChange={event => setSearch(event.target.value)} />
+      {isError ? <Alert type="error" title="组织标签加载失败，请刷新重试" /> : (
+        <Table<OrganizationTag> rowKey="id" loading={isFetching} dataSource={rows}
+          pagination={{ defaultPageSize: 20, hideOnSinglePage: true }}
+          locale={{ emptyText: keyword ? '没有匹配的组织标签' : '当前租户暂无组织标签' }}
+          columns={[
+            { title: '名称', dataIndex: 'name' },
+            { title: '编码', dataIndex: 'code' },
+            { title: '描述', dataIndex: 'description' },
+          ]} />
+      )}
+    </PageContainer>
+  );
+}
+
+function ScopedView() {
   const { t } = useI18n();
   const { message, modal } = App.useApp();
   const { hasPermission } = usePermissions();
@@ -199,7 +253,7 @@ export default function TagsPage() {
   return (
     <PageContainer
       header={{
-        title: '全局标签管理',
+        title: '工单标签管理',
         breadcrumb: { items: [{ title: '首页' }, { title: '系统管理' }, { title: '标签管理' }] },
       }}
       extra={[

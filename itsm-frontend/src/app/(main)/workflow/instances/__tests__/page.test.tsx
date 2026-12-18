@@ -15,8 +15,10 @@ import WorkflowInstancesPage from '../page';
 import { WorkflowApi } from '@/lib/api/workflow-api';
 import type { WorkflowInstance } from '@/types/workflow';
 
+let mockSearch = '';
+
 jest.mock('next/navigation', () => ({
-  useSearchParams: () => new URLSearchParams(),
+  useSearchParams: () => new URLSearchParams(mockSearch),
 }));
 
 jest.mock('@/lib/api/workflow-api', () => ({
@@ -55,9 +57,19 @@ const renderPage = () =>
 
 describe('WorkflowInstancesPage 交互', () => {
   beforeEach(() => {
+    mockSearch = '';
     jest.clearAllMocks();
     mockGetInstances.mockResolvedValue({ instances: [], total: 0 });
     mockGetInstanceStats.mockResolvedValue(emptyStats);
+  });
+
+  it('列表与统计均按当前业务单据查询', async () => {
+    mockSearch = 'businessKey=service%3A42';
+    renderPage();
+    await waitFor(() => expect(mockGetInstanceStats).toHaveBeenCalledWith(
+      expect.objectContaining({ businessKey: 'service:42' })
+    ));
+    expect(mockGetInstances).toHaveBeenCalledWith(expect.objectContaining({ businessKey: 'service:42' }));
   });
 
   it('连续输入关键字只在停顿后查询一次（请求防抖）', async () => {
