@@ -23,6 +23,8 @@
   - **④ CI 实测暴露的两处「接上了但没跑」**（PR #323 首轮，均为本轮引入、已修）：① `backend-ci/Lint` 红在 `check-shell-var-boundary.sh`——`scripts/prepare-release.sh` 里 `$COMPLETENESS_CHECKER` 紧跟中文逗号，bash 把中文字节当作变量名的一部分，`set -u` 下抛 unbound variable 并掩盖真实失败；改 `${COMPLETENESS_CHECKER}` 定界后转绿（第二轮 `Lint`/`Test`/`Build`/`Frontend` 全 SUCCESS）。② `Version Truth` job 的日志里 `##[group]Run` 只有四步，**新接的完备性守卫与两个守卫测试根本没执行**——根因是 `check-version-consistency.js --strict` 在 tag 未创建时 exit 1，GitHub Actions 立即中止该 job；修法=把会失败的检查移到 job 最后，既有的红不因调序而消失，只是不再掩盖其它检查。
   - 验证：能力矩阵整包绿（`go test ./handlers/capability/`）；脚本守卫测试 152/152 全绿（新增完备性守卫 7 例 + 版本守卫 2 例回归）；三路反向中和（能力基线日期判定 / 商业契约同源判定 / 版本表面对齐判定）各自精确红、互不干扰，`cp`+`cmp` 逐字恢复；假绿路径反向注入后 5 例精确红、恢复后 7/7 绿。零 schema / 迁移 / 路由 / 权限码 / API 契约 / 前端变更。
 
+- **Fix（工单视图 creator 富化跨租身份泄漏，QA-0352 / V4.0 r111）**：工单视图列表与详情的创建人展示走裸 `User.Get(ctx, id)` 按主键反查、eager-load `WithCreator()` 无租户谓词，而 `created_by` 是指向 User 主键的裸 FK（只保证用户存在、不保证与视图同租）。历史跨租写入、主键复用或身份上下文错配可留下「tenant_id=A 但 created_by=他租用户」的共享视图，同租读者即可看到他租用户的姓名、邮箱、登录名与角色。统一收敛到 `scopedCreator`：`User.Query().Where(ID, 请求租户).Only`，查不到留空并告警；eager-load 同步限定请求租户。`createdBy` 裸 ID 口径与响应字段集合不变。零 schema / 迁移 / 路由 / 权限码 / API 契约 / 前端变更。详见[产品审计](./docs/audit/product-audit.md) §25。
+
 ## [1.6.74] - 2026-12-17
 
 ### 发布说明
