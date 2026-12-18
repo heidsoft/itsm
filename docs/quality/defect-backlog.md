@@ -694,3 +694,21 @@ fix(incident): keep business recovery confirmation retryable)
 - **CI 实证（PR #323）**：首轮 `backend-ci/Lint` FAIL——红在 `scripts/static-gates/check-shell-var-boundary.sh`：`scripts/prepare-release.sh:159: $COMPLETENESS_CHECKER` 的中文逗号被 bash 当作变量名的一部分，`set -u` 下抛 unbound variable 掩盖真实失败（本轮引入）；改 `${COMPLETENESS_CHECKER}` 定界后第二轮 `Lint` SUCCESS、`Test` SUCCESS（核心修复在 CI 上确认生效）、`Build`/`Frontend`/`Fresh install`/`GA Gate` 全绿。首轮 `Version Truth` 的 job 日志里 `##[group]Run` 只有四步——**新接的完备性守卫与两个守卫测试根本没跑**：根因是 `check-version-consistency.js --strict` 在 tag 未创建时 exit 1，GitHub Actions 立即中止 job，其后步骤未执行；修法=把会失败的检查移到 job 最后（既有的红不因调序消失，只是不再掩盖其它检查）。
 
 - **未闭合（需人工审批）**：`v1.6.74` tag 仍未创建 → `docs / Version Truth` 在打 tag 前必然仍红。打 tag 属发布动作，按协议不擅自执行；执行后需复核 main 上该 job 转绿。
+
+## QA-0351 — 知识文章作者名富化未限定租户，读面跨租身份泄漏（P1，读面跨租身份泄漏）
+
+- **严重程度**：P1（P0-04 租户数据边界 + 「API 200 但返回他租身份」；不破坏数据正确性，但把另一租户的自然人姓名暴露给本租用户）。
+- **影响范围**：`itsm-backend/handlers/knowledge/repository_impl.go` 的 `userDisplayNames`，共 6 处调用点，覆盖知识域三处读面：`Get`（详情）、`List`（列表）、`ListVersions` / `GetVersion`（版本历史）。对应接口 `GET /api/v1/knowledge/articles/:id`、`GET /api/v1/knowledge/articles`、`GET /api/v1/knowledge/articles/:id/versions`。
+- **复现步骤**：① 建租户 A 与租户 B，B 下有用户 `victim`（姓名如「他租机密姓名」）；② 在 A 下造一篇知识文章，`author_id` 指�� B 的 `victim`（历史脏数据：跨租导入 / 数据修复遗留；`author_id` 是无 FK edge 的裸整数字段，只保证用户存在、不保证与文章同租）；③ 以 A 的身份 `GET /api/v1/knowledge/articles/:id`；④ 修复前响应的 `authorName` 回显「他租机密姓名」；⑤ 列表与版本历史读面同样回显。
+- **根因**：`userDisplayNames` 原实现是 `r.client.User.Query().Where(user.IDIn(ids...)).All(ctx)`——**只有 ID 谓词，没有租户谓词**。与 `handlers/ticket_comment`（`WithUser()` 未加租户谓词、兜底反查用裸 `User.Get`）、`handlers/ticket_attachment` 完全同构（该族已由 PR #327 / QA-0350 修复，**知识域未被覆盖**）。
+- **写入路径核查（已确认无缺口）**：`dto.CreateKnowledgeArticleRequest` **不含** `authorId`，handler 由认证上下文注入 `AuthorID: userID`；`UpdateKnowledgeArticleRequest` 同样不含 `authorId`；版本表 `author_id` 取自文章的 `AuthorID`。因此**客户端无法直接写入他租作者**，残留风险仅来自历史脏数据。
+- **修复**：`userDisplayNames` 增加 `tenantID` 参数并加 `user.TenantIDEQ(tenantID)`；他租作者一律视为查不到（展示名退化为空串由前端兜底），**不回退到无租户谓词的主键查询**；`tenantID<=0`（缺租户上下文）时直接返回空映射，不猜归属。5 处调用点按所在函数的租户参数传入（`Create` 用 `a.TenantID`，其余用函数参数 `tenantID`）。
+- **涉及代码**：`itsm-backend/handlers/knowledge/repository_impl.go`（`userDisplayNames` 加租户谓词 + 5 处调用点传租户）、`itsm-backend/handlers/knowledge/author_tenant_scope_test.go`（新增）。零 schema / 迁移 / 路由 / 权限码 / API 契约 / 前端变更。
+- **回归用例（6 例，四类断言齐备）**：
+  1. **跨租负向**：`TestAuthorDisplayName_ExcludesForeignTenantAuthor`——脏数据下 `authorName` 必须为空，不得含他租用户名；
+  2. **同租正向**：`TestAuthorDisplayName_KeepsSameTenantAuthor`——同租作者名必须回填为「本租作者」（防「一律清空」的假修复）；
+  3. **列表读面负向 + 正控制**：`TestAuthorDisplayName_ListExcludesForeignTenantAuthor`——批量富化不得让一个他租作者污染整页，且本租作者仍须出现；
+  4. **无副作用断言**：`TestAuthorDisplayName_ReadHasNoSideEffect`——读文章前后文章数与用户数不变（纯读）；
+  5. **历史脏数据不被静默改写**：`TestForeignTenantAuthorRowIsNotMutated`——读面不得改写存量 `author_id`，他租用户记录本身必须完好（不做无审计的破坏性「清理」）；
+  6. **版本历史读面负向**：`TestAuthorDisplayName_VersionListExcludesForeignTenantAuthor`——版本表无 `tenant_id`（租户经 `article_id` 间接确定），该路径同样必须收窄。
+- **验收证据**：修复后 6/6 绿；**反向中和**（移除 `user.TenantIDEQ(tenantID)` 谓词并保持可编译）后 3 例负例精确红（「他租作者姓名不得回显」「列表读面不得回显」「版本列表不得回显」）、3 例正控制仍绿，判别力独立；`cp` + `cmp` 逐字恢复（`BYTE_IDENTICAL`）、哨兵计数 0；`go test ./handlers/knowledge/ -count=1` 整包绿；`go test ./internal/layering/` 棘轮绿（新增测试在 handlers 域下，不计入 `shared_services_go_files` 棘轮）；`go vet` 零输出；整目录 `gofumpt -l .` 对本次两个文件零漂移。

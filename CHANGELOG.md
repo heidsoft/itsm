@@ -23,6 +23,8 @@
   - **④ CI 实测暴露的两处「接上了但没跑」**（PR #323 首轮，均为本轮引入、已修）：① `backend-ci/Lint` 红在 `check-shell-var-boundary.sh`——`scripts/prepare-release.sh` 里 `$COMPLETENESS_CHECKER` 紧跟中文逗号，bash 把中文字节当作变量名的一部分，`set -u` 下抛 unbound variable 并掩盖真实失败；改 `${COMPLETENESS_CHECKER}` 定界后转绿（第二轮 `Lint`/`Test`/`Build`/`Frontend` 全 SUCCESS）。② `Version Truth` job 的日志里 `##[group]Run` 只有四步，**新接的完备性守卫与两个守卫测试根本没执行**——根因是 `check-version-consistency.js --strict` 在 tag 未创建时 exit 1，GitHub Actions 立即中止该 job；修法=把会失败的检查移到 job 最后，既有的红不因调序而消失，只是不再掩盖其它检查。
   - 验证：能力矩阵整包绿（`go test ./handlers/capability/`）；脚本守卫测试 152/152 全绿（新增完备性守卫 7 例 + 版本守卫 2 例回归）；三路反向中和（能力基线日期判定 / 商业契约同源判定 / 版本表面对齐判定）各自精确红、互不干扰，`cp`+`cmp` 逐字恢复；假绿路径反向注入后 5 例精确红、恢复后 7/7 绿。零 schema / 迁移 / 路由 / 权限码 / API 契约 / 前端变更。
 
+- **Fix（知识文章作者名富化未限定租户 / 读面跨租身份泄漏，V4.0 r110 / QA-0351）**：知识域仓储层的 `userDisplayNames` 批量补齐作者展示名时只按 `user.IDIn(ids...)` 查用户，**没有租户谓词**。`author_id` 是指向 User 主键的裸整数字段，只保证用户存在、不保证与文章同租；历史脏数据（跨租导入 / 数据修复遗留）会让本租文章的 `author_id` 指向他租用户，于是把他租用户的姓名回显进本租文章的作者列——一条**读面跨租身份泄漏**路径，详情、列表与版本历史三处读面均受影响。与 `handlers/ticket_comment`、`handlers/ticket_attachment` 同构（PR #327 / QA-0350 已修该族，知识域尚未覆盖）。修复=富化查询加 `user.TenantIDEQ(tenantID)`，他租作者一律视为查不到（展示名退化为空串由前端兜底），并对 `tenantID<=0` 直接返回空映射（缺租户上下文时不猜）。6 例判别性回归：跨租负向（不得回显他租用户名）/ 同租正向（作者名必须正常回填，防「一律清空」假修复）/ 列表读面负向 / 无副作用断言（纯读不产生写入）/ 历史脏数据不被静默改写（存量 `author_id` 与他租用户记录必须原样保留，不做无审计的破坏性「清理」）/ 版本历史读面负向。反向中和（移除租户谓词）后 3 例负例精确红、3 例正控制仍绿，`cp`+`cmp` 逐字恢复、哨兵零命中。写入路径本身无缺口（文章作者恒取认证上下文，客户端不可传 `authorId`），本轮只收紧读面。零 schema / 迁移 / 路由 / 权限码 / API 契约 / 前端变更。
+
 ## [1.6.74] - 2026-12-17
 
 ### 发布说明
