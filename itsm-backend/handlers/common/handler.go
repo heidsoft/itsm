@@ -100,6 +100,14 @@ func (h *Handler) Login(c *gin.Context) {
 			common.ParamError(c, "该用户名在多个租户下存在，请选择租户后登录")
 			return
 		}
+		// 数据库等基础设施故障必须返回 503，不能伪装成凭证错误：
+		// 否则真实宕机会被误判为撞库/输错密码，掩盖根因（QA-0360）。
+		// 原始错误只进服务端日志，响应仅给安全文案。
+		if errors.Is(err, ErrAuthInfrastructure) {
+			h.svc.logger.Errorw("login infrastructure failure", "error", err)
+			common.Fail(c, common.ServiceUnavailableCode, "认证服务暂时不可用，请稍后重试")
+			return
+		}
 		h.svc.logger.Errorw("login failed", "error", err)
 		common.AuthFailed(c, "用户名或密码错误")
 		return

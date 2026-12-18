@@ -20,6 +20,11 @@ import (
 // 未指定租户时无法确定登录对象；此时只能要求消歧，禁止任选一个租户。
 var ErrLoginTenantRequired = errors.New("login tenant is required")
 
+// ErrAuthInfrastructure 表示登录链路的数据库基础设施故障（连接断开、驱动报错等）。
+// 它必须与「凭证错误」严格区分：后者返回 401 防用户枚举，前者必须返回 503，
+// 否则运维会把数据库宕机误判为撞库/输错密码，掩盖真实故障根因（QA-0360）。
+var ErrAuthInfrastructure = errors.New("authentication infrastructure unavailable")
+
 type Service struct {
 	repo      Repository
 	jwtSecret string
@@ -74,8 +79,13 @@ func (s *Service) Login(ctx context.Context, username, password string, tenantID
 	if tenantID == 0 && tenantCode != "" {
 		t, err := s.client.Tenant.Query().Where(enttenant.CodeEQ(tenantCode)).First(ctx)
 		if err != nil {
-			middleware.RecordLoginAudit(ctx, s.client, 0, tenantID, username, "LOGIN_FAILED", "租户不存在")
-			return nil, fmt.Errorf("invalid credentials")
+			// 租户确实不存在（NotFound）属于凭证类失败，保持 401 防枚举；
+			// 其余错误（连接断开等驱动故障）是基础设施问题，必须暴露为 503。
+			if ent.IsNotFound(err) {
+				middleware.RecordLoginAudit(ctx, s.client, 0, tenantID, username, "LOGIN_FAILED", "租户不存在")
+				return nil, fmt.Errorf("invalid credentials")
+			}
+			return nil, fmt.Errorf("%w: resolve tenant: %v", ErrAuthInfrastructure, err)
 		}
 		tenantID = t.ID
 	}
@@ -90,7 +100,11 @@ func (s *Service) Login(ctx context.Context, username, password string, tenantID
 		candidates, cerr := s.client.User.Query().
 			Where(entuser.UsernameEQ(username)).
 			All(ctx)
-		if cerr != nil || len(candidates) == 0 {
+		if cerr != nil {
+			// All() 的驱动错误不是「用户不存在」，区分开避免把 DB 故障伪装成凭证错误。
+			return nil, fmt.Errorf("%w: lookup user by username: %v", ErrAuthInfrastructure, cerr)
+		}
+		if len(candidates) == 0 {
 			middleware.RecordLoginAudit(ctx, s.client, 0, tenantID, username, "LOGIN_FAILED", "用户不存在")
 			return nil, fmt.Errorf("invalid credentials")
 		}
@@ -105,8 +119,12 @@ func (s *Service) Login(ctx context.Context, username, password string, tenantID
 			Where(entuser.UsernameEQ(username), entuser.TenantID(tenantID)).
 			Only(ctx)
 		if err != nil {
-			middleware.RecordLoginAudit(ctx, s.client, 0, tenantID, username, "LOGIN_FAILED", "用户不存在")
-			return nil, fmt.Errorf("invalid credentials")
+			// Only() 在查无此人时返回 NotFoundError；其它错误是基础设施故障。
+			if ent.IsNotFound(err) {
+				middleware.RecordLoginAudit(ctx, s.client, 0, tenantID, username, "LOGIN_FAILED", "用户不存在")
+				return nil, fmt.Errorf("invalid credentials")
+			}
+			return nil, fmt.Errorf("%w: lookup user in tenant: %v", ErrAuthInfrastructure, err)
 		}
 		u = toUserDomain(entUser)
 	}
