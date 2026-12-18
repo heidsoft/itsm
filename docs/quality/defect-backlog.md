@@ -694,3 +694,61 @@ fix(incident): keep business recovery confirmation retryable)
 - **CI 实证（PR #323）**：首轮 `backend-ci/Lint` FAIL——红在 `scripts/static-gates/check-shell-var-boundary.sh`：`scripts/prepare-release.sh:159: $COMPLETENESS_CHECKER` 的中文逗号被 bash 当作变量名的一部分，`set -u` 下抛 unbound variable 掩盖真实失败（本轮引入）；改 `${COMPLETENESS_CHECKER}` 定界后第二轮 `Lint` SUCCESS、`Test` SUCCESS（核心修复在 CI 上确认生效）、`Build`/`Frontend`/`Fresh install`/`GA Gate` 全绿。首轮 `Version Truth` 的 job 日志里 `##[group]Run` 只有四步——**新接的完备性守卫与两个守卫测试根本没跑**：根因是 `check-version-consistency.js --strict` 在 tag 未创建时 exit 1，GitHub Actions 立即中止 job，其后步骤未执行；修法=把会失败的检查移到 job 最后（既有的红不因调序消失，只是不再掩盖其它检查）。
 
 - **未闭合（需人工审批）**：`v1.6.74` tag 仍未创建 → `docs / Version Truth` 在打 tag 前必然仍红。打 tag 属发布动作，按协议不擅自执行；执行后需复核 main 上该 job 转绿。
+
+> r110 验收更新：本轮基于 `origin/main@8f6f90c11`（真实环境第四阶段验收），新增 QA-0353~QA-0357。
+> 编号 0348~0352 已被在途分支占用（fix/v4-r106/r108/r109/r110/r111、pr/324~329），故从 0353 起。
+
+## QA-0353 — 非默认端口部署下通知 WebSocket 被 CheckOrigin 恒 403（P1，实时通知全失效）
+
+- **严重程度**：P1（所有非 80/443 端口部署的通知推送失效；REST 轮询兜底仍可用，故非 P0）。
+- **影响范围**：`itsm-backend/internal/services/websocket_service.go` 的 `CheckOrigin`；nginx `proxy_set_header Host $host`（`deploy/` 与 `nginx/` 下 conf）。凡以外部端口暴露的部署（本验收栈 `localhost:18080` 即中招）全部命中。
+- **复现步骤**：① 按验收栈方式以 18080 端口起 nginx + 后端；② 浏览器登录任意页面，console 即出现 `WebSocket connection to 'ws://localhost:18080/api/v1/ws/notifications?...' failed: Unexpected response code: 403`，且每次页面导航重复刷屏；③ 后端日志反复出现 `request origin not allowed by Upgrader.CheckOrigin`；④ curl 三组对照：直连后端 18090 且 `Origin: http://localhost:18080` → 101 Switching Protocols；经 nginx 18080 同 Origin → 403；默认 80 端口部署不复现。
+- **根因**：`CheckOrigin` 用 `origin == "http://"+r.Host` 比对，而 nginx `proxy_set_header Host $host` 中 `$host` **不含端口**（`$http_host` 才保留）→ 上游 `r.Host=localhost`，比对目标为 `http://localhost`，与真实 Origin `http://localhost:18080` 不等 → 拒绝。80 端口下两者恰好一致，故该缺陷在默认部署下从不暴露。
+- **涉及代码**：`itsm-backend/internal/services/websocket_service.go`（`CheckOrigin` 闭包）、`deploy/` 与 `nginx/` 的 nginx conf（`proxy_set_header Host`）。零 schema/迁移/路由/权限码/API 契约/前端变更。
+- **修复（方案，待回填）**：二选一或双保险——① nginx 改传 `proxy_set_header Host $http_host`（保留端口，改动一行）；② 后端 `CheckOrigin` 对 Origin 与 `r.Host` 做 host+port 归一化比较（缺端口按 scheme 默认端口补齐）。修复须保留同源校验语义（不能简单放行任意 Origin）。
+- **回归（方案，待回填）**：路由级测试断言「带端口 Origin 经 Host 无端口头 → 101」「跨域 Origin → 403」；nginx conf 静态守卫断言 `proxy_set_header Host` 使用 `$http_host`。
+- **验收证据**：curl 对照（101/403）+ 浏览器 console 三组 403 + 后端日志 `CheckOrigin` 刷屏，三路互证；80 端口对照不复现。
+
+## QA-0354 — 新建工单后立即接单与流程实例异步启动竞态，工单永久卡死（P1，核心流程阻断）
+
+- **严重程度**：P1（接单本身 200，但工单进入无法 resolve/close 的死态；触发窗口取决于流程实例启动耗时，正常使用也可能命中）。
+- **影响范围**：`itsm-backend/internal/services/ticket_workflow_service.go`——`AcceptTicket`（L120 事务内调 `advanceTicketWorkflowTx`）与 `advanceTicketWorkflowSteer`（L2263-2269 `if !lookup.bound || lookup.task == nil { return nil }`）。所有绑定 BPMN 流程的工单类型。
+- **复现步骤**：① 创建工单后**立即**（流程实例尚未完成异步启动）调 `POST /api/v1/tickets/:id/workflow/accept` → 200，工单转 `in_progress`；② 查 `GET /workflow/instances/:id/state-v2` → 流程仍停在 `Activity_Assign` 且 `assignee=申请人`（fallback 认领归属未被回收）；③ 后续 `POST .../workflow/resolve` 恒 403「该任务已被他人认领」，resolve/close 全部不可达，工单死卡。实测 t2/t3（立即接单）复现、t1/t4（延迟 2s 接单）对照通过。
+- **根因**：接单事务内 `advanceTicketWorkflowTx` 对「实例未绑定 / 无待办」静默返回 nil 跳过——在流程实例异步启动窗口内，接单与实例启动存在竞态，接单成功但流程未被推进、发起人 fallback 归属未回收。这与同函数注释宣称的原子性意图（L190「任一侧失败整体回滚，避免工单已 in_progress 而实例仍停在分配节点」）直接矛盾：静默跳过既不回滚也不推进。
+- **涉及代码**：`itsm-backend/internal/services/ticket_workflow_service.go`（`AcceptTicket`、`advanceTicketWorkflowSteer`、`advanceTicketWorkflowTx`）。零 schema/迁移/路由/权限码/API 契约/前端变更。
+- **修复（方案，待回填）**：接单路径对 `!lookup.bound || lookup.task == nil` 不再静默跳过——返回可识别的领域错误使事务回滚（accept 失败可重试），或在事务内等待/同步触发实例启动后再推进；保证「工单状态推进」与「流程任务推进」同事务收敛。
+- **回归（方案，待回填）**：竞态窗口内 accept → 断言要么整体回滚（工单仍 open、实例未动）要么两者同进（in_progress + 流程过 Activity_Assign）；正常延迟 accept 正控制仍绿。
+- **验收证据**：复现/对照实验（t2/t3 立即接单复现卡死、t1/t4 延迟接单全生命周期通过）+ `state-v2` 状态取证 + 后端 GIN 日志 403 归因。
+
+## QA-0355 — 工单域「重新打开」无任何 UI 入口，API 能力前端不可达（P2，跨域能力不对称）
+
+- **严重程度**：P2（后端 API 可用、前端状态机允许 `resolved→open`，仅缺按钮；员工自助重开需绕过 UI 走 API）。
+- **影响范围**：前端 `TicketDetail.tsx` 无任何 reopen 渲染；`itsm-frontend/src/lib/api/ticket-api.ts` L750 `reopenTicket()` **全前端零调用者**。对照：incident、problem 详情页均有「重新打开」按钮。
+- **复现步骤**：① 浏览器打开一张 `resolved` 状态工单详情 → 无「重新打开」按钮（已关闭态更明确提示「工单已结束」，全部操作 disabled）；② 编辑弹窗状态 Select 含 `in_progress` 但保存走通用更新入口；③ API 直调 `POST /api/v1/tickets/workflow/reopen` 全生命周期实测通过：`accept→resolve→reopen(status=open)→accept→resolve→close`。
+- **根因**：工单详情操作区漏接已存在的 reopen 能力——API（`ticket_routes.go` L244-256 注册 + 权限码）、前端 API 封装、状态机白名单（`workflow-state-machine.ts` `resolved: ['closed','in_progress','cancelled']`）三者齐备，唯独 UI 按钮未渲染。
+- **涉及代码**：`itsm-frontend/src/components/ticket/TicketDetail.tsx`（新增 resolved 态「重新打开」按钮调 `reopenTicket()`）。零后端变更。
+- **修复（方案，待回填）**：`resolved` 态渲染「重新打开」按钮（权限 `ticket:close`，与后端路由一致），成功后刷新详情与列表。
+- **回归（方案，待回填）**：组件测试断言 resolved 态出现按钮且调用 `reopenTicket`；closed 态不出现（终态不可逆）；open/in_progress 态不出现。
+- **验收证据**：API 生命周期 reopen 实测 200 且 status 回 `open`；前端 grep `reopenTicket` 零调用者；incident/problem 按钮对照存在。
+
+## QA-0356 — 新建用户密码 min=12 前端无提示，400 只回「请求参数错误」不指字段（P2，错误信息不可操作）
+
+- **严重程度**：P2（不损坏数据，但新管理员首次建用户高概率踩坑且报错无法定位）。
+- **影响范围**：`itsm-backend/dto/user_dto.go` L19 `Password string binding:"required,min=12,max=128"`；用户管理创建表单；`common.ParamError(ctx, "请求参数错误")` 吞掉 binding error detail（同类：`handlers/cmdb/production_service.go` L493 CreateCI 缺 `status` 同样只回「请求参数错误」）。
+- **复现步骤**：① UI 用户管理新建用户，密码填 8 位 → 提交仅提示「请求参数错误」，不指明是密码字段、不说明长度约束；② API `POST /api/v1/users` 短密码同样 400 泛化文案；③ 对照：正确长度密码创建成功（200）。
+- **根因**：两层缺失——前端表单无 `min=12` 校验规则；后端 `ShouldBindJSON` 失败时丢弃 `err` 只回泛化文案，字段级信息（`Password` + `min=12`）未透出。
+- **涉及代码**：`itsm-frontend/src/components/.../UserModal`（加 min=12 规则与提示）、`itsm-backend` 各 handler 的 `ParamError("请求参数错误")` 调用点（透出字段级错误或至少回显 binding detail）。零 schema/迁移/路由/权限码变更。
+- **修复（方案，待回填）**：前端密码框即时校验（≥12 位）+ 提交前拦截；后端绑定失败返回字段名与约束（保持不泄漏内部结构的前提下）。
+- **回归（方案，待回填）**：组件测试短密码被前端拦截并显示「至少 12 位」；API 短密码 400 文案含 `password`/长度信息。
+- **验收证据**：UI 实测 400 泛化文案；`dto/user_dto.go` binding 约束取证；对照组正确密码 200。
+
+## QA-0357 — 全新安装服务目录「申请服务」因审批链无审批人 400，配置引导缺失（P2，装完即用目标缺口）
+
+- **严重程度**：P2（报错自解释且修复动作明确，但违背「新用户按文档装完即可用」的最终目标——服务申请是核心流程入口）。
+- **影响范围**：`POST /api/v1/service-requests`（`handlers/service_request/service.go` L254/L1262）；种子数据仅创建 `admin`（super_admin），默认审批链为 L1 `manager` / L2 `it_admin` / L3 `security_admin` 三级。
+- **复现步骤**：① 全新安装（本验收栈 init `AUTO_SEED=true`）；② 浏览器服务目录任选服务 →「申请服务」→ 填表（标题/理由/过期时间/合规勾选）→ 提交 → 400「以下审批级别没有可审批的人：第 1 级（manager，需 role=manager）、第 2 级（it，需 role=it_admin）、第 3 级（security，需 role=security_admin）。租户内除申请人外没有这些角色的在职用户，请为每个角色至少分配一名其他用户，或改由他人提交本申请 [RID: …]」；③ API 同参复现。
+- **根因**：种子/安装引导未创建任何审批角色用户，而默认审批链硬性要求三级审批人存在；服务申请在 fresh install 下必然 400。报错文案本身指路清晰（属引导缺失而非错误处理缺陷）。
+- **涉及代码**：种子/安装文档（`itsm-backend` 种子逻辑、`docs/` 安装指南）、或服务申请发起前的审批链就绪预检提示。零 schema/迁移/路由/权限码/API 契约变更。
+- **修复（方案，待回填）**：① 安装文档「初始配置」章节增加审批人分配步骤（或种子创建示例 manager 用户并要求首装改密）；② 服务目录页对「审批链无审批人」给出前置引导入口（跳转用户管理创建 manager）。
+- **回归（方案，待回填）**：fresh-install 场景测试：未配置审批人时申请被拒且提示含创建路径；配置 manager 后申请 200 进入待审批。
+- **验收证据**：UI 与 API 双路 400 实测（文案逐字含三级角色指引）；种子用户表取证（仅 super_admin）；对照 `tests/scenarios/scenario10` 三审批人齐备时全链路通过。

@@ -346,3 +346,7 @@ dump.rdb
 itsm-learning/runs/
 itsm-learning/.cache/
 itsm-learning/**/__pycache__/
+
+# 真实环境验收栈（.acceptance/.env.accept 含数据库/Redis/管理员密码等凭据，
+# compose override 含本机端口与数据卷映射）——只留在本地复现，严禁入库。
+.acceptance/
