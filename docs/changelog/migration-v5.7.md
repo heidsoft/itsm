@@ -181,11 +181,18 @@
 5. Release PR 走完整 CI（C.9、docs-gate、后端/前端测试）。
 6. 人工审批并合并 Release PR。
 7. 人工触发 `publish`：校验版本段、`check-release-completeness.js --expect-tag-pending`、发布说明质量。
-8. `publish` 创建并推送附注标签 `v<version>`。
-9. 既有 `release.yml` 构建产物、提取发布说明、创建 GitHub Release、发布镜像。
+8. `publish` 创建并推送附注标签 `v<version>`（GITHUB_TOKEN 推送的 tag 不会触发 `release.yml` 的 `push` 事件，
+   已用临时仓库实测；因此紧接着显式执行 `gh workflow run release.yml --ref main -f tag=v<version>`）。
+9. 既有 `release.yml` 经 `workflow_dispatch` 在标签上构建产物、提取发布说明、创建 GitHub Release、发布镜像。
 10. 发布后确认分片已归档、`[Unreleased]` 为空、归档索引一致。
 
 不提前发布、不自动打标签、不绕过人工审批；`prepare` 不会创建标签或 Release。
+
+发布安全约束（V6.1 审查后加固）：顶层 `permissions: {}`，`prepare` 仅 `contents: write` + `pull-requests: write`，
+`publish` 仅 `contents: write` + `actions: write`；两个 job 均要求 `github.ref == refs/heads/main`；
+`publish` 使用 `environment: release`（须由管理员配置 required reviewers 与仅允许 `main` 的分支策略）；
+tag 绑定发布检查时的 main HEAD，Release PR 合并后 main 新增提交仅允许不触碰发布相关文件；
+同版本 tag 已存在且指向当前 HEAD 时幂等重试、指向其他提交则拒绝；`prepare`/`publish` 固定并发组串行。
 
 ## 9. 测试与验证证据
 

@@ -123,8 +123,22 @@ C.9 已接入 `scripts/docs-gate/run-all.sh`（`C.9 changelog governance`），�
 7. 人工触发 `publish` 模式：再次校验版本段存在、`check-release-completeness.js --expect-tag-pending` 通过、
    `scripts/release-notes.sh v<version>` 可提取发布说明且通过 `check-release-notes-quality.sh`。
 8. 由 `publish` 任务创建并推送附注标签 `v<version>`（不直接创建 GitHub Release，不绕过人工审批）。
-9. 既有 `release.yml` 在标签推送后构建产物、提取 Release Notes 并创建 GitHub Release、发布镜像。
+   **GITHUB_TOKEN 推送的 tag 不会触发 `release.yml` 的 `push` 事件工作流**（2026-12-19 临时仓库实测），
+   因此 `publish` 在推 tag 后显式执行 `gh workflow run release.yml --ref main -f tag=v<version>`
+   （`workflow_dispatch` 是 GITHUB_TOKEN 允许触发新运行的例外）。
+9. 既有 `release.yml` 通过 `workflow_dispatch` 在标签上构建产物、提取 Release Notes、创建 GitHub Release、发布镜像。
 10. 发布后确认：已消费分片位于 `.changes/archive/<version>/`，`[Unreleased]` 为空，归档索引与根保留窗口一致。
+
+发布安全约束（`changelog-release.yml`）：
+
+- 顶层 `permissions: {}`，`prepare` 仅 `contents: write` + `pull-requests: write`，`publish` 仅 `contents: write` + `actions: write`；
+- 两个 job 都要求 `github.ref == refs/heads/main`（`workflow_dispatch` 可运行任意 ref 上的工作流文件，防止从特性分支绕过检查）；
+- `publish` 使用 `environment: release`：**管理员必须预先创建该 environment 并配置 required reviewers 与仅允许 `main` 部署的分支策略**，
+  否则不存在人工审批门槛；
+- tag 绑定发布检查时的 main HEAD；Release PR 合并后 main 若新增提交，只允许未触碰 `CHANGELOG.md`/`.changes/`/`docs/changelog/`/
+  `scripts/changelog/`/`scripts/release-notes.sh` 的提交，否则拒绝并要求重新 prepare；
+- 同版本重复发布保护：tag 已存在且指向当前 HEAD 时按幂等重试（跳过建 tag，继续触发 `release.yml`）；指向其他提交则拒绝；
+- `prepare`/`publish` 分别使用固定并发组串行执行，避免并发创建多个 Release PR 或并发打 tag。
 
 `scripts/changelog/generate.js` 的确定性约定：
 

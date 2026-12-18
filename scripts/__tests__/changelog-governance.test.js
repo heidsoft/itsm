@@ -581,3 +581,28 @@ test('migration slice does not modify business code', () => {
     assert.ok(!isBusiness || isTest, `CHANGELOG 迁移切片不应改动业务代码：${f}`);
   }
 });
+
+test('release workflow uses least privilege, main-only dispatch, explicit release dispatch and idempotent tag retry', () => {
+  const wf = fs.readFileSync(path.join(REPO_ROOT, '.github/workflows/changelog-release.yml'), 'utf8');
+  // 顶层不授予权限，权限按 job 最小化
+  assert.match(wf, /^permissions: \{\}$/m);
+  assert.match(wf, /prepare:[\s\S]*?permissions:\n\s+contents: write\n\s+pull-requests: write/);
+  assert.match(wf, /publish:[\s\S]*?environment: release\n\s+permissions:\n\s+contents: write\n\s+actions: write/);
+  // workflow_dispatch 可从任意 ref 运行该 ref 的工作流文件：两个 job 必须限定 main
+  const mainGuards = wf.match(/if: github\.ref == 'refs\/heads\/main' && inputs\.mode == '(prepare|publish)'/g) || [];
+  assert.equal(mainGuards.length, 2, 'prepare/publish 都必须限制从 main 触发');
+  // 固定并发组串行执行（避免不同版本并发创建多个 Release PR / 并发打 tag）
+  assert.match(wf, /group: changelog-release-prepare/);
+  assert.match(wf, /group: changelog-release-publish/);
+  // GITHUB_TOKEN 推送 tag 不触发 push 事件工作流：必须显式 dispatch release.yml
+  assert.match(wf, /gh workflow run release\.yml --repo "\$\{GITHUB_REPOSITORY\}" --ref main -f "tag=v\$\{VERSION\}"/);
+  // 重复发布保护 + 幂等重试 + Release PR 合并后 main 前进策略
+  assert.match(wf, /拒绝重复发布/);
+  assert.match(wf, /幂等重试/);
+  assert.match(wf, /Release PR 合并后 main 又改动了发布相关文件/);
+  // 发布流程不创建/修改 Release，只打 tag 并触发 release.yml（Release 由 release.yml 创建）
+  assert.doesNotMatch(wf, /action-gh-release/);
+  // release.yml 必须保留 workflow_dispatch + tag 输入，显式 dispatch 才能工作
+  const release = fs.readFileSync(path.join(REPO_ROOT, '.github/workflows/release.yml'), 'utf8');
+  assert.match(release, /workflow_dispatch:\n\s+inputs:\n\s+tag:/);
+});
