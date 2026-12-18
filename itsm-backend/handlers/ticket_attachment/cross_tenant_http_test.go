@@ -40,6 +40,7 @@ import (
 
 	"github.com/gin-gonic/gin"
 	_ "github.com/mattn/go-sqlite3"
+	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 	"go.uber.org/zap/zaptest"
 )
@@ -467,4 +468,37 @@ func TestDeleteAttachmentCrossTenant(t *testing.T) {
 		require.True(t, os.IsNotExist(err), "删除后磁盘文件必须同步删除")
 		require.Equal(t, 1, fx.tenantAttachmentCount(t, fx.tenantB.ID), "对端租户不得被牵连")
 	})
+}
+
+// QA-0350：附件列表读面的跨租户上传人身份泄漏回归。
+//
+// uploaded_by 是指向 User 主键的真实 FK edge，FK 只保证用户存在、不保证同租。
+// 历史跨租写入可在租户 A 的附件上留下指向租户 B 用户的 uploaded_by。列表此前
+// 用无租户谓词的 WithUploader() 与兜底 User.Get 富化姓名，API 200 却把租户 B
+// 的真实身份显示给租户 A（与 QA-0346 同族读面越权）。
+func TestAttachmentListNoCrossTenantUploaderIdentity(t *testing.T) {
+	fx := newFixture(t)
+	ctx := context.Background()
+
+	// 以裸 FK 落一条「租户 A 附件、上传人指向租户 B 用户」的脏数据，模拟历史跨租写入。
+	fx.client.TicketAttachment.Create().
+		SetTicketID(fx.ticketA.ID).
+		SetFileName("cross-tenant-uploader.txt").
+		SetFilePath(fx.diskA).
+		SetFileSize(10).
+		SetFileType("text/plain").
+		SetUploadedBy(fx.stranger.ID).
+		SetTenantID(fx.tenantA.ID).
+		SaveX(ctx)
+
+	w := fx.do(t, http.MethodGet, fmt.Sprintf("/api/v1/tickets/%d/attachments", fx.ticketA.ID), fx.userA)
+	require.Equal(t, http.StatusOK, w.Code, "body=%s", w.Body.String())
+
+	// 负向：租户 B 上传人身份不得出现在租户 A 的附件列表里。
+	assert.NotContains(t, w.Body.String(), "Stranger B", "跨租上传人姓名不得泄漏")
+	assert.NotContains(t, w.Body.String(), "att-b@example.com", "跨租上传人邮箱不得泄漏")
+	assert.NotContains(t, w.Body.String(), "att-b-stranger", "跨租上传人登录名不得泄漏")
+
+	// 正向对照：同租上传人身份必须正常显示，防止「一律清空」式假修。
+	assert.Contains(t, w.Body.String(), "Owner A", "同租附件上传人姓名须保留")
 }
