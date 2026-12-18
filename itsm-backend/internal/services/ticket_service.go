@@ -1996,6 +1996,9 @@ func (s *TicketService) GetTicketActivity(ctx context.Context, ticketID int, ten
 	if tkt.ResolvedAt != nil {
 		addActivity("resolved", "工单已解决", *tkt.ResolvedAt, 0, "", nil, nil)
 	}
+	if tkt.ClosedAt != nil {
+		addActivity("closed", "工单已关闭", *tkt.ClosedAt, 0, "", nil, nil)
+	}
 
 	// 倒序
 	for i, j := 0, len(activities)-1; i < j; i, j = i+1, j-1 {
