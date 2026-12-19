@@ -102,8 +102,9 @@ test.describe('Ticket Lifecycle - Agent Processes Ticket', () => {
 
     // Step 3: View ticket details
     await test.step('View ticket details', async () => {
-      // Look for a ticket to click on
-      const ticketRow = page.locator('.ant-table-row, [class*="row"]').first();
+      // 只认表格行：`[class*="row"]` 会命中侧边栏 .ant-menu-submenu-arrow 等
+      // 无关元素（本地实测点进菜单箭头超时假红）。
+      const ticketRow = page.locator('.ant-table-row').first();
       if (await ticketRow.isVisible({ timeout: 5000 })) {
         await ticketRow.click();
         await page.waitForLoadState('networkidle');

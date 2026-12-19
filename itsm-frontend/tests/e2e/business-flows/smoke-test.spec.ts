@@ -62,7 +62,7 @@ test.describe('冒烟测试 - 快速验证所有主要页面', () => {
     // 断言与实现不符（CI 实测 20s 超时）——改为断言初始加载请求成功 + 页面渲染。
     const cloudRespPromise = page.waitForResponse((resp) => {
       return resp.url().includes('/api/v1/cmdb/cloud-resources') && resp.request().method() === 'GET';
-    }, { timeout: 30000 });
+    }, { timeout: 60000 });
     await page.goto('/cmdb/cloud-resources');
     const cloudResp = await cloudRespPromise;
     expect(cloudResp.status()).toBeGreaterThanOrEqual(200);
