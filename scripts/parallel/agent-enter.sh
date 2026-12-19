@@ -75,5 +75,5 @@ rc=$?
 
 # 4) 无条件释放认领（异常退出同样释放，避免 4h 租约占死文件）。
 python3 "$LEDGER" release --id "$ID" >/dev/null 2>&1 || true
-echo "agent-enter: 会话 $ID 认领已释放（命令退出码 $rc）"
+echo "agent-enter: 会话 $ID 认领已释放（命令退出码 ${rc}）"
 exit $rc
