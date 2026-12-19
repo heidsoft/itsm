@@ -1,0 +1,11 @@
+kind: Fixed
+body: |-
+    工单通知列表的收件人姓名、邮箱与租户号富化现限定请求租户。历史跨租脏引用不再以 API 200 回显他租用户身份；同租收件人展示不变。
+time: 2026-12-19T12:00:00+08:00
+custom:
+    Breaking: "false"
+    Domain: "ticket"
+    ID: "cl-20261219-a1b2c3d4"
+    PR: "TBD"
+    QA: "QA-0370"
+    Upgrade: ""

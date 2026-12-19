@@ -1,0 +1,11 @@
+kind: Security
+body: |-
+    修复单工单评分详情（GET /api/v1/tickets/:id/rating）评分人姓名富化缺少租户边界：历史跨租写入可能在本租工单的 rated_by 留下指向他租用户的裸整数引用，接口以 HTTP 200 回显他租真实姓名。现按工单所属租户解析评分人，查不到即留空，不泄漏他租身份。
+time: 2026-12-19T13:10:00+08:00
+custom:
+    Breaking: "false"
+    Domain: "ticket"
+    ID: "cl-20261219-3fded3f9"
+    PR: "#344"
+    QA: "QA-0371"
+    Upgrade: ""

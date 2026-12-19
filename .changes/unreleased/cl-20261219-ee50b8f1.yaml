@@ -1,0 +1,10 @@
+kind: Fixed
+body: '恢复台账历史：QA-0352/0366/0368 验收证据节在 #322 集成冲突误删与 #345 恢复之间被后续合并覆盖丢失，本提交自各合并提交原文回填，无代码变更。'
+time: 2026-12-19T16:31:53.181829+08:00
+custom:
+    Breaking: "false"
+    Domain: platform
+    ID: cl-20261219-ee50b8f1
+    PR: N/A
+    QA: QA-0368
+    Upgrade: ""
