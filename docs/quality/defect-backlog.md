@@ -2,19 +2,30 @@
 
 > 每项必须有：ID / 级别 / 影响范围 / 复现 / 根因 / 涉及代码 / 修复 / 回归 / 验收证据。
 > 未验证的修复写「待回填」，不得预写「已通过」。
+> r109 更新：本轮基于 `origin/main@8f6f90c11`，新增并修复 QA-0350（工单评论/附件读面跨租户作者身份泄漏）。
 > r96 更新：本轮基于 `origin/main@f8442819c`，新增 QA-0337（BPMN 任务审计跨租户污染）。
-> r104 更新：本轮基于 `origin/main@82299467c`，修复 QA-0346（评分统计读面跨租户姓名泄漏）。
+> r103 更新：本轮基于 `origin/main@4aa8f0414`，新增并修复 QA-0345（工单分类所属部门跨租户引用，API 200 但 DB 状态错误）。
 
-## QA-0346 — 评分统计姓名富化缺少租户边界（P1，读面跨租户身份泄漏）
+## QA-0345 — 工单分类所属部门跨租户引用（P1，API 200 但 DB 落了他租引用 + 裸 FK 错误 500）
 
-- **严重程度**：P1（P0-04 租户数据边界 / 需求 3 权限与数据一致；不篡改数值，只外泄身份标签）。
-- **影响范围**：`GET /api/v1/tickets/rating-stats`（`ticket:read`）。`handlers/ticket_rating/service.go::GetRatingStats` 对本租已评分工单按 `assignee_id`/`category_id` 聚合后，用 `s.client.User.Get(ctx, assigneeID)` 与 `s.client.TicketCategory.Get(ctx, categoryID)` 取姓名——两个都是仅主键、无租户谓词的全局查询。
-- **复现步骤**：① 建租户 A/B；② 在 B 下建用户「Stranger B」与分类「Stranger Cat B」；③ 在 A 下建已评分工单（`rating>0`、`tenant_id=A`），其 `assignee_id`/`category_id` 指向 B 的两个 ID（历史跨租写入遗留、主键复用或脏数据均可产生，两字段均为无 FK edge 的普通整数）；④ 以 A 租户用户 `GET /rating-stats` → 修复前 `byAssignee[*].assigneeName` 显示 `Stranger B`、`byCategory[*].categoryName` 显示 `Stranger Cat B`，API 200。
-- **根因**：工单行查询本身带 `ticket.TenantID(req.TenantID)`，但富化阶段回到「按全局主键 Get」的旧习惯，与主查询的租户作用域脱节；同一类读面身份泄漏已在 QA-0330/0337/0342 被逐个修复，评分统计是尚未覆盖的一处。
-- **涉及代码**：仅 `itsm-backend/handlers/ticket_rating/service.go`（两处姓名富化改为租户内 `Query().Where(ID, TenantIDEQ).Only`）+ `rating_http_contract_test.go`。零 schema / 迁移 / 路由 / 权限码 / API 契约 / 前端变更；未改 C.6.4 计数（无 `internal/services` 新增文件）。
-- **修复**：处理人与分类姓名都限定在 `req.TenantID` 内查询；查不到（他租 / 已删 / 不可见）留空并 `Warnw`，与既有「引用对象不可见则姓名留空」降级口径一致；非 NotFound 查询错误仅告警不影响报表，不放大任何他租信息。
-- **回归用例**：并入既有 `rating_http_contract_test.go` 的 `TestRatingStatsNoCrossTenantNameLeak`——他租处理人/分类引用各一例（断言姓名为空）+ 本租正控制各一例（断言姓名正常解析），避免「一律置空」的假修复。
-- **验收证据**：修复前精确红（`Should be empty, but was LEAK-Stranger-Assignee-B`，API 200）；反向注入①两处租户谓词全移除 → 精确红在处理人断言；反向注入②仅移除分类租户谓词 → 精确红在分类断言（两路判别力独立）；`cp` + `cmp` 逐字恢复（`BYTE_IDENTICAL`，SHA256 `06a34d3a...`，哨兵计数 0）后整包 `go test ./handlers/ticket_rating -count=1` EXIT=0（0.630s）、`./router` EXIT=0（12.359s）；`go build -p 1 -ldflags='-s -w' ./...` / vet / pinned gofumpt v0.7.0 / docs-gate --strict 8/8 / gate-at-head 判定行一致 0 FAIL 全 PASS。
+- **影响范围**：`POST /api/v1/ticket-categories` 与 `PUT /api/v1/ticket-categories/:id`（权限 `ticket_category:create/update`）把请求体的 `departmentId` 原样写入 `ticket_category.department_id`（`ent/schema/ticketcategory.go` 中是对 Department 的真实 FK edge）。同一 service 里 `parentId` 按 `ID + TenantID` 校验、`workflowDefinitionKey` 经 `validateWorkflowKey` 校验租户，唯独 `departmentId` 零校验。数据库外键只保证部门行存在、不保证属于当前租户，故租户 A 可把分类挂到租户 B 的部门：API 200 + 库里留下跨租引用，部门维度的数据归属错乱（需求 P0-04 租户隔离 + 缺陷模式#2「API 成功但数据库状态不正确」）。传不存在的部门 ID 则暴露裸 FK 错误 → 500「操作失败」（需求 9 错误信息不可操作）。
+- **复现步骤**：① 在租户 2 建部门 `FOREIGN-DEPT`；② 以租户 1 认证 `POST /ticket-categories` body `{"name":"网络故障","code":"net-fault","departmentId":<租户2部门ID>}` → 修复前 200，库里分类 `department_id` 指向租户 2 部门；③ `PUT /:id` body `{"departmentId":<租户2部门ID>}` → 200 且覆盖既有合法引用；④ 传 `departmentId=999999` → 500 + `FOREIGN KEY constraint failed`。
+- **根因**：与 QA-0342（变更单受指人）/ QA-0338（资产关联对象）同构——请求体可控的外键引用只靠数据库「存在性」约束，缺应用层「租户归属」校验。跨租户但真实存在的部门能通过 FK，造成跨租引用。
+- **涉及代码**：仅 `itsm-backend/handlers/ticket_category/service.go`（新增 `validateDepartment`，create/update 两处写入前调用）。零 schema / 迁移 / 路由 / 权限码 / API 契约 / 前端变更。
+- **修复**：`validateDepartment(ctx, tenantID, departmentID)` 按 `department.ID + TenantID + DeletedAtIsNil()` 在请求租户内查存在性：缺失 / 跨租 / 已软删一律返回 `common.NewValidationError("所属部门不存在或不属于当前租户")` → handler `RespondError` 映射 400/4000 + 可操作文案，整笔不写入；查询失败 fail-closed；`departmentId=0`（清空）不参与校验。create 与 update 两条路径同口径。
+- **回归用例**：`handlers/ticket_category/handler_test.go` 4 例——跨租创建拒绝且计数 0、跨租更新拒绝且不改写既有合法引用、不存在部门拒绝（原 500）、本租部门创建/更新放行。
+- **验收证据**：修复前 3 精确红（200/200/500）+ 正控制绿；创建与更新两路反向注入各 `MATCH_COUNT=1` 可编译再精确红，`cp`+`cmp` 逐字恢复、哨兵零命中；整包 `go test ./handlers/ticket_category/` EXIT=0（1.433s）；pinned gofumpt v0.7.0 零命中；`go vet` / `go build -p1 -ldflags=-s -w ./...` EXIT=0（独占 GOCACHE，规避并行会话共享缓存损坏）。Playwright E2E / PG 集成 NOT_RUN（分支未部署、无 PG DSN，不伪造）。详见质量报告 `output/v4-round103-commercial-quality-report.md`。
+
+## QA-0350 — 工单评论/附件读面跨租户作者身份泄漏（P1，读面越权 / P0-04）
+
+- **严重程度**：P1（P0-04 租户数据边界；需求「API 成功但业务/数据不正确」——HTTP 200 却把他租身份显示给本租用户）。
+- **影响范围**：`itsm-backend/handlers/ticket_comment/service.go` 的 `CreateTicketComment`/`ListTicketComments`/`UpdateTicketComment` 与 `itsm-backend/handlers/ticket_attachment/service.go` 的 `UploadAttachment`/`ListAttachments`/`GetAttachment`。这些路径用 `s.client.User.Get(ctx, id)` 或 `WithUser()`/`WithUploader()` 按主键反查用户，**无租户谓词**。`user_id`/`uploaded_by` 是指向 `User` 主键的真实 FK edge，FK 只保证用户存在、不保证与评论/附件同租；历史跨租写入、重装主键复用或身份上下文错配可留下指向他租用户的引用，导致租户 A 的评论/附件列表把租户 B 真实姓名、邮箱、登录名、租户号回显给他租用户。`dto.UserInfo` 明确含 `Name`/`Email`/`Username`/`TenantID`，泄漏面真实。
+- **复现步骤**：① 建租户 A/B，A 下建工单；② 以裸 FK 落一条「tenant_id=A、user_id=租户 B 用户」的评论（及同型附件）；③ 以租户 A 用户 `GET /api/v1/tickets/:id/comments`（及 `/attachments`）；④ 修复前返回 200 且响应含租户 B 的 `Stranger B` / `comment-b@example.com` / `tenantId:2`（判别用例实测）；⑤ 同租作者身份仍正常显示。
+- **根因**：与 QA-0346（评分统计姓名富化）同族的**读面富化越权**——主查询带 `TenantID` 谓词正确，但展示用的用户富化另走主键反查、漏带租户谓词；两个权威源不一致，主查询安全掩盖了富化泄漏。
+- **涉及代码**：仅这两个 `service.go` 的 6 处用户反查（eager-load 加 `TenantID` 谓词、兜底 `Get` 改限定租户的 `Query().Where(ID, TenantID).Only`）。零 schema / 迁移 / 路由 / 权限码 / API 契约 / 前端变更；`UserInfo` DTO 字段不变。
+- **修复**：所有展示用户反查一律带请求租户谓词；查不到（跨租/已删除）留空（`user`/`uploader` 为 `omitempty`）并告警，数值字段（`userId`/`uploadedBy` 裸 ID）口径不变，评论/附件正文与落库不受影响。避免「一律清空」式假修——同租作者身份经正控制用例保留。
+- **回归用例**：并入既有 `cross_tenant_http_test.go`（不新建文件，不触发 C.6.4 产物面棘轮）各 1 例：`TestCommentListNoCrossTenantAuthorIdentity` / `TestAttachmentListNoCrossTenantUploaderIdentity`，各含跨租负向三断言 + 同租正向对照。
+- **验收证据**：修复前（服务文件还原到 HEAD）两例精确红，实测响应泄漏 `Stranger B` / `comment-b@example.com` / `att-b@example.com`；修复后整包 `go test -count=1` EXIT=0（comment 0.230s / attachment 0.445s）；单路反向注入（仅摘掉 comment list `WithUser` 租户谓词，MATCH_COUNT=1）使 comment 例精确红、attachment 例仍绿（判别力独立）；`cp` + `cmp` 逐字恢复两个 service.go `BYTE_IDENTICAL`、裸 `User.Get`/`WithUser()`/`WithUploader()` 哨兵 0。详见 `test-coverage-matrix.md` 与 `release-gates.md` r109 记录。
 
 ## QA-0337 — BPMN 任务审计归属由跨租户实例反推（P1，跨租户审计污染 / 审计丢失）
 
@@ -716,3 +727,16 @@ fix(incident): keep business recovery confirmation retryable)
 - **修复**：按 CI 同源命令重生成 swagger 三件套（go.mod pin 版本 `swag init`）+ gofumpt v0.7.0 格式化两文件。
 - **验收证据**：红前置两处精确红（与 CI 逐字一致）、绿后置 `gofumpt -l` 全后端 0 文件、`git diff --check` 干净、diff 对称性审查通过（每个变化行 +N/−N 对称，仅一处路径变更）；build/vet 与 PR CI 见 `docs/audit/product-audit.md` §23.4。真实 PG / Playwright NOT_RUN（纯生成物与格式变更、零行为变化、分支未部署）。
 - **未闭合**：PR #324 head CI 已全绿（2026-12-18 核实 28 pass / 2 skip，`Lint` 与 `Swagger Docs Freshness` 均转绿，run `50082962569` / `50082962649`），但仍需人工审批合并；合并后须在**最新 main 上**确认两条 job 转绿（PR head 绿 ≠ main 绿，参考 r100 教训）。当前 BLOCKED 仅因 GitHub 禁自批（required approving review=1），非检查红。根因是流程——建议下一轮评估在 PR 合并门禁前置「改 handler 注解必须带 swagger 生成物」检查（需确认与现有 Freshness job 不重复）。
+
+> r104 更新：本轮基于 `origin/main@82299467c`，修复 QA-0346（评分统计读面跨租户姓名泄漏）。
+
+## QA-0346 — 评分统计姓名富化缺少租户边界（P1，读面跨租户身份泄漏）
+
+- **严重程度**：P1（P0-04 租户数据边界 / 需求 3 权限与数据一致；不篡改数值，只外泄身份标签）。
+- **影响范围**：`GET /api/v1/tickets/rating-stats`（`ticket:read`）。`handlers/ticket_rating/service.go::GetRatingStats` 对本租已评分工单按 `assignee_id`/`category_id` 聚合后，用 `s.client.User.Get(ctx, assigneeID)` 与 `s.client.TicketCategory.Get(ctx, categoryID)` 取姓名——两个都是仅主键、无租户谓词的全局查询。
+- **复现步骤**：① 建租户 A/B；② 在 B 下建用户「Stranger B」与分类「Stranger Cat B」；③ 在 A 下建已评分工单（`rating>0`、`tenant_id=A`），其 `assignee_id`/`category_id` 指向 B 的两个 ID（历史跨租写入遗留、主键复用或脏数据均可产生，两字段均为无 FK edge 的普通整数）；④ 以 A 租户用户 `GET /rating-stats` → 修复前 `byAssignee[*].assigneeName` 显示 `Stranger B`、`byCategory[*].categoryName` 显示 `Stranger Cat B`，API 200。
+- **根因**：工单行查询本身带 `ticket.TenantID(req.TenantID)`，但富化阶段回到「按全局主键 Get」的旧习惯，与主查询的租户作用域脱节；同一类读面身份泄漏已在 QA-0330/0337/0342 被逐个修复，评分统计是尚未覆盖的一处。
+- **涉及代码**：仅 `itsm-backend/handlers/ticket_rating/service.go`（两处姓名富化改为租户内 `Query().Where(ID, TenantIDEQ).Only`）+ `rating_http_contract_test.go`。零 schema / 迁移 / 路由 / 权限码 / API 契约 / 前端变更；未改 C.6.4 计数（无 `internal/services` 新增文件）。
+- **修复**：处理人与分类姓名都限定在 `req.TenantID` 内查询；查不到（他租 / 已删 / 不可见）留空并 `Warnw`，与既有「引用对象不可见则姓名留空」降级口径一致；非 NotFound 查询错误仅告警不影响报表，不放大任何他租信息。
+- **回归用例**：并入既有 `rating_http_contract_test.go` 的 `TestRatingStatsNoCrossTenantNameLeak`——他租处理人/分类引用各一例（断言姓名为空）+ 本租正控制各一例（断言姓名正常解析），避免「一律置空」的假修复。
+- **验收证据**：修复前精确红（`Should be empty, but was LEAK-Stranger-Assignee-B`，API 200）；反向注入①两处租户谓词全移除 → 精确红在处理人断言；反向注入②仅移除分类租户谓词 → 精确红在分类断言（两路判别力独立）；`cp` + `cmp` 逐字恢复（`BYTE_IDENTICAL`，SHA256 `06a34d3a...`，哨兵计数 0）后整包 `go test ./handlers/ticket_rating -count=1` EXIT=0（0.630s）、`./router` EXIT=0（12.359s）；`go build -p 1 -ldflags='-s -w' ./...` / vet / pinned gofumpt v0.7.0 / docs-gate --strict 8/8 / gate-at-head 判定行一致 0 FAIL 全 PASS。
