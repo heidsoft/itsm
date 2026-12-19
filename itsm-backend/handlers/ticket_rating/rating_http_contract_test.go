@@ -288,3 +288,60 @@ func TestRatingStatsNoCrossTenantNameLeak(t *testing.T) {
 	require.True(t, ok)
 	require.Equal(t, "Local-Category-A", localCRow.CategoryName, "本租分类名称应正常解析")
 }
+
+// TestGetRatingNoCrossTenantRaterNameLeak 锁定 QA-0371：单工单评分详情的
+// 评分人姓名富化必须限定在工单所属租户内。ticket.rated_by 是无 FK edge 的
+// 裸整数字段，历史跨租写入 bug（如 QA-0342/0345）可在本租工单上留下指向
+// 他租用户的 rated_by；GetRating 若用仅主键的 User.Get 反查姓名，就会把
+// 租户 B 的真实姓名通过 GET /tickets/:id/rating 以 API 200 回显给租户 A。
+// 与 QA-0346（统计面）同族，但走的是单工单详情路径，需独立锁定。
+func TestGetRatingNoCrossTenantRaterNameLeak(t *testing.T) {
+	fx := newFixture(t)
+	ctx := context.Background()
+
+	// 租户 B 的「陌生人」，姓名带唯一标识便于精确判定泄漏。
+	strangerB := fx.client.User.Create().
+		SetUsername("rating-b-rater-stranger").SetEmail("rating-b-rater@example.com").
+		SetName("LEAK-Rater-Stranger-B").SetPasswordHash("hash").
+		SetRole("end_user").SetActive(true).SetTenantID(fx.tenantB.ID).SaveX(ctx)
+	// 本租合法评分人，用作正控制：修复不得把本租姓名也清空。
+	localRater := fx.client.User.Create().
+		SetUsername("rating-a-local-rater").SetEmail("rating-a-local-rater@example.com").
+		SetName("Local-Rater-A").SetPasswordHash("hash").
+		SetRole("end_user").SetActive(true).SetTenantID(fx.tenantA.ID).SaveX(ctx)
+
+	// 租户 A 的两张已评分工单：一张引用他租 rated_by（脏数据），一张本租正控制。
+	leakTicket := fx.client.Ticket.Create().
+		SetTicketNumber("RT-RATER-LEAK").SetTitle("leak-rater").SetStatus("resolved").
+		SetPriority("medium").SetRequesterID(fx.requesterA.ID).
+		SetTenantID(fx.tenantA.ID).SetRating(5).SetRatedAt(time.Now()).
+		SetRatedBy(strangerB.ID).SaveX(ctx)
+	localTicket := fx.client.Ticket.Create().
+		SetTicketNumber("RT-RATER-LOCAL").SetTitle("local-rater").SetStatus("resolved").
+		SetPriority("medium").SetRequesterID(fx.requesterA.ID).
+		SetTenantID(fx.tenantA.ID).SetRating(4).SetRatedAt(time.Now()).
+		SetRatedBy(localRater.ID).SaveX(ctx)
+
+	// 他租评分人详情：ratedBy 仍是请求里的裸 ID，但姓名必须为空。
+	w := fx.do(t, http.MethodGet, fmt.Sprintf("/api/v1/tickets/%d/rating", leakTicket.ID), fx.requesterA)
+	require.Equal(t, http.StatusOK, w.Code, "body=%s", w.Body.String())
+	env := decodeEnvelope(t, w)
+	require.Equal(t, 0, env.Code)
+	var leakRating struct {
+		RatedBy     int    `json:"ratedBy"`
+		RatedByName string `json:"ratedByName"`
+	}
+	require.NoError(t, json.Unmarshal(env.Data, &leakRating), "data=%s", string(env.Data))
+	require.Equal(t, strangerB.ID, leakRating.RatedBy, "裸 ID 不变")
+	require.Empty(t, leakRating.RatedByName, "不得通过评分详情回显他租评分人姓名")
+
+	// 正控制：本租评分人姓名必须正常解析。
+	w = fx.do(t, http.MethodGet, fmt.Sprintf("/api/v1/tickets/%d/rating", localTicket.ID), fx.requesterA)
+	require.Equal(t, http.StatusOK, w.Code, "body=%s", w.Body.String())
+	env = decodeEnvelope(t, w)
+	var localRating struct {
+		RatedByName string `json:"ratedByName"`
+	}
+	require.NoError(t, json.Unmarshal(env.Data, &localRating), "data=%s", string(env.Data))
+	require.Equal(t, "Local-Rater-A", localRating.RatedByName, "本租评分人姓名应正常解析")
+}

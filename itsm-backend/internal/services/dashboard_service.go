@@ -1427,15 +1427,20 @@ func (s *DashboardService) getTeamWorkload(ctx context.Context, tenantID int) ([
 		}
 
 		if assigneeStats[assigneeID] == nil {
-			// 获取处理人姓名
-			user, err := s.client.User.Get(ctx, assigneeID)
+			// 处理人姓名富化必须在请求租户内解析：ticket.assignee_id 是无租户约束的
+			// 裸整数 FK edge，历史跨租脏引用/主键复用会让看板以 API 200 暴露他租
+			// 真实姓名（QA-0369）。查不到只保留占位名并告警，绝不回退到裸主键查询。
 			assigneeName := fmt.Sprintf("用户%d", assigneeID)
-			if err == nil && user != nil {
-				if user.Name != "" {
-					assigneeName = user.Name
-				} else if user.Username != "" {
-					assigneeName = user.Username
-				}
+			assignee, err := s.client.User.Query().
+				Where(user.ID(assigneeID), user.TenantID(tenantID)).
+				Only(ctx)
+			if err != nil {
+				s.logger.Warnw("Team workload assignee not found in tenant",
+					"assignee_id", assigneeID, "tenant_id", tenantID, "error", err)
+			} else if assignee.Name != "" {
+				assigneeName = assignee.Name
+			} else if assignee.Username != "" {
+				assigneeName = assignee.Username
 			}
 
 			assigneeStats[assigneeID] = &struct {
