@@ -33,6 +33,7 @@ import fcntl
 import json
 import os
 import re
+import subprocess
 import time
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
@@ -228,6 +229,18 @@ class FileLock:
                     os.ftruncate(fd, 0)
                     os.write(fd, f"{os.getpid()}\n".encode())
                     return self
+                except FileNotFoundError:
+                    # TOCTOU 竞态：O_EXCL 报「已存在」之后、本行 open 之前，
+                    # 持有者恰好在 __exit__ 里 unlink 了锁文件。
+                    # 旧实现只捕 (BlockingIOError, OSError) 且 errno=ENOENT
+                    # 不在白名单 → 直接把 traceback 抛给败者，败者收到的不是
+                    # 「认领冲突」而是崩溃（并发 enter 回归测试实测复现）。
+                    # 正确行为：回到循环顶部重走 O_EXCL 创建路径。
+                    if time.monotonic() >= deadline:
+                        raise ClaimError(
+                            f"认领锁获取超时（{self.timeout}s）：{self.path}"
+                        ) from exc
+                    continue
                 except (BlockingIOError, OSError) as exc:
                     if exc.errno not in (errno.EACCES, errno.EAGAIN):
                         raise
@@ -256,6 +269,54 @@ class FileLock:
                 self.path.unlink()
             except OSError:
                 pass
+
+
+# ---------------------------------------------------------------------------
+# 账本定位（跨 worktree 共享）
+# ---------------------------------------------------------------------------
+
+def script_tree_root(script_file: str | Path) -> Path:
+    """脚本所在的工作树根（`<tree>/scripts/parallel/x.py` → `<tree>`）。
+
+    用于路径规范化与 git 操作 —— 命令在哪个树里执行就观察哪个树。
+    """
+    return Path(script_file).resolve().parents[2]
+
+
+def shared_ledger_dir(script_file: str | Path) -> Path:
+    """解析「全仓库共享」的账本目录：主工作树的 `.workbuddy/parallel/`。
+
+    验证点 9：不同 worktree 必须共享同一有效认领状态，而不是每个 worktree
+    独立维护自己的锁和认领记录。旧实现用 `Path(__file__).parents[2]` 直接
+    推导 → 每棵树一份账本，worktree A 的认领对 worktree B 完全不可见。
+
+    解析顺序：
+      1. 环境变量 `ITSM_PARALLEL_LEDGER`（测试/特殊布局显式指定）；
+      2. `git rev-parse --git-common-dir`（以脚本所在目录为 cwd）→ 主树
+         `.git` → 主工作树根 → `.workbuddy/parallel/`。linked worktree 里
+         该命令返回主树 .git 的绝对路径，主树里返回相对路径（相对 cwd），
+         两者都按脚本所在目录解析；
+      3. 兜底：脚本自身树（保持旧行为，非 git 环境不炸）。
+    """
+    env = os.environ.get("ITSM_PARALLEL_LEDGER")
+    if env:
+        return Path(env)
+    tree = script_tree_root(script_file)
+    script_dir = Path(script_file).resolve().parent
+    try:
+        r = subprocess.run(
+            ["git", "rev-parse", "--git-common-dir"],
+            cwd=script_dir, text=True, capture_output=True, check=True, timeout=10,
+        )
+        common = Path(r.stdout.strip())
+        if not common.is_absolute():
+            common = script_dir / common
+        common = common.resolve()
+        if common.name == ".git" and common.is_dir():
+            return common.parent / ".workbuddy" / "parallel"
+    except Exception:
+        pass
+    return tree / ".workbuddy" / "parallel"
 
 
 # ---------------------------------------------------------------------------
