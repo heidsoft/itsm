@@ -1,0 +1,10 @@
+kind: Fixed
+body: 关单后工单活动历史新增 closed 记录（时间取 ClosedAt），补齐关闭→审计证据链（QA-0366）。
+time: 2026-12-19T13:40:10.649168+08:00
+custom:
+    Breaking: "false"
+    Domain: ticket
+    ID: cl-20261219-0559f706
+    PR: '#335'
+    QA: QA-0366
+    Upgrade: ""
