@@ -569,17 +569,42 @@ test('repository migration preserves every historical version and converts unrel
   }
 });
 
-test('migration slice does not modify business code', () => {
-  const origin = spawnSync('git', ['-C', REPO_ROOT, 'rev-parse', '--verify', '--quiet', 'origin/main'], { encoding: 'utf8' });
-  if (origin.status !== 0 || !origin.stdout.trim()) return;
-  const diff = spawnSync('git', ['-C', REPO_ROOT, 'diff', '--name-only', `${origin.stdout.trim()}...HEAD`], { encoding: 'utf8' });
-  if (diff.status !== 0) return;
-  const files = diff.stdout.split('\n').map((s) => s.trim()).filter(Boolean);
-  for (const f of files) {
-    const isBusiness = /^(itsm-backend|itsm-frontend)\//.test(f);
-    const isTest = /_test\.go$|\.(test|spec)\.[cm]?[jt]sx?$/.test(f);
-    assert.ok(!isBusiness || isTest, `CHANGELOG 迁移切片不应改动业务代码：${f}`);
+test('migration slice does not modify business code', (t) => {
+  // 迁移切片 = 迁移基线(manifest.baseSha) → 迁移分支末端，与「当前分支」无关。
+  // 反例（#331 实测，2026-12-19）：旧实现 diff origin/main...HEAD，把任何
+  // 「同时触发本 suite 的业务 PR」当成迁移切片 → 误伤正常业务分支；且 shallow
+  // checkout 下 origin/main 缺失时静默 return → 守卫在 CI 恒空过（假绿）。
+  const manifestPath = path.join(REPO_ROOT, 'docs', 'changelog', 'migration-manifest.json');
+  const manifest = JSON.parse(fs.readFileSync(manifestPath, 'utf8'));
+  const base = manifest.baseSha;
+  const g = (...args) => spawnSync('git', ['-C', REPO_ROOT, ...args], { encoding: 'utf8' });
+
+  // 端点①：加入迁移清单的提交（迁移本体 af22bb7a9）
+  const addSha = (g('log', '--diff-filter=A', '--format=%H', '--', 'docs/changelog/migration-manifest.json').stdout || '')
+    .trim().split('\n').map((s) => s.trim()).filter(Boolean).pop() || '';
+  // 端点②（覆盖迁移 PR 内清单之后的修复提交）：#338 merge 的分支侧最后一个非 merge 提交
+  const mergeSha = (g('log', '--format=%H', '--merges', '--grep=Merge pull request #338', '--max-count=1').stdout || '').trim();
+  let endpoint = addSha;
+  if (mergeSha) {
+    const tip = (g('rev-list', '--no-merges', '--max-count=1', `${mergeSha}^2`).stdout || '').trim();
+    if (tip) endpoint = tip;
   }
+
+  for (const [label, sha] of [['base', base], ['endpoint', endpoint]]) {
+    const ok = sha && g('cat-file', '-e', `${sha}^{commit}`).status === 0;
+    if (!ok) {
+      // 显式 skip 而非静默通过：shallow 缺历史必须可见（假绿哨兵）
+      t.skip(`迁移切片校验需要完整 git 历史（${label}=${sha || 'missing'} 不在对象库）`);
+      return;
+    }
+  }
+
+  const diff = g('diff', '--name-only', base, endpoint);
+  assert.equal(diff.status, 0, diff.stderr);
+  const files = diff.stdout.split('\n').map((s) => s.trim()).filter(Boolean);
+  const offenders = files.filter((f) =>
+    /^(itsm-backend|itsm-frontend)\//.test(f) && !/_test\.go$|\.(test|spec)\.[cm]?[jt]sx?$/.test(f));
+  assert.deepEqual(offenders, [], `CHANGELOG 迁移切片不应改动业务代码：${offenders.join(', ')}`);
 });
 
 test('release workflow uses least privilege, main-only dispatch, explicit release dispatch and idempotent tag retry', () => {

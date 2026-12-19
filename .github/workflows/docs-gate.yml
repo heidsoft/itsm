@@ -239,6 +239,11 @@ jobs:
     steps:
       - name: Checkout
         uses: actions/checkout@v7
+        with:
+          # 迁移切片守卫（changelog-governance）需要 manifest.baseSha 与迁移提交
+          # 的完整历史；shallow 下对象缺失会让它显式 skip —— 必须取全历史让守卫
+          # 在 CI 真实执行，而不是永远空过（守卫存在 ≠ 守卫生效）。
+          fetch-depth: 0
 
       - name: Setup Node.js
         uses: actions/setup-node@v6
