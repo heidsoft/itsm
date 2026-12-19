@@ -1,0 +1,10 @@
+kind: Docs
+body: 台账回填 QA-0364/0369/0371 三条已合并缺陷的正式条目，内容取自各 PR 分支原文本，验收证据随条目保留。
+time: 2026-12-19T22:46:40.113531+08:00
+custom:
+    Breaking: "false"
+    Domain: docs
+    ID: cl-20261219-46a0e651
+    PR: TBD
+    QA: N/A
+    Upgrade: ""
