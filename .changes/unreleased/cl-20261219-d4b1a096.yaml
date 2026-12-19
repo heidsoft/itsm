@@ -1,0 +1,11 @@
+kind: Fixed
+body: |-
+    仪表盘团队负载只展示请求租户内的处理人姓名；跨租脏引用返回占位名并记告警，不再泄露他租用户身份。
+time: 2026-12-19T11:16:10+08:00
+custom:
+    Breaking: "false"
+    Domain: reporting
+    ID: cl-20261219-d4b1a096
+    PR: "TBD"
+    QA: "QA-0369"
+    Upgrade: ""
