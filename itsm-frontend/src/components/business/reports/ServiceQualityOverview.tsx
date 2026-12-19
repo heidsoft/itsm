@@ -1,5 +1,6 @@
 'use client';
 
+import { useAuthStore } from '@/lib/store/auth-store';
 import { useState } from 'react';
 import { useQuery } from '@tanstack/react-query';
 import {
@@ -89,8 +90,11 @@ function StatusTable({
 export default function ServiceQualityOverview() {
   const [days, setDays] = useState<number>(30);
 
+  const { currentTenant, user } = useAuthStore();
+  const tenantId = currentTenant?.id ?? user?.tenantId;
   const qualityQuery = useQuery({
-    queryKey: ['service-quality', days],
+    queryKey: ['service-quality', tenantId, user?.id, days],
+    enabled: Boolean(tenantId && user?.id),
     queryFn: () => DashboardAPI.getServiceQuality(days),
   });
 

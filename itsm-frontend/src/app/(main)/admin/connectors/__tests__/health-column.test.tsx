@@ -1,4 +1,4 @@
-import { render, screen, waitFor } from '@testing-library/react';
+import { fireEvent, render, screen, waitFor } from '@testing-library/react';
 import { App } from 'antd';
 import ConnectorsAdminPage from '../page';
 import connectorService from '@/lib/services/connector-service';
@@ -58,6 +58,17 @@ describe('连接器健康列', () => {
     ] as never);
   });
 
+  it('健康接口失败与已通过探测分开显示', async () => {
+    mocked.health.mockRejectedValueOnce(new Error('offline'));
+    render(<App><ConnectorsAdminPage /></App>);
+    expect(await screen.findByText('未能获取连接器健康状态')).toBeInTheDocument();
+    expect(screen.getByText('健康状态未知')).toBeInTheDocument();
+    expect(screen.queryByText('connectors.status.running')).toBeNull();
+    fireEvent.click(screen.getByRole('tab', { name: /connectors.tabs.configured/ }));
+    expect(await screen.findAllByText('健康状态未知')).toHaveLength(2);
+    expect(screen.queryByText('connectors.status.enabled')).toBeNull();
+  });
+
   it('健康检查失败时显示异常状态（不再因为硬编码租户号而永远显示绿色）', async () => {
     mocked.health.mockResolvedValue([
       { name: 'feishu', provider: 'feishu', ok: false, message: 'callback token mismatch' },
@@ -105,8 +116,8 @@ describe('连接器健康列', () => {
     );
 
     await waitFor(() => expect(mocked.health).toHaveBeenCalled());
-    // 飞书实例没有健康结果 → 回落到「已启用」；只有 lark 显示异常
+    // 飞书实例没有健康结果 → 显示未知；只有 lark 显示异常
     expect(await screen.findByText('connectors.status.error')).toBeInTheDocument();
-    expect(screen.getByText('connectors.status.enabled')).toBeInTheDocument();
+    expect(screen.getByText('健康状态未知')).toBeInTheDocument();
   });
 });

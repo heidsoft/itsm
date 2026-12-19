@@ -1,7 +1,9 @@
 'use client';
 
-import React, { useState, useEffect } from 'react';
-import { App, Card, Row, Col, Statistic, Typography, Tabs, Table, Button } from 'antd';
+import React, { useState } from 'react';
+import { useQuery } from '@tanstack/react-query';
+import { useAuthStore } from '@/lib/store/auth-store';
+import { Alert, Card, Row, Col, Statistic, Typography, Tabs, Table, Button } from 'antd';
 import ServiceRequestList from '@/components/service-request/ServiceRequestList';
 import { FileText, Clock, CheckCircle, Inbox, Plus } from 'lucide-react';
 import { useRouter } from 'next/navigation';
@@ -25,63 +27,45 @@ interface PendingApprovalRow {
 }
 
 export default function ServiceRequestsPage() {
+  const { currentTenant, user } = useAuthStore();
+  const tenantId = currentTenant?.id ?? user?.tenantId;
+  if (!tenantId || !user?.id) return <Alert type="warning" title="请先登录并选择租户" />;
+  return <RequestInbox key={`${tenantId}:${user.id}`} tenantId={tenantId} actorId={user.id} />;
+}
+
+function RequestInbox({ tenantId, actorId }: { tenantId: number; actorId: number }) {
   const router = useRouter();
-  const { message } = App.useApp();
+  const scope = ['service-requests', tenantId, actorId] as const;
   const { hasPermission } = usePermissions();
   const canCreateServiceRequest =
     hasPermission(PERM.service_request.write);
   const [activeTab, setActiveTab] = useState('requests');
-  const [pendingApprovals, setPendingApprovals] = useState<PendingApprovalRow[]>([]);
-  const [stats, setStats] = useState({
-    totalRequests: 0,
-    pending: 0,
-    processing: 0,
-    completed: 0,
+  const [page, setPage] = useState(1);
+  const pageSize = 20;
+  const inbox = useQuery({
+    queryKey: [...scope, 'pending', page, pageSize],
+    queryFn: () => serviceRequestAPI.getPendingApprovals({ page, pageSize }),
+    retry: false,
   });
-
-  // Fetch stats
-  const fetchStats = async () => {
-    try {
-      // 两个收件箱并行取数；单个请求失败只让对应指标为 0，不阻塞整个页面。
-      const [pendingResp, mineResp] = await Promise.all([
-        serviceRequestAPI.getPendingApprovals({ page: 1, pageSize: 20 }).catch(() => null),
-        serviceRequestAPI.getUserServiceRequests({ page: 1, pageSize: 100 }).catch(() => null),
+  const mine = useQuery({
+    queryKey: [...scope, 'my-totals'],
+    queryFn: async () => {
+      const count = async (status?: ServiceRequestStatus) =>
+        (await serviceRequestAPI.getUserServiceRequests({ page: 1, pageSize: 1, status })).total;
+      const [totalRequests, processing, completed] = await Promise.all([
+        count(), count(ServiceRequestStatus.PROVISIONING), count(ServiceRequestStatus.DELIVERED),
       ]);
-
-      setPendingApprovals(
-        (pendingResp?.items ?? []).map(r => ({
-          id: r.id,
-          requestNumber: r.requestNumber,
-          title: r.title || r.catalog?.name || '服务请求',
-          applicant: r.requester?.name || r.requester?.username || '-',
-          createdAt: r.createdAt,
-        }))
-      );
-
-      // 分状态计数来自 /me 的第一页（最多 100 条），只覆盖当前页而非全租户权威统计；
-      // 需要精确口径时应由后端统计接口负责，已登记为待办。
-      const mine = mineResp?.items ?? [];
-      setStats({
-        totalRequests: mineResp?.total ?? 0,
-        pending: mine.filter(
-          r =>
-            r.status === ServiceRequestStatus.SUBMITTED ||
-            r.status === ServiceRequestStatus.MANAGER_APPROVED ||
-            r.status === ServiceRequestStatus.IT_APPROVED ||
-            r.status === ServiceRequestStatus.SECURITY_APPROVED
-        ).length,
-        processing: mine.filter(r => r.status === ServiceRequestStatus.PROVISIONING).length,
-        completed: mine.filter(r => r.status === ServiceRequestStatus.DELIVERED).length,
-      });
-    } catch (error) {
-      console.error('Failed to fetch service request stats:', error);
-      message.error('加载服务请求统计失败');
-    }
-  };
-
-  useEffect(() => {
-    fetchStats();
-  }, []);
+      return { totalRequests, processing, completed };
+    },
+    retry: false,
+  });
+  const pendingApprovals: PendingApprovalRow[] = (inbox.data?.items ?? []).map(r => ({
+    id: r.id,
+    requestNumber: r.requestNumber,
+    title: r.title || r.catalog?.name || '服务请求',
+    applicant: r.requester?.name || r.requester?.username || '-',
+    createdAt: r.createdAt,
+  }));
 
   const approvalColumns = [
     {
@@ -144,12 +128,16 @@ export default function ServiceRequestsPage() {
       </div>
 
       {/* 统计卡片 */}
+      {mine.isError && <Alert type="warning" title="我的请求统计加载失败"
+        action={<Button onClick={() => void mine.refetch()}>重试统计</Button>} />}
+      {inbox.isError && <Alert type="error" title="审批收件箱加载失败"
+        action={<Button onClick={() => void inbox.refetch()}>重试审批</Button>} />}
       <Row gutter={[16, 16]} className="mb-6">
         <Col xs={24} sm={12} lg={6}>
           <Card className="rounded-lg shadow-sm">
             <Statistic
               title="我的请求"
-              value={stats.totalRequests}
+              value={mine.data?.totalRequests ?? '—'}
               prefix={<FileText className="text-blue-500 mr-2" />}
               styles={{ content: { color: '#1890ff' } }}
             />
@@ -158,8 +146,8 @@ export default function ServiceRequestsPage() {
         <Col xs={24} sm={12} lg={6}>
           <Card className="rounded-lg shadow-sm">
             <Statistic
-              title="待审批"
-              value={stats.pending}
+              title="待我审批"
+              value={inbox.data?.total ?? '—'}
               prefix={<Clock className="text-orange-500 mr-2" />}
               styles={{ content: { color: '#fa8c16' } }}
             />
@@ -169,7 +157,7 @@ export default function ServiceRequestsPage() {
           <Card className="rounded-lg shadow-sm">
             <Statistic
               title="处理中"
-              value={stats.processing}
+              value={mine.data?.processing ?? '—'}
               prefix={<Inbox className="text-blue-500 mr-2" />}
               styles={{ content: { color: '#1890ff' } }}
             />
@@ -179,7 +167,7 @@ export default function ServiceRequestsPage() {
           <Card className="rounded-lg shadow-sm">
             <Statistic
               title="已完成"
-              value={stats.completed}
+              value={mine.data?.completed ?? '—'}
               prefix={<CheckCircle className="text-green-500 mr-2" />}
               styles={{ content: { color: '#52c41a' } }}
             />
@@ -208,7 +196,7 @@ export default function ServiceRequestsPage() {
               label: (
                 <span className="flex items-center gap-2">
                   <Clock />
-                  待审批 ({pendingApprovals.length})
+                  待我审批 ({inbox.data?.total ?? '—'})
                 </span>
               ),
               children: (
@@ -216,7 +204,10 @@ export default function ServiceRequestsPage() {
                   columns={approvalColumns}
                   dataSource={pendingApprovals}
                   rowKey="id"
-                  pagination={false}
+                  loading={inbox.isFetching}
+                  locale={{ emptyText: inbox.isError ? '审批数据不可用' : '当前没有待审批请求' }}
+                  pagination={{ current: page, pageSize, total: inbox.data?.total ?? 0,
+                    showSizeChanger: false, onChange: setPage }}
                 />
               ),
             },

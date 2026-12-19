@@ -2,6 +2,7 @@ package connector
 
 import (
 	"context"
+	"errors"
 	"testing"
 	"time"
 )
@@ -30,5 +31,19 @@ func TestHealthCheckTenant_StampsCheckedAtWhenConnectorOmitsIt(t *testing.T) {
 	}
 	if status.CheckedAt.Before(before) {
 		t.Fatalf("CheckedAt %v predates the check that started at %v", status.CheckedAt, before)
+	}
+}
+
+func TestHealthCheckDoesNotExposeProviderError(t *testing.T) {
+	r := NewRegistry()
+	r.Register(func() Connector { return &fakeConnector{} })
+	mgr := NewManager(r, nil)
+	if err := mgr.Provision(context.Background(), Config{TenantID: 3, Name: "fake", Provider: "fake", Enabled: true}); err != nil {
+		t.Fatal(err)
+	}
+	mgr.recordSendOutcome(3, "fake", errors.New("private token"))
+	status := mgr.HealthCheckTenant(context.Background(), 3)["3/fake/fake"]
+	if status.Extra["lastSendError"] != "发送失败" || status.Extra["lastSendFailureAt"] == nil {
+		t.Error("expected a safe failure summary with timestamp")
 	}
 }

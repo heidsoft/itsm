@@ -1,5 +1,6 @@
 'use client';
 
+import { useAuthStore } from '@/lib/store/auth-store';
 import React, { useState, useEffect, useMemo, useRef } from 'react';
 import {
   Card,
@@ -62,6 +63,11 @@ const freshnessLabel = (result: {
 };
 
 export default function KnowledgePage() {
+  const { currentTenant, user } = useAuthStore();
+  return <ScopedView key={`${currentTenant?.id ?? user?.tenantId}:${user?.id}`} />;
+}
+
+function ScopedView() {
   const router = useRouter();
   const { t } = useI18n();
   const { message } = App.useApp();
@@ -410,7 +416,7 @@ export default function KnowledgePage() {
                 const resultCategory = result.category ? String(result.category) : undefined;
                 const authorityLevel = typeof result.authorityLevel === 'number' ? result.authorityLevel : undefined;
                 const isRestricted = typeof result.isRestricted === 'boolean' ? result.isRestricted : undefined;
-                const score = typeof result.score === 'number' ? result.score : 0;
+                const score = result.score;
                 const snippet = result.snippet ? String(result.snippet) : undefined;
 
                 return (
@@ -444,13 +450,14 @@ export default function KnowledgePage() {
                           {isRestricted ? '受限' : '公开'}
                         </Tag>
                       )}
-                      <Tag
-                        color={score > 0.8 ? 'green' : score > 0.5 ? 'blue' : 'default'}
-                      >
-                        {t('knowledgeBase.aiSearchMatchScore', {
-                          score: Math.round(score * 100),
-                        })}
-                      </Tag>
+                      {result.searchType === 'keyword' ? (
+                        <Tag>关键词匹配</Tag>
+                      ) : typeof score === 'number' && score >= 0 && score <= 1 ? (
+                        <Tag color={score > 0.8 ? 'green' : score > 0.5 ? 'blue' : 'default'}>
+                          {t('knowledgeBase.aiSearchMatchScore', { score: Math.round(score * 100) })}
+                        </Tag>
+                      ) : null}
+                      {result.truncated && <Tag>摘要已截断</Tag>}
                     </div>
                   </div>
                   {snippet && (

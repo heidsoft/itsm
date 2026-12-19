@@ -29,6 +29,7 @@ import type { ColumnsType } from 'antd/es/table';
 import dayjs from 'dayjs';
 import { useQuery, useQueryClient } from '@tanstack/react-query';
 import { usePathname, useRouter, useSearchParams } from 'next/navigation';
+import { CMDB_KEYS } from '@/lib/hooks/useCMDB';
 import { useAuthStore } from '@/lib/store/auth-store';
 import { usePermissions } from '@/lib/hooks/use-permissions';
 import { PERM } from '@/lib/permissions';
@@ -161,14 +162,19 @@ function CertificationQueue({
       message.success('已完成认证');
       setConfirmTarget(null);
       setConfirmEvidence('');
-      await refresh();
+      // 确认同时更新配置项的认证时间和确认人，避免详情沿用旧快照。
+      await Promise.all([
+        refresh(),
+        client.invalidateQueries({ queryKey: CMDB_KEYS.cis() }),
+        client.invalidateQueries({ queryKey: CMDB_KEYS.stats() }),
+      ]);
     } catch (error) {
       message.error(serverErrorMessage(error, '完成认证失败'));
     } finally {
       writing.current = false;
       setConfirming(false);
     }
-  }, [canWrite, confirmEvidence, confirmTarget, refresh, message]);
+  }, [canWrite, confirmEvidence, confirmTarget, refresh, message, client]);
 
   const columns: ColumnsType<CICertificationTask> = [
     {

@@ -460,3 +460,31 @@ func TestIncidentSearchUsesIncidentScope(t *testing.T) {
 		}
 	}
 }
+
+func TestKnowledgeSearchDisabledRetrieval(t *testing.T) {
+	logger := zap.NewNop().Sugar()
+	rag := service.NewRAGService(nil, nil, nil, logger, service.RAGConfig{})
+	h := ai.NewHandler(ai.NewService(nil, logger, rag, nil, nil, nil, nil, nil, nil, nil))
+	r := gin.New()
+	r.POST("/api/v1/ai/rag/search", func(c *gin.Context) {
+		c.Set("tenant_id", 2)
+		c.Set("user_id", 3)
+		c.Set("role", "agent")
+		h.KnowledgeSearch(c)
+	})
+	w := httptest.NewRecorder()
+	r.ServeHTTP(w, httptest.NewRequest("POST", "/api/v1/ai/rag/search", bytes.NewBufferString(`{"query":"vpn"}`)))
+	require.Equal(t, 200, w.Code)
+	var env struct {
+		Code int
+		Data struct {
+			Items    []map[string]any
+			Degraded bool
+		}
+	}
+	require.NoError(t, json.Unmarshal(w.Body.Bytes(), &env))
+	require.Zero(t, env.Code)
+	require.True(t, env.Data.Degraded)
+	require.NotNil(t, env.Data.Items)
+	require.Empty(t, env.Data.Items)
+}

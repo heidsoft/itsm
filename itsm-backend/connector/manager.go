@@ -192,10 +192,7 @@ func (m *Manager) recordSendOutcome(tenantID int, name string, err error) {
 			now := time.Now()
 			if err != nil {
 				inst.lastFailureAt = now
-				inst.lastError = err.Error()
-				if len(inst.lastError) > 2000 {
-					inst.lastError = inst.lastError[:2000]
-				}
+				inst.lastError = "发送失败"
 			} else {
 				inst.lastSuccessAt = now
 			}
@@ -243,9 +240,16 @@ func (m *Manager) healthCheckInstances(ctx context.Context, insts []*instance) m
 			// 由这里统一落戳，避免 API 把 0001-01-01 当成最后检查时间返回。
 			status.CheckedAt = time.Now()
 		}
-		if status.Extra == nil {
-			status.Extra = map[string]interface{}{}
+		if !status.OK {
+			status.Message = "连接器健康检查失败"
 		}
+		// 不能修改连接器复用的结果，也不能在拨号期间持有 Manager 锁。
+		extra := make(map[string]interface{}, len(status.Extra)+3)
+		for k, v := range status.Extra {
+			extra[k] = v
+		}
+		status.Extra = extra
+		m.mu.RLock()
 		if !ins.lastSuccessAt.IsZero() {
 			status.Extra["lastSendSuccessAt"] = ins.lastSuccessAt
 		}
@@ -255,6 +259,7 @@ func (m *Manager) healthCheckInstances(ctx context.Context, insts []*instance) m
 				status.Extra["lastSendError"] = ins.lastError
 			}
 		}
+		m.mu.RUnlock()
 		out[key] = status
 	}
 	return out

@@ -38,14 +38,14 @@ func (h *Handler) SSOInitiate(c *gin.Context) {
 	// body 允许为空：provider 缺省 "default"。
 	_ = c.ShouldBindJSON(&req)
 
-	bindUserID := 0
+	bindUserID, bindTenantID := 0, 0
 	if token := requestRawAccessToken(c); token != "" {
 		if claims, err := middleware.ValidateAccessToken(token, h.sso.jwtSecret); err == nil && claims.UserID > 0 {
-			bindUserID = claims.UserID
+			bindUserID, bindTenantID = claims.UserID, claims.TenantID
 		}
 	}
 
-	response, err := h.sso.Initiate(c.Request.Context(), req.Provider, req.TenantCode, bindUserID)
+	response, err := h.sso.Initiate(c.Request.Context(), req.Provider, req.TenantCode, bindUserID, bindTenantID)
 	if err != nil {
 		common.RespondError(c, err, "SSO 登录发起失败")
 		return
@@ -77,9 +77,9 @@ func (h *Handler) SSOCallback(c *gin.Context) {
 	auditCtx := middleware.WithLoginAuditRequest(c.Request.Context(), c.ClientIP(), c.Request.UserAgent())
 	response, err := h.sso.Callback(auditCtx, providerCode, req.Code, req.State)
 	if err != nil {
-		h.sso.logger.Warnw("sso callback failed", "provider", providerCode, "error", err)
+		h.sso.logger.Warnw("sso callback failed", "error_class", "oidc_callback_failed")
 		middleware.RecordLoginAudit(auditCtx, h.sso.client, 0, 0, providerCode, "LOGIN_FAILED", "SSO 回调失败")
-		common.AuthFailedWithErr(c, err, "SSO 回调失败")
+		common.AuthFailed(c, "SSO 回调失败，请重新登录")
 		return
 	}
 
@@ -118,10 +118,11 @@ func (h *Handler) SSOListEnabledProviders(c *gin.Context) {
 // @Failure 401 "未认证"
 // @Failure 409 "已被绑定"
 // @Security BearerAuth
-// @Router /api/v1/sso/bind [post]
+// @Router /api/v1/auth/sso/bind [post]
 func (h *Handler) SSOBind(c *gin.Context) {
 	userID := c.GetInt("user_id")
-	if userID == 0 {
+	tenantID := c.GetInt("tenant_id")
+	if userID <= 0 || tenantID <= 0 {
 		common.AuthFailed(c, "用户未认证")
 		return
 	}
@@ -130,8 +131,8 @@ func (h *Handler) SSOBind(c *gin.Context) {
 		common.ParamErrorWithErr(c, err, "参数错误")
 		return
 	}
-	if err := h.sso.Bind(c.Request.Context(), userID, req.Provider, req.Code, req.State); err != nil {
-		common.AuthFailedWithErr(c, err, "绑定失败")
+	if err := h.sso.Bind(c.Request.Context(), tenantID, userID, req.Provider, req.Code, req.State); err != nil {
+		common.AuthFailed(c, "绑定失败，请核对当前账号与身份提供方")
 		return
 	}
 	common.SuccessWithMessage(c, "绑定成功", nil)
@@ -148,10 +149,11 @@ func (h *Handler) SSOBind(c *gin.Context) {
 // @Failure 400 "参数错误"
 // @Failure 401 "未认证"
 // @Security BearerAuth
-// @Router /api/v1/sso/unbind [post]
+// @Router /api/v1/auth/sso/unbind [post]
 func (h *Handler) SSOUnbind(c *gin.Context) {
 	userID := c.GetInt("user_id")
-	if userID == 0 {
+	tenantID := c.GetInt("tenant_id")
+	if userID <= 0 || tenantID <= 0 {
 		common.AuthFailed(c, "用户未认证")
 		return
 	}
@@ -160,8 +162,8 @@ func (h *Handler) SSOUnbind(c *gin.Context) {
 		common.ParamErrorWithErr(c, err, "参数错误")
 		return
 	}
-	if err := h.sso.Unbind(c.Request.Context(), userID, req.Provider); err != nil {
-		common.AuthFailedWithErr(c, err, "解除绑定失败")
+	if err := h.sso.Unbind(c.Request.Context(), tenantID, userID, req.Provider); err != nil {
+		common.RespondError(c, err, "解除绑定失败")
 		return
 	}
 	common.SuccessWithMessage(c, "已解除绑定", nil)
@@ -176,14 +178,15 @@ func (h *Handler) SSOUnbind(c *gin.Context) {
 // @Failure 401 "未认证"
 // @Failure 500 "后端故障"
 // @Security BearerAuth
-// @Router /api/v1/sso/identities [get]
+// @Router /api/v1/auth/sso/identities [get]
 func (h *Handler) SSOListIdentities(c *gin.Context) {
 	userID := c.GetInt("user_id")
-	if userID == 0 {
+	tenantID := c.GetInt("tenant_id")
+	if userID <= 0 || tenantID <= 0 {
 		common.AuthFailed(c, "用户未认证")
 		return
 	}
-	identities, err := h.sso.ListIdentities(c.Request.Context(), userID)
+	identities, err := h.sso.ListIdentities(c.Request.Context(), tenantID, userID)
 	if err != nil {
 		common.InternalError(c, "查询身份绑定失败")
 		return
@@ -200,7 +203,7 @@ func (h *Handler) SSOListIdentities(c *gin.Context) {
 // @Failure 401 "未认证"
 // @Failure 403 "权限不足"
 // @Security BearerAuth
-// @Router /api/v1/sso/providers [get]
+// @Router /api/v1/auth/sso/providers [get]
 func (h *Handler) SSOAdminListProviders(c *gin.Context) {
 	tenantID := c.GetInt("tenant_id")
 	pagination := common.GetPaginationFromQuery(c)

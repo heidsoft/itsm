@@ -850,10 +850,43 @@ fix(incident): keep business recovery confirmation retryable)
 - **验收证据（r119 实测）**：① 红前置——修复前 `check-repo-go-quality.sh --format-only` exit 1 并点名全部 5 文件，对照 `cd itsm-backend` 子树检查 exit 0（复现盲区）；② 修复后全仓格式 PASS；③ 全量 `--with-ent` 之外的 format+vet+build 双模块 PASS（12m57s，`GOFLAGS=-p=1 GOMAXPROCS=2`；entgen 因本机内存 2845MB<6000MB 被资源护栏 fail-closed 拦截，属 [阻断]本机资源，CI 历史 SUCCESS 作证据）；④ 守卫测试 9/9（`scripts/__tests__/repo-go-quality.test.js`）：零模块拒绝空过 / GOFUMPT_BIN 指向不存在路径 fail-closed / 干净双模块过 / **第二模块（非后端）格式错→红且点名 `mod-b/pkg/util.go`** / 模块外散落文件格式错→红 / 编译错退出码传播 `FAIL: build` / backend-ci 接线契约（必须 `--format-only`、不得回退子树、必须有守卫自测步）/ push paths 必含 `itsm-agent/**`+`scripts/**` / 脚本文本契约（errexit+pipefail、检查行无 `|| true`）；⑤ 全套件 `node --test scripts/__tests__/*.test.js` 161/161；⑥ `check-shell-var-boundary.sh` 全仓 0 命中；⑦ `make docs-gate` 8/8。
 - **登记**：V5.1 r118（2026-12-18）发现并登记，详见 `docs/quality/daily-report-2026-12-18.md` §7；V5.2 r119（2026-12-18）修复闭环。
 
+
+- **影响范围**：`POST /api/v1/incidents/:id/convert-to-problem` → `itsm-backend/internal/services/root_cause_analysis_service.go` 的 `CreateProblemFromIncident`。影响所有以事件转问题方式建单的问题单：编号空白、按编号检索命中不到、流程不启动、重复转单产生多张单据。
+- **复现步骤**：① 建租户与用户，建一条 `in_progress` 事件；② `POST /api/v1/incidents/:id/convert-to-problem`（`incident:write`）；③ 查 `problems` 表：`problem_number` 为空字符串；④ 查 `operational_commands`：该租户下无 `workflow.start` / `aggregate_type=problem` 的命令；⑤ 重发同一请求：新建第二张问题单，两张都挂同一事件，命令数翻倍。对照组：`POST /api/v1/problems` 建的问题单编号为 `PRB-YYYYMMDD-XXXX`，且同事务写入一条 `workflow.start` 命令。
+- **根因**：转换链路与问题域创建链路分叉。`handlers/problem/repository_impl.go` 的 `Create` 在同一事务内完成「写编号 + 投起流命令 + 幂等键」三件事；而 `internal/services` 层的 `CreateProblemFromIncident`（位于共享层，无法直接调用 `handlers/problem` 的包内私有方法）只做「插行 + 写 `problem_linked` 活动」，既不发号也不投命令，且没有任何幂等身份——重试即多单。
+- **涉及代码**：仅 `itsm-backend/internal/services/root_cause_analysis_service.go`（+63 行：新增 `findConvertedProblem` 幂等回查、事务内补发号、`commandbus.EnqueueTxIdempotent` 投起流命令）。回归用例并入既有 `itsm-backend/internal/services/root_cause_analysis_sla_binding_test.go`（C.6.4 棘轮按 `ls internal/services/*.go` 计数，新建测试文件会被当成新增生产文件；仓库先例 r44/r45/r57）。零 schema / 迁移 / 路由 / 权限码 / API 契约 / 前端变更。
+- **修复**：① 事务内按问题域同格式补写编号 `PRB-YYYYMMDD-XXXX`（与主体行同生共死，编号写失败即回滚）；② 用 `commandbus.EnqueueTxIdempotent` 投 `workflow.start`，幂等键 `problem:<id>:workflow:start` 与问题域同口径；③ 转换前按「问题行属本租户 + 未软删 + 关联边同租户」三条件回查既有转换结果，命中即返回既有问题单（租户谓词双条件：只判问题行不判关联边的话，异租户事件 ID 被写进边时会把本租户问题误认成「已转换」，让转换入口静默返回别人的问题）。
+- **验收证据**：`go test ./internal/services/ -run TestCreateProblemFromIncident -count=1` 全绿（新增 4 例 + 既有 5 例 SLA 回归 + 1 审计例 = 10/10）。**判别能力验证（两路故障注入，不得提交注入代码）**：① 去掉发号 → `TestCreateProblemFromIncident_AssignsProblemNumber` 精确红；② 篡改起流命令幂等键 → `TestCreateProblemFromIncident_EnqueuesWorkflowStartCommand` 精确红；③ `cp` + `cmp` 逐字恢复（一致），`grep -c "NEUTRALIZED\|INJECT\|WRONG"` 计数 0，恢复后 10/10 绿。
+- **关联审计项**：codex 六份审计报告 Task4 · P1-05（审计基线 `f8442819c4b3`）。完整去重与重新定性台账见 `docs/audit/v5.5-codex-audit-traceability.md`。
+
+
+
+- **影响范围**：`GET /api/v1/dashboard/overview`（`dashboard:read`）；租户 A 看板「团队负载」展示他租处理人真实姓名/用户名。与 QA-0346/0350/0351/0352/0368 同族，本轮为看板域新点位。
+- **复现步骤**：① 构造租户 A/B；② 在租户 A 建两张工单，一张 `assignee_id` 指向 B 租用户（历史跨租脏引用，主键无租户约束），一张指向 A 租用户；③ 调 `getTeamWorkload(ctx, tenantA.ID)`（HTTP 入口 `/api/v1/dashboard/overview`）；④ 结果中「团队负载」行 `Assignee` 出现 B 租用户姓名 `LEAK-Stranger-B`，API 200。
+- **根因**：`dashboard_service.go::getTeamWorkload` 主查询按 `ticket.TenantIDEQ(tenantID)` 限定正确，但姓名富化用裸 `User.Get(ctx, assigneeID)`；`ticket.assignee_id` 是对 User 主键的裸整数 FK edge，只保证存在不保证同租，历史脏数据/跨租重装主键复用让本租看板回显他租身份。
+- **涉及代码**：`itsm-backend/internal/services/dashboard_service.go`（+ 并入既有 `dashboard_overview_failclosed_test.go`，不新建文件）。
+- **修复**：富化改 `User.Query().Where(user.ID(assigneeID), user.TenantID(tenantID)).Only(ctx)`；查不到仅保留 `用户<ID>` 占位并 Warn 告警，绝不回退裸主键查询；本租正控制姓名照常展示。零 schema/迁移/路由/权限码/API 契约/前端变更，响应字段集合不变。
+- **回归用例**：`TestDashboardTeamWorkload_NoCrossTenantAssigneeName`（他租姓名/用户名双断言 + 本租正控制）。
+- **验收证据**：修复前精确红（`"LEAK-Stranger-B" should not contain "LEAK-Stranger-B"`）；反向注入移除 `user.TenantID(tenantID)`（`MATCH_COUNT=1`，可编译）再精确红；`cp`+`cmp` 逐字恢复 BYTE_IDENTICAL（SHA256 `0ead4502…`）、哨兵 0。详见 `output/v64-r129-commercial-quality-report.md`。
+- **未闭合**：两租户 IDOR 全矩阵、真实 PG 并发、Playwright E2E 未执行；Gate 4 仅补看板读面单点。
+
+
+
+- **严重程度**：P1（P0-04 租户数据边界 / 需求 3 权限与数据一致；不篡改数值，只外泄身份标签）。
+- **影响范围**：`GET /api/v1/tickets/:id/rating`（`ticket:read`）。`handlers/ticket_rating/service.go::GetRating` 对本租已评分工单，用 `s.client.User.Get(ctx, ticketEntity.RatedBy)` 取评分人姓名——仅主键、无租户谓词的全局查询。与 QA-0346（统计面，同文件）同族，但走单工单详情路径，独立缺陷。
+- **复现步骤**：① 建租户 A/B；② 在 B 下建用户「LEAK-Rater-Stranger-B」；③ 在 A 下建已评分工单（`rating>0`、`tenant_id=A`），其 `rated_by` 指向 B 的用户 ID（历史跨租写入遗留 / 主键复用 / 脏数据均可产生，`rated_by` 是无 FK edge 的普通整数）；④ 以 A 租户用户 `GET /tickets/:id/rating` → 修复前 `ratedByName` 显示 `LEAK-Rater-Stranger-B`，API 200。
+- **根因**：工单行查询本身带 `ticket.TenantID(tenantID)`，但富化阶段回到「按全局主键 Get」的旧习惯，与主查询租户作用域脱节；同文件 `SubmitRating`（QA-0346 一并修）与 `GetRatingStats` 已收窄，唯独 `GetRating` 遗漏。
+- **涉及代码**：仅 `itsm-backend/handlers/ticket_rating/service.go`（一处富化改为租户内 `Query().Where(ID, TenantIDEQ).Only`）+ `rating_http_contract_test.go`。零 schema / 迁移 / 路由 / 权限码 / API 契约 / 前端变更；未改 C.6.4 计数（无 `internal/services` 新增文件）。
+- **修复**：评分人姓名限定在 `tenantID` 内查询；查不到（他租 / 已删 / 不可见）留空并 `Warnw`，与既有「引用对象不可见则姓名留空」降级口径一致；非 NotFound 查询错误仅告警不影响响应，不放大任何他租信息。
+- **回归用例**：并入既有 `rating_http_contract_test.go` 的 `TestGetRatingNoCrossTenantRaterNameLeak`——他租 `rated_by` 引用一例（断言 `ratedByName` 为空、`ratedBy` 裸 ID 不变）+ 本租正控制一例（断言姓名正常解析），避免「一律置空」的假修复。
+- **验收证据**：修复前精确红（`Should be empty, but was LEAK-Rater-Stranger-B`，API 200）；反向注入恢复裸 `User.Get`（`MATCH_COUNT=1`，可编译）→ 同一负例精确红；`cp` + `cmp` 逐字恢复（`BYTE_IDENTICAL`，SHA256 `ef3f85d6...`，哨兵计数 0）后整包 `go test ./handlers/ticket_rating -count=1` EXIT=0（0.679s）。
+
+> r104 更新：本轮基于 `origin/main@82299467c`，修复 QA-0346（评分统计读面跨租户姓名泄漏）。
+
 ## QA-0365 — flow-9 跨租隔离断言前提不成立：夹具同租户，「必须被拒」断言在同租户对上假红（P1，测试有效性）
 
 - **影响范围**：`itsm-frontend/tests/e2e/flows/flow-9-tenant-isolation.spec.ts`（T074/T075）。夹具 `tenant1admin`/`user1`/`admin` 全部由 default 租户管理员经 `provisionRoleUser` 供给（无 tenantId 参数）——「跨租户 GET/UPDATE/DELETE 必须拒绝」「LIST 必须按 tenant 过滤」在同租户对上前提不成立：返回 200 是正确行为而非产品泄漏（CI 首跑 L1 实测 T074 断言 `user1 GET tenant1admin 工单必须被拒绝，实际状态: 200`、T075 断言 `admin 列表不应包含 user1 的工单`双双假红）。
 - **根因**：测试夹具结构缺陷。产品侧租户隔离未见缺陷（工单读/写/列表均带租户谓词），但 E2E 层缺少真跨租户夹具，隔离断言从未真正执行过。
 - **修复（V5.2 r119，2026-12-19）**：新增真跨租户夹具 `provisionCrossTenantAdmin`——管理员 API 新建独立租户（`e2e_t2_` 前缀唯一 code），并在该租户内建 super_admin（走 `req.Role` 内置码主角色路径，Rank 同秩放行；新租户 roles 行由基线安装 outbox 命令异步生成且 roles API 按调用者租户收敛，普通角色用户夹具既拿不到 roleIds 也无法轮询就绪，super_admin 不依赖 user_roles 边，无需等待）。`tenant2admin` 并入 fixtures/auth.ts 角色夹具（缓存复用机制不变）。T074/T075 改用 `admin`/`tenant2admin` 真跨租户对重写，断言语义不变（跨租 GET/UPDATE/DELETE 仍必须 403/404、LIST 仍必须按租户过滤、响应体仍不得泄露他租标题），未放宽任何断言。
 - **副作用契约**：夹具租户为 active 态（中间件对非 active 租户 JWT 全拒，租户须可用），使栈内活跃租户数 >1，自助注册按后端契约 fail-closed（`AuthService.Register` 多活跃租户返回 5003「暂未开放」）。register.spec 相应改为按注册响应分支断言两份真实契约：开放态走完整注册→登录旅程；fail-closed 态断言 503+文案+账号不创建，登录半程由 seed 管理员覆盖。两分支均为真实产品行为断言，无跳过。
-- **验收证据**：本 PR L1 门禁由 15 failed/56 passed 收敛至 0 failed（CI 复跑验证）；T074/T075 修复前精确红（CI run 50481112646 日志）、修复后绿（同门禁复跑）。
+- **验收证据**：L1 门禁由 15 failed/56 passed 收敛至 0 failed（CI 复跑验证）；T074/T075 修复前精确红（CI run 50481112646 日志）、修复后绿（同门禁复跑）。

@@ -1,5 +1,6 @@
 'use client';
 
+import { useAuthStore } from '@/lib/store/auth-store';
 import React, { useEffect, useState } from 'react';
 import {
   Card, Table, Tag, Button, Space, Modal, Form, Input, InputNumber, Switch, Tabs, App, Drawer,
@@ -29,8 +30,13 @@ const REQUIRED_SETTINGS: Record<string, string[]> = {
 };
 
 export default function ConnectorsAdminPage() {
+  const { currentTenant, user } = useAuthStore();
+  return <ScopedView key={`${currentTenant?.id ?? user?.tenantId}:${user?.id}`} />;
+}
+
+function ScopedView() {
   const { t } = useI18n();
-  const { message } = App.useApp();
+  const { message, modal } = App.useApp();
   const [tab, setTab] = useState<Tab>('market');
   const [market, setMarket] = useState<ConnectorManifest[]>([]);
   const [instances, setInstances] = useState<ConnectorConfig[]>([]);
@@ -55,21 +61,32 @@ export default function ConnectorsAdminPage() {
 
   const requiredSettingKeys = provisionTarget ? REQUIRED_SETTINGS[provisionTarget.name] || [] : [];
 
+  const loadSeq = React.useRef(0);
+  const [healthFailed, setHealthFailed] = useState(false);
+  const [loadFailed, setLoadFailed] = useState(false);
   const load = async () => {
+    const seq = ++loadSeq.current;
     setListLoading(true);
     try {
       const [m, c, h] = await Promise.all([
         connectorService.list(),
         connectorService.configs(),
-        connectorService.health().catch(() => [] as ConnectorHealth[]),
+        connectorService.health().catch(() => null),
       ]);
+      if (seq !== loadSeq.current) return;
+      setLoadFailed(false);
+      setHealthFailed(h === null);
       setMarket(m);
       setInstances(c);
       setHealth(h || []);
-    } catch (e) {
-      message.error(t('connectors.loadFailed', { msg: (e as Error).message }));
+    } catch {
+      if (seq !== loadSeq.current) return;
+      setLoadFailed(true);
+      setMarket([]);
+      setInstances([]);
+      setHealth([]);
     } finally {
-      setListLoading(false);
+      if (seq === loadSeq.current) setListLoading(false);
     }
   };
 
@@ -134,14 +151,19 @@ export default function ConnectorsAdminPage() {
   };
 
   const handleRevoke = async (c: ConnectorConfig) => {
-    Modal.confirm({
+    modal.confirm({
       title: t('connectors.revoke.title', { name: c.name }),
       content: t('connectors.revoke.content'),
       okType: 'danger',
       okText: t('connectors.buttons.disable'),
       cancelText: t('common.cancel'),
       onOk: async () => {
-        await connectorService.revoke(c.name);
+        try {
+          await connectorService.revoke(c.name);
+        } catch (error) {
+          message.error('停用连接器失败，请检查权限和连接器状态后重试');
+          throw error;
+        }
         message.success(t('connectors.revoke.success', { name: c.name }));
         load();
       },
@@ -190,6 +212,17 @@ export default function ConnectorsAdminPage() {
   const instanceOf = (m: ConnectorManifest): ConnectorConfig | undefined =>
     instances.find(c => c.name === m.name);
 
+  const healthTag = (r: Pick<ConnectorConfig, 'name' | 'provider'>) => {
+    // 健康结果按 name/provider 标识：后端只回本租户实例，
+    // 不再把租户号编进 key（此前这里硬编码 `${0}/...`，租户号恒为 1 → 永远取不到值）
+    const h = health.find((x) => x.name === r.name && x.provider === r.provider);
+    return h ? (
+      <Tag color={h.ok ? 'green' : 'red'} icon={h.ok ? <CheckCircle /> : <XCircle />}>
+        {h.ok ? t('connectors.status.running') : t('connectors.status.error')}
+      </Tag>
+    ) : <Tag color="orange">健康状态未知</Tag>;
+  };
+
   const marketColumns = [
     {
       title: t('connectors.columns.name'), dataIndex: 'title', key: 'title', width: 200,
@@ -222,14 +255,7 @@ export default function ConnectorsAdminPage() {
         const inst = instanceOf(r);
         if (!inst) return <Tag color="default">{t('connectors.status.notEnabled')}</Tag>;
         if (!inst.enabled) return <Tag color="orange">{t('connectors.status.disabled')}</Tag>;
-        // 健康结果按 name/provider 标识：后端只回本租户实例，
-        // 不再把租户号编进 key（此前这里硬编码 `${0}/...`，租户号恒为 1 → 永远取不到值）
-        const h = health.find((x) => x.name === r.name && x.provider === r.provider);
-        return h ? (
-          <Tag color={h.ok ? 'green' : 'red'} icon={h.ok ? <CheckCircle /> : <XCircle />}>
-            {h.ok ? t('connectors.status.running') : t('connectors.status.error')}
-          </Tag>
-        ) : <Tag color="green">{t('connectors.status.enabled')}</Tag>;
+        return healthTag(r);
       },
     },
     {
@@ -267,11 +293,9 @@ export default function ConnectorsAdminPage() {
     { title: t('connectors.columns.type'), dataIndex: 'type', key: 'type', width: 100, render: (col: string) => <Tag>{col}</Tag> },
     {
       title: t('connectors.columns.status'), dataIndex: 'enabled', key: 'enabled', width: 100,
-      render: (e: boolean) => (
-        <Tag color={e ? 'green' : 'orange'}>
-          {e ? t('connectors.status.enabled') : t('connectors.status.disabled')}
-        </Tag>
-      ),
+      render: (enabled: boolean, instance: ConnectorConfig) => enabled
+        ? healthTag(instance)
+        : <Tag color="orange">{t('connectors.status.disabled')}</Tag>,
     },
     {
       title: t('connectors.provision.fieldCredentials'), dataIndex: 'credentials', key: 'credentials',
@@ -318,6 +342,11 @@ export default function ConnectorsAdminPage() {
         </Space>
       }
     >
+      {(loadFailed || healthFailed) && (
+        <Alert type="warning" showIcon
+          title={loadFailed ? '连接器列表加载失败' : '未能获取连接器健康状态'}
+          action={<Button loading={listLoading} onClick={load}>重新检查</Button>} />
+      )}
       <Alert
         type="info"
         showIcon
@@ -486,7 +515,7 @@ export default function ConnectorsAdminPage() {
         title={detailTarget ? detailTarget.title : ''}
         open={detailOpen}
         onClose={() => setDetailOpen(false)}
-        width={520}
+        size={520}
       >
         {detailTarget && (
           <Space orientation="vertical" style={{ width: '100%' }} size="middle">

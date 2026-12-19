@@ -58,6 +58,7 @@ function open() {
       </App>
     </QueryClientProvider>
   );
+  return client;
 }
 beforeEach(() => {
   jest.clearAllMocks();
@@ -82,7 +83,9 @@ it('从 URL 恢复逾期筛选和分页，按服务端状态展示来源与责�
 });
 it('末页最后一项确认后回到有效页', async () => {
   mockCanWrite = true;
-  open();
+  const client = open();
+  const detail = ['cmdb', 'cis', 'detail', '3', 1, 7];
+  client.setQueryData(detail, { id: 3 });
   fireEvent.click(await screen.findByText('完成认证'));
   await screen.findByText(/完成数据认证.*核心数据库/);
   list.mockResolvedValue({ ...result, total: 20, totalPages: 1, items: [] });
@@ -93,6 +96,7 @@ it('末页最后一项确认后回到有效页', async () => {
     })
   );
   expect(CMDBApi.confirmCICertificationTask).toHaveBeenCalledTimes(1);
+  expect(client.getQueryState(detail)?.isInvalidated).toBe(true);
 });
 it('失败后允许重试，不显示虚假的空队列', async () => {
   list.mockRejectedValueOnce(new Error('offline'));

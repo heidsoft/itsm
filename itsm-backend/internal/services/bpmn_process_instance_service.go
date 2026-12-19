@@ -214,45 +214,33 @@ func (s *bpmnProcessInstanceService) GetInstanceStatistics(ctx context.Context, 
 		query = query.Where(processinstance.StartTimeLTE(*req.EndDate))
 	}
 
-	instances, err := query.All(ctx)
-	if err != nil {
+	if req.BusinessKey != "" {
+		query = query.Where(processinstance.BusinessKey(req.BusinessKey))
+	}
+	if req.Status != "" {
+		query = query.Where(processinstance.Status(req.Status))
+	}
+	// 只按状态聚合，避免加载实例变量、历史快照等大字段。
+	var groups []struct {
+		Status string
+		Count  int
+	}
+	if err := query.GroupBy(processinstance.FieldStatus).Aggregate(ent.Count()).Scan(ctx, &groups); err != nil {
 		return nil, fmt.Errorf("获取实例统计失败: %w", err)
 	}
-
-	stats := &InstanceStatistics{
-		Total:      len(instances),
-		Running:    0,
-		Completed:  0,
-		Suspended:  0,
-		Terminated: 0,
-	}
-
-	for _, inst := range instances {
-		switch inst.Status {
+	stats := &InstanceStatistics{}
+	for _, g := range groups {
+		stats.Total += g.Count
+		switch g.Status {
 		case "running":
-			stats.Running++
+			stats.Running = g.Count
 		case "completed":
-			stats.Completed++
+			stats.Completed = g.Count
 		case "suspended":
-			stats.Suspended++
+			stats.Suspended = g.Count
 		case "terminated":
-			stats.Terminated++
+			stats.Terminated = g.Count
 		}
 	}
-
-	if req.Status != "" {
-		stats.Total = 0
-		switch req.Status {
-		case "running":
-			stats.Total = stats.Running
-		case "completed":
-			stats.Total = stats.Completed
-		case "suspended":
-			stats.Total = stats.Suspended
-		case "terminated":
-			stats.Total = stats.Terminated
-		}
-	}
-
 	return stats, nil
 }

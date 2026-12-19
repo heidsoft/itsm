@@ -250,6 +250,15 @@ func (g *chatToolProbe) ChatStreamWithTools(_ context.Context, _ string, message
 		})
 		return nil
 	}
+	if g.chats == 1 {
+		g.chats++
+		calls([]dto.LLMToolCall{
+			{ID: "read", Name: "probe_read_ticket", Arguments: "{}"},
+			{ID: "read", Name: "probe_read_ticket", Arguments: `{"ticketId":99}`},
+			{ID: "", Name: "probe_read_ticket", Arguments: "{}"},
+		})
+		return nil
+	}
 	for _, m := range messages {
 		if m.Role == "tool" {
 			g.receipts = append(g.receipts, m.Content)
@@ -279,7 +288,10 @@ func TestAgentChatRejectsInvalidOrUnlistedTools(t *testing.T) {
 	r.ServeHTTP(w, httptest.NewRequest("POST", "/api/v1/ai/chat/stream", bytes.NewBufferString(`{"query":"check ticket"}`)))
 	require.Equal(t, 200, w.Code)
 	require.Contains(t, w.Body.String(), "event: done")
-	require.Len(t, gateway.receipts, 4)
+	require.Len(t, gateway.receipts, 7)
+	require.Equal(t, gateway.receipts[3], gateway.receipts[4])
+	require.JSONEq(t, `{"error":"tool_call_id_conflict"}`, gateway.receipts[5])
+	require.JSONEq(t, `{"error":"missing_tool_call_id"}`, gateway.receipts[6])
 	for _, r := range gateway.receipts[:2] {
 		require.JSONEq(t, `{"error":"invalid_tool_arguments"}`, r)
 	}

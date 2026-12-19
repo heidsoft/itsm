@@ -308,3 +308,18 @@ describe('useCMDB hooks', () => {
     });
   });
 });
+
+let mockScope = { user: { id: 10, tenantId: 1 }, currentTenant: { id: 1 } };
+jest.mock('@/lib/store/auth-store', () => ({ useAuthStore: () => mockScope }));
+
+it('切换租户或操作者后重新加载云发现规则', async () => {
+  mockApi.getDiscoveryRules.mockClear().mockResolvedValue([]);
+  const { result, rerender } = renderHook(() => useDiscoveryRulesQuery(), { wrapper: createWrapper() });
+  await waitFor(() => expect(result.current.isSuccess).toBe(true));
+  mockScope = { ...mockScope, currentTenant: { id: 2 } };
+  rerender();
+  await waitFor(() => expect(mockApi.getDiscoveryRules).toHaveBeenCalledTimes(2));
+  mockScope = { ...mockScope, user: { id: 11, tenantId: 2 } };
+  rerender();
+  await waitFor(() => expect(mockApi.getDiscoveryRules).toHaveBeenCalledTimes(3));
+});

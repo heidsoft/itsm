@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"testing"
+	"time"
 
 	"itsm-backend/dto"
 	"itsm-backend/ent"
@@ -77,7 +78,7 @@ func TestSSOInitiate_GeneratesPKCEChallengeAndSingleUseState(t *testing.T) {
 	f := newSSOFixture(t)
 	f.createProvider(t, "okta", true, "end_user")
 
-	response, err := f.service.Initiate(f.ctx, "okta", "", 0)
+	response, err := f.service.Initiate(f.ctx, "okta", "", 0, 0)
 	require.NoError(t, err)
 	require.NotEmpty(t, response.RedirectURL)
 	require.NotEmpty(t, response.State)
@@ -106,7 +107,7 @@ func TestSSOInitiate_BindModeRecordsUser(t *testing.T) {
 		SetPasswordHash("unused").SetTenantID(f.tenant.ID).SetActive(true).Save(f.ctx)
 	require.NoError(t, err)
 
-	response, err := f.service.Initiate(f.ctx, "bind-idp", "", user.ID)
+	response, err := f.service.Initiate(f.ctx, "bind-idp", "", user.ID, f.tenant.ID)
 	require.NoError(t, err)
 	record, err := f.states.Consume(f.ctx, response.State)
 	require.NoError(t, err)
@@ -120,10 +121,10 @@ func TestSSOInitiate_UnknownOrDisabledProviderRejected(t *testing.T) {
 	_, err := f.client.SSOProvider.UpdateOneID(provider.ID).SetEnabled(false).Save(f.ctx)
 	require.NoError(t, err)
 
-	_, err = f.service.Initiate(f.ctx, "disabled-idp", "", 0)
+	_, err = f.service.Initiate(f.ctx, "disabled-idp", "", 0, 0)
 	assert.Error(t, err, "停用的提供方不得发起登录")
 
-	_, err = f.service.Initiate(f.ctx, "missing-idp", "", 0)
+	_, err = f.service.Initiate(f.ctx, "missing-idp", "", 0, 0)
 	assert.Error(t, err, "不存在的提供方必须失败")
 }
 
@@ -144,10 +145,10 @@ func TestSSOInitiate_AmbiguousCodeFailsClosed(t *testing.T) {
 	require.NoError(t, err)
 	f.createProvider(t, "shared", true, "end_user")
 
-	_, err = f.service.Initiate(f.ctx, "shared", "", 0)
+	_, err = f.service.Initiate(f.ctx, "shared", "", 0, 0)
 	assert.Error(t, err, "跨租户同编码必须 fail-closed")
 
-	response, err := f.service.Initiate(f.ctx, "shared", "sso-tenant", 0)
+	response, err := f.service.Initiate(f.ctx, "shared", "sso-tenant", 0, 0)
 	require.NoError(t, err)
 	assert.Equal(t, "shared", response.Provider)
 }
@@ -290,7 +291,7 @@ func TestSSOBind_RequiresMatchingSession(t *testing.T) {
 		SetPasswordHash("unused").SetTenantID(f.tenant.ID).SetActive(true).Save(f.ctx)
 	require.NoError(t, err)
 
-	response, err := f.service.Initiate(f.ctx, "bind-flow", "", user.ID)
+	response, err := f.service.Initiate(f.ctx, "bind-flow", "", user.ID, f.tenant.ID)
 	require.NoError(t, err)
 
 	// state 是 bind 模式，但 Callback（登录语义）必须拒绝，防止绑定流程被当成登录。
@@ -302,9 +303,9 @@ func TestSSOBind_RequiresMatchingSession(t *testing.T) {
 		SetUsername("other-binder").SetEmail("other-binder@example.com").SetName("Other").
 		SetPasswordHash("unused").SetTenantID(f.tenant.ID).SetActive(true).Save(f.ctx)
 	require.NoError(t, err)
-	response2, err := f.service.Initiate(f.ctx, "bind-flow", "", user.ID)
+	response2, err := f.service.Initiate(f.ctx, "bind-flow", "", user.ID, f.tenant.ID)
 	require.NoError(t, err)
-	err = f.service.Bind(f.ctx, other.ID, "bind-flow", "code", response2.State)
+	err = f.service.Bind(f.ctx, f.tenant.ID, other.ID, "bind-flow", "code", response2.State)
 	assert.Error(t, err, "会话与绑定请求不匹配必须拒绝")
 }
 
@@ -444,4 +445,19 @@ func mustMarshalJSON(t *testing.T, v interface{}) string {
 	raw, err := json.Marshal(v)
 	require.NoError(t, err)
 	return string(raw)
+}
+
+func TestSSORejectsMismatchedTenantRecords(t *testing.T) {
+	f := newSSOFixture(t)
+	defer f.client.Close()
+	p := f.createProvider(t, "isolated", true, "end_user")
+	other := f.client.Tenant.Create().SetName("Other").SetCode("other").SetDomain("other.example.com").SetStatus("active").SaveX(f.ctx)
+	u := f.client.User.Create().SetUsername("external").SetEmail("external@example.com").SetName("External").SetPasswordHash("unused").SetTenantID(other.ID).SetActive(true).SaveX(f.ctx)
+	f.client.SSOIdentity.Create().SetTenantID(f.tenant.ID).SetProviderID(p.ID).SetUserID(u.ID).SetSubject("mismatch").SaveX(f.ctx)
+	resolved, _, err := f.service.resolveUser(f.ctx, p, &oidcIdentity{Subject: "mismatch"})
+	assert.Error(t, err)
+	assert.Nil(t, resolved)
+	require.NoError(t, f.states.Save(f.ctx, "wrong-scope", &SSOStateRecord{TenantID: other.ID, ProviderID: p.ID, Mode: "login"}, time.Minute))
+	_, err = f.service.Callback(f.ctx, p.Code, "invalid", "wrong-scope")
+	require.EqualError(t, err, "提供方不存在")
 }

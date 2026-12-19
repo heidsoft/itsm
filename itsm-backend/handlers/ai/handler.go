@@ -1139,10 +1139,15 @@ func (h *Handler) KnowledgeSearch(c *gin.Context) {
 		})
 		return
 	}
-	common.Success(c, gin.H{
-		"items":    knowledgeSearchItems(result, limit),
-		"degraded": false,
-	})
+	items := knowledgeSearchItems(result, limit)
+	degraded := false
+	for _, item := range items {
+		if item["degraded"] == true {
+			degraded = true
+			break
+		}
+	}
+	common.Success(c, gin.H{"items": items, "degraded": degraded})
 }
 
 // Triage handles POST /api/v1/ai/triage - Ticket classification and recommendation

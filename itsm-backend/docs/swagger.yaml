@@ -8650,6 +8650,36 @@ paths:
       summary: 获取当前会话
       tags:
       - 认证
+  /api/v1/auth/sso/bind:
+    post:
+      consumes:
+      - application/json
+      description: 为当前已认证用户绑定外部 SSO 身份；user_id 取鉴权上下文，不信任请求体。
+      parameters:
+      - description: 绑定请求
+        in: body
+        name: body
+        required: true
+        schema:
+          $ref: '#/definitions/dto.SSOBindRequest'
+      produces:
+      - application/json
+      responses:
+        "200":
+          description: OK
+          schema:
+            $ref: '#/definitions/common.Response'
+        "400":
+          description: 参数错误
+        "401":
+          description: 未认证
+        "409":
+          description: 已被绑定
+      security:
+      - BearerAuth: []
+      summary: 绑定 SSO 身份
+      tags:
+      - 单点登录
   /api/v1/auth/sso/callback:
     post:
       consumes:
@@ -8680,6 +8710,25 @@ paths:
       summary: SSO 回调
       tags:
       - 单点登录
+  /api/v1/auth/sso/identities:
+    get:
+      description: 列出当前用户已绑定的外部身份（不包含凭据）。
+      produces:
+      - application/json
+      responses:
+        "200":
+          description: 身份数组
+          schema:
+            $ref: '#/definitions/common.Response'
+        "401":
+          description: 未认证
+        "500":
+          description: 后端故障
+      security:
+      - BearerAuth: []
+      summary: 列出我的 SSO 身份
+      tags:
+      - 单点登录
   /api/v1/auth/sso/initiate:
     post:
       consumes:
@@ -8707,22 +8756,49 @@ paths:
       - 单点登录
   /api/v1/auth/sso/providers:
     get:
-      description: 登录页数据源：按 tenantCode 列出已启用提供方，不暴露密钥等配置细节。公开端点。
-      parameters:
-      - description: 租户编码
-        in: query
-        name: tenantCode
-        type: string
+      description: 租户内 SSO 配置管理面，需要 sso:read 权限。
       produces:
       - application/json
       responses:
         "200":
-          description: 提供方数组
+          description: 提供方配置数组
           schema:
             $ref: '#/definitions/common.Response'
-        "500":
-          description: 查询失败
-      summary: 列出启用的 SSO 提供方
+        "401":
+          description: 未认证
+        "403":
+          description: 权限不足
+      security:
+      - BearerAuth: []
+      summary: 列出 SSO 提供方配置
+      tags:
+      - 单点登录
+  /api/v1/auth/sso/unbind:
+    post:
+      consumes:
+      - application/json
+      description: 解除当前用户的外部 SSO 身份绑定。
+      parameters:
+      - description: 解绑请求
+        in: body
+        name: body
+        required: true
+        schema:
+          $ref: '#/definitions/dto.SSOUnbindRequest'
+      produces:
+      - application/json
+      responses:
+        "200":
+          description: OK
+          schema:
+            $ref: '#/definitions/common.Response'
+        "400":
+          description: 参数错误
+        "401":
+          description: 未认证
+      security:
+      - BearerAuth: []
+      summary: 解绑 SSO 身份
       tags:
       - 单点登录
   /api/v1/auth/switch-tenant:
@@ -20339,74 +20415,7 @@ paths:
       summary: 处理SLA违规
       tags:
       - SLA管理
-  /api/v1/sso/bind:
-    post:
-      consumes:
-      - application/json
-      description: 为当前已认证用户绑定外部 SSO 身份；user_id 取鉴权上下文，不信任请求体。
-      parameters:
-      - description: 绑定请求
-        in: body
-        name: body
-        required: true
-        schema:
-          $ref: '#/definitions/dto.SSOBindRequest'
-      produces:
-      - application/json
-      responses:
-        "200":
-          description: OK
-          schema:
-            $ref: '#/definitions/common.Response'
-        "400":
-          description: 参数错误
-        "401":
-          description: 未认证
-        "409":
-          description: 已被绑定
-      security:
-      - BearerAuth: []
-      summary: 绑定 SSO 身份
-      tags:
-      - 单点登录
-  /api/v1/sso/identities:
-    get:
-      description: 列出当前用户已绑定的外部身份（不包含凭据）。
-      produces:
-      - application/json
-      responses:
-        "200":
-          description: 身份数组
-          schema:
-            $ref: '#/definitions/common.Response'
-        "401":
-          description: 未认证
-        "500":
-          description: 后端故障
-      security:
-      - BearerAuth: []
-      summary: 列出我的 SSO 身份
-      tags:
-      - 单点登录
   /api/v1/sso/providers:
-    get:
-      description: 租户内 SSO 配置管理面，需要 sso:read 权限。
-      produces:
-      - application/json
-      responses:
-        "200":
-          description: 提供方配置数组
-          schema:
-            $ref: '#/definitions/common.Response'
-        "401":
-          description: 未认证
-        "403":
-          description: 权限不足
-      security:
-      - BearerAuth: []
-      summary: 列出 SSO 提供方配置
-      tags:
-      - 单点登录
     post:
       consumes:
       - application/json
@@ -20534,34 +20543,6 @@ paths:
       security:
       - BearerAuth: []
       summary: 更新 SSO 提供方
-      tags:
-      - 单点登录
-  /api/v1/sso/unbind:
-    post:
-      consumes:
-      - application/json
-      description: 解除当前用户的外部 SSO 身份绑定。
-      parameters:
-      - description: 解绑请求
-        in: body
-        name: body
-        required: true
-        schema:
-          $ref: '#/definitions/dto.SSOUnbindRequest'
-      produces:
-      - application/json
-      responses:
-        "200":
-          description: OK
-          schema:
-            $ref: '#/definitions/common.Response'
-        "400":
-          description: 参数错误
-        "401":
-          description: 未认证
-      security:
-      - BearerAuth: []
-      summary: 解绑 SSO 身份
       tags:
       - 单点登录
   /api/v1/system-configs/settings:
