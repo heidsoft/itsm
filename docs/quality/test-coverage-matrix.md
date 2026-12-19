@@ -4,6 +4,17 @@
 >
 > 「有测试文件」≠「测试通过」≠「证明真实业务闭环」。本表区分**存量规模**与**本轮执行**。
 
+## r127（2026-12-19）QA-0368 发布详情跨租姓名富化判别用例
+
+| 项 | 类型 | 结论 | 证据 |
+|:---|:---|:---|:---|
+| `TestGetReleaseByID_NoCrossTenantNameLeak` | Go 单测（真实 ent + SQLite `cache=shared&_fk=1`） | 修复前**精确红**：`Should be empty, but was LEAK-Stranger-B`（createdByName）；同租正控制绿 | 隔离树 `/private/tmp/itsm-r127-release-tenant`，基线 `origin/main@8f6f90c11` |
+| 反向注入：移除 `scopedReleaseUser` 的 `user.TenantIDEQ(tenantID)`（`MATCH_COUNT=1`，可编译） | 判别性回归 | **精确红**，逐字复现修复前泄漏 | 恢复 `cp`+`cmp` BYTE_IDENTICAL（sha `85d0a198…`），哨兵 0 |
+| 修复后目标用例 | Go 单测 | **PASS**（0.08s），同租 `OWN-Name-A` 正常富化 | `go test ./internal/services -run TestGetReleaseByID_NoCrossTenantNameLeak -count=1 -v` |
+| 修复后整包 | Go 单测 | 见下方门禁节 | `go test ./internal/services -count=1` |
+
+并入既有 `release_reference_tenant_test.go`（不新建文件，C.6.4 产物面 388 不变）。未执行：真实 PostgreSQL、浏览器 E2E、场景 A–G 全链路（无授权隔离栈，不标记通过）。
+
 ## 1. 存量测试资产
 
 | 层级 | 数量/入口 | 覆盖范围 | 证据 |
@@ -631,3 +642,20 @@ fix(incident): keep business recovery confirmation retryable)
 | 逐字恢复 | `cp` + `cmp` 逐字恢复，SHA256 一致，哨兵零命中 |
 | 包级结果 | `go test ./handlers/change/ -count=1` EXIT=0（5.562s，存量全绿） |
 | 证据口径 | 缺陷在同步 HTTP 写漏斗，集成测试以真实 ent 确定性复现；未执行 Playwright / 真实 PG 并发 / 场景 A–G |
+
+## r109 执行记录（QA-0350 评论/附件读面跨租身份泄漏）
+
+> 隔离树 `/private/tmp/itsm-r109-qa0350`，基线 `origin/main@8f6f90c11`（未合并、未部署）。
+
+| 判据 | 命令/口径 | 结果 |
+|:---|:---|:---:|
+| 判别用例（修复前，service.go 还原到 HEAD） | `go test ./handlers/ticket_comment ./handlers/ticket_attachment -run 'TestCommentListNoCrossTenantAuthorIdentity\|TestAttachmentListNoCrossTenantUploaderIdentity' -count=1 -v` | FAIL（2 例精确红；响应实测泄漏 `Stranger B`/`comment-b@example.com`/`att-b@example.com`，HTTP 200） |
+| 判别用例（修复后） | 同命令 | PASS（2/2） |
+| 反向注入单路（仅摘掉 comment list `WithUser` 租户谓词，MATCH_COUNT=1） | 同上 | FAIL（comment 例红、attachment 例绿，判别力独立） |
+| 逐字恢复 | `cp` + `cmp` 两 service.go vs FIXED 备份 | BYTE_IDENTICAL；裸 `User.Get`/`WithUser()`/`WithUploader()` 哨兵 0 |
+| 整包测试 | `go test ./handlers/ticket_comment ./handlers/ticket_attachment -count=1` | PASS（0.230s / 0.445s，EXIT=0） |
+| 编译 | `go build -p 1 -ldflags='-s -w' ./...` | PASS（EXIT=0） |
+| 静态检查 | `go vet` 两包 | PASS（EXIT=0） |
+| 格式 | pinned `gofumpt v0.7.0 -l` 四文件 | PASS（无输出） |
+| 文档门禁 | `DOCS_GATE_ARGS=--strict make docs-gate` | PASS（8 total / 0 failed；C.8 L.5 扫 388 文件不变） |
+| E2E / 真实 PG / 场景 A–G | 未执行 | NOT_RUN（本轮纯 Go 后端读面修复，未部署、无浏览器/PG 授权） |

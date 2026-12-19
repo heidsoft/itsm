@@ -202,3 +202,35 @@ func TestTicketCommentCrossTenant_HTTP(t *testing.T) {
 		assert.Equal(t, wCross.Body.String(), wMissing.Body.String())
 	})
 }
+
+// QA-0350：评论读面的跨租户身份泄漏回归。
+//
+// user_id 是指向 User 主键的真实 FK edge，但 FK 只保证用户存在、不保证与评论同租。
+// 历史跨租写入/重装主键复用可在租户 A 的评论上留下指向租户 B 用户的 user_id。
+// 列表路径此前用无租户谓词的 WithUser() 与兜底 User.Get 富化姓名，API 200 却把
+// 租户 B 的真实姓名/邮箱/租户号显示给租户 A（与 QA-0346 同族读面越权）。
+func TestCommentListNoCrossTenantAuthorIdentity(t *testing.T) {
+	fx := newFixture(t)
+	ctx := context.Background()
+
+	// 直接以裸 FK 落一条「租户 A 评论、作者指向租户 B 用户」的脏数据，
+	// 模拟历史跨租写入；不经过 Create API（正常路径会自洽）。
+	fx.client.TicketComment.Create().
+		SetTicketID(fx.ticketA.ID).
+		SetUserID(fx.stranger.ID).
+		SetContent("跨租作者泄漏探针").
+		SetTenantID(fx.tenantA.ID).
+		SaveX(ctx)
+
+	path := fmt.Sprintf("/api/v1/tickets/%d/comments", fx.ticketA.ID)
+	w := fx.do(t, http.MethodGet, path, fx.userA, nil)
+	require.Equal(t, http.StatusOK, w.Code, "body=%s", w.Body.String())
+
+	// 负向：租户 B 用户身份不得出现在租户 A 的评论列表里。
+	assert.NotContains(t, w.Body.String(), "Stranger B", "跨租作者姓名不得泄漏")
+	assert.NotContains(t, w.Body.String(), "comment-b@example.com", "跨租作者邮箱不得泄漏")
+	assert.NotContains(t, w.Body.String(), "comment-b-stranger", "跨租作者登录名不得泄漏")
+
+	// 正向对照：同租作者身份必须正常显示，防止「一律清空」式假修。
+	assert.Contains(t, w.Body.String(), "Owner A", "同租评论作者姓名须保留")
+}

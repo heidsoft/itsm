@@ -1,0 +1,10 @@
+kind: Fixed
+body: 登录区分数据库故障与凭证错误：基础设施故障返回 503 安全文案并记录根因，用户不存在/密码错/账户锁定仍返回 401（QA-0360）。
+time: 2026-12-19T13:41:13.015454+08:00
+custom:
+    Breaking: "false"
+    Domain: platform
+    ID: cl-20261219-26875dd8
+    PR: '#332'
+    QA: QA-0360
+    Upgrade: ""

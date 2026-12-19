@@ -1,0 +1,11 @@
+kind: Fixed
+body: |-
+    AI 助手续写前验证会话归属。工具复核沿用审批队列的可见范围，审批必须明确传布尔值。流式问答只允许调用本轮提供的工具，异常中断后保留已收到的文字并提示核查，避免自动重放。
+time: 2026-12-17T19:03:31+08:00
+custom:
+    Breaking: "false"
+    Domain: "ai"
+    ID: "cl-20261219-6d6eb37e"
+    PR: "commit:6d6eb37e6"
+    QA: "N/A"
+    Upgrade: ""
