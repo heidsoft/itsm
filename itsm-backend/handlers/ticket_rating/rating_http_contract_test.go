@@ -210,3 +210,81 @@ func TestTicketRatingHTTPContract(t *testing.T) {
 		require.Equal(t, 2003, decodeEnvelope(t, w).Code)
 	})
 }
+
+// TestRatingStatsNoCrossTenantNameLeak 锁定 QA-0346：评分统计的姓名富化
+// 必须限定在报表所属租户内。历史跨租户写入 bug（如 QA-0342/0345）可能在
+// 本租户工单上留下指向他租的 assignee_id/category_id；GetRatingStats 若用
+// 仅主键的 User.Get / TicketCategory.Get 反查姓名，就会把租户 B 的真实姓名
+// 显示进租户 A 的报表——读面跨租身份泄漏。
+func TestRatingStatsNoCrossTenantNameLeak(t *testing.T) {
+	fx := newFixture(t)
+	ctx := context.Background()
+
+	// 租户 B 的两个「陌生人」记录，姓名带唯一标识便于精确判定泄漏。
+	strangerB := fx.client.User.Create().
+		SetUsername("rating-b-stranger").SetEmail("rating-b-stranger@example.com").
+		SetName("LEAK-Stranger-Assignee-B").SetPasswordHash("hash").
+		SetRole("agent").SetActive(true).SetTenantID(fx.tenantB.ID).SaveX(ctx)
+	strangerCat := fx.client.TicketCategory.Create().
+		SetName("LEAK-Stranger-Category-B").SetCode("leak-cat-b").
+		SetTenantID(fx.tenantB.ID).SaveX(ctx)
+
+	// 本租的合法处理人与分类，用作正控制：修复不得把本租姓名也清空。
+	localAssignee := fx.client.User.Create().
+		SetUsername("rating-a-local").SetEmail("rating-a-local@example.com").
+		SetName("Local-Assignee-A").SetPasswordHash("hash").
+		SetRole("agent").SetActive(true).SetTenantID(fx.tenantA.ID).SaveX(ctx)
+	localCat := fx.client.TicketCategory.Create().
+		SetName("Local-Category-A").SetCode("local-cat-a").
+		SetTenantID(fx.tenantA.ID).SaveX(ctx)
+
+	// 租户 A 的已评分工单，引用上面的他租 ID（脏数据 / 历史越权残留）。
+	fx.client.Ticket.Create().
+		SetTicketNumber("RT-LEAK").SetTitle("leak").SetStatus("resolved").
+		SetPriority("medium").SetRequesterID(fx.requesterA.ID).
+		SetAssigneeID(strangerB.ID).SetCategoryID(strangerCat.ID).
+		SetTenantID(fx.tenantA.ID).SetRating(5).SetRatedAt(time.Now()).SaveX(ctx)
+	// 同租户正控制工单：姓名应正常解析。
+	fx.client.Ticket.Create().
+		SetTicketNumber("RT-LOCAL").SetTitle("local").SetStatus("resolved").
+		SetPriority("medium").SetRequesterID(fx.requesterA.ID).
+		SetAssigneeID(localAssignee.ID).SetCategoryID(localCat.ID).
+		SetTenantID(fx.tenantA.ID).SetRating(4).SetRatedAt(time.Now()).SaveX(ctx)
+
+	w := fx.do(t, http.MethodGet, "/api/v1/tickets/rating-stats", fx.requesterA)
+	require.Equal(t, http.StatusOK, w.Code, "body=%s", w.Body.String())
+	env := decodeEnvelope(t, w)
+	require.Equal(t, 0, env.Code)
+
+	var stats struct {
+		ByAssignee map[string]struct {
+			AssigneeName string `json:"assigneeName"`
+		} `json:"byAssignee"`
+		ByCategory map[string]struct {
+			CategoryName string `json:"categoryName"`
+		} `json:"byCategory"`
+	}
+	require.NoError(t, json.Unmarshal(env.Data, &stats), "data=%s", string(env.Data))
+
+	// 他租 ID 的统计行仍会出现（按本租工单的引用聚合），但姓名必须为空——
+	// 绝不能把租户 B 的真实姓名带进租户 A 的报表。
+	aKey := fmt.Sprintf("%d", strangerB.ID)
+	aRow, ok := stats.ByAssignee[aKey]
+	require.True(t, ok, "应保留对本租工单引用的处理人聚合，data=%s", string(env.Data))
+	require.Empty(t, aRow.AssigneeName, "不得泄漏他租处理人姓名")
+
+	cKey := fmt.Sprintf("%d", strangerCat.ID)
+	cRow, ok := stats.ByCategory[cKey]
+	require.True(t, ok, "应保留对本租工单引用的分类聚合，data=%s", string(env.Data))
+	require.Empty(t, cRow.CategoryName, "不得泄漏他租分类名称")
+
+	// 正控制：本租处理人/分类姓名必须正常解析，修复不得过度清空。
+	localAKey := fmt.Sprintf("%d", localAssignee.ID)
+	localARow, ok := stats.ByAssignee[localAKey]
+	require.True(t, ok)
+	require.Equal(t, "Local-Assignee-A", localARow.AssigneeName, "本租处理人姓名应正常解析")
+	localCKey := fmt.Sprintf("%d", localCat.ID)
+	localCRow, ok := stats.ByCategory[localCKey]
+	require.True(t, ok)
+	require.Equal(t, "Local-Category-A", localCRow.CategoryName, "本租分类名称应正常解析")
+}
