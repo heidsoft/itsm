@@ -80,7 +80,6 @@
 | `verify-dev-cold-start.sh` | dev 冷启动端到端验证（compose + init + SQL 断言） |
 | `verify-codeowners.py` | CODEOWNERS 格式/覆盖率审计，支持 `--check` / `--audit` |
 | `verify-acl-coverage.go` | ACL 覆盖校验（见 `docs/architecture/adr-004-...md`） |
-| `fix_swag.py` | 迭代修复 swagger 未定义类型引用 |
 | `prod-dead-letter-check.sh` | 死信队列检查 |
 | `init-labels.sh` | GitHub label 初始化（见 `docs/label-schema.md`） |
 | `itsm_api_runner.py` | 通用 API runner，支持 `--interactive` |
@@ -130,7 +129,7 @@
 | 组 | 说明 |
 |:--|:--|
 | ~~`local-codex-*.sh`（4 个）~~ | **2026-11-14 已退役**：机器绑定的旧自动化，硬编码本机绝对路径、`/usr/local/bin/codex`、CC Switch app 与未安装的 LaunchAgent；配套 `orchestrate-codex-worker.sh` 已在 `074c5cf52` 归档移除。原件归档于 `output/backups/itsm-scripts-tests-cleanup-20261114-0850.tar.gz`。现由 WorkBuddy / QCode 会话流程取代 |
-| `stage4_runner.py`、`stage5_runner.py`、`regression_p1p2.py`、`test_permissions_and_menus.sh` | 10-01 批次配套 runner，唯一引用方是历史计划 `plans/product-feature-completeness-plan-2026-10-01.md` |
+| ~~`stage4_runner.py`、`stage5_runner.py`、`regression_p1p2.py`、`test_permissions_and_menus.sh`~~ | **2026-12-19 已删除**：10-01 批次的临时 runner，夹具（`output/functional-test/*.json`）已不存在，且其登录读取方式（`data.access_token`）在 cookie 化后恒为 `undefined`，能力已被 `scripts/acceptance/` 套件取代 |
 
 ## 3. 缓存与产物
 

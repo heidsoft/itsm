@@ -8,7 +8,7 @@ description: Implement, fix, and refactor the ITSM ticket module across Go servi
 ## Trace before editing
 
 Locate the active route and implementation with `rg`; the repository contains legacy and
-specialized ticket surfaces. Trace backend route/controller/service/DTO/schema together with
+specialized ticket surfaces. Trace backend route/handler/service/DTO/schema together with
 the frontend page/client/types before deciding where to change behavior.
 
 ## Contract rules

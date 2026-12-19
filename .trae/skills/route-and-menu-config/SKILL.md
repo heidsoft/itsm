@@ -10,7 +10,7 @@ description: Add, repair, and validate ITSM backend routes, Next.js App Router p
 1. Backend routes: `itsm-backend/router/` and `router/router.go`.
 2. Dependency wiring: `itsm-backend/internal/bootstrap/app.go`.
 3. Frontend route: `itsm-frontend/src/app/(main)/.../page.tsx`.
-4. Dynamic menu API/service: `/api/v1/auth/menus`, menu controller/service.
+4. Dynamic menu API/service: `/api/v1/auth/menus`, menu handler/service.
 5. Static fallback/icons: `itsm-frontend/src/components/layout/sidebar/`.
 6. Default initialization: `itsm-backend/pkg/seeder/` or the menu initialization endpoint.
 
@@ -18,7 +18,7 @@ Do not patch only the sidebar. Menu visibility is not authorization.
 
 ## Add or repair a module
 
-- register the controller/service in bootstrap;
+- register the handler/service in bootstrap;
 - register authenticated and tenant-scoped routes in the correct group;
 - use stable REST paths and the standard response envelope;
 - create the exact matching App Router page;
