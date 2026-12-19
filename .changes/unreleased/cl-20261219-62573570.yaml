@@ -1,0 +1,10 @@
+kind: Docs
+body: '文档(audit): 全量现状审计并量化在途 PR 的 CI 假绿（V5.2 r123）。业务 P0=0，唯一交付级 P0（main 的 Lint/Swagger 两条 required check 红）修复已在 PR #324 全绿待人工审批，本轮不重复修。实测 12 个在途 PR 中代表 6 个的 required check：5 个 Lint 在自身 head 失败、Build/Test 因 needs:lint 被跳过（skipped 非 pass，CI 不可信），仅 #324/#331 四项全绿——给出「先 #324 → 其余 rebase 后重跑 CI → 逐个审批」的可操作顺序。QA-0353（工单创建幂等）复核为需拍板语义 + 可能的 schema 变更，维持未立项。零业务代码 / schema / 路由 / API 变更。详见 docs/audit/product-audit.md §30。'
+time: 2026-12-19T16:02:00.187594+08:00
+custom:
+    Breaking: "false"
+    Domain: docs
+    ID: cl-20261219-62573570
+    PR: TBD
+    QA: QA-0353
+    Upgrade: ""

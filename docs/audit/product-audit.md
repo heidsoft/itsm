@@ -1098,3 +1098,85 @@ v1.6.73 当时的 PR #213 commit body 已写明「缺的只是『发版时重新
 - 创建 PR 供人工审查（不合并/不部署/不打 tag/不迁移）；回滚点 `8f6f90c11`。
 - **真正阻塞商业交付的仍是流程**：main 双红修复在 #324、10 个在途 PR 全卡人工审批。本轮未增 PR 数量以外的流程改动——需人工优先审批 #324 解除 required check，再按序收敛跨租富化 PR。
 - 下一轮建议：①人工审批 #324 → 最新 main 复核 Lint+Swagger 转绿；② QA-0341 产品拍板；③ QA-0305 场景 A–G E2E（需 prod 重建+部署授权）。
+
+---
+
+## 30. 全量现状审计 + 在途 PR「CI 假绿」量化取证（V5.2 r123，基准 `origin/main = 8f6f90c11`，2026-12-19）
+
+### 30.1 执行摘要
+
+本轮按任务书「先审计真实代码，再选影响商业交付最大的一个 P0」的要求执行。结论如下，**不虚构 P0、不制造无依据代码改动**：
+
+1. **业务 P0 = 0**。历史 22+ 节记录的 P0（QA-0303 值班回执、QA-0326 SLA 死循环、QA-0342 Ent 漂移、QA-0347 发版双红、读面跨租富化家族等）均已在 main 或待审 PR 中有修复。本轮独立回源码复核四条任务书点名的高危路径，未发现新的、未被认领的业务 P0/P1（见 §30.3 覆盖度清单）。
+2. **唯一交付级 P0 = main 两条 required check 红**（`backend-ci/Lint` 的 "Check formatting"、`api-contract-check/Swagger Docs Freshness` 的旧路径 `/analytics/export`）。修复已在 PR **#324**（head `5b23abb7`），远端 28+ 项检查全 success——**唯一阻塞是 GitHub 禁自批**（review=1）。本轮不重复修、不合并。
+3. **本轮核心增量 = 量化「在途 PR CI 假绿」**：实测 6 个在途 PR 中 **5 个的 required check（Lint）在其自身 head 上 FAIL**，导致 `Build`/`Test` 因 `needs: lint` 被 skip——它们的「绿」不成立；仅 #331（修 Go 门禁）与 #324 required check 全绿。这解释了为何 PR 积压 12 个仍无人敢合并，并给出可操作的审批顺序（§30.4）。
+
+### 30.2 真实状态核验（机械取证）
+
+| 项 | 取证方式 | 结论 |
+|:---|:---|:---|
+| 基线 | `git fetch origin` + `git rev-parse origin/main` | `8f6f90c11`（连续多轮未推进） |
+| 开放 PR / Issue | `gh pr list --state open` / `gh issue list` | 12 PR 全 MERGEABLE、base=main、全因禁自批 BLOCKED；Issue 0 |
+| main required checks | `gh api commits/8f6f90c11/check-runs` | 保护集 `Lint,Build,Test,Frontend`；`Lint`=failure("Check formatting")，`Build`/`Test`=skipped，`Frontend`=success |
+| main `update` job | `gh api actions/runs/50254809946` | `Update Star History` 定时任务（schedule 触发），非 required、与交付无关 |
+| #324 检查 | `gh pr checks 324` | Lint/Build/Test/Frontend/Swagger Freshness/GA Gate 全 pass，仅禁自批未合并 |
+| Lint 失败归因 | `gh api runs/50338865066/jobs`（PR #332 Lint） | 失败步骤逐字 = "Check formatting"，与 main 基线 gofumpt 漂移同源，非各 PR 引入 |
+
+### 30.3 P0/P1 清单与修复依赖关系
+
+| 编号 | 等级 | 状态 | 修复归属 | 依赖 |
+|:---|:---:|:---|:---|:---|
+| main Lint 红（Check formatting） | P0-交付 | 已修待批 | PR #324 | 无；**所有在途 PR 的前置** |
+| main Swagger Freshness 红（旧路径） | P0-交付 | 已修待批 | PR #324 | 无；同上 |
+| QA-0350/0351/0352/0345/0346 读面跨租富化 | P1 | 已修待批 | #327/#328/#329/#320/#322 | #324 先合并解锁 CI |
+| QA-0360 登录基础设施故障伪装 503 | P1 | 已修待批 | #332 | #324 先合并解锁 CI |
+| QA-0363 Go 质量门禁 / QA-0354 E2E 假绿 | P1 | 已修待批 | #331 | 无（required check 已绿） |
+| QA-0353 工单创建幂等 | P2 | 未立项 | 无 | **需产品拍板**幂等键语义（header vs body）+ schema 唯一索引变更 → 不适合自动化轮次擅自动手 |
+| QA-0341 事件优先级矩阵服务装配 | P1 | 待拍板 | 无 | 产品确认是否启用 |
+| QA-0305 场景 A–G E2E 证据 | P1 | 部分完成 | 文档 PR #326/#330 | prod 重建 + 部署授权 |
+
+**修复依赖图**：`#324（解锁 required check）` → 其余 10 个业务/文档 PR 的 CI 方能可信 → 人工按序审批合并 → 最新 main 复核转绿 → 打 `v1.6.74` tag → 场景 E2E（需授权）。真正瓶颈是审批吞吐，不是缺功能。
+
+### 30.4 本轮增量：在途 PR required check 实测矩阵
+
+对 6 个代表 PR 逐个取 `gh pr checks` 的 required 四项：
+
+| PR | Lint | Build | Test | Frontend | CI 是否可信 |
+|:---|:---:|:---:|:---:|:---:|:---|
+| #324（main 双红修复） | pass | pass | pass | pass | ✅ 可信，应最先合并 |
+| #331（Go 门禁） | pass | pass | pass | pass | ✅ 可信 |
+| #329（读面富化） | **fail** | skipping | skipping | pass | ❌ 基线 Lint 红连坐 |
+| #332（登录 503） | **fail** | skipping | skipping | pass | ❌ 同上 |
+| #320（分类跨租） | **fail** | skipping | skipping | pass | ❌ 同上 |
+| #322（评分富化） | **fail** | skipping | skipping | pass | ❌ 同上 |
+
+> 🔴 **复用判据（新）**：`backend-ci.yml` 的 `build`/`test` 带 `needs: lint`，main 基线 Lint 红会让**所有基于旧基线的在途 PR 的 Build/Test 变 skipped**。判「一个 PR 的 CI 绿不绿」不能只看它自己 head 上的 check 结论——必须区分 `pass` 与 `skipping`：skipped 不是绿，是「根本没跑」。**合理审批顺序 = 先 #324 → 其余 PR rebase 到新 main 让 CI 重跑 → 再逐个审批**。此判据与既有「mergeable=CONFLICTING 时 CI 绿不算数」同族，是其前置判据。
+
+### 30.5 任务书点名区域的覆盖度（独立回源码，未发现新缺口）
+
+| 区域 | 核验点 | 结论 |
+|:---|:---|:---|
+| 工单创建（3.1） | `TicketService.validateCreateTicketReferences` 对 assignee/requester/category/template/tag 均带 `TenantID`+`Active` 校验 | 无缺口；`TicketCoreService` 同类校验缺 active，但只在测试装配、非 live 路径 |
+| 工单分派/接单（3.1） | `assignToSpecificUser` 带 `TenantIDEQ`+`ActiveEQ(true)`；`getAvailableUsers` 候选池限定角色+active；`ValidateAssignee` 带 active | 无缺口 |
+| AI 工具执行（第五节） | `ExecuteTool` 走工具级 RBAC + 审计；写工具统一走审批流；预演/执行同一 `decide` 判据；`investigation.go` 每步经 ExecuteTool | 无缺口 |
+| 多租户读面富化（3.2） | 已由 #327/328/329/320/322 + v53 worktree 收敛为租户谓词 | 无新缺口 |
+| 初始化幂等（3.3） | 空卷首装门禁 Fresh install 在 PR #324 全 pass | 无缺口 |
+
+### 30.6 测试报告（PASS / FAIL / BLOCKED / NOT_RUN）
+
+| 项 | 口径 | 结果 | 说明 |
+|:---|:---|:---:|:---|
+| 基线/PR/Issue/CI 状态取证 | 远端 gh 实证 | PASS | 数据见 §30.2 |
+| 在途 PR required check 矩阵 | `gh pr checks` ×6 | PASS | 5 fail + 2 全绿，见 §30.4 |
+| Lint 失败步骤归因 | `gh api jobs` 逐字 | PASS | "Check formatting"，基线同源 |
+| QA-0353 可修性评估（是否零破坏性） | 读源码 + schema | BLOCKED | 需新增唯一索引（schema 变更）+ 拍板幂等键语义，自动化轮次不擅自实施 |
+| 业务代码改动 / 本地 go test | 无业务变更 | NOT_RUN | 本轮为审计 + 文档切片，零生产代码变更 |
+| 真实 PG / Playwright E2E | 未执行 | NOT_RUN | 无部署、无业务行为变化 |
+
+### 30.7 未解决问题与下一轮建议
+
+1. **最高优先**：人工审批 PR **#324**（唯一全绿、解锁所有在途 PR 的 required check）；合并后在**最新 main** 复核 Lint / Swagger Freshness 转绿。
+2. 其余 10 个 PR 审查前先 rebase 到合并后的新 main，使 Build/Test 从 skipped 变真实 pass；按「保留双方段末条目」解 CHANGELOG/audit/backlog 同锚点冲突。
+3. 打 `v1.6.74` tag（需人工授权）→ main 上 Version Truth 转绿。
+4. QA-0341 产品拍板；QA-0353 幂等键语义拍板后才可立 schema 切片；场景 A–G E2E 需 prod 重建 + 部署授权。
+5. 下一轮建议切片：若 #324 已合并且 main 转绿，优先做 QA-0353（工单创建幂等）——但须先确认产品语义，且按「存量 schema 不动」约束评估是否能用现有 `connector_inbound_dedup` / `operational_commands` 表做无迁移幂等登记。
