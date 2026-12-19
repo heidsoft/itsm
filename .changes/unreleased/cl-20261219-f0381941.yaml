@@ -1,0 +1,11 @@
+kind: Fixed
+body: |-
+    工单分析和趋势预测导出在发送 CSV 或 Excel 前写入文件摘要审计。审计不可用时返回 HTTP 503，客户端应保留筛选条件并稍后重试。
+time: 2026-12-17T13:33:57+08:00
+custom:
+    Breaking: "false"
+    Domain: "reporting"
+    ID: "cl-20261219-f0381941"
+    PR: "commit:f03819414"
+    QA: "N/A"
+    Upgrade: ""

@@ -66,6 +66,27 @@ test('C.3 resolves links relative to each markdown file', (t) => {
   assert.equal(result.status, 0, result.stdout + result.stderr);
 });
 
+test('C.3 keeps root-relative links in frozen archive and Changie fragments out of scope', (t) => {
+  const root = fixture({
+    'UPGRADE.md': '# upgrade\n',
+    'CHANGELOG.md': '[upgrade](./UPGRADE.md)\n',
+    'docs/changelog/archive/1.0.0.md': '[upgrade](./UPGRADE.md)\n',
+    '.changes/1.6.74.md': '## [1.6.74] - 2026-12-17\n[upgrade](./UPGRADE.md)\n',
+    '.changes/header.tpl.md': '规则见 [readme](./docs/changelog/README.md)\n',
+  });
+  t.after(() => rmSync(root, { recursive: true, force: true }));
+
+  const result = run(root, 'check-broken-links.sh');
+  assert.equal(result.status, 0, result.stdout + result.stderr);
+
+  // 反向验证：根 CHANGELOG.md 的断链仍必须被拦截，豁免不能扩大成「整个目录不管」。
+  writeFileSync(join(root, 'CHANGELOG.md'), '[upgrade](./MISSING.md)\n');
+  execFileSync('git', ['add', 'CHANGELOG.md'], { cwd: root });
+  const broken = run(root, 'check-broken-links.sh');
+  assert.equal(broken.status, 1, broken.stdout + broken.stderr);
+  assert.match(broken.stdout, /CHANGELOG\.md/);
+});
+
 test('C.4 accepts an evidence anchor after a release claim', (t) => {
   const root = fixture({
     'docs/delivery/report.md': '## Result\n全部通过\ncontext\n证据日期：2026-09-05\n',

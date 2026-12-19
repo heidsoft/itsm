@@ -705,3 +705,13 @@ fix(incident): keep business recovery confirmation retryable)
 - **CI 实证（PR #323）**：首轮 `backend-ci/Lint` FAIL——红在 `scripts/static-gates/check-shell-var-boundary.sh`：`scripts/prepare-release.sh:159: $COMPLETENESS_CHECKER` 的中文逗号被 bash 当作变量名的一部分，`set -u` 下抛 unbound variable 掩盖真实失败（本轮引入）；改 `${COMPLETENESS_CHECKER}` 定界后第二轮 `Lint` SUCCESS、`Test` SUCCESS（核心修复在 CI 上确认生效）、`Build`/`Frontend`/`Fresh install`/`GA Gate` 全绿。首轮 `Version Truth` 的 job 日志里 `##[group]Run` 只有四步——**新接的完备性守卫与两个守卫测试根本没跑**：根因是 `check-version-consistency.js --strict` 在 tag 未创建时 exit 1，GitHub Actions 立即中止 job，其后步骤未执行；修法=把会失败的检查移到 job 最后（既有的红不因调序消失，只是不再掩盖其它检查）。
 
 - **未闭合（需人工审批）**：`v1.6.74` tag 仍未创建 → `docs / Version Truth` 在打 tag 前必然仍红。打 tag 属发布动作，按协议不擅自执行；执行后需复核 main 上该 job 转绿。
+
+## QA-0349 — main required check 双红（Swagger 契约漂移 + gofumpt 格式）阻塞全部在途 PR（P0，交付阻塞）
+
+- **影响范围**：`origin/main@8f6f90c11`（及前一次 `aa2ba732f8`）。两条 required check 持续失败：`backend-ci / Lint`（run `50040502265`）与 `api-contract-check / Swagger Docs Freshness`（run `50040502419`）。`Lint` 是 main 分支保护必需检查 → **所有在途 PR 无法合入**（开工时 #320/#322 均 CONFLICTING）。这是当前商业交付最大阻塞项，但非业务功能缺陷（生成物/格式同步缺口）。
+- **复现步骤**：① `gh api repos/heidsoft/itsm/actions/runs/50040502265/jobs` → `Lint` failure，日志 `Run 'gofumpt -w .' to fix formatting`，diff 命中两文件；② `gh api .../runs/50040502419/jobs` → `Swagger Docs Freshness` failure，`itsm-backend/docs is stale`，重生成 diff 显示旧→新路径；③ 本地隔离树 `gofumpt -l` 两文件精确列出；④ 本地 `swag init` 重生成后 `git diff` 逐字显示 `/api/v1/analytics/export` → `/api/v1/tickets/analytics/export`。
+- **根因（两份守卫都按设计工作，缺口在合入前未同步）**：① `f03819414`（fix reports）把导出端点注解/路由改为 `/api/v1/tickets/analytics/export`（源码三处权威一致：`handlers/analytics/handler.go:38` / `router/ticket_routes.go:304` / `export_format_contract_test.go`），但 `docs/{swagger.json,swagger.yaml,docs.go}` 停在旧路径 → Freshness job 重生成后 diff 检出漂移；② `6d6eb37e6` 与 `b92a46279` 合入的两个文件未过 gofumpt（import 分组错误 / 方法间缺空行）→ Lint 检出。
+- **涉及代码**：`itsm-backend/docs/{docs.go,swagger.json,swagger.yaml}`（纯路径同步）、`handlers/ai/conversation_tenant_guard_test.go` 与 `internal/services/report_export_service.go`（纯格式）。零 schema / 迁移 / 路由 / 权限码 / API 契约 / 前端 / 业务逻辑变更。
+- **修复**：按 CI 同源命令重生成 swagger 三件套（go.mod pin 版本 `swag init`）+ gofumpt v0.7.0 格式化两文件。
+- **验收证据**：红前置两处精确红（与 CI 逐字一致）、绿后置 `gofumpt -l` 全后端 0 文件、`git diff --check` 干净、diff 对称性审查通过（每个变化行 +N/−N 对称，仅一处路径变更）；build/vet 与 PR CI 见 `docs/audit/product-audit.md` §23.4。真实 PG / Playwright NOT_RUN（纯生成物与格式变更、零行为变化、分支未部署）。
+- **未闭合**：PR #324 head CI 已全绿（2026-12-18 核实 28 pass / 2 skip，`Lint` 与 `Swagger Docs Freshness` 均转绿，run `50082962569` / `50082962649`），但仍需人工审批合并；合并后须在**最新 main 上**确认两条 job 转绿（PR head 绿 ≠ main 绿，参考 r100 教训）。当前 BLOCKED 仅因 GitHub 禁自批（required approving review=1），非检查红。根因是流程——建议下一轮评估在 PR 合并门禁前置「改 handler 注解必须带 swagger 生成物」检查（需确认与现有 Freshness job 不重复）。

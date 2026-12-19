@@ -1,0 +1,234 @@
+{
+  "schemaVersion": 1,
+  "generatedBy": "scripts/changelog/lib.js (buildArchiveIndex)",
+  "retention": {
+    "rootVersions": 5
+  },
+  "versions": [
+    {
+      "version": "1.6.37",
+      "date": "2026-10-30",
+      "file": "1.6.37.md",
+      "sha256": "2626d4e1da525f7f0142567309e349b1806b54c1870842a865e3ce2478574778",
+      "lines": 27,
+      "bytes": 12516,
+      "bullets": 8
+    },
+    {
+      "version": "1.6.36",
+      "date": "2026-10-29",
+      "file": "1.6.36.md",
+      "sha256": "e83e15fc584b12b90e68f41dcb4a481dfc4f0aaac38dbb45f148bfc908a68ddb",
+      "lines": 6,
+      "bytes": 1238,
+      "bullets": 2
+    },
+    {
+      "version": "1.6.35",
+      "date": "2026-10-29",
+      "file": "1.6.35.md",
+      "sha256": "d4158c905b749a04e6b9dc11feb8bb42d20f61776f66d2fd003530b9666655f6",
+      "lines": 360,
+      "bytes": 205641,
+      "bullets": 146
+    },
+    {
+      "version": "1.6.34",
+      "date": "2026-10-25",
+      "file": "1.6.34.md",
+      "sha256": "88f5c39c0ae0cc42c890513269446c8c3de20d0379108b6e275065460d539567",
+      "lines": 20,
+      "bytes": 4310,
+      "bullets": 10
+    },
+    {
+      "version": "1.6.20",
+      "date": "2026-10-23",
+      "file": "1.6.20.md",
+      "sha256": "b2daeb46790f1021d8d577156c7d91aa8397ed809ce8e4d8d6a8b1ccdb70c0e9",
+      "lines": 190,
+      "bytes": 115985,
+      "bullets": 75
+    },
+    {
+      "version": "1.6.19",
+      "date": "2026-10-17",
+      "file": "1.6.19.md",
+      "sha256": "a7cda92da455d5d31b5cc2f375e3bd2f9c6c3e9f7844b1b1023046961414f1cc",
+      "lines": 398,
+      "bytes": 82352,
+      "bullets": 60
+    },
+    {
+      "version": "1.6.18",
+      "date": "2026-10-12",
+      "file": "1.6.18.md",
+      "sha256": "530fec82ca2c58bded2a13d97a0c4f704ac8cfb1f4d925a42fb6af96c3f121f5",
+      "lines": 10,
+      "bytes": 2662,
+      "bullets": 3
+    },
+    {
+      "version": "1.6.17",
+      "date": "2026-10-11",
+      "file": "1.6.17.md",
+      "sha256": "07f10573a78af043bc74fc9cc1fec6b80054345e4ab18a2f5acf565d72425ead",
+      "lines": 70,
+      "bytes": 30249,
+      "bullets": 45
+    },
+    {
+      "version": "1.6.16",
+      "date": "2026-10-07",
+      "file": "1.6.16.md",
+      "sha256": "58badfbccecab695749d50d3893848703316b1134b75076ff49528c58a91228b",
+      "lines": 30,
+      "bytes": 4296,
+      "bullets": 13
+    },
+    {
+      "version": "1.6.15",
+      "date": "2026-10-06",
+      "file": "1.6.15.md",
+      "sha256": "f0aa965fba19e0d0ac15df73ee6485616a6534745369ba12523a4f4555295322",
+      "lines": 28,
+      "bytes": 5028,
+      "bullets": 10
+    },
+    {
+      "version": "1.6.14",
+      "date": "2026-10-06",
+      "file": "1.6.14.md",
+      "sha256": "9c64ae8ce035d0cbf2a51cbb6f3301707f2fe9db79ce759509166002c88d7b1c",
+      "lines": 38,
+      "bytes": 6848,
+      "bullets": 17
+    },
+    {
+      "version": "1.6.13",
+      "date": "2026-10-04",
+      "file": "1.6.13.md",
+      "sha256": "4703a95d42d60b2e03f4ef15e589cc3f3b79c884cdb312ca695066dd2496b7dc",
+      "lines": 59,
+      "bytes": 4616,
+      "bullets": 32
+    },
+    {
+      "version": "1.6.11",
+      "date": "2026-10-03",
+      "file": "1.6.11.md",
+      "sha256": "252e96004b30887b6daea16662d18af3a1e65e316639ccb808722dd13881acfe",
+      "lines": 150,
+      "bytes": 96359,
+      "bullets": 124
+    },
+    {
+      "version": "1.6.10",
+      "date": "2026-09-20",
+      "file": "1.6.10.md",
+      "sha256": "f6d8aa7a3c5ec02f614becb2dfabbe7d66c37e3740ad1ef3b80106f595a1ee15",
+      "lines": 60,
+      "bytes": 5473,
+      "bullets": 45
+    },
+    {
+      "version": "1.6.9",
+      "date": "2026-08-20",
+      "file": "1.6.9.md",
+      "sha256": "58bad6b47bcdb7e506f1ca23481e01096eea3cbd75b9672f8394443f03832d03",
+      "lines": 21,
+      "bytes": 1519,
+      "bullets": 6
+    },
+    {
+      "version": "1.6.8",
+      "date": "2026-08-04",
+      "file": "1.6.8.md",
+      "sha256": "dffdd6775b840e84de6f16be618167e875277627fb2e1cb9f1a677a840741621",
+      "lines": 7,
+      "bytes": 247,
+      "bullets": 1
+    },
+    {
+      "version": "1.6.7",
+      "date": "2026-08-04",
+      "file": "1.6.7.md",
+      "sha256": "21962f3d224e8590bc0fdae8bafb4ccd4ba682a37265383f090ee407f93029df",
+      "lines": 12,
+      "bytes": 549,
+      "bullets": 3
+    },
+    {
+      "version": "1.6.6",
+      "date": "2026-08-03",
+      "file": "1.6.6.md",
+      "sha256": "5507ae95f13c09b99f4ef8cc8d432aad280304a28bd235169932d800e788aebe",
+      "lines": 7,
+      "bytes": 264,
+      "bullets": 1
+    },
+    {
+      "version": "1.6.5",
+      "date": "2026-08-03",
+      "file": "1.6.5.md",
+      "sha256": "d256fcbf94460198936fd9c5624dc18e981b17813a813d330a24cf6b304025bf",
+      "lines": 8,
+      "bytes": 478,
+      "bullets": 2
+    },
+    {
+      "version": "1.6.4",
+      "date": "2026-08-03",
+      "file": "1.6.4.md",
+      "sha256": "3e0cb3d9b68bb04e7eab12d61cf96641884b8fabbcd8dfe18deceba0a0203d0a",
+      "lines": 7,
+      "bytes": 208,
+      "bullets": 1
+    },
+    {
+      "version": "1.6.3",
+      "date": "2026-08-03",
+      "file": "1.6.3.md",
+      "sha256": "2c78a56c0601f0c0a226f80b16475c3b7deaa484b605b39faf43a6db9c1f672e",
+      "lines": 15,
+      "bytes": 1170,
+      "bullets": 6
+    },
+    {
+      "version": "1.6.0",
+      "date": "2026-08-01",
+      "file": "1.6.0.md",
+      "sha256": "10c37ad542a4e0abe2e929b0887e223d55a0dc97c3dbdf71f85042a2131f74d3",
+      "lines": 22,
+      "bytes": 1574,
+      "bullets": 13
+    },
+    {
+      "version": "1.5.2",
+      "date": "2026-07-31",
+      "file": "1.5.2.md",
+      "sha256": "ce9bf41dadb59d70df7eb80eb2a5b66db098d4751da9c3061cb8e569045c81f6",
+      "lines": 18,
+      "bytes": 1505,
+      "bullets": 9
+    },
+    {
+      "version": "1.5.0",
+      "date": "2026-07-30",
+      "file": "1.5.0.md",
+      "sha256": "9b939dd40fea62267c2e37655f7ef894f3e039d98fd1d0ec0b5021abe576c7a6",
+      "lines": 34,
+      "bytes": 3045,
+      "bullets": 16
+    },
+    {
+      "version": "1.0.0",
+      "date": "2026-03-07",
+      "file": "1.0.0.md",
+      "sha256": "6afd030b1d97533d943f9353428f9aee311a062038876d79a66233db8836f199",
+      "lines": 75,
+      "bytes": 2622,
+      "bullets": 23
+    }
+  ]
+}
