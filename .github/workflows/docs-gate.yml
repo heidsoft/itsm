@@ -46,6 +46,11 @@ on:
       # gate-unit-tests 现在整目录跑 scripts/__tests__/*.test.js；这些是被测对象，
       # 不列进来则「改了被测脚本却不触发测试」，守卫会静默假绿。
       - 'scripts/__tests__/**'
+      # 并行会话认领账本（session-ledger/claims/hooks/agent-enter）及其回归测试
+      # 是 Script Guard Tests 里 python3 test_claims.py 的被测方；
+      # 不列进来则「改了被测脚本却不触发测试」，跨 worktree 共享账本等
+      # 修复的回归会静默失配。
+      - 'scripts/parallel/**'
       - 'scripts/build-images.sh'
       - 'scripts/deploy-prod.sh'
       - 'scripts/test-trend.js'
@@ -116,6 +121,11 @@ on:
       # gate-unit-tests 现在整目录跑 scripts/__tests__/*.test.js；这些是被测对象，
       # 不列进来则「改了被测脚本却不触发测试」，守卫会静默假绿。
       - 'scripts/__tests__/**'
+      # 并行会话认领账本（session-ledger/claims/hooks/agent-enter）及其回归测试
+      # 是 Script Guard Tests 里 python3 test_claims.py 的被测方；
+      # 不列进来则「改了被测脚本却不触发测试」，跨 worktree 共享账本等
+      # 修复的回归会静默失配。
+      - 'scripts/parallel/**'
       - 'scripts/build-images.sh'
       - 'scripts/deploy-prod.sh'
       - 'scripts/test-trend.js'
@@ -258,6 +268,12 @@ jobs:
         env:
           CHANGIE_BIN: ${{ steps.changie.outputs.bin }}
         run: node --test scripts/__tests__/*.test.js
+
+      # 并行会话认领账本回归（44 用例：原子互斥 / 租约 / force-reclaim /
+      # 锁 TOCTOU / 跨 worktree 共享账本）。Python 套件此前无任何 CI 接线，
+      # 属于「守卫存在但不在目标分支执行」的假绿面，2026-12-19 接入。
+      - name: Run parallel ledger claim tests
+        run: python3 scripts/parallel/tests/test_claims.py
 
   gate:
     name: Docs Gate (C.6 hard)

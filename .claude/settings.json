@@ -3,5 +3,18 @@
     "frontend-design@claude-plugins-official": true,
     "context7@claude-plugins-official": true,
     "github@claude-plugins-official": true
+  },
+  "hooks": {
+    "PreToolUse": [
+      {
+        "matcher": "Write|Edit|MultiEdit|NotebookEdit",
+        "hooks": [
+          {
+            "type": "command",
+            "command": "python3 \"$CLAUDE_PROJECT_DIR/scripts/parallel/hooks/pretooluse_claim.py\""
+          }
+        ]
+      }
+    ]
   }
 }

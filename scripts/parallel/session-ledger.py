@@ -12,7 +12,11 @@
   release --id ID [--claim file ...]    释放认领（全部或指定）（V6.3 §4）
   status                               列出所有会话账本与活跃认领
 
-账本存放 .workbuddy/parallel/（已被 .gitignore 忽略），不入库。
+账本存放主工作树的 .workbuddy/parallel/（已被 .gitignore 忽略），不入库。
+**跨 worktree 共享**（验证点 9）：账本与锁统一解析到 git 主工作树
+（`git rev-parse --git-common-dir`），任何 worktree 里的 enter/heartbeat/
+release/status 读写的都是同一份认领状态；git 工作树观察（diff/check/snapshot）
+仍在脚本自身所在的树里做。可用环境变量 ITSM_PARALLEL_LEDGER 显式覆盖账本位置。
 设计原则：只观察、只记账；除账本文件外不碰任何源码。
 
 认领互斥、路径规范化、目录重叠、租约与过期回收的实现见 `claims.py`。
@@ -33,8 +37,10 @@ from pathlib import Path
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 import claims as claimlib  # noqa: E402
 
-ROOT = Path(__file__).resolve().parents[2]
-LEDGER = ROOT / ".workbuddy" / "parallel"
+# 路径规范化/git 操作的根：脚本自身所在的工作树。
+ROOT = claimlib.script_tree_root(__file__)
+# 账本与锁：全仓库共享（主工作树），跨 worktree 可见。
+LEDGER = claimlib.shared_ledger_dir(__file__)
 SESSIONS = LEDGER / "sessions"
 LOCKS = LEDGER / "locks"
 
@@ -65,6 +71,14 @@ def now() -> str:
 def session_path(session_id: str) -> Path:
     safe = re.sub(r"[^A-Za-z0-9._-]", "_", session_id)
     return SESSIONS / f"{safe}.json"
+
+
+def rel_ledger(p: Path) -> str:
+    """账本文件的可读路径（账本可能在主树，不在 ROOT 下，不能 relative_to(ROOT)）。"""
+    try:
+        return str(p.relative_to(LEDGER))
+    except ValueError:
+        return str(p)
 
 
 def load(session_id: str) -> dict:
@@ -125,12 +139,43 @@ def cmd_enter(args: argparse.Namespace) -> int:
             sessions, ROOT, except_id=args.id, lease_seconds=LEASE_SECONDS
         )
         conflicts = claimlib.find_conflicts(requested, others)
+        if conflicts and args.force_reclaim:
+            # 强制回收（验证点 8：异常退出后的租约必须能够安全回收）：
+            # 把冲突持有者身上与我重叠的认领摘除（部分释放），其不重叠的
+            # 认领保留；全部摘除则整会话置为 released。用于对方已僵死
+            # （异常退出、租约尚未到期）时接管，而非等满 4h 租约。
+            doomed: dict[str, set[str]] = {}
+            for _mine, other, owners in conflicts:
+                for oid in owners:
+                    doomed.setdefault(oid, set()).add(other)
+            for oid, overlap_paths in sorted(doomed.items()):
+                od = sessions.get(oid)
+                if not od:
+                    continue
+                cur = claimlib.normalize_claims(od.get("claims") or [], ROOT)
+                reclaimed = [c for c in cur
+                             if any(claimlib.paths_overlap(c, p) for p in overlap_paths)]
+                keep = [c for c in cur if c not in set(reclaimed)]
+                od["claims"] = keep
+                if not keep:
+                    od["released_at"] = now()
+                od["reclaimed_at"] = now()
+                od["reclaimed_by"] = args.id
+                save(oid, od)
+                print(f"[enter] FORCE-RECLAIM 已回收会话 {oid} 的 "
+                      f"{len(reclaimed)} 个重叠认领：{', '.join(reclaimed)}")
+            # 重新计算冲突（应已清空；若仍残留则按正常冲突拒绝）。
+            others = claimlib.active_claims(
+                sessions, ROOT, except_id=args.id, lease_seconds=LEASE_SECONDS
+            )
+            conflicts = claimlib.find_conflicts(requested, others)
         if conflicts:
             print(f"[enter] FAIL  认领冲突（{len(conflicts)} 项），拒绝进入：")
             for mine, other, owners in conflicts:
                 print(f"  我的 {mine}  ×  他人的 {other}  <- {', '.join(owners)}")
             print("  处理方式：① 换一个不重叠的文件范围；")
-            print("           ② 若对方会话已过期/已释放，用 --force-reclaim 回收；")
+            print("           ② 对方会话已僵死（异常退出、租约未到期）时，"
+                  "用 enter --force-reclaim 接管其重叠认领；")
             print("           ③ 若确需协同，请先与对方 Agent 约定分工再重试。")
             return 1
 
@@ -152,7 +197,7 @@ def cmd_enter(args: argparse.Namespace) -> int:
         }
         p = save(args.id, data)
     total = len(all_paths)
-    print(f"[enter] 会话 {args.id} 已记账 -> {p.relative_to(ROOT)}")
+    print(f"[enter] 会话 {args.id} 已记账 -> {rel_ledger(p)}")
     print(f"  HEAD={data['baseline']['head'][:12]} {data['baseline']['subject']}")
     print(f"  origin/main={str(data['baseline']['origin_main'])[:12]}")
     print(f"  进入时工作树 WIP：{total} 个文件（暂存 {len(wt['staged'])} / 修改 {len(wt['modified'])} / 未跟踪 {len(wt['untracked'])}）")
@@ -294,6 +339,25 @@ def cmd_check(args: argparse.Namespace) -> int:
                 f"认领冲突：{mine} × {other} <- {','.join(owners)}"
             )
 
+    # 1b. 修改前必须认领（治理验证点 2）：本次暂存的每个文件都必须被
+    #     本会话的认领覆盖。只查「与他人冲突」查不出「谁都没认领就动手」。
+    my_claims = claimlib.normalize_claims(d.get("claims") or [], ROOT) \
+        if not d.get("released_at") else []
+    unclaimed = []
+    for f in sorted(touched_files):
+        norm = claimlib.normalize_path(f, ROOT)
+        if not norm:
+            continue
+        if not any(claimlib.paths_overlap(norm, mc) for mc in my_claims):
+            unclaimed.append(f)
+    if unclaimed:
+        shown = ", ".join(unclaimed[:10]) + (" ..." if len(unclaimed) > 10 else "")
+        problems.append(
+            f"未认领修改（修改前必须认领）：{shown}"
+            " —— 先 session-ledger.py enter --id <本会话> --claim <file...> 登记"
+            "（同 id 重入会更新认领）"
+        )
+
     # 2. CHANGELOG 矛盾：本次同时改了代码，但 changelog 里写着「未触碰 X」。
     changelog = ROOT / "CHANGELOG.md"
     if "CHANGELOG.md" in touched_files and changelog.exists():
@@ -365,7 +429,7 @@ def cmd_note(args: argparse.Namespace) -> int:
         "files": git("show", "--format=", "--name-only", commit).splitlines(),
     })
     p = save(args.id, d)
-    print(f"[note] 会话 {args.id} 记录提交 {commit[:12]} -> {p.relative_to(ROOT)}")
+    print(f"[note] 会话 {args.id} 记录提交 {commit[:12]} -> {rel_ledger(p)}")
     return 0
 
 
@@ -419,6 +483,8 @@ def main() -> int:
     p.add_argument("--id", required=True, help="会话标识，如 2026-11-20-backend-audit")
     p.add_argument("--claim", action="append", default=[], help="认领文件（可重复）")
     p.add_argument("--note", help="本次任务说明")
+    p.add_argument("--force-reclaim", action="store_true",
+                   help="强制回收冲突会话的重叠认领（接管僵死会话；慎用，会写入 reclaimed_by 审计字段）")
     p.set_defaults(fn=cmd_enter)
 
     p = sub.add_parser("diff", help="对比进入快照与当前工作树")
