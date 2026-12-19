@@ -1,0 +1,11 @@
+kind: Added
+body: |-
+    CMDB 云资源核对新增退役复核清单。缺失扫描按发现源和地域隔离、合并重复范围，保留最近发现时间。旧扫描写入遇到版本冲突会失败。升级前的缺失计数和最近发现时间可能受旧逻辑影响，请用云端记录复核。
+time: 2026-12-17T18:18:47+08:00
+custom:
+    Breaking: "false"
+    Domain: "cmdb"
+    ID: "cl-20261219-aa2ba732"
+    PR: "commit:aa2ba732f"
+    QA: "N/A"
+    Upgrade: ""

@@ -1,0 +1,10 @@
+kind: Internal
+body: 变更日志改为独立分片治理：普通 PR 在 .changes/unreleased/ 新增 Changie 分片，不再直接修改根 CHANGELOG.md；历史版本完整归档并带 SHA-256 索引；发布日志由统一流程确定性生成。
+time: 2026-12-19T06:14:29.296737+08:00
+custom:
+    Breaking: "false"
+    Domain: platform
+    ID: cl-20261218-428e0174
+    PR: TBD
+    QA: N/A
+    Upgrade: ""
