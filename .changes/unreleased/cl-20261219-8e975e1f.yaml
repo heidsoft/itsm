@@ -1,0 +1,10 @@
+kind: Fixed
+body: 评分统计按处理人/分类富化姓名时限定请求租户：跨租遗留引用不再显示他租用户姓名与分类名，统计数值口径不变（QA-0346）。
+time: 2026-12-19T11:05:09.697903+08:00
+custom:
+    Breaking: "false"
+    Domain: ticket
+    ID: cl-20261219-8e975e1f
+    PR: '#322'
+    QA: QA-0346
+    Upgrade: ""
