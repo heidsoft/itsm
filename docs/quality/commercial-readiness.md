@@ -2,6 +2,13 @@
 
 > 证据截止：2026-12-12 · 基线：`origin/main@1dd23e7f1a`（r59 隔离树，由 `7bdcd16aa` 开发后 rebase；r31/r51/r52/r53 已并入 main，r32/r34/r44/r45/r46/r48/r54/r55/r57 仍在各自未合并 PR 中）
 
+### r126（PIR 审查人身份与写入完整性，2026-12-19）
+
+- 基线 `origin/main@8f6f90c11`，隔离树 `fix/v5.3-r126-pir-reviewer`（未合并、未部署）。主树并行 WIP 与 79 个 worktree 全程只读。
+- 修复 QA-0367（P1）：`POST /changes/:id/pir` 接收登录用户作为审查人但未写 `reviewer_id`，且可选字段走第二次 UPDATE、失败吞错后空指针崩溃；现为单次写入并持久化审查人。
+- 验证：修复前两例精确红（0 与 nil-pointer panic），两路反向注入分别再红且逐字恢复；`go test ./handlers/change -count=1` EXIT=0（5.728s）。
+- 交付结论不变：Gate 3/5/6 未执行，本次不声称商业可交付；main required check 双红的修复仍在 PR #324 待人工审批。
+
 ### 4.5 r57（重开再接单保留首次响应时间）
 
 - 本轮分支：`fix/v4-r57-accept-first-response`（隔离 worktree，基于 `origin/main@7bdcd16aa`，未合并/未部署）。
