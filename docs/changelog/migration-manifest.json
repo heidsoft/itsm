@@ -1,0 +1,363 @@
+{
+  "schemaVersion": 1,
+  "migratedAt": "2026-12-19",
+  "baseRef": "origin/main",
+  "baseSha": "8f6f90c11006b0a065b7a0031e25f3d36642846e",
+  "sourceChangelog": {
+    "path": "CHANGELOG.md",
+    "sha256": "968334893692a7bdd7a82b45b9943949453c32b936ef1b375a2fd20d71d197c2",
+    "lines": 2826,
+    "bytes": 1437352
+  },
+  "sourceVersionCount": 30,
+  "retainedInRoot": [
+    {
+      "version": "1.6.74",
+      "date": "2026-12-17",
+      "sha256": "45d60257d01e51ca795e664230a062b3156a847071ea596a7978641d3d4965e2"
+    },
+    {
+      "version": "1.6.73",
+      "date": "2026-12-08",
+      "sha256": "248b821f4d016e578f582fa8ed4e4c96caadfc907ecebc9c24a6832195e04f6c"
+    },
+    {
+      "version": "1.6.72",
+      "date": "2026-12-04",
+      "sha256": "239f273242b82e36ac6f8b5e24e113acb8cad8bb1aa3ebc08058f596204adeb9"
+    },
+    {
+      "version": "1.6.61",
+      "date": "2026-11-27",
+      "sha256": "e918a77dfb90a629d27d10a2fcedf187dbe1f02c71ec8df3a6a3336aaf08ffa6"
+    },
+    {
+      "version": "1.6.60",
+      "date": "2026-11-22",
+      "sha256": "e05be206f4a84680ea22c2e97a29a2786bf8158f516f75ad178a2adbbf7854b0"
+    }
+  ],
+  "archived": [
+    {
+      "version": "1.6.37",
+      "date": "2026-10-30",
+      "sha256": "2626d4e1da525f7f0142567309e349b1806b54c1870842a865e3ce2478574778",
+      "file": "1.6.37.md"
+    },
+    {
+      "version": "1.6.36",
+      "date": "2026-10-29",
+      "sha256": "e83e15fc584b12b90e68f41dcb4a481dfc4f0aaac38dbb45f148bfc908a68ddb",
+      "file": "1.6.36.md"
+    },
+    {
+      "version": "1.6.35",
+      "date": "2026-10-29",
+      "sha256": "d4158c905b749a04e6b9dc11feb8bb42d20f61776f66d2fd003530b9666655f6",
+      "file": "1.6.35.md"
+    },
+    {
+      "version": "1.6.34",
+      "date": "2026-10-25",
+      "sha256": "88f5c39c0ae0cc42c890513269446c8c3de20d0379108b6e275065460d539567",
+      "file": "1.6.34.md"
+    },
+    {
+      "version": "1.6.20",
+      "date": "2026-10-23",
+      "sha256": "b2daeb46790f1021d8d577156c7d91aa8397ed809ce8e4d8d6a8b1ccdb70c0e9",
+      "file": "1.6.20.md"
+    },
+    {
+      "version": "1.6.19",
+      "date": "2026-10-17",
+      "sha256": "a7cda92da455d5d31b5cc2f375e3bd2f9c6c3e9f7844b1b1023046961414f1cc",
+      "file": "1.6.19.md"
+    },
+    {
+      "version": "1.6.18",
+      "date": "2026-10-12",
+      "sha256": "530fec82ca2c58bded2a13d97a0c4f704ac8cfb1f4d925a42fb6af96c3f121f5",
+      "file": "1.6.18.md"
+    },
+    {
+      "version": "1.6.17",
+      "date": "2026-10-11",
+      "sha256": "07f10573a78af043bc74fc9cc1fec6b80054345e4ab18a2f5acf565d72425ead",
+      "file": "1.6.17.md"
+    },
+    {
+      "version": "1.6.16",
+      "date": "2026-10-07",
+      "sha256": "58badfbccecab695749d50d3893848703316b1134b75076ff49528c58a91228b",
+      "file": "1.6.16.md"
+    },
+    {
+      "version": "1.6.15",
+      "date": "2026-10-06",
+      "sha256": "f0aa965fba19e0d0ac15df73ee6485616a6534745369ba12523a4f4555295322",
+      "file": "1.6.15.md"
+    },
+    {
+      "version": "1.6.14",
+      "date": "2026-10-06",
+      "sha256": "9c64ae8ce035d0cbf2a51cbb6f3301707f2fe9db79ce759509166002c88d7b1c",
+      "file": "1.6.14.md"
+    },
+    {
+      "version": "1.6.13",
+      "date": "2026-10-04",
+      "sha256": "4703a95d42d60b2e03f4ef15e589cc3f3b79c884cdb312ca695066dd2496b7dc",
+      "file": "1.6.13.md"
+    },
+    {
+      "version": "1.6.11",
+      "date": "2026-10-03",
+      "sha256": "252e96004b30887b6daea16662d18af3a1e65e316639ccb808722dd13881acfe",
+      "file": "1.6.11.md"
+    },
+    {
+      "version": "1.6.10",
+      "date": "2026-09-20",
+      "sha256": "f6d8aa7a3c5ec02f614becb2dfabbe7d66c37e3740ad1ef3b80106f595a1ee15",
+      "file": "1.6.10.md"
+    },
+    {
+      "version": "1.6.9",
+      "date": "2026-08-20",
+      "sha256": "58bad6b47bcdb7e506f1ca23481e01096eea3cbd75b9672f8394443f03832d03",
+      "file": "1.6.9.md"
+    },
+    {
+      "version": "1.6.8",
+      "date": "2026-08-04",
+      "sha256": "dffdd6775b840e84de6f16be618167e875277627fb2e1cb9f1a677a840741621",
+      "file": "1.6.8.md"
+    },
+    {
+      "version": "1.6.7",
+      "date": "2026-08-04",
+      "sha256": "21962f3d224e8590bc0fdae8bafb4ccd4ba682a37265383f090ee407f93029df",
+      "file": "1.6.7.md"
+    },
+    {
+      "version": "1.6.6",
+      "date": "2026-08-03",
+      "sha256": "5507ae95f13c09b99f4ef8cc8d432aad280304a28bd235169932d800e788aebe",
+      "file": "1.6.6.md"
+    },
+    {
+      "version": "1.6.5",
+      "date": "2026-08-03",
+      "sha256": "d256fcbf94460198936fd9c5624dc18e981b17813a813d330a24cf6b304025bf",
+      "file": "1.6.5.md"
+    },
+    {
+      "version": "1.6.4",
+      "date": "2026-08-03",
+      "sha256": "3e0cb3d9b68bb04e7eab12d61cf96641884b8fabbcd8dfe18deceba0a0203d0a",
+      "file": "1.6.4.md"
+    },
+    {
+      "version": "1.6.3",
+      "date": "2026-08-03",
+      "sha256": "2c78a56c0601f0c0a226f80b16475c3b7deaa484b605b39faf43a6db9c1f672e",
+      "file": "1.6.3.md"
+    },
+    {
+      "version": "1.6.0",
+      "date": "2026-08-01",
+      "sha256": "10c37ad542a4e0abe2e929b0887e223d55a0dc97c3dbdf71f85042a2131f74d3",
+      "file": "1.6.0.md"
+    },
+    {
+      "version": "1.5.2",
+      "date": "2026-07-31",
+      "sha256": "ce9bf41dadb59d70df7eb80eb2a5b66db098d4751da9c3061cb8e569045c81f6",
+      "file": "1.5.2.md"
+    },
+    {
+      "version": "1.5.0",
+      "date": "2026-07-30",
+      "sha256": "9b939dd40fea62267c2e37655f7ef894f3e039d98fd1d0ec0b5021abe576c7a6",
+      "file": "1.5.0.md"
+    },
+    {
+      "version": "1.0.0",
+      "date": "2026-03-07",
+      "sha256": "6afd030b1d97533d943f9353428f9aee311a062038876d79a66233db8836f199",
+      "file": "1.0.0.md"
+    }
+  ],
+  "unreleasedEntries": 9,
+  "unreleasedFragments": [
+    {
+      "id": "cl-20261219-8f6f90c1",
+      "file": "cl-20261219-8f6f90c1.yaml",
+      "sourceEntrySha256": "e04e0357f592da7abaa6c57bf378b6e07782063f31dc5620c1b4faa0944618ee",
+      "bodySha256": "30cdc2dfb0097a3deea4d4a70cd404ce8b1f1467257a0aa1552690539390aed2",
+      "commit": "8f6f90c11"
+    },
+    {
+      "id": "cl-20261219-6d6eb37e",
+      "file": "cl-20261219-6d6eb37e.yaml",
+      "sourceEntrySha256": "56494435ea68aa593e43f2576a735977101c335e898ff20789c28964eef6898e",
+      "bodySha256": "0aba4f7dab264071806709cb97130f7a7bfeb0e4eb760ec7c6bf40ad638fb462",
+      "commit": "6d6eb37e6"
+    },
+    {
+      "id": "cl-20261219-aa2ba732",
+      "file": "cl-20261219-aa2ba732.yaml",
+      "sourceEntrySha256": "c3718b30ce2d9ef52f5a2c391fe27d9c74eda94e1c0a72e6ee7a40040678e9cc",
+      "bodySha256": "c25bcb232b48b376aa4bc90b05000419d67cff939fb70ee542d5a8df4de2966c",
+      "commit": "aa2ba732f"
+    },
+    {
+      "id": "cl-20261219-b92a4627",
+      "file": "cl-20261219-b92a4627.yaml",
+      "sourceEntrySha256": "bb148c54f59fb5366209cfabb0d0dd515c4c9f446a22e1edf21bb37adfe35de8",
+      "bodySha256": "a1869e14b4e1c76a6c85a3bd8edf964d7c83cbb88ccc0e04e8c0174335a73e89",
+      "commit": "b92a46279"
+    },
+    {
+      "id": "cl-20261219-f0381941",
+      "file": "cl-20261219-f0381941.yaml",
+      "sourceEntrySha256": "2710a2b00e8b82dae37b035715737cdbe2ffad51f35677bb149d02f6a1a24f9b",
+      "bodySha256": "2afe540434ed83ca5b156840a907f4e036664d41709040ae22d80ba0138cdc1e",
+      "commit": "f03819414"
+    },
+    {
+      "id": "cl-20261219-3f1b3ae7",
+      "file": "cl-20261219-3f1b3ae7.yaml",
+      "sourceEntrySha256": "e65dd71f7941d5c70b40adfef0e6ac1b7a5b9c791f95345075182f00dd0fac4e",
+      "bodySha256": "3841b4a2ab321e738fbeffeb35961f912481f4b9b3b6717896019ea5bb78a273",
+      "commit": "3f1b3ae75"
+    },
+    {
+      "id": "cl-20261219-21be2eda",
+      "file": "cl-20261219-21be2eda.yaml",
+      "sourceEntrySha256": "d23bb2ffc4fc0af04d5c7058aa346de1652622fb21b454a8f87f17d4e55cbe72",
+      "bodySha256": "25b0792aae1cdbb8d297e6141d5eb24a287c06f48da9624260b7a14230106dc9",
+      "commit": "21be2eda4"
+    },
+    {
+      "id": "cl-20261219-b79330ea",
+      "file": "cl-20261219-b79330ea.yaml",
+      "sourceEntrySha256": "6b9e9d7f8fce3f7716dd940c9cf70c18c1879101e576c88062385feda67bd30d",
+      "bodySha256": "3c0670bb9b13a37cfb8bfb6925f4f3eaca0475ceac543d9c5b5645c4d72090f7",
+      "commit": "b79330eae"
+    }
+  ],
+  "legacyArchived": [
+    {
+      "file": "docs/changelog/archive/legacy-unreleased-r105.md",
+      "sha256": "023201301b0475dff24df7aa4bb0ebf3b6972106b7af5c46bc166db4942c24bc",
+      "sourceEntrySha256": "35ebd5c649924b095e282da69f736f6d681f66da1c83a686d44e4ab23f32c947",
+      "reason": "该条目描述的发版流程修复已包含在 v1.6.74 tag 提交中（tag 内仍位于 Unreleased，未进入 1.6.74 发布说明）；保留原文以追溯，不再作为新分片重复发布。"
+    }
+  ],
+  "releaseGaps": [
+    {
+      "tag": "v1.0.1",
+      "publishedAt": "2026-06-19",
+      "reason": "GitHub Release 存在但 CHANGELOG.md 无对应版本段；未编造内容，见 releaseUrl",
+      "releaseUrl": "https://github.com/heidsoft/itsm/releases/tag/v1.0.1"
+    },
+    {
+      "tag": "v1.0.2",
+      "publishedAt": "2026-06-19",
+      "reason": "GitHub Release 存在但 CHANGELOG.md 无对应版本段；未编造内容，见 releaseUrl",
+      "releaseUrl": "https://github.com/heidsoft/itsm/releases/tag/v1.0.2"
+    },
+    {
+      "tag": "v1.1.0",
+      "publishedAt": "2026-08-19",
+      "reason": "GitHub Release 存在但 CHANGELOG.md 无对应版本段；未编造内容，见 releaseUrl",
+      "releaseUrl": "https://github.com/heidsoft/itsm/releases/tag/v1.1.0"
+    },
+    {
+      "tag": "v1.2.0",
+      "publishedAt": "2026-08-19",
+      "reason": "GitHub Release 存在但 CHANGELOG.md 无对应版本段；未编造内容，见 releaseUrl",
+      "releaseUrl": "https://github.com/heidsoft/itsm/releases/tag/v1.2.0"
+    },
+    {
+      "tag": "v1.3.0",
+      "publishedAt": "2026-07-30",
+      "reason": "GitHub Release 存在但 CHANGELOG.md 无对应版本段；未编造内容，见 releaseUrl",
+      "releaseUrl": "https://github.com/heidsoft/itsm/releases/tag/v1.3.0"
+    },
+    {
+      "tag": "v1.3.1",
+      "publishedAt": "2026-06-19",
+      "reason": "GitHub Release 存在但 CHANGELOG.md 无对应版本段；未编造内容，见 releaseUrl",
+      "releaseUrl": "https://github.com/heidsoft/itsm/releases/tag/v1.3.1"
+    },
+    {
+      "tag": "v1.4.0",
+      "publishedAt": "2026-06-27",
+      "reason": "GitHub Release 存在但 CHANGELOG.md 无对应版本段；未编造内容，见 releaseUrl",
+      "releaseUrl": "https://github.com/heidsoft/itsm/releases/tag/v1.4.0"
+    },
+    {
+      "tag": "v1.4.1",
+      "publishedAt": "2026-08-19",
+      "reason": "GitHub Release 存在但 CHANGELOG.md 无对应版本段；未编造内容，见 releaseUrl",
+      "releaseUrl": "https://github.com/heidsoft/itsm/releases/tag/v1.4.1"
+    },
+    {
+      "tag": "v1.4.2",
+      "publishedAt": "2026-08-19",
+      "reason": "GitHub Release 存在但 CHANGELOG.md 无对应版本段；未编造内容，见 releaseUrl",
+      "releaseUrl": "https://github.com/heidsoft/itsm/releases/tag/v1.4.2"
+    },
+    {
+      "tag": "v1.4.3",
+      "publishedAt": "2026-08-19",
+      "reason": "GitHub Release 存在但 CHANGELOG.md 无对应版本段；未编造内容，见 releaseUrl",
+      "releaseUrl": "https://github.com/heidsoft/itsm/releases/tag/v1.4.3"
+    },
+    {
+      "tag": "v1.5.1",
+      "publishedAt": "2026-07-31",
+      "reason": "GitHub Release 存在但 CHANGELOG.md 无对应版本段；未编造内容，见 releaseUrl",
+      "releaseUrl": "https://github.com/heidsoft/itsm/releases/tag/v1.5.1"
+    },
+    {
+      "tag": "v1.6.1",
+      "publishedAt": "2026-08-19",
+      "reason": "GitHub Release 存在但 CHANGELOG.md 无对应版本段；未编造内容，见 releaseUrl",
+      "releaseUrl": "https://github.com/heidsoft/itsm/releases/tag/v1.6.1"
+    },
+    {
+      "tag": "v1.6.12",
+      "publishedAt": "2026-10-04",
+      "reason": "GitHub Release 存在但 CHANGELOG.md 无对应版本段；未编造内容，见 releaseUrl",
+      "releaseUrl": "https://github.com/heidsoft/itsm/releases/tag/v1.6.12"
+    },
+    {
+      "tag": "v1.6.2",
+      "publishedAt": "2026-08-02",
+      "reason": "GitHub Release 存在但 CHANGELOG.md 无对应版本段；未编造内容，见 releaseUrl",
+      "releaseUrl": "https://github.com/heidsoft/itsm/releases/tag/v1.6.2"
+    },
+    {
+      "tag": "v1.6.57",
+      "publishedAt": "2026-11-12",
+      "reason": "GitHub Release 存在但 CHANGELOG.md 无对应版本段；未编造内容，见 releaseUrl",
+      "releaseUrl": "https://github.com/heidsoft/itsm/releases/tag/v1.6.57"
+    },
+    {
+      "tag": "v1.6.58",
+      "publishedAt": "2026-11-17",
+      "reason": "GitHub Release 存在但 CHANGELOG.md 无对应版本段；未编造内容，见 releaseUrl",
+      "releaseUrl": "https://github.com/heidsoft/itsm/releases/tag/v1.6.58"
+    },
+    {
+      "tag": "v1.6.59",
+      "publishedAt": "2026-11-20",
+      "reason": "GitHub Release 存在但 CHANGELOG.md 无对应版本段；未编造内容，见 releaseUrl",
+      "releaseUrl": "https://github.com/heidsoft/itsm/releases/tag/v1.6.59"
+    }
+  ]
+}

@@ -1,0 +1,289 @@
+name: Changelog Release
+
+# 唯一 Release PR 流程（V5.7）：
+#   mode=prepare：核对 main、运行分片/治理测试与 docs-gate、生成候选变更日志，
+#                 创建或更新唯一的 release/changelog-v<version> 分支与 PR（不 tag、不发布）。
+#   mode=publish：需在 GitHub environment `release`（必须配置 required reviewers 且仅允许 main 分支部署）
+#                 人工审批，核对 PR 已合入 main、版本表面/能力矩阵就绪、发布说明合规后打 tag，
+#                 并显式 dispatch release.yml 执行构建/Release/镜像。
+# 安全约束：
+#   - 仅允许从 main 触发（workflow_dispatch 可用任意 ref 运行该 ref 上的工作流文件，
+#     因此两个 job 都要求 github.ref == refs/heads/main，防止从特性分支绕过检查）；
+#   - 最小权限：工作流顶层不授予任何权限，prepare 仅 contents:write + pull-requests:write，
+#     publish 仅 contents:write + actions:write；
+#   - GITHUB_TOKEN 推送 tag 不会触发 push 事件工作流（2026-12-19 临时仓库实测），
+#     因此 publish 在推 tag 后显式 `gh workflow run release.yml -f tag=v<version>`（workflow_dispatch 是允许的例外）；
+#   - tag 与发布检查时的 main HEAD 绑定；重复执行 publish 在 tag 已指向同一 HEAD 时幂等重试（跳过建 tag，继续触发 release.yml），
+#     tag 指向其他提交则拒绝；
+#   - 同一时刻只允许一个开放的 release/changelog-v* PR；prepare/publish 各自使用固定并发组串行执行。
+# 禁止：自动合并 PR、自动打 tag、为让 Version Truth 变绿而提前发布。
+
+on:
+  workflow_dispatch:
+    inputs:
+      mode:
+        description: 'prepare（生成/更新 Release PR）或 publish（人工审批后打 tag 并触发发布）'
+        required: true
+        type: choice
+        options:
+          - prepare
+          - publish
+      version:
+        description: '目标版本 x.y.z（不带 v）'
+        required: true
+        type: string
+
+permissions: {}
+
+env:
+  NODE_VERSION: '22'
+
+jobs:
+  prepare:
+    name: Prepare Release PR
+    if: github.ref == 'refs/heads/main' && inputs.mode == 'prepare'
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    concurrency:
+      group: changelog-release-prepare
+      cancel-in-progress: false
+    permissions:
+      contents: write
+      pull-requests: write
+      # GITHUB_TOKEN 创建的 PR 不会触发 pull_request 工作流，必需检查需显式 dispatch 补跑
+      actions: write
+    steps:
+      - name: Checkout main
+        uses: actions/checkout@v7
+        with:
+          ref: main
+          fetch-depth: 0
+
+      - name: Setup Node.js
+        uses: actions/setup-node@v6
+        with:
+          node-version: ${{ env.NODE_VERSION }}
+
+      - name: Install pinned Changie
+        id: changie
+        run: echo "bin=$(bash scripts/changelog/install-changie.sh)" >> "$GITHUB_OUTPUT"
+
+      - name: Verify main is current
+        run: |
+          set -euo pipefail
+          git fetch origin main
+          if [ "$(git rev-parse HEAD)" != "$(git rev-parse origin/main)" ]; then
+            echo "::error::main 在运行期间已前进，请重新触发 prepare"
+            exit 1
+          fi
+          echo "main=$(git rev-parse HEAD)"
+          echo "BASE_SHA=$(git rev-parse HEAD)" >> "$GITHUB_ENV"
+      - name: Run pre-release checks
+        env:
+          CHANGIE_BIN: ${{ steps.changie.outputs.bin }}
+        run: |
+          set -euo pipefail
+          node --test scripts/__tests__/changelog-governance.test.js
+          ./scripts/docs-gate/run-all.sh --strict
+          node scripts/changelog/generate.js --version "${{ inputs.version }}" --date "$(date -u +%F)" --dry-run
+
+      - name: Create or update unique Release PR
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          VERSION: ${{ inputs.version }}
+          CHANGIE_BIN: ${{ steps.changie.outputs.bin }}
+        run: |
+          set -euo pipefail
+          BRANCH="release/changelog-v${VERSION}"
+          OTHER="$(gh pr list --state open --json headRefName --jq '.[].headRefName' | grep '^release/changelog-v' | grep -vx "${BRANCH}" | head -1 || true)"
+          if [ -n "${OTHER}" ]; then
+            echo "::error::已有另一个开放的 Release PR（${OTHER}），禁止同时创建多个 Release PR"
+            exit 1
+          fi
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          BRANCH_EXISTS=false
+          if git ls-remote --exit-code --heads origin "${BRANCH}" >/dev/null 2>&1; then
+            BRANCH_EXISTS=true
+            git checkout -B "${BRANCH}" "origin/${BRANCH}"
+            git reset --hard origin/main
+          else
+            git checkout -B "${BRANCH}" origin/main
+          fi
+          node scripts/changelog/generate.js --version "${VERSION}" --date "$(date -u +%F)"
+          node scripts/changelog/validate.js --base origin/main
+          git add .changes CHANGELOG.md docs/changelog
+          if git diff --cached --quiet; then
+            echo "候选变更日志与 main 无差异"
+          else
+            git commit -m "chore(release): 生成 v${VERSION} 候选变更日志"
+          fi
+          # 生成期间 main 若前进，候选日志已基于旧 main，拒绝推送陈旧候选
+          git fetch origin main
+          if [ "$(git rev-parse origin/main)" != "${BASE_SHA}" ]; then
+            echo "::error::main 在生成候选变更日志期间前进（${BASE_SHA} -> $(git rev-parse origin/main)），请重新触发 prepare"
+            exit 1
+          fi
+          if [ "${BRANCH_EXISTS}" = "true" ]; then
+            git push --force-with-lease origin "${BRANCH}"
+          else
+            git push origin "${BRANCH}"
+          fi
+          if gh pr list --head "${BRANCH}" --state open --json number --jq '.[0].number' | grep -q .; then
+            echo "Release PR 已存在并已更新：${BRANCH}"
+          else
+            gh pr create --base main --head "${BRANCH}" \
+              --title "chore(release): v${VERSION} 候选变更日志" \
+              --body "由 changelog-release.yml 自动生成/更新（基于 main ${BASE_SHA}）。合并前请核对版本表面与发布就绪度；合并后再以 mode=publish 人工审批打 tag 并触发 release.yml。"
+          fi
+          # GITHUB_TOKEN 创建的 PR 不触发 pull_request 工作流 → 分支保护的必需检查
+          # （Lint/Build/Test/Frontend）永远不会报告，Release PR 会永久 BLOCKED。
+          # workflow_dispatch 是 GITHUB_TOKEN 允许触发新运行的例外：对 Release 分支
+          # 显式补跑两个必需工作流，检查会挂在同一 head SHA 上计入 PR 状态。
+          gh workflow run backend-ci.yml --repo "${GITHUB_REPOSITORY}" --ref "${BRANCH}"
+          gh workflow run frontend-ci.yml --repo "${GITHUB_REPOSITORY}" --ref "${BRANCH}"
+          echo "已显式 dispatch backend-ci.yml / frontend-ci.yml（ref=${BRANCH}）"
+
+  publish:
+    name: Publish Release Tag
+    if: github.ref == 'refs/heads/main' && inputs.mode == 'publish'
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    concurrency:
+      group: changelog-release-publish
+      cancel-in-progress: false
+    # 必须由仓库管理员在 Settings → Environments 创建 `release`：
+    #   - 配置 required reviewers（至少 1 人，禁止自审）；
+    #   - Deployment branches 仅允许 `main`；
+    # 未配置时 GitHub 不会提供人工审批门槛，本工作流不应启用 publish 流程。
+    environment: release
+    permissions:
+      contents: write
+      actions: write
+    steps:
+      - name: Checkout main
+        uses: actions/checkout@v7
+        with:
+          ref: main
+          fetch-depth: 0
+
+      - name: Setup Node.js
+        uses: actions/setup-node@v6
+        with:
+          node-version: ${{ env.NODE_VERSION }}
+
+      - name: Install pinned Changie
+        id: changie
+        run: echo "bin=$(bash scripts/changelog/install-changie.sh)" >> "$GITHUB_OUTPUT"
+
+      - name: Verify release readiness
+        id: verify
+        env:
+          CHANGIE_BIN: ${{ steps.changie.outputs.bin }}
+          VERSION: ${{ inputs.version }}
+        run: |
+          set -euo pipefail
+          git fetch origin main --tags
+          HEAD_SHA="$(git rev-parse HEAD)"
+          if [ "${HEAD_SHA}" != "$(git rev-parse origin/main)" ]; then
+            echo "::error::本地 HEAD 与 origin/main 不一致，拒绝打 tag"
+            exit 1
+          fi
+          if [[ ! "${VERSION}" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]]; then
+            echo "::error::版本号必须是 x.y.z"
+            exit 1
+          fi
+          RELEASE_COMMIT="$(git log --diff-filter=A --format=%H -1 -- ".changes/${VERSION}.md")"
+          if [ -z "${RELEASE_COMMIT}" ]; then
+            echo "::error::main 历史中找不到引入 .changes/${VERSION}.md 的提交，请先合并 Release PR"
+            exit 1
+          fi
+          if ! git merge-base --is-ancestor "${RELEASE_COMMIT}" HEAD; then
+            echo "::error::Release 提交 ${RELEASE_COMMIT} 不在当前 main 历史中"
+            exit 1
+          fi
+          # Release PR 合并后 main 若继续前进：仅允许未触碰发布相关文件的普通提交，否则拒绝并要求重新 prepare
+          if [ "${RELEASE_COMMIT}" != "${HEAD_SHA}" ]; then
+            CHANGED_AFTER="$(git diff --name-only "${RELEASE_COMMIT}..HEAD" | grep -E '^(CHANGELOG\.md|\.changes/|docs/changelog/|scripts/changelog/|scripts/release-notes\.sh)' || true)"
+            if [ -n "${CHANGED_AFTER}" ]; then
+              echo "::error::Release PR 合并后 main 又改动了发布相关文件，拒绝打 tag（请重新运行 prepare 生成新的 Release PR）："
+              echo "${CHANGED_AFTER}"
+              exit 1
+            fi
+            echo "::warning::main 在 Release PR 合并后新增了提交（${RELEASE_COMMIT}..${HEAD_SHA}），均未触碰发布相关文件，允许继续"
+          fi
+          # 同版本重复发布保护 + 幂等重试：tag 已存在时必须指向当前 HEAD，否则拒绝
+          EXISTING_TAG_SHA=""
+          if git ls-remote --exit-code --tags origin "refs/tags/v${VERSION}" >/dev/null 2>&1; then
+            git fetch origin "refs/tags/v${VERSION}:refs/tags/v${VERSION}" --force
+            EXISTING_TAG_SHA="$(git rev-parse "v${VERSION}^{commit}")"
+            if [ "${EXISTING_TAG_SHA}" != "${HEAD_SHA}" ]; then
+              echo "::error::tag v${VERSION} 已存在且指向 ${EXISTING_TAG_SHA}，与当前 main ${HEAD_SHA} 不一致，拒绝重复发布"
+              exit 1
+            fi
+            echo "::warning::tag v${VERSION} 已存在且指向当前 HEAD（上次执行可能在打 tag 后中断），按幂等重试继续"
+          fi
+          # 发布提交必须通过 CHANGELOG 治理校验（历史保护 + 生成确定性 + 归档完整）
+          node scripts/changelog/validate.js --base "${RELEASE_COMMIT}~1" --head HEAD
+          grep -q "^## \[${VERSION}\] - " CHANGELOG.md
+          test -f ".changes/${VERSION}.md"
+          # 版本表面 + 能力矩阵复核 + 发版完备性（tag 由本 job 在通过后创建）
+          node scripts/check-release-completeness.js --version="${VERSION}" --expect-tag-pending
+          bash scripts/release-notes.sh "v${VERSION}" > release-notes.md
+          bash scripts/check-release-notes-quality.sh release-notes.md
+          {
+            echo "release_commit=${RELEASE_COMMIT}"
+            echo "existing_tag=${EXISTING_TAG_SHA}"
+            echo "head_sha=${HEAD_SHA}"
+          } >> "$GITHUB_OUTPUT"
+
+      - name: Create and push release tag
+        id: tag
+        env:
+          VERSION: ${{ inputs.version }}
+          EXISTING_TAG: ${{ steps.verify.outputs.existing_tag }}
+        run: |
+          set -euo pipefail
+          git fetch origin main
+          if [ "$(git rev-parse HEAD)" != "$(git rev-parse origin/main)" ]; then
+            echo "::error::main 在发布检查期间前进，拒绝打 tag，请重新运行 publish"
+            exit 1
+          fi
+          if [ -n "${EXISTING_TAG}" ]; then
+            echo "tag v${VERSION} 已存在（幂等重试），跳过创建"
+            echo "created=false" >> "$GITHUB_OUTPUT"
+          else
+            git tag -a "v${VERSION}" -m "Release v${VERSION}"
+            git push origin "refs/tags/v${VERSION}"
+            echo "created=true" >> "$GITHUB_OUTPUT"
+            echo "已创建并推送 tag v${VERSION} -> $(git rev-parse HEAD)"
+          fi
+
+      - name: Trigger release workflow explicitly
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          VERSION: ${{ inputs.version }}
+        run: |
+          set -euo pipefail
+          # 关键：GITHUB_TOKEN 推送的 tag 不会触发 release.yml 的 push 事件（已用临时仓库实测）。
+          # workflow_dispatch 是 GITHUB_TOKEN 允许触发新运行的例外，必须显式 dispatch。
+          gh workflow run release.yml --repo "${GITHUB_REPOSITORY}" --ref main -f "tag=v${VERSION}"
+          echo "已显式触发 release.yml（workflow_dispatch, tag=v${VERSION}）"
+
+      - name: Release summary
+        env:
+          VERSION: ${{ inputs.version }}
+          HEAD_SHA: ${{ steps.verify.outputs.head_sha }}
+          RELEASE_COMMIT: ${{ steps.verify.outputs.release_commit }}
+          TAG_CREATED: ${{ steps.tag.outputs.created }}
+        run: |
+          {
+            echo "## Release v${VERSION} 已触发"
+            echo ""
+            echo "| 项目 | 值 |"
+            echo "|:---|:---|"
+            echo "| main HEAD（tag 目标） | \`${HEAD_SHA}\` |"
+            echo "| Release 提交 | \`${RELEASE_COMMIT}\` |"
+            echo "| 本次新建 tag | ${TAG_CREATED} |"
+            echo "| 后续发布 | release.yml（workflow_dispatch，tag=v${VERSION}） |"
+          } >> "$GITHUB_STEP_SUMMARY"
