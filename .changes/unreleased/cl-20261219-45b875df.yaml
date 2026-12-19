@@ -1,0 +1,10 @@
+kind: Docs
+body: 修正 CONTRIBUTING.md 中已失效的 controller/ 目录指令：测试命令 ./controller/... 改为 ./handlers/... 与 ./internal/layering/，覆盖率 checklist 的 controller/* 改为 handlers/<domain>/*，提交信息示例同步调整，并注明 controller/ 已于 48eae74a 删除、新代码统一进 handlers/<domain>/。
+time: 2026-12-20T01:10:50.320115+08:00
+custom:
+    Breaking: "false"
+    Domain: docs
+    ID: cl-20261219-45b875df
+    PR: TBD
+    QA: N/A
+    Upgrade: ""

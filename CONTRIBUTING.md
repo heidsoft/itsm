@@ -146,7 +146,7 @@ git commit -m "fix(auth): resolve token expiration issue"
 git commit -m "docs: update API documentation"
 
 # 重构
-git commit -m "refactor(controller): extract common logic"
+git commit -m "refactor(handlers): extract common logic"
 ```
 
 ## Pull Request 流程
@@ -221,8 +221,12 @@ go tool cover -func=coverage.out
 # 运行特定包的测试
 go test ./middleware/...
 go test ./service/...
-go test ./controller/...
+go test ./handlers/...
+go test ./internal/layering/
 ```
+
+> `controller/` 目录已于 `48eae74a` 删除；新代码统一进 `handlers/<domain>/`。
+> 完整测试与验收标准见 [AGENTS.md](./AGENTS.md) §9。
 
 ### 前端测试
 
@@ -251,7 +255,7 @@ npm test -- --testPathPattern=ticket
 ### CI 覆盖率门槛上调 checklist（v1.0 → v1.1）
 
 - [ ] service/* 包单测覆盖率 ≥ 60%
-- [ ] controller/* 包单测覆盖率 ≥ 60%
+- [ ] handlers/<domain>/* 包单测覆盖率 ≥ 60%
 - [ ] 修改 `.github/workflows/ga-gate.yml` 把 `< 1` 改为 `< 40`
 - [ ] PR 试跑几周，确认无 critical regression
 - [ ] 更新 [.github/workflows/README.md](.github/workflows/README.md) 对应阶段的阈值
