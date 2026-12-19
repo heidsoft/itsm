@@ -182,6 +182,9 @@ graphify-out/cache/
 !.trae/skills/*/SKILL.md
 !.trae/skills/*/agents/
 !.trae/skills/*/agents/openai.yaml
+# rules/ 是项目级适配层（与 AGENTS.md 并存的工具入口），必须入库
+!.trae/rules/
+!.trae/rules/*.md
 .codex/
 .codex-loop/
 .workbuddy/

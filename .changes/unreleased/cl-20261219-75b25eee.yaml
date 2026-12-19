@@ -1,0 +1,10 @@
+kind: Docs
+body: '补齐 PR #351 遗漏入库的 Trae rules 适配层四册（api-conventions / backend-development / development-environment / production-deployment），并为 .gitignore 增加 .trae/rules/ 例外规则。根因：.gitignore 的 .trae/* 规则只对 .trae/skills/*/SKILL.md 与 agents/openai.yaml 开例外，.trae/rules/ 整目录被排除；已跟踪的 frontend-api-integration.md 因 ignore 规则对已跟踪文件无效而侥幸入库，导致 #351 中其余四册被静默吞掉。四册内容与 #351 设计一致：指向 AGENTS.md 为唯一规范源，各自只保留 Trae 执行该类任务时的入口与速查（API 契约速查、后端分层与 make entgen 约束、开发环境预检命令、生产部署审批边界）。'
+time: 2026-12-20T03:40:25.984711+08:00
+custom:
+    Breaking: "false"
+    Domain: docs
+    ID: cl-20261219-75b25eee
+    PR: TBD
+    QA: N/A
+    Upgrade: ""
