@@ -197,10 +197,10 @@ func (s *TicketAttachmentService) UploadAttachment(
 		return nil, fmt.Errorf("failed to create attachment record: %w", err)
 	}
 
-	// 查询上传人信息
-	uploader, err := s.client.User.Get(ctx, userID)
+	// 查询上传人信息。上传人与 tenantID 同源，但仍按租户收窄，避免身份上下文错配时回显他租身份。
+	uploader, err := s.client.User.Query().Where(user.ID(userID), user.TenantID(tenantID)).Only(ctx)
 	if err != nil {
-		s.logger.Warnw("Failed to get uploader", "error", err, "user_id", userID)
+		s.logger.Warnw("Failed to get uploader", "error", err, "user_id", userID, "tenant_id", tenantID)
 		uploader = nil
 	}
 
@@ -236,7 +236,7 @@ func (s *TicketAttachmentService) ListAttachments(ctx context.Context, ticketID,
 			ticketattachment.TenantID(tenantID),
 		).
 		Order(ent.Desc(ticketattachment.FieldCreatedAt)).
-		WithUploader().
+		WithUploader(func(q *ent.UserQuery) { q.Where(user.TenantID(tenantID)) }).
 		All(ctx)
 	if err != nil {
 		s.logger.Errorw("Failed to list attachments", "error", err)
@@ -250,7 +250,8 @@ func (s *TicketAttachmentService) ListAttachments(ctx context.Context, ticketID,
 		if attachment.Edges.Uploader != nil {
 			uploader = attachment.Edges.Uploader
 		} else {
-			uploader, _ = s.client.User.Get(ctx, attachment.UploadedBy)
+			// 兜底反查限定请求租户：uploaded_by 只保证用户存在、不保证与附件同租。
+			uploader, _ = s.client.User.Query().Where(user.ID(attachment.UploadedBy), user.TenantID(tenantID)).Only(ctx)
 		}
 		responses = append(responses, dto.ToTicketAttachmentResponse(attachment, uploader))
 	}
@@ -266,7 +267,7 @@ func (s *TicketAttachmentService) GetAttachment(ctx context.Context, ticketID, a
 			ticketattachment.TicketID(ticketID),
 			ticketattachment.TenantID(tenantID),
 		).
-		WithUploader().
+		WithUploader(func(q *ent.UserQuery) { q.Where(user.TenantID(tenantID)) }).
 		Only(ctx)
 	if err != nil {
 		s.logger.Errorw("Failed to get attachment", "error", err)
@@ -277,7 +278,7 @@ func (s *TicketAttachmentService) GetAttachment(ctx context.Context, ticketID, a
 	if attachment.Edges.Uploader != nil {
 		uploader = attachment.Edges.Uploader
 	} else {
-		uploader, _ = s.client.User.Get(ctx, attachment.UploadedBy)
+		uploader, _ = s.client.User.Query().Where(user.ID(attachment.UploadedBy), user.TenantID(tenantID)).Only(ctx)
 	}
 
 	return dto.ToTicketAttachmentResponse(attachment, uploader), nil

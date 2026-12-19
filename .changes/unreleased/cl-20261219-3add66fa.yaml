@@ -1,0 +1,10 @@
+kind: Fixed
+body: 工单评论与附件的作者/上传人信息限定请求租户：跨租脏数据不再泄漏他租姓名、邮箱与租户号，用户被移除时留空不影响评论与附件本身（QA-0350）。
+time: 2026-12-19T11:05:24.260551+08:00
+custom:
+    Breaking: "false"
+    Domain: ticket
+    ID: cl-20261219-3add66fa
+    PR: '#327'
+    QA: QA-0350
+    Upgrade: ""

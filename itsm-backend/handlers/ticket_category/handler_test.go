@@ -3,6 +3,7 @@ package ticket_category
 import (
 	"context"
 	"encoding/json"
+	"fmt"
 	"net/http"
 	"net/http/httptest"
 	"strconv"
@@ -241,4 +242,134 @@ func TestCategoryWrite_AcceptsDeployedWorkflowKey(t *testing.T) {
 	row, err = client.TicketCategory.Get(ctx, created.Data.ID)
 	require.NoError(t, err)
 	assert.Empty(t, row.WorkflowDefinitionKey)
+}
+
+// ============================================================================
+// QA-0345: 工单分类 departmentId 跨租户引用守卫
+// 需求 P0-04（租户隔离）+ 缺陷模式#2（API 200 但 DB 落了他租引用）。
+// 分类创建/更新接口接受请求体 departmentId，但与 parentId / workflowDefinitionKey
+// 不同，写库前未校验该部门是否属于请求租户。租户 A 可把分类挂到租户 B 的部门上：
+// API 返回 200、DB 落库跨租引用，导致部门维度的数据归属错乱与跨租信息泄漏。
+// 本守卫锁定：跨租户 / 不存在 / 已软删的部门 ID 一律拒绝且零写入；本租户合法部门放行。
+// ============================================================================
+
+func seedDepartment(t *testing.T, client *ent.Client, tenantID int, code string) int {
+	t.Helper()
+	d, err := client.Department.Create().
+		SetName(code).SetCode(code).SetTenantID(tenantID).Save(context.Background())
+	require.NoError(t, err)
+	return d.ID
+}
+
+func categoryWriteEnvelope(t *testing.T, body []byte) struct {
+	Code    int    `json:"code"`
+	Message string `json:"message"`
+} {
+	t.Helper()
+	var env struct {
+		Code    int    `json:"code"`
+		Message string `json:"message"`
+	}
+	require.NoError(t, json.Unmarshal(body, &env), string(body))
+	return env
+}
+
+func TestCategoryWrite_RejectsForeignDepartmentOnCreate(t *testing.T) {
+	client := enttest.Open(t, "sqlite3", "file:cat_dept_create?mode=memory&cache=shared&_fk=1")
+	defer client.Close()
+	ctx := context.Background()
+
+	foreignDept := seedDepartment(t, client, 2, "FOREIGN-DEPT") // 租户 2 的部门
+	r := newCategoryTestRouter(t, client, 1)                    // 认证租户 = 1
+
+	w := httptest.NewRecorder()
+	req := httptest.NewRequest(http.MethodPost, "/api/v1/ticket-categories", strings.NewReader(
+		fmt.Sprintf(`{"name":"网络故障","code":"net-fault","isActive":true,"departmentId":%d}`, foreignDept)))
+	req.Header.Set("Content-Type", "application/json")
+	r.ServeHTTP(w, req)
+
+	require.Equal(t, http.StatusBadRequest, w.Code, w.Body.String())
+	env := categoryWriteEnvelope(t, w.Body.Bytes())
+	assert.Equal(t, 4000, env.Code)
+	assert.Equal(t, "所属部门不存在或不属于当前租户", env.Message)
+
+	count, err := client.TicketCategory.Query().Where(ticketcategory.CodeEQ("net-fault")).Count(ctx)
+	require.NoError(t, err)
+	assert.Equal(t, 0, count, "跨租部门写入被拒绝后不得留下分类行")
+}
+
+func TestCategoryWrite_RejectsForeignDepartmentOnUpdate(t *testing.T) {
+	client := enttest.Open(t, "sqlite3", "file:cat_dept_update?mode=memory&cache=shared&_fk=1")
+	defer client.Close()
+	ctx := context.Background()
+
+	ownDept := seedDepartment(t, client, 1, "OWN-DEPT")
+	foreignDept := seedDepartment(t, client, 2, "FOREIGN-DEPT")
+	catID := seedCategory(t, client, 1, "NET", nil, true)
+
+	r := newCategoryTestRouter(t, client, 1)
+
+	// 正控制：本租户部门可正常写入
+	w := httptest.NewRecorder()
+	req := httptest.NewRequest(http.MethodPut, "/api/v1/ticket-categories/"+strconv.Itoa(catID), strings.NewReader(
+		fmt.Sprintf(`{"departmentId":%d}`, ownDept)))
+	req.Header.Set("Content-Type", "application/json")
+	r.ServeHTTP(w, req)
+	require.Equal(t, http.StatusOK, w.Code, w.Body.String())
+	row, err := client.TicketCategory.Get(ctx, catID)
+	require.NoError(t, err)
+	assert.Equal(t, ownDept, row.DepartmentID, "本租户部门应可写入")
+
+	// 判别：跨租户部门必须拒绝，且不得改写既有合法引用
+	w = httptest.NewRecorder()
+	req = httptest.NewRequest(http.MethodPut, "/api/v1/ticket-categories/"+strconv.Itoa(catID), strings.NewReader(
+		fmt.Sprintf(`{"departmentId":%d}`, foreignDept)))
+	req.Header.Set("Content-Type", "application/json")
+	r.ServeHTTP(w, req)
+
+	require.Equal(t, http.StatusBadRequest, w.Code, w.Body.String())
+	env := categoryWriteEnvelope(t, w.Body.Bytes())
+	assert.Equal(t, 4000, env.Code)
+	assert.Equal(t, "所属部门不存在或不属于当前租户", env.Message)
+
+	row, err = client.TicketCategory.Get(ctx, catID)
+	require.NoError(t, err)
+	assert.Equal(t, ownDept, row.DepartmentID, "被拒绝的跨租引用不得改写既有部门")
+}
+
+func TestCategoryWrite_RejectsNonexistentDepartment(t *testing.T) {
+	client := enttest.Open(t, "sqlite3", "file:cat_dept_missing?mode=memory&cache=shared&_fk=1")
+	defer client.Close()
+
+	r := newCategoryTestRouter(t, client, 1)
+	w := httptest.NewRecorder()
+	req := httptest.NewRequest(http.MethodPost, "/api/v1/ticket-categories", strings.NewReader(
+		`{"name":"网络故障","code":"net-fault","isActive":true,"departmentId":999999}`))
+	req.Header.Set("Content-Type", "application/json")
+	r.ServeHTTP(w, req)
+
+	require.Equal(t, http.StatusBadRequest, w.Code, w.Body.String())
+	env := categoryWriteEnvelope(t, w.Body.Bytes())
+	assert.Equal(t, 4000, env.Code)
+	assert.Equal(t, "所属部门不存在或不属于当前租户", env.Message)
+}
+
+func TestCategoryWrite_AcceptsOwnDepartmentOnCreate(t *testing.T) {
+	client := enttest.Open(t, "sqlite3", "file:cat_dept_ok?mode=memory&cache=shared&_fk=1")
+	defer client.Close()
+	ctx := context.Background()
+
+	ownDept := seedDepartment(t, client, 1, "OWN-DEPT")
+	r := newCategoryTestRouter(t, client, 1)
+
+	w := httptest.NewRecorder()
+	req := httptest.NewRequest(http.MethodPost, "/api/v1/ticket-categories", strings.NewReader(
+		fmt.Sprintf(`{"name":"网络故障","code":"net-fault","isActive":true,"departmentId":%d}`, ownDept)))
+	req.Header.Set("Content-Type", "application/json")
+	r.ServeHTTP(w, req)
+
+	require.Equal(t, http.StatusOK, w.Code, w.Body.String())
+	row, err := client.TicketCategory.Query().Where(ticketcategory.CodeEQ("net-fault")).Only(ctx)
+	require.NoError(t, err)
+	assert.Equal(t, ownDept, row.DepartmentID, "本租户部门引用应正常落库")
 }
