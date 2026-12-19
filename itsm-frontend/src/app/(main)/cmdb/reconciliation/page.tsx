@@ -87,6 +87,8 @@ function ReconciliationView() {
       setBindCIOption(undefined);
       queryClient.invalidateQueries({ queryKey: [...CMDB_KEYS.all, 'reconciliation'] });
       queryClient.invalidateQueries({ queryKey: CMDB_KEYS.cis() });
+      queryClient.invalidateQueries({ queryKey: [...CMDB_KEYS.all, 'cloud-resources'] });
+      queryClient.invalidateQueries({ queryKey: CMDB_KEYS.stats() });
     },
     onError: error => {
       message.error(serverErrorMessage(error, '绑定失败，请重试'));

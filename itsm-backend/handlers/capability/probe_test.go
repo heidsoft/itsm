@@ -92,7 +92,7 @@ func TestProberConnectorHealthIsTenantScoped(t *testing.T) {
 
 	failing := prober.HealthFor(ctx, "connector.feishu", 2)
 	require.False(t, failing.OK)
-	require.Equal(t, "tenant endpoint down", failing.Reason)
+	require.Equal(t, "连接器健康检查失败", failing.Reason)
 
 	// 未配置该连接器的租户不能被伪报为健康
 	unconfigured := prober.HealthFor(ctx, "connector.feishu", 3)

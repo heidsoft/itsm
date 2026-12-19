@@ -708,6 +708,10 @@ func (h *Handler) RemoveTeamMember(c *gin.Context) {
 
 func (h *Handler) ListTags(c *gin.Context) {
 	tenantID := c.GetInt("tenant_id")
+	if tenantID <= 0 {
+		common.AuthFailed(c, "缺少租户上下文")
+		return
+	}
 	tags, err := h.svc.ListTags(c.Request.Context(), tenantID)
 	if err != nil {
 		common.RespondError(c, err, "获取标签列表失败")

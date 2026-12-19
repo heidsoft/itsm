@@ -155,3 +155,38 @@ func TestListUserTasks_ProcessInstanceKeyFilter(t *testing.T) {
 	_, keys = listTaskEnvelope(t, r, "?processInstanceKey=PI-tenant-2", "2")
 	assert.Equal(t, []string{"PI-tenant-2"}, keys)
 }
+
+func TestInstanceStatsScopedBusinessKey(t *testing.T) {
+	client := enttest.Open(t, "sqlite3", "file:stats_scope?mode=memory&cache=shared&_fk=1")
+	defer client.Close()
+	def := seedProcessDefinition(t, client, 1)
+	a := seedInstance(t, client, def, "PI-match")
+	a.Update().SetBusinessKey("service:42").SaveX(context.Background())
+	seedInstance(t, client, def, "PI-other")
+	r := newTaskListTestRouter(t, client)
+	for _, tc := range []struct {
+		tenant, query string
+		total         int
+	}{
+		{"1", "", 2},
+		{"1", "?businessKey=service:42", 1},
+		{"1", "?businessKey=service:42&status=running", 1},
+		{"1", "?businessKey=service:42&status=completed", 0},
+		{"2", "?businessKey=service:42&tenantId=1", 0},
+	} {
+		req := httptest.NewRequest("GET", "/api/v1/bpmn/stats/instances"+tc.query, nil)
+		req.Header.Set("X-Test-Tenant", tc.tenant)
+		w := httptest.NewRecorder()
+		r.ServeHTTP(w, req)
+		require.Equal(t, 200, w.Code, w.Body.String())
+		var env struct {
+			Code int
+			Data map[string]int
+		}
+		require.NoError(t, json.Unmarshal(w.Body.Bytes(), &env))
+		require.Zero(t, env.Code)
+		require.Contains(t, env.Data, "total")
+		require.Equal(t, tc.total, env.Data["total"])
+		require.Equal(t, tc.total, env.Data["running"])
+	}
+}

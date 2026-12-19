@@ -150,3 +150,15 @@ it('检索降级与无匹配分开显示', async () => {
   expect(await screen.findByText('knowledgeBase.aiSearchDegraded')).toBeInTheDocument();
   expect(screen.queryByText('knowledgeBase.aiSearchEmpty')).toBeNull();
 });
+
+it('关键词命中展示检索方式，避免显示虚假的向量匹配度', async () => {
+  const input = await renderPageAndGetInput();
+  mockPost.mockResolvedValueOnce({ items: [
+    { objectType: 'kb', id: 88, title: 'VPN', searchType: 'keyword', score: 0.9, truncated: true },
+  ] });
+  fireEvent.change(input, { target: { value: 'VPN' } });
+  pressEnter(input);
+  expect(await screen.findByText('关键词匹配')).toBeInTheDocument();
+  expect(screen.getByText('摘要已截断')).toBeInTheDocument();
+  expect(screen.queryByText('knowledgeBase.aiSearchMatchScore')).toBeNull();
+});

@@ -709,6 +709,54 @@
                 }
             }
         },
+        "/api/v1/auth/sso/bind": {
+            "post": {
+                "security": [
+                    {
+                        "BearerAuth": []
+                    }
+                ],
+                "description": "为当前已认证用户绑定外部 SSO 身份；user_id 取鉴权上下文，不信任请求体。",
+                "consumes": [
+                    "application/json"
+                ],
+                "produces": [
+                    "application/json"
+                ],
+                "tags": [
+                    "单点登录"
+                ],
+                "summary": "绑定 SSO 身份",
+                "parameters": [
+                    {
+                        "description": "绑定请求",
+                        "name": "body",
+                        "in": "body",
+                        "required": true,
+                        "schema": {
+                            "$ref": "#/definitions/dto.SSOBindRequest"
+                        }
+                    }
+                ],
+                "responses": {
+                    "200": {
+                        "description": "OK",
+                        "schema": {
+                            "$ref": "#/definitions/common.Response"
+                        }
+                    },
+                    "400": {
+                        "description": "参数错误"
+                    },
+                    "401": {
+                        "description": "未认证"
+                    },
+                    "409": {
+                        "description": "已被绑定"
+                    }
+                }
+            }
+        },
         "/api/v1/auth/sso/callback": {
             "post": {
                 "description": "用授权码与 state 完成登录，建立会话（cookie）并记录登录审计；失败审计为 LOGIN_FAILED。公开端点。",
@@ -755,6 +803,37 @@
                 }
             }
         },
+        "/api/v1/auth/sso/identities": {
+            "get": {
+                "security": [
+                    {
+                        "BearerAuth": []
+                    }
+                ],
+                "description": "列出当前用户已绑定的外部身份（不包含凭据）。",
+                "produces": [
+                    "application/json"
+                ],
+                "tags": [
+                    "单点登录"
+                ],
+                "summary": "列出我的 SSO 身份",
+                "responses": {
+                    "200": {
+                        "description": "身份数组",
+                        "schema": {
+                            "$ref": "#/definitions/common.Response"
+                        }
+                    },
+                    "401": {
+                        "description": "未认证"
+                    },
+                    "500": {
+                        "description": "后端故障"
+                    }
+                }
+            }
+        },
         "/api/v1/auth/sso/initiate": {
             "post": {
                 "description": "生成授权请求并返回跳转 URL/state；provider 缺省 default。携带有效会话凭证时自动转入绑定模式，回调校验会话未变，避免「点绑定变成重新登录」。公开端点。",
@@ -796,31 +875,76 @@
         },
         "/api/v1/auth/sso/providers": {
             "get": {
-                "description": "登录页数据源：按 tenantCode 列出已启用提供方，不暴露密钥等配置细节。公开端点。",
+                "security": [
+                    {
+                        "BearerAuth": []
+                    }
+                ],
+                "description": "租户内 SSO 配置管理面，需要 sso:read 权限。",
                 "produces": [
                     "application/json"
                 ],
                 "tags": [
                     "单点登录"
                 ],
-                "summary": "列出启用的 SSO 提供方",
-                "parameters": [
-                    {
-                        "type": "string",
-                        "description": "租户编码",
-                        "name": "tenantCode",
-                        "in": "query"
-                    }
-                ],
+                "summary": "列出 SSO 提供方配置",
                 "responses": {
                     "200": {
-                        "description": "提供方数组",
+                        "description": "提供方配置数组",
                         "schema": {
                             "$ref": "#/definitions/common.Response"
                         }
                     },
-                    "500": {
-                        "description": "查询失败"
+                    "401": {
+                        "description": "未认证"
+                    },
+                    "403": {
+                        "description": "权限不足"
+                    }
+                }
+            }
+        },
+        "/api/v1/auth/sso/unbind": {
+            "post": {
+                "security": [
+                    {
+                        "BearerAuth": []
+                    }
+                ],
+                "description": "解除当前用户的外部 SSO 身份绑定。",
+                "consumes": [
+                    "application/json"
+                ],
+                "produces": [
+                    "application/json"
+                ],
+                "tags": [
+                    "单点登录"
+                ],
+                "summary": "解绑 SSO 身份",
+                "parameters": [
+                    {
+                        "description": "解绑请求",
+                        "name": "body",
+                        "in": "body",
+                        "required": true,
+                        "schema": {
+                            "$ref": "#/definitions/dto.SSOUnbindRequest"
+                        }
+                    }
+                ],
+                "responses": {
+                    "200": {
+                        "description": "OK",
+                        "schema": {
+                            "$ref": "#/definitions/common.Response"
+                        }
+                    },
+                    "400": {
+                        "description": "参数错误"
+                    },
+                    "401": {
+                        "description": "未认证"
                     }
                 }
             }
@@ -19600,115 +19724,7 @@
                 }
             }
         },
-        "/api/v1/sso/bind": {
-            "post": {
-                "security": [
-                    {
-                        "BearerAuth": []
-                    }
-                ],
-                "description": "为当前已认证用户绑定外部 SSO 身份；user_id 取鉴权上下文，不信任请求体。",
-                "consumes": [
-                    "application/json"
-                ],
-                "produces": [
-                    "application/json"
-                ],
-                "tags": [
-                    "单点登录"
-                ],
-                "summary": "绑定 SSO 身份",
-                "parameters": [
-                    {
-                        "description": "绑定请求",
-                        "name": "body",
-                        "in": "body",
-                        "required": true,
-                        "schema": {
-                            "$ref": "#/definitions/dto.SSOBindRequest"
-                        }
-                    }
-                ],
-                "responses": {
-                    "200": {
-                        "description": "OK",
-                        "schema": {
-                            "$ref": "#/definitions/common.Response"
-                        }
-                    },
-                    "400": {
-                        "description": "参数错误"
-                    },
-                    "401": {
-                        "description": "未认证"
-                    },
-                    "409": {
-                        "description": "已被绑定"
-                    }
-                }
-            }
-        },
-        "/api/v1/sso/identities": {
-            "get": {
-                "security": [
-                    {
-                        "BearerAuth": []
-                    }
-                ],
-                "description": "列出当前用户已绑定的外部身份（不包含凭据）。",
-                "produces": [
-                    "application/json"
-                ],
-                "tags": [
-                    "单点登录"
-                ],
-                "summary": "列出我的 SSO 身份",
-                "responses": {
-                    "200": {
-                        "description": "身份数组",
-                        "schema": {
-                            "$ref": "#/definitions/common.Response"
-                        }
-                    },
-                    "401": {
-                        "description": "未认证"
-                    },
-                    "500": {
-                        "description": "后端故障"
-                    }
-                }
-            }
-        },
         "/api/v1/sso/providers": {
-            "get": {
-                "security": [
-                    {
-                        "BearerAuth": []
-                    }
-                ],
-                "description": "租户内 SSO 配置管理面，需要 sso:read 权限。",
-                "produces": [
-                    "application/json"
-                ],
-                "tags": [
-                    "单点登录"
-                ],
-                "summary": "列出 SSO 提供方配置",
-                "responses": {
-                    "200": {
-                        "description": "提供方配置数组",
-                        "schema": {
-                            "$ref": "#/definitions/common.Response"
-                        }
-                    },
-                    "401": {
-                        "description": "未认证"
-                    },
-                    "403": {
-                        "description": "权限不足"
-                    }
-                }
-            },
             "post": {
                 "security": [
                     {
@@ -19922,51 +19938,6 @@
                     },
                     "404": {
                         "description": "提供方不存在"
-                    }
-                }
-            }
-        },
-        "/api/v1/sso/unbind": {
-            "post": {
-                "security": [
-                    {
-                        "BearerAuth": []
-                    }
-                ],
-                "description": "解除当前用户的外部 SSO 身份绑定。",
-                "consumes": [
-                    "application/json"
-                ],
-                "produces": [
-                    "application/json"
-                ],
-                "tags": [
-                    "单点登录"
-                ],
-                "summary": "解绑 SSO 身份",
-                "parameters": [
-                    {
-                        "description": "解绑请求",
-                        "name": "body",
-                        "in": "body",
-                        "required": true,
-                        "schema": {
-                            "$ref": "#/definitions/dto.SSOUnbindRequest"
-                        }
-                    }
-                ],
-                "responses": {
-                    "200": {
-                        "description": "OK",
-                        "schema": {
-                            "$ref": "#/definitions/common.Response"
-                        }
-                    },
-                    "400": {
-                        "description": "参数错误"
-                    },
-                    "401": {
-                        "description": "未认证"
                     }
                 }
             }

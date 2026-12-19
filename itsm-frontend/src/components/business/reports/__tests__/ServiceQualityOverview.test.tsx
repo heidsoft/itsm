@@ -165,3 +165,17 @@ describe('ServiceQualityOverview', () => {
     });
   });
 });
+
+let mockTenantId = 1;
+jest.mock('@/lib/store/auth-store', () => ({
+  useAuthStore: () => ({ user: { id: 11 }, currentTenant: { id: mockTenantId } }),
+}));
+
+it('切换租户后服务质量总览不复用原租户统计', async () => {
+  mockGetServiceQuality.mockReset().mockResolvedValue(buildReport());
+  const { rerender } = render(<ServiceQualityOverview />);
+  await waitFor(() => expect(mockGetServiceQuality).toHaveBeenCalledTimes(1));
+  mockTenantId = 2;
+  rerender(<ServiceQualityOverview />);
+  await waitFor(() => expect(mockGetServiceQuality).toHaveBeenCalledTimes(2));
+});

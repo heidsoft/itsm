@@ -715,7 +715,7 @@ func (r *EntRepository) ListTags(ctx context.Context, tenantID int) ([]*Tag, err
 	if err != nil {
 		return nil, err
 	}
-	var res []*Tag
+	res := make([]*Tag, 0, len(es))
 	for _, e := range es {
 		res = append(res, toTagDomain(e))
 	}

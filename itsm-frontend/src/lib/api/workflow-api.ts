@@ -1424,6 +1424,7 @@ export class WorkflowApi {
    * 获取实例统计
    */
   static async getInstanceStats(params?: {
+    businessKey?: string;
     processDefinitionKey?: string;
     status?: string;
     startDate?: string;
@@ -1436,6 +1437,7 @@ export class WorkflowApi {
     terminated: number;
   }> {
     const query: Record<string, string> = {};
+    if (params?.businessKey) query.businessKey = params.businessKey;
     if (params?.processDefinitionKey)
       query.processDefinitionKey = params.processDefinitionKey;
     if (params?.status) query.status = params.status;

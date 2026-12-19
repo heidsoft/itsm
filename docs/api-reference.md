@@ -2894,6 +2894,14 @@ Authorization: Bearer <accessToken>
 | `DELETE /api/v1/permissions/{id}` | `role:write` | 删除非系统码 |
 | `GET /api/v1/permissions/meta` | `permission:read` | 策略元数据（`minApprovalsMax` 等） |
 
+### 预览功能接口更新
+
+- `GET /api/v1/bpmn/stats/instances` 支持可选的 `businessKey` 精确匹配。它与 `processDefinitionKey`、`status` 共同限定总数和各状态计数，仅统计认证租户。
+- `GET /api/v1/tags` 与 `GET /api/v1/system/tags` 需要 `ticket_tag:read`。组织标签以数组返回，无记录时 `data=[]`，缺少租户上下文时返回 HTTP 401。工单标签由 `/api/v1/ticket-tags` 独立维护。
+- `POST /api/v1/auth/sso/initiate` 在已认证绑定模式下按令牌租户解析提供方。匿名登录遇到重名提供方仍需 `tenantCode`。自助绑定、查询及解绑分别使用 `POST /api/v1/auth/sso/bind`、`GET /api/v1/auth/sso/identities`、`POST /api/v1/auth/sso/unbind`。解绑请求示例为 `{"provider":"corp"}`，未找到本人的绑定返回 HTTP 404。
+- `POST /api/v1/ai/chat/stream` 在同一请求内按模型工具调用 ID 复用结果。缺少 ID 或同一 ID 对应不同工具名、参数原文时拒绝执行。此保护不跨请求。
+- `GET /api/v1/connectors/health` 的失败消息与最近发送错误仅提供安全摘要。探测未返回某个实例时，其健康状态未知。
+
 ### 知识和历史事件检索
 
 `POST /api/v1/ai/rag/search` 需要 `ai:read`。示例请求为 `{"query":"网络中断","type":"incident","pageSize":5}`。关键词去除首尾空白后不能为空。`pageSize` 支持 1 到 100，省略或传 0 时取 5。类型或参数非法返回 HTTP 400。
