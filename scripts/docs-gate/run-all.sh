@@ -2,7 +2,7 @@
 #
 # scripts/docs-gate/run-all.sh
 #
-# 一键运行 docs-gate 的 8 条规则：
+# 一键运行 docs-gate 的 9 条规则：
 #   C.1 硬编码生产密码（hardcoded passwords）
 #   C.2 Roadmap 重复
 #   C.3 内部 markdown 链接失效（advisory）
@@ -12,6 +12,8 @@
 #   C.7 产品需求收敛（空壳前端模块 / 预览域棘轮 / 规划能力面冻结）
 #   C.8 分层收敛（service/ 文件名与 import 棘轮 / handlers 根目录零游离 /
 #       已退役遗留代码零复活）
+#   C.9 CHANGELOG 分片治理（分片格式/必填/重复/缺分片/直接改 CHANGELOG/
+#       历史版本保护/生成确定性，始终 hard 且 fail-closed）
 #
 # ✅ 2026-11-08：C.8 此前虽已实现并在计划里声明「由 run-all.sh 统一调度」，
 #    实际并未出现在下方 run_gate 列表（一直靠人工单独执行）。本批补入，
@@ -71,6 +73,7 @@ run_gate "C.5 doc sync freshness"   "${ROOT_DIR}/scripts/docs-gate/check-doc-syn
 run_gate "C.6 product drift"        "${ROOT_DIR}/scripts/docs-gate/check-product-drift.sh"
 run_gate "C.7 scope creep"          "${ROOT_DIR}/scripts/docs-gate/check-scope-creep.sh"
 run_gate "C.8 layering convergence" "${ROOT_DIR}/scripts/docs-gate/check-layering-convergence.sh"
+run_gate "C.9 changelog governance" "${ROOT_DIR}/scripts/docs-gate/check-changelog-governance.sh"
 
 echo ""
 echo "########################################"
