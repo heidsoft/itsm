@@ -808,3 +808,34 @@ fix(incident): keep business recovery confirmation retryable)
 - **修复**：`WithUser(func(q *ent.UserQuery){ q.Where(user.TenantID(tenantID)) })`；兜底改 `User.Query().Where(user.ID(id), user.TenantID(tenantID)).Only(ctx)`，查不到留空 + Warn，绝不回退裸主键查询。行级可见性与响应字段集合不变。
 - **回归用例**：`TestListTicketNotifications_NoCrossTenantRecipientLeak`（他租姓名/邮箱/租户号三重断言 + 同租正控制）。
 - **验收证据**：V6.5 r130 修复前精确红（`"&{ID:3 Username:LEAK-Stranger-B ... TenantID:2}" should not contain "LEAK-Stranger-B"`，API 200）；两路反向注入（只摘 `WithUser` 谓词 / 只把兜底退回裸 `Get`，各 `MATCH_COUNT=1` 可编译）各自精确红、判别力独立；`cp`+`cmp` 逐字恢复 BYTE_IDENTICAL（SHA256 `cc106fa32dcd3c4b09ce3836794bafc1fb5cbffdc2d4457ae2b5fdc141eda83e`），生产代码裸 `User.Get(ctx, notification.UserID)` / 无谓词 `WithUser()` 哨兵 0。详见 `output/v65-r130-commercial-quality-report.md`。
+
+
+## QA-0352 — 工单视图 creator 富化回显他租身份（P1，读面跨租身份泄漏）
+
+- **影响范围**：`itsm-backend/handlers/ticket_view/service.go` 的 `ListTicketViews` / `GetTicketView` / `CreateTicketView` / `UpdateTicketView`。前两者用 `WithCreator()` 无参 eager-load，四者用裸 `s.client.User.Get(ctx, id)` 按 User 主键反查展示用 creator，`dto.UserResponse` 明确含 `Username`/`Email`/`Name`/`Role`。`ticket_view.created_by` 是指向 User 主键的裸 FK（`edge.To("creator")...Field("created_by")`，无租户约束），只保证用户存在、不保证与视图同租。
+- **复现步骤**：① 建租户 A/B，A 下建用户 owner（A）、reader（A）、stranger（B）；② 以裸 FK 落一条「tenant_id=A、created_by=stranger(B)、is_shared=true」的视图（模拟历史跨租写入 / 主键复用 / 身份上下文错配）；③ 以 reader(A) 读 `GET /api/v1/tickets/views` 与 `GET /api/v1/tickets/views/:id`；④ 修复前两处响应均含租户 B 的 `Stranger B` / `view-b@example.com` / `view-b-stranger`（判别用例实测逐字复现）。
+- **根因**：与 QA-0350（评论/附件作者富化）/ QA-0346（评分姓名富化）/ QA-0351（知识作者富化）同族的**读面富化越权**——主查询带 `ticketview.TenantID` 谓词正确，但展示用的 creator 富化另走主键反查、漏带租户谓词；两个权威源不一致，主查询安全掩盖了富化泄漏。共享视图对同租他人可见，正好把脏 creator 引用的身份暴露给同租读者。
+- **涉及代码**：仅 `handlers/ticket_view/service.go`（两处 `WithCreator` 加租户谓词、四处裸 `Get` 收敛到 `scopedCreator`）+ 既有 `cross_tenant_http_test.go` 追加用例。零 schema / 迁移 / 路由 / 权限码 / API 契约（响应字段集合与 `createdBy` 裸 ID 口径不变）/ 前端。
+- **修复**：新增 `scopedCreator(ctx, creatorID, tenantID)` 单一判据——`User.Query().Where(ID, TenantID).Only`，查不到（跨租/已删除）返回 nil 并告警，由 DTO 的 `omitempty` 省略 creator；eager-load 两处同步 `WithCreator(func(q){ q.Where(user.TenantID(tenantID)) })`。避免「一律清空」式假修（同租 creator 正控制保留）。
+- **验收证据**：红前置两子用例精确红（响应逐字泄漏 `Stranger B` / `view-b@example.com` / `view-b-stranger`）、同租正控制绿；修复后整包 `go test -count=1` EXIT=0；两路反向验证——① 摘除两处 `WithCreator` 租户谓词、② 中和 `scopedCreator` 回裸 `Get`——各自精确红且判别力独立，`cp`+`cmp` 逐字恢复 BYTE_IDENTICAL，裸 `Get`/无参 `WithCreator` 哨兵 0。详见 `docs/audit/product-audit.md` §25。
+
+
+## QA-0366 — 关单不进入工单活动历史（P2，场景 A 关闭→审计证据链断裂）
+
+- **影响范围**：`GET /api/v1/tickets/{id}/history`（Swagger 自述「状态流转与操作留痕（创建、指派、状态变更、评论等）」）。`itsm-backend/internal/services/ticket_service.go::GetTicketActivity` 合成 created/commented/assigned/first_response/resolved 五类活动，唯独不消费工单已落库的 `ClosedAt`，不生成 `closed` 活动。工单详情 `closedAt` 已正确持久化，但客户按历史 Tab 核对「谁在何时关闭工单」时看不到该动作，属任务书问题 8「工单与审计之间缺少一致性」、场景 A「用户确认 → 关闭 → 验证审计」证据缺口。不影响状态机与权限，故定 P2。
+- **复现步骤**：① 建工单并经 `new → open → resolved`；② `CloseTicket` 关闭，确认响应与库内 `closed_at` 非空；③ `GET /api/v1/tickets/:id/history` → 活动数组含 `resolved` 但无 `closed`；④ 关闭前后对比历史，最后一条仍是 `resolved`。修复前判别用例在同一路径上精确命中此差异（HTTP 层未单独起服务，服务层证据见下）。
+- **根因**：活动历史由「按时间戳合成」实现，`addActivity` 链条在 `resolved` 处截断；`CloseTicket`/生命周期 `SetClosedAt` 写的是工单行 `closed_at`，与该合成逻辑无关联，形成「数据库权威态有、操作留痕视图无」的分叉。与 r44/r45 的「重开时间戳/权威态漏回写」是同族：同一业务事实在不同视图间不对称。
+- **涉及代码**：仅 `itsm-backend/internal/services/ticket_service.go`（`GetTicketActivity` 增加 3 行）。零 schema / 迁移 / 路由 / 权限码 / API 契约（返回字段集合不变，新增一条既有 action 词表值）/ 前端变更。
+- **修复**：在 `resolved` 合成之后紧接 `if tkt.ClosedAt != nil { addActivity("closed", "工单已关闭", *tkt.ClosedAt, ...) }`，使关闭时间直接取自已持久化的权威时间戳，与 `resolved` 同构；倒序逻辑不变，未关闭工单不会产生该活动。
+- **回归用例**：并入既有 `itsm-backend/internal/services/ticket_service_ext_test.go::TestTicketService_GetTicketActivity_ClosedEntry`（2 子例，真实 ent + SQLite 内存库 + 既有 ticketFixture，C.6.4 产物面仍 388）：① 关闭后历史含 `closed`、details 为「工单已关闭」、`createdAt` 与 `ClosedAt` 同一时刻；② 未关闭工单不含 `closed`（防无条件伪造）。
+- **验收证据**：修复前精确红（正例 `Should be true` / 关单后历史无 closed，负例绿）；反向注入把新条件改为 `if false && tkt.ClosedAt != nil`（`MATCH_COUNT=1`，可编译）再精确红、负例仍绿；`cp` + `cmp` 逐字恢复 `BYTE_IDENTICAL`（SHA256 `9b5686c6efdea51d9658d136e3703e3d24b5e73a6cdd6da75b0e7a1dfe776589`），哨兵 0。隔离树 `origin/main@8f6f90c11`，PR 与包级/静态门禁结果见 `test-coverage-matrix.md` r124 节。真实浏览器 E2E / 真实 PG / 场景 A–G 本轮 **NOT_RUN**，不标记通过。
+
+
+## QA-0368 — 发布详情创建人/负责人姓名富化跨租身份泄漏（P1，读面富化越权 / P0-04 租户隔离）
+- **影响范围**：`itsm-backend/internal/services/release_service.go` 的 `GetReleaseByID`（两处）与 `CreateRelease`（创建人一处）。`createdByName`/`ownerName` 走裸 `s.client.User.Get(ctx, id)` 按主键反查，而 `release.created_by`/`owner_id` 是指向 User 主键的裸整数字段（schema 无租户约束）。历史跨租写入、主键复用或身份上下文错配可留下「发布单属 A 租、引用用户属 B 租」的脏数据，同租读者读取发布详情即看到他租用户姓名（API 200，写入路径 `validateReferences` 的租户校验不覆盖历史脏数据与 `created_by` 创建人）。与 QA-0346/0350/0351/0352 同族读面富化越权。
+- **复现步骤**：① 建租户 A/B，B 下建用户 stranger（姓名 `LEAK-Stranger-B`）；② 以裸 FK 落一条 `tenant_id=A`、`created_by=stranger.ID`、`owner_id=stranger.ID` 的发布单（模拟历史跨租脏引用）；③ 以 A 租户读 `GET /api/v1/releases/:id`（经 `handlers/release/handler.go:138` → `GetReleaseByID`）；④ 修复前响应 `createdByName="LEAK-Stranger-B"`（判别用例实测逐字命中），同租正控制显示正常姓名。
+- **根因**：主查询带 `release.TenantIDEQ` 谓词正确，但展示用姓名富化另走仅主键的 `User.Get`，两个权威源不一致；主查询安全掩盖了富化泄漏。
+- **涉及代码**：仅 `itsm-backend/internal/services/release_service.go`（新增 `scopedReleaseUser` 并收敛三处富化）+ 既有 `release_reference_tenant_test.go` 追加用例。零 schema / 迁移 / 路由 / 权限码 / API 契约（响应字段集合与裸 ID 口径不变）/ 前端变更。
+- **修复**：`scopedReleaseUser(ctx, userID, tenantID)` 单一判据——`User.Query().Where(ID, TenantID).Only`，查不到（跨租/已删除）返回 nil 并告警，由 DTO 留空；三处富化统一收敛，避免「一律清空」式假修（同租正控制保留）。
+- **回归用例**：并入既有 `release_reference_tenant_test.go` 的 `TestGetReleaseByID_NoCrossTenantNameLeak`——他租 `createdBy`/`ownerName` 双断言留空 + 同租用户姓名正常富化正控制。并入既有文件以不触发 C.6.4 产物面棘轮（388 不变）。
+- **验收证据**：修复前精确红（`Should be empty, but was LEAK-Stranger-B`）；反向注入移除 `scopedReleaseUser` 的 `TenantIDEQ` 谓词（`MATCH_COUNT=1`，可编译）再精确红；`cp` + `cmp` 逐字恢复 BYTE_IDENTICAL、哨兵 0。详见 `test-coverage-matrix.md` r127 节与 `output/v53-r127-commercial-quality-report.md`。
