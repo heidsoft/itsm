@@ -1,3 +1,8 @@
+> **历史快照（2026-12-19，V6.3 轮采集）**。本文记录的是当时的 worktree 资产状态，
+> 不是当前状态。现时状态必须现查：`git worktree list` + `git worktree prune`。
+> 归档理由：保留该轮的资产登记口径与四态分类定义作为可追溯证据。
+> 当前治理规则见 [AGENTS.md](../../AGENTS.md) §5。
+
 # Worktree 资产清单（V6.3 §10）
 
 > 生成时间：2026-12-19 | 基准：`origin/main@8f6f90c11` | worktree 总数：81

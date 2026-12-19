@@ -1,0 +1,10 @@
+kind: Docs
+body: 统一研发规范入口重构：AGENTS.md 由 919 行精简为 328 行，承载 13 节硬约束（架构与分层、统一 13 步启动协议、环境预检、跨 worktree 共享认领、Worktree 生命周期、领域规范索引、Ent/数据库约束、租户与 IAM 红线、测试验收标准、Git/PR/CI、发布审批边界、完成定义与交接、工具适配层）；原 API 契约/TypeScript/数据结构/文件命名四段细则迁入 docs/standards/。CLAUDE.md 改为纯适配入口；.claude/agents 两个角色定义去除复制的规范正文与已废弃的 controller/ 目录指引；.trae/rules 五册收敛为指向统一事实源的适配层，并纠正与 AGENTS.md 冲突的 ent generate 指引（改为 make entgen）。删除 5 个已失效的临时脚本（fix_swag/regression_p1p2/stage4_runner/stage5_runner/test_permissions_and_menus）。worktree 资产清单降级为 docs/harness/ 下的历史快照，新增 docs/harness/README.md 明确 Harness 层职责与跨机器边界。
+time: 2026-12-20T00:38:49.86657+08:00
+custom:
+    Breaking: "false"
+    Domain: docs
+    ID: cl-20261219-7970b8e0
+    PR: TBD
+    QA: N/A
+    Upgrade: ""

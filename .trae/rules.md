@@ -1,23 +1,32 @@
-# 开发规范 (Development Rules)
+# Trae 项目规则（适配层）
 
-## 前端 (Frontend)
+**规范唯一事实源是仓库根目录的 `AGENTS.md`** —— 开工前必须完整阅读它。
+领域细则按需加载，索引见 `AGENTS.md` §6：
 
-### API 响应命名 (API Response Naming)
+- API 契约与响应格式 → `docs/standards/api-contract.md`
+- TypeScript / Ant Design v6 → `docs/standards/typescript.md`
+- 数据结构与字段命名 → `docs/standards/data-conventions.md`
+- 文件命名 → `docs/standards/file-naming.md`
 
-- **命名约定**: API 响应类型和接口中的所有字段必须使用 **camelCase**（小驼峰命名法）。这符合 JavaScript/TypeScript 标准和前端编码风格。
-- **自动转换**: 系统在 `http-client.ts` 中内置了拦截器，会自动将所有 API 响应的键从 `snake_case`（下划线命名）转换为 `camelCase`，并将所有请求体的键从 `camelCase` 转换为 `snake_case`。
-- **组件开发**: 所有新组件必须严格使用 **camelCase** 来命名 Props、State 变量和数据访问。**严禁**在前端代码中使用 `snake_case`（例如，必须使用 `ticketNumber` 而不是 `ticket_number`）。
-- **一致性**: 确保 `api-config.ts` 或特定功能 API 文件中定义的所有新 API 接口严格遵循此规则。
+本文件只保留 Trae 特有的最小适配说明，不复制规范正文。
 
-### UI 框架 (UI Framework)
+## Trae 特有约定
 
-- **组件库**: 使用 **Ant Design (antd)** 作为主要的 UI 组件库，用于布局、表单、表格和其他交互元素。
-- **样式**: 尽可能利用 Ant Design 的主题功能和工具类。对于自定义样式，使用 Tailwind CSS (v4) 或 CSS Modules，确保不与 Ant Design 的基础样式冲突。
-- **布局**: 遵循 Ant Design 的布局原则 (Layout, Header, Sider, Content) 以保持页面结构一致。
+- **任务入口**：Trae 无强制 Hook，执行任务前显式认领：
 
-### 图标使用 (Icon Usage)
+  ```bash
+  scripts/parallel/agent-enter.sh --id <session-id> --claim "path/a,path/b" -- <command>
+  ```
 
-- **标准库**: 在应用程序中统一使用 `lucide-react` 作为图标库，以确保一致性和现代外观。
-- **限制**: 除非绝对必要（例如，当特定 Ant Design 组件需要 `lucide-react` 无法轻易满足的特定图标类型时，尽管通常可以封装），否则避免使用 `@ant-design/icons`。
-- **迁移**: 在处理现有文件时，主动将 `@ant-design/icons` 导入替换为对应的 `lucide-react` 图标。
-- **样式**: 根据设计系统保持一致的图标尺寸（例如 16x16 或 20x20）。
+  或手动登记后 `export ITSM_SESSION_ID=<session-id>`，结束时
+  `python3 scripts/parallel/session-ledger.py release --id <session-id>`。
+
+- **规则文件**：`rules/` 下的分册与 `AGENTS.md` / `docs/standards/` 内容重叠，
+  已收敛为「本文件指向统一事实源 + 工具特有提示」，不再各自维护规范正文。
+- **技能**：`skills/` 下的 Skill 是**可重复执行的专项能力**（测试、CI 修复、E2E、
+  UX 巡检、路线图管理等），与规范正文不重复，保留。
+
+## UI 快速提示
+
+- 组件库：Ant Design v6；样式优先 Tailwind / CSS Modules。
+- 图标统一用 `lucide-react`（除非必须用 `@ant-design/icons`）。
