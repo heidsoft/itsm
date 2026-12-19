@@ -150,6 +150,7 @@ func predictionColumns(points []dto.PredictionDataPoint) predictionDimensions {
 	}
 	return cols
 }
+
 func (cols predictionDimensions) headers() []string {
 	h := []string{"日期", "预测值", "下限", "上限", "置信度"}
 	if cols.category {
@@ -160,6 +161,7 @@ func (cols predictionDimensions) headers() []string {
 	}
 	return h
 }
+
 func (cols predictionDimensions) values(p dto.PredictionDataPoint) []string {
 	var values []string
 	if cols.category {
