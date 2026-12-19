@@ -1,0 +1,11 @@
+kind: Fixed
+body: |-
+    手动启动 BPMN 流程时使用当前登录用户作为发起人。实例和任务变量更新、任务完成均禁止改写发起人，避免后续审批回避和任务分配使用错误身份。自定义调用方请参阅 [升级指南](./UPGRADE.md)。
+time: 2026-12-17T13:04:34+08:00
+custom:
+    Breaking: "true"
+    Domain: "workflow"
+    ID: "cl-20261219-b79330ea"
+    PR: "commit:b79330eae"
+    QA: "N/A"
+    Upgrade: "自定义调用方不得再改写流程发起人，详见 UPGRADE.md。"

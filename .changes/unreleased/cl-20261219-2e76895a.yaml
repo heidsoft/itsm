@@ -1,0 +1,10 @@
+kind: Fixed
+body: 知识文章作者名富化限定请求租户：跨租遗留 author_id 不再把别租用户姓名回显到文章列表、详情与版本历史，作者被移除时留空（QA-0351）。
+time: 2026-12-19T11:17:16.939701+08:00
+custom:
+    Breaking: "false"
+    Domain: knowledge
+    ID: cl-20261219-2e76895a
+    PR: '#328'
+    QA: QA-0351
+    Upgrade: ""

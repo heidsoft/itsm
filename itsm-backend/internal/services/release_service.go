@@ -176,8 +176,8 @@ func (s *ReleaseService) CreateRelease(ctx context.Context, req *dto.CreateRelea
 		return nil, fmt.Errorf("failed to create release: %w", err)
 	}
 
-	// 获取创建人信息
-	creator, _ := s.client.User.Get(ctx, createdBy)
+	// 获取创建人信息（限定请求租户，防身份上下文错配；与 GetReleaseByID 同判据）
+	creator := s.scopedReleaseUser(ctx, createdBy, tenantID)
 	creatorName := ""
 	if creator != nil {
 		creatorName = creator.Name
@@ -239,6 +239,28 @@ func (s *ReleaseService) triggerWorkflowForRelease(ctx context.Context, releaseI
 	return nil
 }
 
+// scopedReleaseUser 在请求租户内解析展示用用户身份。
+// created_by/owner_id 是指向 User 主键的裸整数字段（无租户约束），历史跨租写入、
+// 主键复用或身份上下文错配可留下「发布单属 A 租、引用用户属 B 租」的脏数据；
+// 富化姓名必须限定请求租户，查不到（跨租/已删除）留空并告警，避免读面身份泄漏。
+func (s *ReleaseService) scopedReleaseUser(ctx context.Context, userID, tenantID int) *ent.User {
+	if userID <= 0 {
+		return nil
+	}
+	u, err := s.client.User.Query().
+		Where(user.IDEQ(userID), user.TenantIDEQ(tenantID)).
+		Only(ctx)
+	if err != nil {
+		if ent.IsNotFound(err) {
+			s.logger.Warnw("release identity not in tenant, omitting", "user_id", userID, "tenant_id", tenantID)
+		} else {
+			s.logger.Warnw("release identity lookup failed, omitting", "user_id", userID, "tenant_id", tenantID, "error", err)
+		}
+		return nil
+	}
+	return u
+}
+
 // GetReleaseByID 根据ID获取发布
 func (s *ReleaseService) GetReleaseByID(ctx context.Context, id, tenantID int) (*dto.ReleaseResponse, error) {
 	releaseEntity, err := s.client.Release.Query().
@@ -254,18 +276,14 @@ func (s *ReleaseService) GetReleaseByID(ctx context.Context, id, tenantID int) (
 
 	response := dto.ToReleaseResponse(releaseEntity)
 
-	// 获取创建人信息
-	if releaseEntity.CreatedBy > 0 {
-		creator, _ := s.client.User.Get(ctx, releaseEntity.CreatedBy)
-		if creator != nil {
-			response.CreatedByName = creator.Name
-		}
+	// 获取创建人信息（限定请求租户，防裸 FK 历史脏数据跨租泄漏）
+	if creator := s.scopedReleaseUser(ctx, releaseEntity.CreatedBy, tenantID); creator != nil {
+		response.CreatedByName = creator.Name
 	}
 
-	// 获取负责人信息
-	if releaseEntity.OwnerID != nil && *releaseEntity.OwnerID > 0 {
-		owner, _ := s.client.User.Get(ctx, *releaseEntity.OwnerID)
-		if owner != nil {
+	// 获取负责人信息（同上）
+	if releaseEntity.OwnerID != nil {
+		if owner := s.scopedReleaseUser(ctx, *releaseEntity.OwnerID, tenantID); owner != nil {
 			response.OwnerName = &owner.Name
 		}
 	}

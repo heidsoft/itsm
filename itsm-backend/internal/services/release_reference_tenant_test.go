@@ -100,3 +100,65 @@ func TestCreateRelease_RejectsCrossTenantOwnerReference(t *testing.T) {
 	require.NoError(t, err)
 	require.NotNil(t, rel)
 }
+
+// QA-0368：GetReleaseByID 的创建人/负责人姓名富化必须限定请求租户。
+// created_by/owner_id 是指向 User 主键的裸整数字段（无租户约束），历史跨租
+// 写入/主键复用可留下「tenant_id=A 但 created_by/owner_id=他租用户」的发布单；
+// 同租读者读取时不得看到他租用户姓名/邮箱/登录名。
+func TestGetReleaseByID_NoCrossTenantNameLeak(t *testing.T) {
+	client := enttest.Open(t, dialect.SQLite, testDSN())
+	defer client.Close()
+	ctx := context.Background()
+	logger := zaptest.NewLogger(t).Sugar()
+
+	tenantA, err := client.Tenant.Create().
+		SetName("A").SetCode("rel-leak-a").SetDomain("rel-leak-a.test").SetStatus("active").Save(ctx)
+	require.NoError(t, err)
+	tenantB, err := client.Tenant.Create().
+		SetName("B").SetCode("rel-leak-b").SetDomain("rel-leak-b.test").SetStatus("active").Save(ctx)
+	require.NoError(t, err)
+
+	// 他租用户，带可判别身份标记。
+	stranger, err := client.User.Create().
+		SetUsername("rel-leak-stranger").SetEmail("rel-leak-b@example.com").SetName("LEAK-Stranger-B").
+		SetPasswordHash("hash").SetRole("agent").SetActive(true).SetTenantID(tenantB.ID).
+		Save(ctx)
+	require.NoError(t, err)
+	own, err := client.User.Create().
+		SetUsername("rel-leak-own").SetEmail("rel-leak-a@example.com").SetName("OWN-Name-A").
+		SetPasswordHash("hash").SetRole("agent").SetActive(true).SetTenantID(tenantA.ID).
+		Save(ctx)
+	require.NoError(t, err)
+
+	// 直接以裸 FK 落库，模拟历史跨租脏数据：发布单属租户 A，但创建人/负责人指向租户 B。
+	dirtyRelease, err := client.Release.Create().
+		SetReleaseNumber("REL-LEAK-DIRTY").SetTitle("跨租脏引用").SetType("minor").
+		SetCreatedBy(stranger.ID).SetOwnerID(stranger.ID).SetTenantID(tenantA.ID).
+		Save(ctx)
+	require.NoError(t, err)
+	// 同租正控制：创建人/负责人均为租户 A 用户。
+	cleanRelease, err := client.Release.Create().
+		SetReleaseNumber("REL-LEAK-CLEAN").SetTitle("同租正常").SetType("minor").
+		SetCreatedBy(own.ID).SetOwnerID(own.ID).SetTenantID(tenantA.ID).
+		Save(ctx)
+	require.NoError(t, err)
+
+	svc := NewReleaseService(client, logger)
+
+	// 负例：他租身份不得泄漏。
+	leaked, err := svc.GetReleaseByID(ctx, dirtyRelease.ID, tenantA.ID)
+	require.NoError(t, err)
+	require.NotNil(t, leaked)
+	require.Empty(t, leaked.CreatedByName, "createdByName must not expose cross-tenant user name")
+	if leaked.OwnerName != nil {
+		require.Empty(t, *leaked.OwnerName, "ownerName must not expose cross-tenant user name")
+	}
+
+	// 正控制：同租身份仍须正常富化，证明谓词不是无差别拒绝。
+	clean, err := svc.GetReleaseByID(ctx, cleanRelease.ID, tenantA.ID)
+	require.NoError(t, err)
+	require.NotNil(t, clean)
+	require.Equal(t, "OWN-Name-A", clean.CreatedByName)
+	require.NotNil(t, clean.OwnerName)
+	require.Equal(t, "OWN-Name-A", *clean.OwnerName)
+}

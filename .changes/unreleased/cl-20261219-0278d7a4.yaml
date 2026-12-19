@@ -1,0 +1,10 @@
+kind: Fixed
+body: 变更实施后审查（PIR）记录审查人，全部字段单次写入；可选字段失败不再半提交或空指针崩溃（QA-0367）。
+time: 2026-12-19T13:40:42.396004+08:00
+custom:
+    Breaking: "false"
+    Domain: change
+    ID: cl-20261219-0278d7a4
+    PR: '#339'
+    QA: QA-0367
+    Upgrade: ""
