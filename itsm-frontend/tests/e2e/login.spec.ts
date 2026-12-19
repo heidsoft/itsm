@@ -75,8 +75,14 @@ test.describe('Dashboard Page - 需要认证', () => {
   test.use({ storageState: undefined as any });
 
   test('should redirect to login when not authenticated', async ({ page }) => {
-    await page.goto('/');
-    await expect(page).toHaveURL(/\/login/);
+    // 认证保护的目标页是 /dashboard（受保护布局）；`/` 是公开项目介绍页
+    // （src/app/page.tsx），按产品设计不跳登录页——旧版断言打错了对象。
+    // 会话真相由 (main)/layout.tsx 调 GET /api/v1/auth/session 后客户端跳转，
+    // 首次进入需等 hydration + 会话探测，给足显式超时。
+    await page.goto('/dashboard');
+    // dev 模式首编译 + 客户端会话探测实测可达 20s+（本机 Turbopack /dashboard
+    // 首编译 13s+），20s 在慢环境会假红——与分层配置 120s 的余量口径一致。
+    await expect(page).toHaveURL(/\/login/, { timeout: 30000 });
   });
 
   test('should display dashboard after login', async ({ page }) => {

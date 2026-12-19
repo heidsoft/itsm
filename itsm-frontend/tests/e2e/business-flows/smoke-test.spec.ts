@@ -57,18 +57,20 @@ test.describe('冒烟测试 - 快速验证所有主要页面', () => {
 
   test('CMDB 云资源页面可加载', async ({ page }) => {
     await loginAs(page, 'admin');
-    await page.goto('/cmdb/cloud-resources');
-    await page.waitForLoadState('networkidle');
-    await expect(page.getByRole('heading', { name: '云资源列表' })).toBeVisible({ timeout: 15000 });
-
-    // 点击查询按钮触发云资源列表请求
+    // 页面加载即请求云资源列表（useCloudResourcesQuery）。查询按钮只在筛选值
+    // 变化时触发新请求（react-query 相同 key 不重发），旧版「点查询必发请求」
+    // 断言与实现不符（CI 实测 20s 超时）——改为断言初始加载请求成功 + 页面渲染。
     const cloudRespPromise = page.waitForResponse((resp) => {
       return resp.url().includes('/api/v1/cmdb/cloud-resources') && resp.request().method() === 'GET';
-    }, { timeout: 20000 });
-    await page.getByRole('button', { name: '查询', exact: true }).click();
+    }, { timeout: 30000 });
+    await page.goto('/cmdb/cloud-resources');
     const cloudResp = await cloudRespPromise;
     expect(cloudResp.status()).toBeGreaterThanOrEqual(200);
     expect(cloudResp.status()).toBeLessThan(300);
+    await expect(page.getByRole('heading', { name: '云资源列表' })).toBeVisible({ timeout: 15000 });
+
+    // 查询按钮存在且可交互（表单筛选入口仍在）
+    await expect(page.getByRole('button', { name: '查询', exact: true })).toBeEnabled();
   });
 
   test('SLA 监控页面可加载', async ({ page }) => {
@@ -76,9 +78,11 @@ test.describe('冒烟测试 - 快速验证所有主要页面', () => {
     await page.goto('/sla-monitor');
     await page.waitForLoadState('networkidle');
 
-    // 验证页面主要元素可见
-    await expect(page.getByRole('heading', { name: 'SLA实时监控' })).toBeVisible({ timeout: 15000 });
-    await expect(page.getByText('SLA达成率')).toBeVisible({ timeout: 5000 });
+    // 页面标题在页面头部与主布局各渲染一处（同名 h2 两个）——用 first 断言
+    // 「存在且可见」，避免 strict mode violation（CI 实测解析出 2 个元素）。
+    await expect(page.getByRole('heading', { name: 'SLA实时监控' }).first()).toBeVisible({ timeout: 15000 });
+    // 统计卡是页面核心监控内容的真实锚点（旧版断言的「SLA达成率」文案已不存在）
+    await expect(page.getByText('SLA总数').first()).toBeVisible({ timeout: 15000 });
   });
 
   test('所有主要页面可访问', async ({ page }) => {

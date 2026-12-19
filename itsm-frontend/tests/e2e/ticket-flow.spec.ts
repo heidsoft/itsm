@@ -116,7 +116,12 @@ test.describe('Ticket Lifecycle - Agent Processes Ticket', () => {
 
     // Step 4: Update ticket status if controls available
     await test.step('Update ticket status', async () => {
-      const statusSelect = page.locator('[class*="status"], select[name*="status"], [class*="select"]');
+      // 工单详情页有多个含 status/select 类名的元素（筛选器、时间线、状态徽标等），
+      // 裸定位器会触发 strict mode violation（CI 实测 21 个匹配）——取第一个
+      // 状态类控件，保持「控件存在则尝试更新」的原语义。
+      const statusSelect = page
+        .locator('[class*="status"], select[name*="status"], [class*="select"]')
+        .first();
       if (await statusSelect.isVisible({ timeout: 3000 })) {
         await statusSelect.click();
         await page.waitForTimeout(500);
