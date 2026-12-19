@@ -143,40 +143,6 @@
                 }
             }
         },
-        "/api/v1/analytics/export": {
-            "post": {
-                "description": "导出分析数据为 CSV 或 Excel；PDF 渲染器尚未接入，显式拒绝。",
-                "consumes": [
-                    "application/json"
-                ],
-                "produces": [
-                    "application/json"
-                ],
-                "tags": [
-                    "数据分析"
-                ],
-                "summary": "导出分析数据",
-                "parameters": [
-                    {
-                        "description": "导出请求",
-                        "name": "request",
-                        "in": "body",
-                        "required": true,
-                        "schema": {
-                            "$ref": "#/definitions/dto.DeepAnalyticsRequest"
-                        }
-                    }
-                ],
-                "responses": {
-                    "200": {
-                        "description": "OK",
-                        "schema": {
-                            "$ref": "#/definitions/common.Response"
-                        }
-                    }
-                }
-            }
-        },
         "/api/v1/analytics/tickets": {
             "get": {
                 "description": "聚合工单的 status / priority 分布与 30 天趋势",
@@ -20744,6 +20710,40 @@
                     },
                     "500": {
                         "description": "后端故障"
+                    }
+                }
+            }
+        },
+        "/api/v1/tickets/analytics/export": {
+            "post": {
+                "description": "导出分析数据为 CSV 或 Excel；PDF 渲染器尚未接入，显式拒绝。",
+                "consumes": [
+                    "application/json"
+                ],
+                "produces": [
+                    "application/json"
+                ],
+                "tags": [
+                    "数据分析"
+                ],
+                "summary": "导出分析数据",
+                "parameters": [
+                    {
+                        "description": "导出请求",
+                        "name": "request",
+                        "in": "body",
+                        "required": true,
+                        "schema": {
+                            "$ref": "#/definitions/dto.DeepAnalyticsRequest"
+                        }
+                    }
+                ],
+                "responses": {
+                    "200": {
+                        "description": "OK",
+                        "schema": {
+                            "$ref": "#/definitions/common.Response"
+                        }
                     }
                 }
             }

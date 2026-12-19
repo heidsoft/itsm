@@ -1,0 +1,11 @@
+kind: Fixed
+body: |-
+    修复知识搜索命中后页面仍报错、历史事件误链到知识文章的问题。`POST /api/v1/ai/rag/search` 统一使用 `objectType` 和 `searchType`。历史事件检索还需 `incident:read`，详见[升级指南](./UPGRADE.md)。
+time: 2026-12-17T19:10:01+08:00
+custom:
+    Breaking: "true"
+    Domain: "ai"
+    ID: "cl-20261219-8f6f90c1"
+    PR: "commit:8f6f90c11"
+    QA: "N/A"
+    Upgrade: "自定义客户端改用 objectType/searchType；历史事件检索需 incident:read，详见 UPGRADE.md。"
