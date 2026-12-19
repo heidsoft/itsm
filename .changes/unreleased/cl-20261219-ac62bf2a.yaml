@@ -1,0 +1,10 @@
+kind: Fixed
+body: 修复 main 必需检查双红：同步 swagger 导出端点路径为 /api/v1/tickets/analytics/export，并按 gofumpt 格式化两个 Go 文件，解除全部在途 PR 合入阻塞（QA-0349）。
+time: 2026-12-19T10:30:12.183818+08:00
+custom:
+    Breaking: "false"
+    Domain: platform
+    ID: cl-20261219-ac62bf2a
+    PR: '#324'
+    QA: QA-0349
+    Upgrade: ""

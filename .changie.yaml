@@ -1,0 +1,84 @@
+changesDir: .changes
+unreleasedDir: unreleased
+headerPath: header.tpl.md
+changelogPath: CHANGELOG.md
+versionExt: md
+versionFormat: '## [{{.Version}}] - {{.Time.Format "2006-01-02"}}'
+kindFormat: '### {{.Kind}}'
+changeFormat: '* {{.Body}}'
+fragmentFileFormat: '{{.Custom.ID}}'
+kinds:
+  - key: Security
+    label: 安全
+    auto: patch
+  - key: Added
+    label: 新增
+    auto: minor
+  - key: Changed
+    label: 变更
+    auto: minor
+  - key: Fixed
+    label: 修复
+    auto: patch
+  - key: Deprecated
+    label: 弃用
+    auto: minor
+  - key: Removed
+    label: 移除
+    auto: major
+  - key: Docs
+    label: 文档
+    auto: none
+  - key: Internal
+    label: 内部
+    auto: none
+custom:
+  - key: ID
+    label: 变更标识（cl-YYYYMMDD-xxxxxxxx）
+    type: string
+    minLength: 20
+    maxLength: 20
+  - key: QA
+    label: QA 编号（QA-xxxx 或 N/A）
+    type: string
+    optional: true
+  - key: PR
+    label: PR 编号或关联信息（#123 / commit:sha / TBD / N/A）
+    type: string
+    optional: true
+  - key: Domain
+    label: 业务领域
+    type: enum
+    enumOptions:
+      - ticket
+      - incident
+      - problem
+      - change
+      - cmdb
+      - knowledge
+      - service_catalog
+      - workflow
+      - ai
+      - reporting
+      - platform
+      - security
+      - connector
+      - frontend
+      - docs
+      - other
+  - key: Breaking
+    label: 破坏性变更（true / false）
+    type: enum
+    enumOptions:
+      - "false"
+      - "true"
+  - key: Upgrade
+    label: 升级说明（Breaking=true 时必填）
+    type: string
+    optional: true
+newlines:
+  afterChangelogHeader: 0
+  beforeChangelogVersion: 1
+  afterVersion: 0
+  endOfVersion: 1
+envPrefix: CHANGIE_

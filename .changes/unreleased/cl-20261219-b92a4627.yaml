@@ -1,0 +1,11 @@
+kind: Fixed
+body: |-
+    修复规则预测在短窗口和无经办人时产生无穷值、跨年趋势跳变和多周日期重复。类型、优先级 CSV 新增对应分组列，预测文件注明置信度未经校准。详见[升级指南](./UPGRADE.md)。
+time: 2026-12-17T13:36:58+08:00
+custom:
+    Breaking: "false"
+    Domain: "reporting"
+    ID: "cl-20261219-b92a4627"
+    PR: "commit:b92a46279"
+    QA: "N/A"
+    Upgrade: "预测文件注明置信度未经校准，详见 UPGRADE.md。"
