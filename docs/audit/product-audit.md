@@ -995,3 +995,66 @@ v1.6.73 当时的 PR #213 commit body 已写明「缺的只是『发版时重新
 2. **PR #324 head CI 已全绿**（2026-12-18 核实：28 pass / 2 skip，本轮两处修复目标 `Lint` 与 `Swagger Docs Freshness` 均远端转绿）。但 PR head 绿 ≠ main 绿：经人工审批合并后，仍需在**最新 main 上**复核这两条 job 转绿（参考 r100 教训）。当前 BLOCKED 仅因 GitHub 禁自批（required approving review=1），非检查红；**本 PR 未合并、未部署、未打 tag、未迁移**。
 3. 开放 PR #320/#322 长期 CONFLICTING（CHANGELOG 同锚点 + 基线过旧），需作者 rebase；本 PR 不改变其状态。
 4. QA-0341（优先级矩阵）待产品拍板；QA-0305 场景 A–G E2E 需 prod 重建 + 部署授权。
+
+
+---
+
+## 25. 工单视图 creator 富化跨租身份泄漏（V4.0 r111 / QA-0352，基准 `origin/main = 8f6f90c11`，2026-12-18）
+
+### 25.1 本轮开场真实状态（动手前必查）
+
+| 项 | 实测结论 | 证据 |
+|:--|:--|:--|
+| 远端 main HEAD | `8f6f90c11`（两次 fetch 未推进） | `git fetch origin` + `git rev-parse origin/main` |
+| 本地工作树 | `main@8f6f90c11`，9 项他人 WIP | 全程只读未碰；隔离树 `.worktrees/r111-view-creator` |
+| main required check 双红 | **仍在**：run `50040502265`/`50040502419` 均 `completed/failure`，head=`8f6f90c11` | `gh api actions/runs/<id>`；根因见 §23，修复 PR #324 至今**未合并** |
+| 开放 PR | 7 个（#320/#322 CONFLICTING；#324/#325/#326/#327/#328 MERGEABLE 但 BLOCKED 因仓库禁自批） | `gh pr list --state open` |
+| 开放业务功能 P0 | 0（QA-0303/0326/0342-entgen 均已合入 main） | 逐项回 `origin/main` 核验 |
+| 新发现同族 CI 红 | #327/#328 的 `Lint`/`Swagger Freshness` 红 = 继承 main 双红（非各自引入） | `gh api jobs/<id>/logs`：红在 `handlers/ai/conversation_tenant_guard_test.go`、`internal/services/report_export_service.go` swagger 路径 `/analytics/export` |
+
+**任务选择判据**：唯一开放 P0（main 双红）已由 PR #324 修复、卡人工审批，不重复修；QA-0341 属产品决策、QA-0305 E2E 需 prod 重建 + 部署授权，均不可擅自做。按任务书 3.2 节「任何用户不能访问其他租户数据」的核心要求，从正在收敛的读面富化越权家族（QA-0345/0346/0350/0351）中锁定**唯一未被认领**的同类缺口 `ticket_view`（无 worktree / 无 PR，既有跨租户测试只覆盖视图内容隔离、未覆盖 creator 身份富化），作为本轮最小可验收纵向切片。
+
+### 25.2 问题复现（修复前真实执行）
+
+- **构造**：租户 A 的共享视图（`is_shared=true`），`created_by` 用裸 FK 指向租户 B 用户（ent `Create` 不校验 edge 对端租户），模拟历史跨租数据 / 主键复用。
+- **动作**：以租户 A reader 读 `GET /api/v1/tickets/views` 与详情。
+- **实测响应（红前置逐字）**：两处 `creator` 均含 `{"username":"view-b-stranger","name":"Stranger B","email":"view-b@example.com","role":"super_admin"}` —— 三个身份标记断言全部命中失败；同租 creator 正控制用例绿。测试有判别力，非「一律清空」式假绿。
+
+### 25.3 根因与影响范围
+
+- **根因**：读面富化越权（与 QA-0350 同族）。主查询带 `ticketview.TenantID` 谓词正确；展示用 creator 走裸 `User.Get` / 无参 `WithCreator()`，漏带租户谓词。两个权威源不一致，主查询安全掩盖富化泄漏。
+- **影响范围**：`ListTicketViews` / `GetTicketView` 的共享视图读面（同租他人可见），以及 `CreateTicketView` / `UpdateTicketView` 的响应回显。泄漏面为 `dto.UserResponse` 的 `Username`/`Email`/`Name`/`Role`。
+- **严重程度**：P1（读面跨租身份泄漏；不构成写越权或租户数据篡改，与家族同级）。
+- **边界**：`createdBy` 裸数值 ID 口径不变（非身份信息）；视图内容/配置始终受主查询租户谓词保护。
+
+### 25.4 修复方案与依赖关系
+
+- 新增 `scopedCreator(ctx, creatorID, tenantID)` 单一判据：`User.Query().Where(ID, tenantID).Only`，查不到（跨租/已删除）返回 nil 并告警，`omitempty` 省略 creator。
+- 两处 `WithCreator()` → `WithCreator(func(q){ q.Where(user.TenantID(tenantID)) })`。
+- 四处裸 `User.Get`（含 Create 的认证 userID，防身份上下文错配）统一收敛到 `scopedCreator`。
+- **依赖**：零新增依赖；复用既有 `dto.ToTicketViewResponse` 的 `creator == nil` 分支；与在途 #324/#326/#327/#328 零文件重叠、零 schema/路由/权限码冲突。
+
+### 25.5 测试报告
+
+| 项 | 类型 | 结论 | 说明 |
+|:--|:--|:--|:--|
+| 红前置（修复前新用例） | 本地真实执行 | FAIL（精确红） | 列表/详情两子用例命中三个身份标记；同租正控制绿 |
+| 修复后 `go test ./handlers/ticket_view/ -count=1` | 本地真实执行 | PASS | 0.236s，整包绿 |
+| 反向验证①：摘除两处 `WithCreator` 租户谓词 | 本地真实执行 | FAIL（精确红） | 列表/详情两子用例重新泄漏 |
+| 反向验证②：`scopedCreator` 中和回裸 `Get` | 本地真实执行 | FAIL（精确红） | 两子用例重新泄漏，判别力与①独立 |
+| 恢复逐字性 | `cmp` | PASS | 两路恢复均 BYTE_IDENTICAL，sha=`e1b5209b…` |
+| 哨兵（裸 `Get` / 无参 `WithCreator`） | grep | PASS | 0 命中 |
+| gofumpt v0.7.0（CI 版）/ vet | 本地真实执行 | PASS | 无输出 / exit 0 |
+| `go build ./...`（限流） | 本地真实执行 | 见提交前复核 | `-p 1 GOMAXPROCS=2` |
+| 真实 PG 集成 / Playwright E2E | 未执行 | NOT_RUN | 分支未部署、零前端改动；SQLite 内存库 HTTP 全栈夹具（router+JWT+handler+service+ent）已覆盖判别路径 |
+| CI 实测：`frontend-ci`/`fresh-install-gate`/`ga-gate`/`docs-gate`/`docs`/`test-coverage-guard`/`Security Scan` | 远端实证 | SUCCESS | 7 个 workflow 全绿（PR #329 head `dff871982`） |
+| CI 实测：`backend-ci / Lint` | 远端实证 | FAIL（**既有红**，非本轮引入） | 红在两文件 gofumpt：`handlers/ai/conversation_tenant_guard_test.go`、`internal/services/report_export_service.go`，与 main 基线 run `50040502265`、在途 #327/#328 逐字一致；本 PR 零触碰这两文件；修复在 PR #324（未合并） |
+| CI 实测：`api-contract-check / Swagger Docs Freshness` | 远端实证 | FAIL（**既有红**，非本轮引入） | 红在 swagger 旧路径 `/api/v1/analytics/export` → `/api/v1/tickets/analytics/export`，与 main 基线 run `50040502419`、`§23` 逐字一致；修复在 PR #324（未合并） |
+| PR 状态 | 远端实证 | OPEN / MERGEABLE / base=main | BLOCKED 仅因仓库禁自批；与 #327/#328 在 CHANGELOG/台账段末有同锚点冲突（历史已知结构性问题，合并时保留双方即可），审计 §25 用独立编号不冲突 |
+
+### 25.6 未解决与下一轮建议
+
+1. **main required check 双红（QA-0349 / §23）仍未闭合**：PR #324 修复已就绪、卡人工审批（仓库禁自批）。合并后须在**最新 main 上**复核 `Lint` 与 `Swagger Freshness` 转绿（PR head 绿 ≠ main 绿）。
+2. 读面富化越权家族（QA-0345/0346/0350/0351/0352）五个 PR 全部 BLOCKED 卡人工审批——建议人工批量审批收敛，这是当前交付的**唯一瓶颈**，非缺功能。
+3. QA-0341（事件优先级矩阵）待产品拍板；QA-0305 场景 A–G E2E 需 prod 重建 + 部署授权。
+4. 下一轮可横切排查其它域的裸 `User.Get` 展示富化（如 `handlers/common/service.go:338`、`handlers/escalation_matrix`），确认是否同族未认领；动手前须回 `origin/main` 核验并避开在途 worktree。

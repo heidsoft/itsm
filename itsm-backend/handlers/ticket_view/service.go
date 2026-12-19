@@ -10,6 +10,7 @@ import (
 	"itsm-backend/dto"
 	"itsm-backend/ent"
 	"itsm-backend/ent/ticketview"
+	"itsm-backend/ent/user"
 
 	"go.uber.org/zap"
 )
@@ -24,6 +25,23 @@ func NewTicketViewService(client *ent.Client, logger *zap.SugaredLogger) *Ticket
 		client: client,
 		logger: logger,
 	}
+}
+
+// scopedCreator 按请求租户解析视图创建人，用于展示用的 creator 富化。
+// created_by 是指向 User 主键的裸 FK，只保证用户存在、不保证与视图同租；
+// 历史跨租写入、主键复用或身份上下文错配可留下指向他租用户的引用。
+// 因此所有展示富化一律带请求租户谓词：查不到（跨租/已删除）返回 nil 并告警，
+// 由 DTO 的 omitempty 省略 creator，而数值字段 CreatedBy 口径保持不变。
+func (s *TicketViewService) scopedCreator(ctx context.Context, creatorID, tenantID int) *ent.User {
+	creator, err := s.client.User.Query().
+		Where(user.ID(creatorID), user.TenantID(tenantID)).
+		Only(ctx)
+	if err != nil {
+		s.logger.Warnw("Failed to resolve ticket view creator in tenant",
+			"error", err, "creator_id", creatorID, "tenant_id", tenantID)
+		return nil
+	}
+	return creator
 }
 
 // ListTicketViews 获取工单视图列表
@@ -47,7 +65,9 @@ func (s *TicketViewService) ListTicketViews(
 
 	views, err := query.
 		Order(ent.Desc(ticketview.FieldCreatedAt)).
-		WithCreator().
+		// creator 富化限定请求租户：created_by 是指向 User 主键的裸 FK，
+		// 只保证用户存在、不保证与视图同租。裸 eager-load 会回显他租身份。
+		WithCreator(func(q *ent.UserQuery) { q.Where(user.TenantID(tenantID)) }).
 		All(ctx)
 	if err != nil {
 		s.logger.Errorw("Failed to list ticket views", "error", err, "tenant_id", tenantID)
@@ -60,7 +80,8 @@ func (s *TicketViewService) ListTicketViews(
 		if view.Edges.Creator != nil {
 			creator = view.Edges.Creator
 		} else {
-			creator, _ = s.client.User.Get(ctx, view.CreatedBy)
+			// 兜底反查同样限定请求租户，查不到（跨租/已删除）留空，仅告警。
+			creator = s.scopedCreator(ctx, view.CreatedBy, tenantID)
 		}
 		responses = append(responses, dto.ToTicketViewResponse(view, creator))
 	}
@@ -83,7 +104,7 @@ func (s *TicketViewService) GetTicketView(
 				ticketview.IsShared(true),
 			),
 		).
-		WithCreator().
+		WithCreator(func(q *ent.UserQuery) { q.Where(user.TenantID(tenantID)) }).
 		Only(ctx)
 	if err != nil {
 		return nil, fmt.Errorf("ticket view not found: %w", err)
@@ -93,7 +114,7 @@ func (s *TicketViewService) GetTicketView(
 	if view.Edges.Creator != nil {
 		creator = view.Edges.Creator
 	} else {
-		creator, _ = s.client.User.Get(ctx, view.CreatedBy)
+		creator = s.scopedCreator(ctx, view.CreatedBy, tenantID)
 	}
 
 	return dto.ToTicketViewResponse(view, creator), nil
@@ -123,8 +144,8 @@ func (s *TicketViewService) CreateTicketView(
 		return nil, fmt.Errorf("failed to create ticket view: %w", err)
 	}
 
-	// 获取创建人信息
-	creator, _ := s.client.User.Get(ctx, userID)
+	// 获取创建人信息（userID 来自认证上下文，仍按请求租户收窄，防身份上下文错配）
+	creator := s.scopedCreator(ctx, userID, tenantID)
 
 	return dto.ToTicketViewResponse(view, creator), nil
 }
@@ -187,8 +208,8 @@ func (s *TicketViewService) UpdateTicketView(
 		return nil, fmt.Errorf("failed to update ticket view: %w", err)
 	}
 
-	// 获取创建人信息
-	creator, _ := s.client.User.Get(ctx, updatedView.CreatedBy)
+	// 获取创建人信息（限定请求租户，避免跨租身份回显）
+	creator := s.scopedCreator(ctx, updatedView.CreatedBy, tenantID)
 
 	return dto.ToTicketViewResponse(updatedView, creator), nil
 }
