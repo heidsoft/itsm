@@ -887,7 +887,9 @@ func (s *TicketNotificationService) ListTicketNotifications(
 	}
 	notifications, err := query.
 		Order(ent.Desc(ticketnotification.FieldCreatedAt)).
-		WithUser().
+		// 收件人是裸整数字段上的 edge：FK 只保证存在、不保证同租。
+		// 历史跨租脏引用必须在富化阶段 fail-closed，不得把外租身份回显给本租读者。
+		WithUser(func(q *ent.UserQuery) { q.Where(user.TenantID(tenantID)) }).
 		All(ctx)
 	if err != nil {
 		s.logger.Errorw("Failed to list ticket notifications", "error", err)
@@ -900,9 +902,13 @@ func (s *TicketNotificationService) ListTicketNotifications(
 		if notification.Edges.User != nil {
 			userEntity = notification.Edges.User
 		} else {
-			userEntity, err = s.client.User.Get(ctx, notification.UserID)
+			// 兜底反查同样限定请求租户；查不到留空，绝不回退裸主键查询。
+			userEntity, err = s.client.User.Query().
+				Where(user.ID(notification.UserID), user.TenantID(tenantID)).
+				Only(ctx)
 			if err != nil {
-				s.logger.Warnw("failed to get user for notification response", "error", err, "user_id", notification.UserID)
+				s.logger.Warnw("failed to get user for notification response in tenant",
+					"error", err, "user_id", notification.UserID, "tenant_id", tenantID)
 			}
 		}
 		responses = append(responses, dto.ToTicketNotificationResponse(notification, userEntity))
