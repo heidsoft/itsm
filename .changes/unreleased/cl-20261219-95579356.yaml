@@ -1,0 +1,10 @@
+kind: Docs
+body: '回 `origin/main=8f6f90c11` 逐条核验任务书九大方向，业务 P0=0、无干净未认领 P0/P1；唯一交付级 P0（main 两条 required check 红）修复已在 PR #324（20 项 CI 全绿、BLOCKED 仅因禁自批）。实证纠正旧记载：`v1.6.74` tag 已存在、Version Truth 已转绿。量化在途 PR 的 CI 假绿（skipped≠pass）并给出审批顺序。零业务代码/schema/迁移变更。'
+time: 2026-12-19T16:02:00.735724+08:00
+custom:
+    Breaking: "false"
+    Domain: docs
+    ID: cl-20261219-95579356
+    PR: TBD
+    QA: QA-0347
+    Upgrade: ""

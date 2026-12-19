@@ -1098,3 +1098,235 @@ v1.6.73 当时的 PR #213 commit body 已写明「缺的只是『发版时重新
 - 创建 PR 供人工审查（不合并/不部署/不打 tag/不迁移）；回滚点 `8f6f90c11`。
 - **真正阻塞商业交付的仍是流程**：main 双红修复在 #324、10 个在途 PR 全卡人工审批。本轮未增 PR 数量以外的流程改动——需人工优先审批 #324 解除 required check，再按序收敛跨租富化 PR。
 - 下一轮建议：①人工审批 #324 → 最新 main 复核 Lint+Swagger 转绿；② QA-0341 产品拍板；③ QA-0305 场景 A–G E2E（需 prod 重建+部署授权）。
+
+---
+
+## 31. 全量现状审计 + 交付级 P0 闭环核验（V5.2 r125，基准 `origin/main = 8f6f90c11`，2026-12-19）
+
+> 本轮为自动化轮，全程只读 `origin/main`（本地主树 HEAD `4bc700348` + 多项他人 WIP 未触碰）。隔离树 `.worktrees/r125-audit-20261219`，账本 `2026-12-19-r125-audit`。开工开放 PR 14（全部 `MERGEABLE/BLOCKED`，仅因仓库禁自批）、Issue 0。所有结论回 `origin/main` 源码与远端 CI 实证核验，不照搬历史文档「已修复」声明。
+
+### 31.1 本轮结论（诚实判定，不虚构 P0）
+
+| 级别 | 数量 | 状态 |
+|:---|:---:|:---|
+| 业务 P0 | 0 | 任务书点名的九类风险路径逐条回源码核验，均已有修复或在途认领，无干净未认领业务 P0 |
+| 交付级 P0 | 1 | main 两条 required check 红（backend-ci/Lint + api-contract-check/Swagger Freshness），**修复已在 PR #324、CI 全绿 20 项，仅卡人工审批** |
+| 本轮代码变更 | 0 | P0 已有绿色修复 PR，不重复修、不制造无依据改动；本轮交付=审计报告 + 闭环证据 |
+
+按 r101/r122/r123 既定纪律：当任务书要求「完成一个 P0 修复」但 P0 已由在途 PR 完整覆盖时，正解是诚实审计 + 可操作交付证据，不虚构新问题、不重复造轮子。本轮据此产出。
+
+### 31.2 审计方法：任务书九大方向逐条回码核验
+
+| # | 审计方向 | 核验口径（`origin/main`） | 结论 |
+|:--|:---|:---|:---|
+| 1 | 工单状态机 / 生命周期路径对称 | `handlers/ticket/service.go:233/267/297` `Update→applyUpdate` 按状态分派；`update_sla_symmetry_test.go` 三分支+字段保全+stale 409；`handlers/incident/service.go:688` `rejectLifecycleStatusViaUpdate`；`problem/service.go:480` CAS+SLA 同事务回写 | PASS：三个域通用更新入口均已收敛，无裸写生命周期 |
+| 2 | IAM/RBAC/多租户读面富化 | 裸 `User.Get` 富化已收敛为租户谓词：`#320/#322/#327/#328/#329` 覆盖 category/rating/comment/attachment/knowledge/ticket-view creator；`handlers/ticket_view/service.go` `scopedCreator` | PASS（在途认领，无未认领缺口） |
+| 3 | AI Agent 委托执行 / HITL | `handlers/ai/service.go:399` `ExecuteTool` 身份+RBAC+审批快照 CAS（`:497`）、工具下线 fail-closed（`:930`）、`tool_approval_snapshot_e2e_test.go`；`approval_service.go:637/1202` 候选与受理人 `Active(true)` | PASS：高风险执行有委托权限边界与审批快照 |
+| 4 | 首单自动分配阻断服务台闭环 | `internal/services/ticket_service.go:456` `configuredType != nil && AutoAssignEnabled` 才触发；`ticket_assignment_service.go:20` 候选池限定 agent/technician；3 例回归（`ticket_service_test.go:1645/1662/1694`） | PASS（QA-0341 已修） |
+| 5 | 通用更新入口自带 status 绕过 | ticket `applyUpdate` / incident `rejectLifecycleStatusViaUpdate` / problem `isValidProblemStatusTransition` 三域齐备 | PASS |
+| 6 | Ent schema 全量生成 / 迁移一致性 | PR #324 的 `Ent generated code drift` check pass 24s；`entgen.sh --check` 生成器权威输出（r122 已 cmp 逐字 MATCH×3） | PASS（生成器口径未破坏） |
+| 7 | API 错误结构 / 基础设施故障伪装 | `handlers/common/service.go` `ErrAuthInfrastructure` + `ent.IsNotFound` 区分（QA-0360，PR #332 在途）；Lint 因基线红被连坐 skipped | 在途认领 |
+| 8 | 初始化与基线数据幂等 | fresh-install-gate main run success；空卷单租户基线 102 迁移 + 15/16 数据（r113/r114 实证） | PASS |
+| 9 | 工作流首个待办归属 / 发起人保护 | `handlers/bpmn/instance_tasks_and_start_owner_test.go` `b79330eae` 手动起流绑定认证用户、变量禁改写发起人、任务真实归属人断言 | PASS |
+
+**本轮未发现干净、未认领、可独立切片的业务 P0/P1。** 候选逐项排除：QA-0341（优先级矩阵）需产品拍板，QA-0353（工单创建幂等键）需拍板幂等语义且可能触碰存量 schema，QA-0366（关单写活动历史）已由并行 r124 认领为 PR #335，QA-0345/0346/0350/0351/0352 已在 PR #320/322/327/328/329 在途。
+
+### 31.3 交付级 P0：main 两条 required check 红（闭环证据）
+
+- **状态（远端实证，2026-12-19 复核）**：`origin/main@8f6f90c11`。`backend-ci` run `50040502265` → `Lint` failure / `Build`/`Test`/`Ent drift` skipped（`needs: lint` 连坐）；`api-contract-check` run `50040502419` failure。
+- **Lint 真因**（job `154261123853` 日志逐字）：`test -z "$(gofumpt -l .)"` 失败，`diff handlers/ai/conversation_tenant_guard_test.go` 与 `diff internal/services/report_export_service.go` 两文件未过 pinned v0.7.0。本地同版本 v0.7.0 亦列前者。
+- **Swagger 真因**：契约停在旧路径 `/api/v1/analytics/export`，源码注解/路由/契约测试已统一为 `/api/v1/tickets/analytics/export`（r108 已逐字取证）。
+- **修复**：PR #324（head `5b23abb7491b62c9c5fb146d2bcce15cacdbf8a7`，base=main）——swag 重生成三件套 + 两文件 gofumpt，零业务/schema/路由/契约语义变化。
+- **PR #324 全量 CI（远端实测 20 项）**：Lint / Build / Test / Frontend / Ent generated code drift / Swagger Docs Freshness / Fresh install / GA Gate / Version Truth / 安全守卫 全 `pass`；2 项 `skipping`（Deploy GitHub Pages / Go Security Scan，非 required）。`mergeable=MERGEABLE`、`base=main`、`mergeStateStatus=BLOCKED` **仅因 `required_approving_review_count=1` 而 GitHub 禁自批**。
+- **状态变更（本轮新发现，纠正旧文档）**：`v1.6.74` tag **现已存在**（`0def79cfc9df7e9e3fea927818dc1c981a8bd68b`，annotated `371e38efc`），PR #324 上 `Version Truth` 已 `pass`。旧审计 §22 / QA-0347 记载的「tag 仍未创建 → Version Truth 必然红」已过时——该子问题已闭合。
+
+### 31.4 在途 PR CI 假绿量化（审批顺序的可操作依据）
+
+| PR | Lint | Build/Test | Swagger | 判读 |
+|:---|:---:|:---:|:---:|:---|
+| #324 | pass | pass/pass | pass | **唯一四项全绿**，应先合并 |
+| #331 | pass | pass/pass | fail | rebase 到新基线后 Swagger 才转绿 |
+| #332 | fail | skipped/skipped | fail | 旧基线，Lint 连坐致 Build/Test「没跑」≠pass |
+| #320/#322/#326/#329 | 基线红 | skipped | fail | 同上，需 #324 合并后逐个 rebase 重跑 |
+
+判据重申：`skipped ≠ pass`，是「没跑」；`backend-ci.yml` 的 `needs: lint` 让 main 基线红连坐所有旧基线 PR 的 Build/Test。审批顺序：**#324 先合并 → 其余 rebase 重跑 CI → 逐个审批**（本轮无人审批授权，未合并任何 PR）。
+
+### 31.5 测试报告（PASS / FAIL / BLOCKED / NOT_RUN 分离）
+
+| 项 | 状态 | 证据 |
+|:---|:---:|:---|
+| 本轮九方向源码核验 | PASS | 31.2 表格，逐条回 `origin/main` |
+| PR #324 全量 CI | PASS | 远端 20 项 pass，Lint/Swagger/Test/Build/Ent/Version Truth 齐绿 |
+| QA-0341 三回归 | PASS | `ticket_service_test.go:1645/1662/1694` 在 main |
+| 本地 gofumpt v0.7.0 核验 | PASS | 同 CI pinned 版本，复现 Lint 红的两文件形态 |
+| 真实 PG / Playwright E2E | NOT_RUN | 无部署授权、prod 旧镜像；不伪造 E2E |
+| 合并后最新 main 复跑两红转绿 | BLOCKED | 需人工审批合并 #324 后在本机/CI 复核（PR head 绿 ≠ main 绿） |
+| main 双红当前是否消除 | FAIL | 截至本轮复核 main 仍红；修复在 #324 未合并 |
+
+### 31.6 安全检查 / 数据库兼容性 / 未解决 / 下一轮建议
+
+- **安全检查**：本轮零业务代码变更。远端 `Secret Detection` / `Trivy` / `Go Vulnerability Check` / `NPM Security Audit` / `Dependency Review` 在 #324 head 全 pass。
+- **数据库兼容性**：本轮零 schema/迁移变更；#324 亦为零 schema 变更（生成物 import 分组 + swagger 文档）。回滚点 `8f6f90c11`。
+- **未解决**：① main 双红未消除（等 #324 审批）；② 10+ PR 待人工审批（瓶颈是流程非缺功能）；③ QA-0341 优先级矩阵 / QA-0353 幂等键语义待产品拍板；④ 场景 A–L E2E 需 prod 重建 + 部署授权。
+- **下一轮建议**：① #324 人工审批合并后在最新 main 复核 Lint + Swagger 转绿（唯一交付瓶颈）；② 其余 PR 按 31.4 顺序 rebase 重跑；③ QA-0366 已由 #335 覆盖，避免重复认领；④ 待产品拍板后再动 QA-0341/0353。
+
+---
+
+## 32. 全量现状审计 + 交付级 P0（main 双红）复现与修复归属核验（V6.1 r126，基准 `origin/main = 8f6f90c11`，2026-12-19）
+
+> 本节为自动化轮次产出。基准 `origin/main = 8f6f90c11006b0a065b7a0031e25f3d36642846e`（本轮 `git fetch` 后未推进）。隔离树 `.worktrees/r126-audit-20261219`（建在主树工作区内，避开 `/private/tmp` 清理坑），账本 `2026-12-19-r126-audit`。主树 HEAD `4bc700348` + 他人 WIP 全程只读未碰；并行 v59/v60/v61 集成线正在处理 PR 冲突矩阵/Changie 分片，其工作树未触碰。**本轮零业务代码 / schema / 迁移 / 路由 / 权限码 / API / 前端变更。**
+
+### 32.1 审计方法（遵守「不虚构、不采信文档声明、回源码核验」）
+
+1. **远端事实源优先**：`gh api actions/runs`、`gh pr checks`、`gh pr list` 取 main CI 与 PR 真实结论，不读工作树状态代替 CI 结论。
+2. **回 `origin/main` 源码逐条核验**四大历史业务 P0 是否仍成立（用 `git grep origin/main`，不照搬历史文档「已修复」声明）。
+3. **CI 同源复现**：直接读 CI job 日志逐字定位失败文件/路径，并在隔离树 `grep`/`ls` 交叉确认，避免 `::error::` 脚本回显误判。
+4. **认领差集**：全 worktree 列表 + 开放 PR 列表交叉，确认候选缺口是否已被在途分支认领，避免重复认领。
+
+### 32.2 九大方向与 12 项架构问题核验结论（回 `origin/main` 源码）
+
+| 方向 / 问题 | 结论 | 关键证据（`origin/main` 源码 / 远端事实） |
+|:---|:---:|:---|
+| 前后端目录与模块边界 | PASS | `handlers/<domain>/` 垂直切片为唯一路由目标；`internal/services/` 棘轮只降不升（`shared_services_go_files` 基线 388） |
+| Ent Schema/Migration/Seed/Repo/Service/Handler 职责 | PASS | Schema 仅 DSL 声明、迁移走 SQL；`go test ./internal/layering/` 守卫在位 |
+| Next.js 路由/组件/状态/API Client/权限 | 在途认领 | 前端 API 对齐后端路由真源；已修三连见下「读面富化」行 |
+| 工单与工作流状态机 | PASS | `handlers/ticket/service.go:267/274/297` `Update→applyUpdate` 按状态变化分派 `UpdateTicketWithTxHook` + 同事务 `terminateWorkflowTx`/`RecordResolutionTx`/`ReopenTx`（:319/:331/:347） |
+| 租户/组织/用户/角色/权限/菜单关联 | PASS（读面富化在途） | 授权统一入口 `AuthorizeResourceForRole` + `RequirePermission`；跨租富化修复见 #320/#322/#327/#328/#329 |
+| CMDB 统一 CI 模型与关系 | 在途认领 | `ci_types.attribute_schema` 为属性模板权威载体（QA-0332 已翻案 RUNTIME_VERIFIED）；v53  enrichment sweep 在途 |
+| 初始化/版本升级/默认数据 | PASS | `fresh-install-gate` run `50401109516` success；102 迁移 + 基线数据齐备；幂等可重复执行 |
+| 自动化测试/CI/容器/部署 | **交付级 P0 红（见 §32.3）** | main 两条 required check 红；修复在 #324 |
+| AI Agent/LLM/工具调用/审计/审批 | PASS | `handlers/ai/handler.go:60 ExecuteTool` 走身份+RBAC+审批快照 CAS；`investigation.go:22` 每步 Gate 2 工具级 RBAC + 审计；写工具 `!ReadOnly` 强制审批流 |
+| Handler 直接操作 DB | PASS | 事务内写统一 `tx.Client()`；无裸 handler 直写绕过 service |
+| 业务逻辑分散 | PASS | 棘轮约束；`internal/services/` 顶层禁增 |
+| 前端状态枚举与后端不一致 | 在途认领 | on-call 回执 JSON camelCase 契约已修（QA-0333/#319）；其余经前端 API 真源对齐 |
+| 权限判断只在前端 | PASS | `middleware/rbac.go` `RequirePermission`/`AuthorizeResource` fail-closed；`permissions/PUT/:id`、`DELETE/:id` 带 `RequirePermission("role","write")` 且在 tenant 审计组内（`common_system_routes.go:173-174`） |
+| 重复实现租户过滤 | PASS | 收敛为共享判定（如 `scopedCreator` 家族），在途 PR 逐个收敛读面 |
+| 事务边界不明确 | PASS | `UpdateTicketWithTxHook` / `RecordResolutionTx` 等同事务原语 |
+| 工作流与工单状态分别更新 | PASS | 同事务副作用（见状态机行），非两次独立更新 |
+| Ent 全量生成耗时 | PASS | 增量方案在位；`entgen.sh --check` 0 漂移；C.6.4 棘轮护栏 |
+| 迁移与初始化数据耦合 | PASS | 迁移与 seed 分离；fresh-install-gate 验证空卷首装 |
+| API 错误结构不统一 | 在途认领 | QA-0360 登录基础设施故障 503 在 #332；业务错误 409/500 语义已分层 |
+| 缺领域事件/异步可靠性 | PASS | `notification_outbox.go` + `operationalcommand.IdempotencyKey` 幂等键 + `:retry:` 重投去重（delivery_handler.go:284/298/355） |
+| AI 结果绕过权限/审批 | PASS | 写工具强制审批；`ExecuteTool` 快照 CAS；审批人须持目标工具 `resource:action`（handler.go:1569） |
+
+**核验结论：业务功能类 P0 = 0。** 唯一开放交付级 P0 为 §32.3 的 main 双红。
+
+### 32.3 真实 P0/P1 问题清单与修复依赖关系
+
+**交付级 P0（唯一，影响商业交付最大）— main 两条 required check 红，阻塞全部 17 个在途 PR：**
+
+1. `backend-ci/Lint` 红：job `154261123853` 日志逐字 → `gofumpt v0.7.0` 判两文件未格式化：`handlers/ai/conversation_tenant_guard_test.go`、`internal/services/report_export_service.go`。因 `backend-ci.yml` 的 `needs: lint`，连带 `Build`/`Test`/`Ent drift`/`Dependency Review` 全部 **SKIPPED（不是 PASS）**。本轮隔离树已 `ls` 确认两文件存在、CI job `155555506685`（#337 同源）日志逐字复现同一失败。
+2. `api-contract-check/Swagger Docs Freshness` 红：源码注解/路由已统一为 `@Router /api/v1/tickets/analytics/export`（`handlers/analytics/handler.go:38`、`router/ticket_routes.go:304`），但提交文档停在旧路径 `/api/v1/analytics/export`（`itsm-backend/docs/swagger.json:146`、`docs.go:153`）；CI 重生成后 `git diff --exit-code` 判漂移。
+
+**复现 → 修复 → 测试 → PR 归属核验：** 该 P0 的完整闭环**已由 PR #324（`fix/v4-r108-main-ci-red`，head `5b23abb74`）完成**——本轮远端实测 #324 为 **28 pass / 2 skip / 0 fail**，`Lint`/`Build`/`Test`/`Frontend`/`Swagger Docs Freshness` 全 SUCCESS，`MERGEABLE`、`base=main`。修复内容：swag 重生成三件套（仅旧路径→新路径一处，`+N/−N` 对称）+ 两文件 gofumpt 格式化，零业务/schema/路由/契约语义变化；r122 已证三件套与生成器权威输出 `cmp` 逐字 MATCH。
+
+**依赖链（合并顺序）：**
+```
+#324（解锁 required check，唯一前置）
+   └─→ 其余 16 PR 需先 rebase 到 #324 合并后的新 main 并重跑 CI
+         ├─ 跨租富化族 #320/#322/#327/#328/#329（结构性同锚点冲突，合并保留双方段末条目）
+         ├─ 功能修复 #325/#332/#335/#337/#338（#337/#338 有 PR 自身或基线红，逐个取证）
+         └─ 文档族 #326/#330/#333/#334/#336（重复维护，交人工决定合并/关闭/延后）
+```
+
+**开放 P1（均已被在途工作树/PR 认领，非干净可切片）：** QA-0364（事件转问题幂等，#337）、QA-0366（关单写活动历史，#335）、QA-0360（登录 503，#332）、QA-0363（Go 质量门禁，#331）、QA-0358（唯一约束 500→409，r120 worktree）、QA-0359（compose 容器名可覆盖，r118 worktree）、QA-0352/0350/0351/0345/0346（跨租富化族）、PIR reviewer（r126 worktree）、enrichment sweep（v53 worktree）、Changie 分片（v57/#338）。
+
+**产品决策项（不擅自开发）：** QA-0341（优先级矩阵是否启用）、QA-0353（工单创建幂等键语义，可能触及 schema，违反「存量 schema 不动」）。
+
+**需部署授权的验收项：** 场景 A–L E2E、QA-0364/0357 真实 PG 与 BPMN 全生命周期（保持 NOT_RUN，不虚报）。
+
+### 32.4 本轮为何不新建代码修复 PR / 新建审计 PR（遵循任务书约束）
+
+1. **P0 已清空且唯一交付级 P0 已有完整修复 PR（#324）**：任务书要求「完成复现、修复、测试和 PR」，但该 P0 的复现/修复/测试/PR 四步已全部完成并实测全绿。重复造一个等价 PR 只会增加在途积压，违背「避免无依据代码改动 / 不虚构问题」。
+2. **在途 PR = 17，远超「≤3」红线**：并行 v59 报告实测共享文档冲突率 71.43%（CHANGELOG 42 对、defect-backlog 46 对、product-audit 15 对），并明确建议「在此之前不新建重复 PR/迁移 PR/审计文档 PR」。本轮若再建一个纯审计文档 PR，会使冲突率进一步上升，与「提升商业交付能力」目标相反。
+3. **无干净、未认领、可独立切片的业务 P0/P1**：所有候选均被在途 worktree/PR 认领，或属产品决策/需部署授权。按 r101/r122/r123/r125 一贯判据——「任务书要求完成 P0 修复但 P0 已清空时，正解是诚实审计 + 不虚构」。
+
+因此本轮产出审计报告（本节）+ 每日报告，**不新建 PR、不合并、不部署、不打 tag、不迁移**。修复 PR 仍指向 #324，待人工审批。
+
+### 32.5 测试报告（口径：PASS / FAIL / BLOCKED / NOT_RUN）
+
+| 项 | 方法 | 结果 | 证据 |
+|:---|:---|:---:|:---|
+| main CI `backend-ci/Lint` | 远端 CI 实证 | **FAIL（基线既有）** | run 50040502265 / job 154261123853；两文件 gofumpt 漂移，本轮隔离树逐字复现 |
+| main CI `api-contract-check/Swagger` | 远端 CI 实证 | **FAIL（基线既有）** | 旧 `/api/v1/analytics/export` 在 swagger.json:146 / docs.go:153；源码注解已新路径 |
+| 其余 main 工作流（ga-gate/frontend-ci/pg-integration-guard/fresh-install-gate/docs-gate/test-coverage-guard/Security Scan） | 远端 CI 实证 | **PASS** | 同 SHA `8f6f90c11` 全 success；非交付门禁 `Update Star History` failure 不计 |
+| #324 修复 PR 全量检查 | 远端 CI 实证 | **PASS（28 pass/2 skip）** | head `5b23abb74`，Lint/Build/Test/Frontend/Swagger 全 SUCCESS，MERGEABLE |
+| #337（新 PR）Lint/Swagger 红归因 | job 日志逐字 | **FAIL（继承基线，非 PR 引入）** | job 155555506685 同为两文件 gofumpt；Swagger 同旧路径；Build/Test 因 `needs: lint` SKIPPED |
+| 业务 P0 回源码核验（状态机/AI 审批/BPMN 发起人/初始化） | `git grep origin/main` | **PASS** | 见 §32.2 表；BPMN `workflow.go:577-599` + `instance_tasks_and_start_owner_test.go:22/86` |
+| 权限写路径审计覆盖 | `git grep origin/main` | **PASS** | `permissions/PUT|DELETE/:id` 带 `RequirePermission("role","write")`，位于 tenant 审计组；AuditMiddleware 覆盖写操作（audit.go:194+） |
+| 本地 go test 受影响包 | — | **NOT_RUN** | 本轮零业务代码变更，远端同 SHA CI 已给等价结论 |
+| 真实 PG / Playwright E2E（场景 A–L） | — | **NOT_RUN** | 分支未部署、需独立隔离栈与授权；不虚报 |
+| 合并后新 main CI 转绿 | — | **BLOCKED** | 需人工审批合并 #324 后在新 SHA 复核（PR head 绿 ≠ main 绿） |
+
+### 32.6 安全检查结果
+
+- 敏感信息扫描：0（本轮仅写审计文档，未新增凭据/token/口令常量）。
+- 未合并、未自批、未 push、未 force-push、未关闭 PR、未改分支保护、未打 tag、未部署、未清理他人 worktree/容器。
+- 数据库兼容性：本轮零 schema / 迁移 / 数据变更，N/A。
+
+### 32.7 未解决问题与下一轮建议
+
+1. **（唯一最高价值，人工）审批并合并 #324**，随后在**合并后的新 main SHA** 上确认 `Lint`/`Build`/`Test`/`Frontend`/`Swagger Docs Freshness` 实际转绿（`Build`/`Test` 不得仍 SKIPPED）。这是所有在途 PR 解阻与进入真实验收的前置。
+2. 按「保留双方共享文档段末条目」策略串行合并其余 PR；#337/#338 先由作者处理自身/基线红并重跑 CI。
+3. 人工决定 5 个重复审计文档 PR（#326/#330/#333/#334/#336）合并/关闭/延后，并决定是否授权 Changie 分片迁移。
+4. QA-0341（优先级矩阵）、QA-0353（幂等键语义）待产品拍板。
+5. 场景 A–L E2E、QA-0364/0357 真实验收需 prod/隔离栈重建 + 部署授权，授权前保持 NOT_RUN。
+
+---
+
+## 33. 全量现状审计 + 场景三商业验收（V6.2 r128，基准 `origin/main = 8f6f90c11`，2026-12-19）
+
+> 本节为自动化轮次产出。基准 `origin/main = 8f6f90c11006b0a065b7a0031e25f3d36642846e`（本轮 `git fetch` 后仍未推进）。主树 HEAD `4bc700348`（他人 r116 未推）+ 他人 bpmn 域 WIP 全程只读未碰。**本轮零业务代码 / schema / 迁移 / 路由 / 权限码 / API / 前端变更**；复用已存在的 `itsm-accept-*` 栈做只读+受控写入验收，未创建/重启/清理任何容器。文档增量追加到既有纯文档 PR #336（不新开第 19 个审计 PR，遵守在途 PR ≤3 治理红线）。
+
+### 33.1 本轮真实状态（远端事实源，不照搬历史）
+
+| 项 | 取证 | 结论 |
+|:---|:---|:---|
+| `origin/main` | `git fetch` 后仍 `8f6f90c11`，本地 main 领先 1（他人 r116 未推） | 未推进 |
+| 开放 PR | `gh pr list` = **18**（新增 #339 PIR 审查人 / #340 认领互斥），全部 `MERGEABLE` | 远超 ≤3 红线，BLOCKED 仅因禁自批 |
+| Open Issue | `gh issue list --state open` = `[]` | 0 |
+| main 两红 | `backend-ci` run 50040502265、`api-contract-check` run 50040502419 仍 failure，head 均 `8f6f90c11` | 未消除 |
+| 修复归属 | PR #324 head `5b23abb74` 的 30 项 check：**29 SUCCESS / 1 SKIPPED（Go Security Scan）**，Lint / Build / Test / Swagger Docs Freshness / Frontend / Version Truth 全 success | 修复就绪、全绿、待人工审批 |
+
+**唯一交付级 P0（main 双红）的复现、修复、测试、PR 四步已在 #324 完成**；本轮不重复修、不自批、不合并。
+
+### 33.2 候选缺口逐条回源码核验（不虚构 P0）
+
+| 候选 | 源码核验（origin/main） | 结论 |
+|:---|:---|:---|
+| 读面富化裸 `User.Get` 家族 | `ticket_attachment` / `ticket_comment` / `ticket_rating` / `ticket_view` 的裸 Get 仍在 origin/main——因修复 PR #327/#328/#329/#322 均未合并；`auth/*` 与 `common/service.go:338 GetUserTenants` 用自身 userID 查自身，非越权 | 已认领 / 非缺陷 |
+| QA-0337 BPMN 审计跨租实例反推 | `internal/services/bpmn_audit_service.go` 已改为 `processinstance.TenantID(task.TenantID)` + `processdefinition.TenantID(task.TenantID)`，审计 TenantID 取自 task.TenantID | **已修**（在途文档分支仅为历史记录） |
+| 任务书 3.1"处理人离职或禁用" | live 三路径均带 `ActiveEQ(true)`：`ValidateAssignee`（单笔分派+批量，被 `AssignTicketWithWorkflowAdvance` 调用）、`validateCreateTicketReferences`（创建）；`TicketCoreService.validateAssignee`（无 active）仅 `NewTicketCoreService` 定义、**全仓无调用点 = 死代码** | 链路闭合，非缺口 |
+| CMDB CI 类型白名单 | `dto.CreateConfigurationItemRequest.Type` 有 `oneof=server database application network storage`，但 live 创建走 `dto.CreateCIRequest`（`ciTypeId` 动态引用），**不受该白名单约束**；旧的 5 类 DTO 非 live 路径 | 非缺陷 |
+| 工业设备 CI 能力 | seeder `industrialEquipmentAttributeSchema` 覆盖设备编号/厂商/位置/运行状态/维保计划；验收栈 14 类 CI 类型含 `industrial_equipment`（id=13） | 真实存在（见 §33.3 实测） |
+
+**结论：业务 P0 = 0，无干净、未认领、可复现的 P0/P1。** 按历史判据（r101/r122），P0 已清空时不制造无依据代码改动。
+
+### 33.3 场景三商业验收：制造企业设备维护（历史 NOT_RUN → 本轮 6/6 PASS）
+
+复用 `itsm-accept-*` 栈（7 healthy，后端 `18090`），httpOnly cookie 认证（非 Bearer），写操作前重取 CSRF token（历史 r113 判据）。模拟适配器明确标记——**不假设存在真实 MES/PLC/机器人接口**。证据 `output/acceptance-v62/industrial-device-scenario.sh` + `output/acceptance-v62/*.json`。
+
+| 检查 | 判据 | 结果 | 证据 |
+|:---|:---|:---:|:---|
+| 管理员登录 | `POST /api/v1/auth/login` tenantCode=default | PASS | 200，httpOnly cookie |
+| 工业设备 CI 类型存在 | `GET /api/v1/configuration-items/types` 含 `industrial_equipment` | PASS | 14 类，id=13 |
+| 创建工业设备 CI | `POST /api/v1/cmdb/cis` ciTypeId=13 + 扩展属性 | PASS | 200，ciId=4 |
+| 扩展属性回读 | `GET /api/v1/cmdb/cis/:id` 的 attributes.asset_code / operating_status | PASS | 逐字匹配 |
+| 影响分析 | `GET /api/v1/cmdb/cis/:id/impact-analysis` | PASS | 200 |
+| 变更历史 | `GET /api/v1/cmdb/cis/:id/history` | PASS | 200 |
+
+**验收过程三次失败均为脚本/数据问题、非产品缺陷，逐条归因（不掩盖、不误报）：**
+1. 首轮 403 `CSRF token missing` → 契约（写前须取 `GET /api/v1/csrf-token` 的 `data.csrfToken`），非缺陷；
+2. 类型判断 FAIL → 脚本误按 `code` 字段匹配，实际字段为 `name`，修正后 PASS；
+3. 创建 500（5001）→ 我用了固定 `serialNumber=SN-13` 触发唯一约束 `configurationitem_tenant_id_serial_number` 冲突，改唯一序列号后 PASS。**该 500 同时是 QA-0358（唯一约束冲突应返回 409 而非 500）在 CMDB 创建路径的二次复现**——已有 r120 worktree 认领，非本轮新缺陷。
+
+测试后我创建的两条 `CNC-ACCEPT-*` 模拟 CI 已通过 API DELETE 退役为 `status=retired`（生命周期软退役，非物理删除，符合"禁止直接删除生产数据"纪律），栈恢复干净。
+
+**测试报告（PASS/FAIL/BLOCKED/NOT_RUN 区分）：** 场景三 6 PASS / 0 FAIL / 0 BLOCKED；场景二（物流仓储运维，WMS/输送线 CI）NOT_RUN——需明确标记的模拟适配器与独立环境，本轮未取得 WMS 接口授权，不假设其存在；真实 PG 隔离测试与 Playwright E2E 沿用历史证据，本轮零业务变更不重跑。
+
+### 33.4 未解决问题与下一轮建议
+
+1. **（唯一最高价值，人工）审批并合并 #324**，随后在合并后的新 main SHA 上确认 `Lint`/`Build`/`Test`/`Frontend`/`Swagger Docs Freshness` 实际转绿（Build/Test 不得仍 SKIPPED）。18 个在途 PR 全卡在审批，瓶颈是流程非功能。
+2. QA-0358（唯一约束 500→409）在 CMDB 创建路径二次复现，已由 r120 worktree 认领——合并时确认其覆盖面含 `configuration_items`。
+3. 场景二 E2E 需授权模拟适配器 + 独立环境；场景 A/B/D–L E2E 与七角色闭环需 prod 重建授权，授权前保持 NOT_RUN。
+4. QA-0341（优先级矩阵）、QA-0353（幂等键语义）待产品拍板；5 个重复审计文档 PR（#326/#330/#333/#334/#336）待人工决定合并/关闭。
