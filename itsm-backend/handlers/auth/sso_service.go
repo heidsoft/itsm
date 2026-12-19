@@ -560,7 +560,6 @@ func (s *SSOService) checkEmailDomain(provider *ent.SSOProvider, email string) e
 
 // upsertIdentity 写入或刷新绑定（同一用户+提供方只保留一条）。
 func (s *SSOService) upsertIdentity(ctx context.Context, provider *ent.SSOProvider, userID int, identity *oidcIdentity) (*ent.SSOIdentity, error) {
-
 	existing, err := s.client.SSOIdentity.Query().
 		Where(ssoidentity.TenantIDEQ(provider.TenantID), ssoidentity.UserIDEQ(userID), ssoidentity.ProviderIDEQ(provider.ID)).
 		Only(ctx)
@@ -585,7 +584,6 @@ func (s *SSOService) upsertIdentity(ctx context.Context, provider *ent.SSOProvid
 }
 
 func (s *SSOService) touchIdentity(ctx context.Context, provider *ent.SSOProvider, userID int, identity *oidcIdentity) error {
-
 	_, err := s.client.SSOIdentity.Update().
 		Where(ssoidentity.TenantIDEQ(provider.TenantID), ssoidentity.ProviderIDEQ(provider.ID), ssoidentity.UserIDEQ(userID), ssoidentity.SubjectEQ(identity.Subject)).
 		SetLastLoginAt(time.Now()).
