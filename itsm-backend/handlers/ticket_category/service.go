@@ -9,6 +9,7 @@ import (
 
 	"itsm-backend/common"
 	"itsm-backend/ent"
+	"itsm-backend/ent/department"
 	"itsm-backend/ent/processdefinition"
 	"itsm-backend/ent/ticket"
 	"itsm-backend/ent/ticketcategory"
@@ -68,6 +69,11 @@ func (s *TicketCategoryService) CreateCategory(ctx context.Context, req *CreateC
 		create.SetWorkflowDefinitionKey(*req.WorkflowDefinitionKey)
 	}
 	if req.DepartmentID != nil && *req.DepartmentID > 0 {
+		// QA-0345: 所属部门是请求体可控的外键引用，写入前必须确认其属于请求租户
+		// 且未软删，否则会把分类挂到他租部门造成跨租引用与数据归属错乱。
+		if err := s.validateDepartment(ctx, req.TenantID, *req.DepartmentID); err != nil {
+			return nil, err
+		}
 		create.SetDepartmentID(*req.DepartmentID)
 	}
 
@@ -243,6 +249,10 @@ func (s *TicketCategoryService) UpdateCategory(ctx context.Context, id int, req 
 	}
 	if req.DepartmentID != nil {
 		if *req.DepartmentID > 0 {
+			// QA-0345: 与创建路径同口径——更新时写入的部门引用必须属于请求租户。
+			if err := s.validateDepartment(ctx, tenantID, *req.DepartmentID); err != nil {
+				return nil, err
+			}
 			update.SetDepartmentID(*req.DepartmentID)
 		} else {
 			update.ClearDepartmentID()
@@ -282,6 +292,26 @@ func (s *TicketCategoryService) validateWorkflowKey(ctx context.Context, tenantI
 	}
 	if !exists {
 		return common.NewValidationError("工作流不存在、未激活或不属于当前租户", nil)
+	}
+	return nil
+}
+
+// validateDepartment 确认请求体提供的所属部门属于当前租户且未软删。
+// 与 validateWorkflowKey 同构：department_id 是请求体可控的外键引用，
+// 若只靠数据库外键，跨租户但真实存在的部门仍会通过（外键只校验存在性，
+// 不校验租户归属），因此必须在写入前按 ID + 租户显式校验。查询失败 fail-closed。
+func (s *TicketCategoryService) validateDepartment(ctx context.Context, tenantID, departmentID int) error {
+	exists, err := s.client.Department.Query().
+		Where(
+			department.ID(departmentID),
+			department.TenantID(tenantID),
+			department.DeletedAtIsNil(),
+		).Exist(ctx)
+	if err != nil {
+		return fmt.Errorf("验证所属部门失败: %w", err)
+	}
+	if !exists {
+		return common.NewValidationError("所属部门不存在或不属于当前租户", nil)
 	}
 	return nil
 }
