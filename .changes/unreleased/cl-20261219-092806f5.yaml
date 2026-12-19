@@ -1,0 +1,10 @@
+kind: Fixed
+body: 发布详情创建人/负责人姓名富化限定请求租户：跨租或已删除用户留空，不再显示他租用户姓名（QA-0368）。
+time: 2026-12-19T11:05:31.573195+08:00
+custom:
+    Breaking: "false"
+    Domain: reporting
+    ID: cl-20261219-092806f5
+    PR: '#341'
+    QA: QA-0368
+    Upgrade: ""

@@ -3,6 +3,13 @@
 > 任一强制门禁失败 → 版本不得标记为商业可交付。
 > 本表**不把「门禁脚本存在」等同于「门禁通过」**。
 
+## r127（2026-12-19）门禁快照（QA-0368 隔离树）
+
+- **Gate 1 代码质量**：目标用例修复前精确红 → 修复后 PASS；反向注入再精确红 → `cp`+`cmp` 逐字恢复；整包 `go test ./internal/services -count=1`、build、vet、pinned gofumpt v0.7.0、docs-gate `--strict` 见 `output/v53-r127-commercial-quality-report.md`（以报告实测值为准）。
+- **Gate 4 安全**：补发布详情读面跨租姓名富化单点（QA-0368）；不因单点转绿——两租户 IDOR 全矩阵、真实 PG 并发、Agent 工具越权仍未执行。
+- **Gate 2/3/5/6**：不变（领域逻辑未在隔离树做全量回归、场景 A–G / E2E / 空卷首装复跑 / 升级预检 / 备份恢复 / 客户验收均未执行）。
+- 交付口径：PR 已创建、未合并、未部署；main 两条 required check（Lint / Swagger Freshness）双红解阻依赖人工审批合并 #324，属用户自身动作，非本批引入。
+
 ## Gate 1 — 代码质量
 
 | 判据 | 可执行入口 | 本轮状态 |
