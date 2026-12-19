@@ -46,6 +46,11 @@ export interface ApiResponse {
  * 允许写入测试数据的目标：只有环回地址上的前端 dev 端口。
  * 刻意不含 `http://localhost`（:80）与 :8090——在本机它们分别指向 nginx→生产后端
  * 和生产后端直连端口，e2e 会建用户、建工单，绝不能落到那里。
+ *
+ * 端口判定为环回 3000–3999 段（而非仅 :3000/:3001 两个字面量）：本机多栈并存时
+ * e2e-isolated-stack 会分配高位端口（实测 r119l1=3016），字面量白名单会把
+ * 「有有效 proof 的一次性栈」误拒（L1 本地跑 11 例红）。段外端口仍被排除，
+ * proof（host 匹配 + 过期 + canary）仍是第二道授权闸。
  */
 const ALLOWED_TARGETS = new Set([
   'http://localhost:3000',
@@ -53,6 +58,9 @@ const ALLOWED_TARGETS = new Set([
   'http://localhost:3001',
   'http://127.0.0.1:3001',
 ]);
+const ALLOWED_LOOPBACK_HOSTS = new Set(['localhost', '127.0.0.1']);
+const ALLOWED_PORT_MIN = 3000;
+const ALLOWED_PORT_MAX = 3999;
 
 /** `scripts/e2e-isolated-stack.sh up` 写出的证明文件结构。 */
 interface StackProof {
@@ -148,9 +156,15 @@ export function isolatedBaseURL(): string {
   const normalized = raw.replace(/\/$/, '');
   const url = new URL(`${normalized}/`);
   const port = url.port || (url.protocol === 'https:' ? '443' : '80');
-  if (!ALLOWED_TARGETS.has(normalized) || port === '80' || port === '8090') {
+  const portNumber = Number(port);
+  const inLoopbackPortRange =
+    ALLOWED_LOOPBACK_HOSTS.has(url.hostname) &&
+    Number.isInteger(portNumber) &&
+    portNumber >= ALLOWED_PORT_MIN &&
+    portNumber <= ALLOWED_PORT_MAX;
+  if ((!ALLOWED_TARGETS.has(normalized) && !inLoopbackPortRange) || port === '80' || port === '8090') {
     throw new Error(
-      `PLAYWRIGHT_BASE_URL=${normalized} 不在一次性栈白名单里（仅允许环回 :3000/:3001）：拒绝向未知目标写测试数据`
+      `PLAYWRIGHT_BASE_URL=${normalized} 不在一次性栈白名单里（仅允许环回 :3000-:3999）：拒绝向未知目标写测试数据`
     );
   }
   if (proofCache?.baseURL === normalized) return normalized;
@@ -356,7 +370,11 @@ export async function openSession(username: string, password: string): Promise<A
 
       const body = await response.json().catch(() => ({}) as ApiEnvelope);
       const retryAfter = Number((body as { data?: { retryAfterSeconds?: number } }).data?.retryAfterSeconds ?? 0);
-      if (body.code === 2003 && retryAfter > 0) {
+      // 限流业务码是 4290（common/response.go RateLimitCode）；2003 是
+      // ForbiddenCode。曾按 2003 判断 → 重试分支永不触发，429 直接变成
+      // 登录失败（CI 首跑 11 例）。HTTP 429 兜底：即使 body 解析不到码，
+      // 状态码本身也足以认定限流。
+      if ((body.code === 4290 || response.status() === 429) && retryAfter > 0) {
         // 只重试一次并明确上限：限流窗口是 60 秒，无限等待只会把用例拖成超时。
         await rq.dispose();
         if (attempt === 0 && retryAfter <= 20) {
@@ -366,6 +384,18 @@ export async function openSession(username: string, password: string): Promise<A
         throw new RateLimitedError(
           retryAfter,
           `e2e 登录被限流（${username}）：${retryAfter}s 后重试。会话应命中缓存，连续出现说明一次性栈被重建或角色供给过多`
+        );
+      }
+      if (response.status() === 429) {
+        // 限流但拿不到 retryAfter：按默认窗口退避一次，仍失败则显式报限流。
+        await rq.dispose();
+        if (attempt === 0) {
+          await sleep(11 * 1000);
+          continue;
+        }
+        throw new RateLimitedError(
+          10,
+          `e2e 登录被限流（${username}）：429 且无 retryAfterSeconds，重试后仍失败`
         );
       }
       throw new Error(`e2e 登录失败 ${username}: ${response.status()} ${JSON.stringify(body)}`);

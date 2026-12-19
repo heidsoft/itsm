@@ -5,6 +5,8 @@
 
 import { test, expect } from '@playwright/test';
 
+import { loginAndReturn } from './auth-utils';
+
 test.describe('公开页面 - 无需认证', () => {
   test('should show login page', async ({ page }) => {
     await page.goto('/login');
@@ -19,15 +21,8 @@ test.describe('公开页面 - 无需认证', () => {
 
 test.describe('导航测试 - 需要登录', () => {
   test.beforeEach(async ({ page }) => {
-    // 登录
-    await page.goto('/login');
-    await page.waitForLoadState('domcontentloaded');
-    await page.waitForSelector('.ant-input, input.ant-input', { timeout: 15000 });
-    const inputs = page.locator('input.ant-input');
-    await inputs.nth(0).fill('admin');
-    await inputs.nth(1).fill('admin123');
-    await page.click('button[type="submit"]');
-    await page.waitForURL(/\/(dashboard|tickets|incidents)/, { timeout: 20000 });
+    // API 登录 + 会话缓存（表单 fill 硬编码 admin123 与栈口令不一致时整段超时）
+    await loginAndReturn(page);
   });
 
   test('should have sidebar navigation menu', async ({ page }) => {

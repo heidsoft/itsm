@@ -23,6 +23,7 @@ shell 脚本（5.11 例外，位于 `itsm-frontend/tools/check-antd-legacy.sh`�
 | 5.11 | Ant Design v4/v5 弃用 API 零新增（9 类，组件归属判定 + 基线棘轮） | `itsm-frontend/tools/check-antd-legacy.sh` | HARD（本地棘轮） | ❌（未接 CI） |
 | 5.13 | 事务内不得吞掉 `ent.IsConstraintError` 后继续执行 | `check-tx-constraint-swallow.sh` | **HARD** | ✅（backend-ci lint job） |
 | 5.14 | shell 中未加花括号的 `$VAR` 不得紧邻非 ASCII 字符（`set -u` unbound variable） | `check-shell-var-boundary.sh` | **HARD** | ✅（backend-ci lint job） |
+| 5.15 | 仓库级 Go 质量门禁：全模块（含 `itsm-agent/`、散落 `.go`）gofumpt/vet/build + Ent 生成一致性 + Swagger 再生成 diff | `check-repo-go-quality.sh` | **HARD** | ✅（backend-ci lint job，`--format-only`） |
 
 > 5.6–5.9 迁移自 2026-06-19 前端 UX Review 与 2026-07-01 系统功能评审结果（两份报告已随 2026-10 文档清理删除，原文可用 `git log --diff-filter=D -- docs/review` 取回）；对应的四个脚本从未落地，规则目前只以本文描述的形式存在。
 
@@ -45,6 +46,13 @@ shell 脚本（5.11 例外，位于 `itsm-frontend/tools/check-antd-legacy.sh`�
   run: |
     bash scripts/static-gates/check-list-envelope.sh
 ```
+
+2026-12-18（QA-0363 / V5.2 r119）新增第 4 条：**5.15 仓库级 Go 质量门禁**
+以 `bash scripts/static-gates/check-repo-go-quality.sh --format-only` 接入同一
+lint job，取代原 `cd itsm-backend && test -z "$(gofumpt -l .)"` 子树检查；同批
+push `paths:` 补含 `itsm-agent/**` 与 `scripts/**`。5.15 **不进 `run-all.sh`**
+（其模式分层 format/ent/swagger 与 run-all 的统一入口语义不同，本地全量入口是
+`make repo-go-gate`，快速入口 `make repo-go-gate-quick`）。
 
 `run-all.sh` 目前**没有任何 workflow 调用**，因此 5.1–5.4 只在本地执行（5.5 的判定逻辑
 本身在 `tests/contract` 里，随 backend-ci 的 `go test` 硬失败，脚本只是本地入口）。
@@ -572,3 +580,61 @@ ASCII 分隔符；输出文案零变化。本批一次清理 18 处 / 5 个脚�
 扫描文件数为 0 直接判守卫不可用（EXIT=2）；命中逐条打印 `file:line`，EXIT=1 阻断。
 接入 `scripts/static-gates/run-all.sh`（第 8 条）与
 `.github/workflows/backend-ci.yml` 的 lint job。
+
+---
+
+## 5.15 — 仓库级 Go 质量门禁（QA-0363）
+
+**问题**：backend-ci Lint 此前是 `cd itsm-backend && test -z "$(gofumpt -l .)"`，
+只检查后端子树。仓库有 **2 个 Go Module**（`itsm-backend/go.mod`、`itsm-agent/go.mod`，
+无 go.work）加 1 个模块外散落文件（`scripts/verify-acl-coverage.go`）——`itsm-agent/`
+与 `scripts/` 下的 `.go` 文件**永远不被 Lint 检查**；且 push `paths:` 不含这两个目录，
+不碰后端的提交连 Lint 都不触发。已致 5 个漂移文件潜伏 main 而 CI 绿（详见
+`docs/quality/defect-backlog.md` QA-0363）。
+
+**实现**：`scripts/static-gates/check-repo-go-quality.sh`，`set -euo pipefail`，
+macOS bash 3.2 兼容（无 `mapfile`）。执行流程：
+
+1. **模块发现**：`find` 全仓 `go.mod`（排除 `.git`/`node_modules`/`.worktrees`）+
+   模块外散落 `.go` 文件清单；**零模块发现 exit 1 拒绝空过**；
+2. **第三方排除**：仅按 `vendor/modules.txt` 标记排除 vendor 第三方包，
+   ent 生成包（在 `itsm-backend/ent/vendor` 内但属生成物）保持在检查范围内；
+3. **gofumpt 解析 fail-closed**：`GOFUMPT_BIN` 可注入（测试用），解析失败即退出，
+   不静默跳过；`gofumpt -l` 有输出（漂移）即失败——注意 `gofumpt -l` 自身漂移也
+   exit 0，所以判定靠输出非空而非退出码；
+4. **逐模块 + 散落文件**：格式检查（gofumpt）→ `go vet ./...` → `go build ./...`
+   （`--format-only` 模式跳过 vet/build 并打 `SKIP[explicit]`，绝不静默）；
+5. **Ent 一致性**（`--with-ent`）：`entgen --check`；**Swagger 一致性**
+   （`--with-swagger`）：再生成到临时目录 diff（不脏工作树）。
+
+**模式**：`--format-only`（CI Lint 用，只查格式）/ `--with-ent` / `--with-swagger`
+（本地全量，`make repo-go-gate`）。汇总行固定为
+`repo-go-gate: PASS modules=N format=PASS vet_build=... ent=... swagger=...`。
+
+**防假绿**：任一模块格式错误 → exit 1 并点名 `file:line`；工具不存在/崩溃 →
+fail-closed（不是 `|| true`）；检查行禁 `|| true`；退出码逐级传播
+（`set -euo pipefail`）。**不得**通过扩大排除范围、降低 gofumpt 版本（钉
+v0.7.0，与 CI go1.26.11 环境一致）或修改测试基线来获得绿。
+
+**守卫测试**：`scripts/__tests__/repo-go-quality.test.js`（9 例），由 backend-ci
+Lint job 的 `Repo quality gate guard self-test` 步执行：
+
+| # | 用例 | 期望 |
+|---|------|------|
+| 1 | 零模块 fixture | exit 1 拒绝空过 |
+| 2 | `GOFUMPT_BIN` 指向不存在路径 | fail-closed exit ≠ 0 |
+| 3 | 干净双模块 fixture | PASS |
+| 4 | **第二（非后端）模块**注入 `var n=1` 格式错 | 红且点名 `mod-b/pkg/util.go` |
+| 5 | 模块外散落 `tools/helper.go` 格式错 | 红 |
+| 6 | 编译错 | 退出码传播，输出含 `FAIL: build` |
+| 7 | backend-ci 接线契约 | 必须调 `--format-only`、不得回退 `cd itsm-backend` 子树、必须有守卫自测步 |
+| 8 | push `paths:` | 必含 `itsm-agent/**` 与 `scripts/**` |
+| 9 | 脚本文本契约 | `set -euo pipefail`、检查行无 `\|\| true` |
+
+用例 3–6 仅在检测到 Go 工具链时定义（backend-ci Lint job 必有 Go，判别力证明
+必跑；非静默 skip——文件头注释说明该前提）。
+
+**当前状态**：✅ 通过（2026-12-18 实测：红前置 5 文件 exit 1 → 修复后全仓
+格式 PASS；全量 format+vet+build 双模块 PASS 12m57s；守卫 9/9；全套件 161/161）。
+接入 `.github/workflows/backend-ci.yml` lint job 与 `docs-gate.yml` 的
+required 路径数组（改门禁脚本会触发 docs-gate）。

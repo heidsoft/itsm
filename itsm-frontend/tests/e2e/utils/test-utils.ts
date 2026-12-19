@@ -6,12 +6,29 @@
 import type { Page} from '@playwright/test';
 import { expect } from '@playwright/test';
 import { loginAndReturn } from '../auth-utils';
+import {
+  adminPassword,
+  cachedSession,
+  dropFixtureUser,
+  getFixtureUser,
+  openSession,
+  provisionRoleUser,
+  storeFixtureUser,
+} from '../harness';
 
 // Test user credentials from seed data (see itsm-backend/pkg/seeder/seeder.go)
+//
+// admin 口令优先读环境：seeder 的 admin 口令来自 ADMIN_PASSWORD env
+// （seeder.go:1046），E2E 栈（ga-gate / e2e-isolated-stack）注入的是
+// E2E_ADMIN_PASSWORD。兜底值是恒无效占位——未配 env 时登录必然 401，
+// 以 fail-closed 方式暴露配置缺失（历史教训：硬编码口令与栈口令不一致
+// 曾致 9 个登录 401，且该字面量属于已泄露凭据，禁止回填）。
+const ADMIN_PASSWORD_FALLBACK = 'e2e-admin-password-not-configured';
+
 export const TEST_USERS = {
   admin: {
     username: 'admin',
-    password: 'AdminProd2026!',
+    password: process.env.E2E_ADMIN_PASSWORD || process.env.ADMIN_PASSWORD || ADMIN_PASSWORD_FALLBACK,
     role: 'admin',
   },
   end_user: {
@@ -34,12 +51,68 @@ export const TEST_USERS = {
 
 export type TestUserRole = keyof typeof TEST_USERS;
 
+// ---------------------------------------------------------------------------
+// 非 admin 账号的动态供给
+//
+// 后端基线 seed 禁止固定口令演示账号（pkg/seeder/seeder_test.go 明确断言
+// user1/security1 等不被 seed），所以 TEST_USERS 里非 admin 的历史账号在
+// 任何按 seeder 起的栈里都不存在——CI 首跑 security.spec 2 例 401 即此因。
+// 与 fixtures/auth.ts 同一套 harness 供给：管理员经 POST /api/v1/users 建号
+// （权限走 roleIds），口令随机，结果按同一缓存 key 落盘，跨 spec/worker 复用，
+// 不重复堆用户。key 与 fixtures/auth.ts 的 ROLE_FIXTURES 对齐（user1/security1），
+// 两个入口供给的是同一个账号。
+// ---------------------------------------------------------------------------
+
+const UI_ROLE_SPECS = {
+  user1: { roleCode: 'end_user', prefix: 'e2e_user' },
+  security1: { roleCode: 'security_admin', prefix: 'e2e_sec' },
+} as const;
+export type UiRoleKey = keyof typeof UI_ROLE_SPECS;
+
+/** 取（必要时供给）一个可用于 UI 登录的非 admin 账号。 */
+export async function uiCredentials(key: UiRoleKey): Promise<{ username: string; password: string }> {
+  const stored = getFixtureUser(key);
+  if (stored) return { username: stored.username, password: stored.password };
+
+  const spec = UI_ROLE_SPECS[key];
+  const admin = await cachedSession('admin', () => openSession('admin', adminPassword()));
+  try {
+    const provisioned = await provisionRoleUser(admin, spec.roleCode, spec.prefix);
+    storeFixtureUser(key, {
+      username: provisioned.username,
+      password: provisioned.password,
+      roleCode: provisioned.roleCode,
+    });
+    return { username: provisioned.username, password: provisioned.password };
+  } catch (error) {
+    // 供给失败不能把坏缓存留给下个用例；限流除外（丢弃只会下次再撞一次）。
+    if (!(error instanceof Error && error.name === 'RateLimitedError')) dropFixtureUser(key);
+    throw error;
+  }
+}
+
+/** 角色 → 供给缓存 key（admin 不需要供给）。 */
+const ROLE_SUPPLY_KEY: Partial<Record<TestUserRole, UiRoleKey>> = {
+  end_user: 'user1',
+  security: 'security1',
+  agent: 'security1',
+};
+
 /**
  * Login as a specific role
+ *
+ * admin 走环境口令；其余角色用动态供给的真实账号（seeder 不 seed 固定口令
+ * 账号，直接填 TEST_USERS 的历史口令必然 401）。
  */
 export async function loginAs(page: Page, role: TestUserRole): Promise<void> {
-  const user = TEST_USERS[role];
-  await loginAndReturn(page, user.username, user.password);
+  if (role === 'admin') {
+    await loginAndReturn(page, 'admin', TEST_USERS.admin.password);
+    return;
+  }
+  const key = ROLE_SUPPLY_KEY[role];
+  if (!key) throw new Error(`角色 ${role} 没有供给映射`);
+  const creds = await uiCredentials(key);
+  await loginAndReturn(page, creds.username, creds.password);
 }
 
 /**

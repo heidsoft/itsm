@@ -1,9 +1,14 @@
 import { test, expect } from '@playwright/test';
 import { loginAndReturn } from './auth-utils';
+import { uiCredentials } from './utils/test-utils';
 
 test.describe('Security - 浏览器侧安全验证', () => {
   test('RBAC should block non-admin from admin pages', async ({ page }) => {
-    await loginAndReturn(page, 'employee', 'admin123');
+    // 非 admin 账号必须动态供给：seeder 只 seed admin，且禁止固定口令演示
+    // 账号（seeder_test.go）；'employee' 甚至不是合法角色（dto oneof 无此项），
+    // 硬编码登录必然 401（CI 首跑实测 2 例）。
+    const user = await uiCredentials('user1');
+    await loginAndReturn(page, user.username, user.password);
     await page.goto('/admin/users');
     await page.waitForLoadState('networkidle');
 
@@ -22,7 +27,8 @@ test.describe('Security - 浏览器侧安全验证', () => {
       };
     });
 
-    await loginAndReturn(page, 'end_user', 'admin123');
+    const user = await uiCredentials('user1');
+    await loginAndReturn(page, user.username, user.password);
     await page.goto('/tickets/create');
     await page.waitForSelector('form, [data-testid="ticket-form"]', { timeout: 15000 });
 
@@ -62,13 +68,17 @@ test.describe('Security - 浏览器侧安全验证', () => {
     await page.goto('/login');
     await page.waitForSelector('input.ant-input', { timeout: 15000 });
 
+    // 口令来自 env：断言「输入的口令不出现在 URL 里」必须用真实口令，
+    // 硬编码 admin123 既登不进（口令不对）也测不到真实登录路径。
+    const password = process.env.E2E_ADMIN_PASSWORD || process.env.ADMIN_PASSWORD;
+    if (!password) throw new Error('缺少 E2E_ADMIN_PASSWORD（或 ADMIN_PASSWORD）');
     const inputs = page.locator('input.ant-input');
     await inputs.nth(0).fill('admin');
-    await inputs.nth(1).fill('admin123');
+    await inputs.nth(1).fill(password);
     await page.click('button[type="submit"]');
     await page.waitForLoadState('domcontentloaded');
 
-    expect(page.url()).not.toContain('admin123');
+    expect(page.url()).not.toContain(password);
     expect(page.url()).not.toMatch(/password=/i);
   });
 });

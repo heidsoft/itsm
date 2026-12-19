@@ -9,7 +9,8 @@ name: backend-ci
 #   This workflow file is itself in the push path filter, so changing the
 #   trigger still gets a backend CI run on the merge push.
 # Checks:
-#   - gofumpt formatting
+#   - repo-level Go format gate (QA-0363: all modules + loose .go files, not
+#     just the itsm-backend subtree)
 #   - staticcheck with the project Go version
 #   - backend build
 #   - backend tests with coverage
@@ -20,6 +21,10 @@ on:
     branches: [main, develop]
     paths:
       - 'itsm-backend/**'
+      # QA-0363: these trees hold Go code that was previously outside every
+      # Lint gate (itsm-agent) or only self-triggered (scripts/*.go).
+      - 'itsm-agent/**'
+      - 'scripts/**'
       - 'Makefile'
       - '.github/workflows/backend-ci.yml'
   # No path filter: required checks must report on every PR (see header).
@@ -88,13 +93,17 @@ jobs:
         run: echo "$(go env GOPATH)/bin" >> "$GITHUB_PATH"
 
       - name: Check formatting
-        run: |
-          cd itsm-backend
-          test -z "$(gofumpt -l .)" || {
-            echo "::error::Run 'gofumpt -w .' to fix formatting"
-            gofumpt -d .
-            exit 1
-          }
+        # QA-0363: repo-level gate — discovers every Go module (itsm-backend,
+        # itsm-agent) plus loose .go files (scripts/), so a format error in ANY
+        # supported module fails this required check. Fail-closed: missing
+        # gofumpt or zero discovered modules exits non-zero.
+        run: bash scripts/static-gates/check-repo-go-quality.sh --format-only
+
+      - name: Repo quality gate guard self-test
+        # Proves the gate above actually discriminates: a fixture module with a
+        # format error must make the gate fail. Runs here (toolchain present)
+        # because the docs-gate runner has no Go toolchain.
+        run: node --test scripts/__tests__/repo-go-quality.test.js
 
       - name: Warm up Go build cache
         # staticcheck uses `go/packages.Load` which resolves the import graph

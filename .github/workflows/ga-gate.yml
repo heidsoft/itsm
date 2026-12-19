@@ -11,6 +11,9 @@ on:
       - 'docker-compose.dev.yml'
       - 'Makefile'
       - 'scripts/smoke-test.sh'
+      - 'scripts/e2e-layer-run.js'
+      - 'scripts/e2e-layers.json'
+      - 'scripts/e2e-isolated-stack.sh'
       - '.github/workflows/ga-gate.yml'
   push:
     branches: [main]
@@ -20,6 +23,9 @@ on:
       - 'docker-compose.dev.yml'
       - 'Makefile'
       - 'scripts/smoke-test.sh'
+      - 'scripts/e2e-layer-run.js'
+      - 'scripts/e2e-layers.json'
+      - 'scripts/e2e-isolated-stack.sh'
       - '.github/workflows/ga-gate.yml'
   workflow_dispatch:
 
@@ -107,6 +113,48 @@ jobs:
             itsm-frontend/playwright-report/ticket-type-full-chain/
             itsm-frontend/test-results/ticket-type-full-chain/
             itsm-frontend/test-results/ticket-type-full-chain.xml
+          retention-days: 14
+          if-no-files-found: warn
+
+      # V5.2 r119：E2E 三层体系的 L1 PR Smoke（13 spec = Smoke 9 + 高风险
+      # 关键安全 4，分级真相源 scripts/e2e-layers.json）。防假绿：预期未执行
+      # → 退出码 2（BLOCKED）绝不计 PASS；retries=0 由
+      # playwright.layer.config.ts 钉死，flaky 以失败露出。
+      #
+      # 栈由 make dev-start-docker 起（非 e2e-isolated-stack.sh up），但
+      # ITSM_E2E_ISOLATED_STACK=1 时 harness 硬要求 proof 文件（首跑实测
+      # 12 个测试因缺 proof 全红）。prove 对既有栈补跑 canary 三步写路径
+      # 证明并签发 proof；顺带预热 /login 的 Turbopack 首编译。
+      - name: Prove E2E stack isolation (canary proof)
+        timeout-minutes: 10
+        run: |
+          set -euo pipefail
+          E2E_FRONTEND_URL="$PLAYWRIGHT_BASE_URL" \
+          E2E_BACKEND_URL=http://127.0.0.1:8090 \
+            scripts/e2e-isolated-stack.sh prove --print-env > "$RUNNER_TEMP/e2e-proof.env"
+          # GITHUB_ENV 需要 KEY=VALUE 行，把 eval 后的值写进去（后续步骤继承）。
+          set -a
+          . "$RUNNER_TEMP/e2e-proof.env"
+          set +a
+          {
+            echo "ITSM_E2E_STACK_PROOF=$ITSM_E2E_STACK_PROOF"
+            echo "PLAYWRIGHT_BASE_URL=$PLAYWRIGHT_BASE_URL"
+          } >> "$GITHUB_ENV"
+
+      - name: Run L1 PR Smoke (E2E layer gate)
+        working-directory: itsm-frontend
+        timeout-minutes: 20
+        run: node ../scripts/e2e-layer-run.js --layer=l1 --base-url=http://localhost:3000
+        env:
+          E2E_LAYER_JSON: ${{ github.workspace }}/output/e2e-reports/l1-ci-results.json
+          E2E_LAYER_JUNIT: ${{ github.workspace }}/output/e2e-reports/l1-ci-results.xml
+
+      - name: Upload E2E layer reports
+        if: always()
+        uses: actions/upload-artifact@v7
+        with:
+          name: ga-gate-e2e-layer-l1
+          path: output/e2e-reports/
           retention-days: 14
           if-no-files-found: warn
 

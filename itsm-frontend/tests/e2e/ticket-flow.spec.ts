@@ -4,7 +4,8 @@
  */
 
 import { test, expect } from '@playwright/test';
-import { TEST_USERS } from './utils/test-utils';
+import { loginAndReturn } from './auth-utils';
+import { uiCredentials } from './utils/test-utils';
 
 // Increase timeout for ticket flow tests
 test.describe.configure({ timeout: 90000 });
@@ -13,15 +14,9 @@ test.describe('Ticket Lifecycle - End User Creates Ticket', () => {
   test('end user should be able to create a ticket', async ({ page }) => {
     // Step 1: Login as end user
     await test.step('Login as end_user', async () => {
-      await page.goto('/login');
-      await page.waitForSelector('.ant-input', { timeout: 15000 });
-
-      const inputs = page.locator('input.ant-input');
-      await inputs.nth(0).fill(TEST_USERS.end_user.username);
-      await inputs.nth(1).fill(TEST_USERS.end_user.password);
-
-      await page.click('button[type="submit"]');
-      await page.waitForURL(/\/(dashboard|tickets|incidents|problems|changes)/, { timeout: 30000 });
+      // seeder 只 seed admin（固定口令演示账号被禁止），end_user 必须动态供给
+      const creds = await uiCredentials('user1');
+      await loginAndReturn(page, creds.username, creds.password);
     });
 
     // Step 2: Navigate to create ticket page
@@ -94,15 +89,9 @@ test.describe('Ticket Lifecycle - Agent Processes Ticket', () => {
   test('agent should be able to view and update ticket status', async ({ page }) => {
     // Step 1: Login as agent
     await test.step('Login as agent', async () => {
-      await page.goto('/login');
-      await page.waitForSelector('.ant-input', { timeout: 15000 });
-
-      const inputs = page.locator('input.ant-input');
-      await inputs.nth(0).fill(TEST_USERS.agent.username);
-      await inputs.nth(1).fill(TEST_USERS.agent.password);
-
-      await page.click('button[type="submit"]');
-      await page.waitForURL(/\/(dashboard|tickets|incidents|problems|changes)/, { timeout: 30000 });
+      // 历史账号 security1 不存在于 seeder 栈；动态供给 security_admin 账号
+      const creds = await uiCredentials('security1');
+      await loginAndReturn(page, creds.username, creds.password);
     });
 
     // Step 2: Navigate to tickets list
@@ -151,15 +140,7 @@ test.describe('Ticket Lifecycle - Admin Manages Tickets', () => {
   test('admin should be able to view and manage all tickets', async ({ page }) => {
     // Step 1: Login as admin
     await test.step('Login as admin', async () => {
-      await page.goto('/login');
-      await page.waitForSelector('.ant-input', { timeout: 15000 });
-
-      const inputs = page.locator('input.ant-input');
-      await inputs.nth(0).fill(TEST_USERS.admin.username);
-      await inputs.nth(1).fill(TEST_USERS.admin.password);
-
-      await page.click('button[type="submit"]');
-      await page.waitForURL(/\/(dashboard|tickets|incidents|problems|changes)/, { timeout: 30000 });
+      await loginAndReturn(page);
     });
 
     // Step 2: Navigate to tickets
@@ -216,16 +197,8 @@ test.describe('Ticket Lifecycle - Admin Manages Tickets', () => {
 
 test.describe('Ticket Search and Filter', () => {
   test.beforeEach(async ({ page }) => {
-    // Login as admin to have access to all tickets
-    await page.goto('/login');
-    await page.waitForSelector('.ant-input', { timeout: 15000 });
-
-    const inputs = page.locator('input.ant-input');
-    await inputs.nth(0).fill(TEST_USERS.admin.username);
-    await inputs.nth(1).fill(TEST_USERS.admin.password);
-
-    await page.click('button[type="submit"]');
-    await page.waitForURL(/\/(dashboard|tickets)/, { timeout: 20000 });
+    // Login as admin to have access to all tickets（会话缓存，避免限流）
+    await loginAndReturn(page);
   });
 
   test('should search tickets by keyword', async ({ page }) => {

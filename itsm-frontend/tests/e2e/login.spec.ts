@@ -45,15 +45,19 @@ test.describe('Login Page - 无需认证', () => {
   test('should redirect to dashboard on successful login', async ({ page }) => {
     // Ant Design v5 Input 使用 React synthetic onChange，Playwright fill/pressSequentially
     // 无法触发 React fiber 事件。使用 fetch 直接调用 API，验证完整登录流程。
-    const loginResp = await page.evaluate(async () => {
-      const resp = await fetch('http://localhost:3000/api/v1/auth/login', {
+    // 账号必须真实存在：seeder 只 seed admin（口令来自 env），tenant1admin 是
+    // 已被 seed 禁止的固定口令演示账号，硬编码必然 401（CI 首跑实测）。
+    const password = process.env.E2E_ADMIN_PASSWORD || process.env.ADMIN_PASSWORD;
+    if (!password) throw new Error('缺少 E2E_ADMIN_PASSWORD（或 ADMIN_PASSWORD）');
+    const loginResp = await page.evaluate(async pw => {
+      const resp = await fetch('/api/v1/auth/login', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ username: 'tenant1admin', password: 'ta123456' }),
+        body: JSON.stringify({ username: 'admin', password: pw }),
         credentials: 'include',
       });
       return { status: resp.status, ok: resp.ok };
-    });
+    }, password);
 
     expect(loginResp.ok).toBe(true);
     expect(loginResp.status).toBe(200);
@@ -77,18 +81,20 @@ test.describe('Dashboard Page - 需要认证', () => {
 
   test('should display dashboard after login', async ({ page }) => {
     // 先导航到登录页，建立浏览器上下文，再调用 API
-    await page.goto('http://localhost:3000/login');
+    await page.goto('/login');
 
     // 直接调用登录 API（绕过 Ant Design v5 表单的 React synthetic onChange 限制）
-    const loginResp = await page.evaluate(async () => {
-      const resp = await fetch('http://localhost:3000/api/v1/auth/login', {
+    const password = process.env.E2E_ADMIN_PASSWORD || process.env.ADMIN_PASSWORD;
+    if (!password) throw new Error('缺少 E2E_ADMIN_PASSWORD（或 ADMIN_PASSWORD）');
+    const loginResp = await page.evaluate(async pw => {
+      const resp = await fetch('/api/v1/auth/login', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ username: 'tenant1admin', password: 'ta123456' }),
+        body: JSON.stringify({ username: 'admin', password: pw }),
         credentials: 'include',
       });
       return { status: resp.status, ok: resp.ok };
-    });
+    }, password);
 
     expect(loginResp.ok).toBe(true);
     expect(loginResp.status).toBe(200);

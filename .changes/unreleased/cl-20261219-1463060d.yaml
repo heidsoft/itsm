@@ -1,0 +1,10 @@
+kind: Fixed
+body: backend-ci Lint 此前是 `cd itsm-backend && test -z "$(gofumpt -l .)"`——只查后端子树，`itsm-agent/`（独立 Go Module）与 `scripts/verify-acl-coverage.go`（模块外散落）下的 Go 文件永远不被检查，且 push `paths:` 不含这两个目录，已致 5 个 gofumpt 漂移文件潜伏 main 而 CI 绿。现新增仓库级门禁 `scripts/static-gates/check-repo-go-quality.sh`：自动发现全部 Go Module（零模块发现拒绝空过）+ 散落文件，逐模块 gofumpt/vet/build（工具解析与漂移判定 fail-closed，禁 `|| true`），`--with-ent`/`--with-swagger` 模式追加 Ent 与 Swagger 再生成 diff 校验；backend-ci Lint 步改接 `--format-only`，push `paths:` 补 `itsm-agent/**`、`scripts/**`。5 个漂移文件同批格式化（`itsm-agent` 2、`itsm-backend` 2、`scripts` 1）。守卫测试 9 例（含「第二模块格式错必须红且点名」「模块外散落文件红」「编译错退出码传播」「CI 接线契约」）随 Lint job 执行；本地入口 `make repo-go-gate` / `make repo-go-gate-quick`。未扩大排除范围、未降低 gofumpt 版本（钉 v0.7.0）、未修改测试基线。详见 `docs/testing/static-analysis-gates.md` 5.15。
+time: 2026-12-19T15:26:05.624947+08:00
+custom:
+    Breaking: "false"
+    Domain: platform
+    ID: cl-20261219-1463060d
+    PR: TBD
+    QA: QA-0363
+    Upgrade: ""
