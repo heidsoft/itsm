@@ -1,6 +1,7 @@
 
 
 
+
 ## QA-0352 — 工单视图 creator 富化回显他租身份（P1，读面跨租身份泄漏）
 
 - **影响范围**：`itsm-backend/handlers/ticket_view/service.go` 的 `ListTicketViews` / `GetTicketView` / `CreateTicketView` / `UpdateTicketView`。前两者用 `WithCreator()` 无参 eager-load，四者用裸 `s.client.User.Get(ctx, id)` 按 User 主键反查展示用 creator，`dto.UserResponse` 明确含 `Username`/`Email`/`Name`/`Role`。`ticket_view.created_by` 是指向 User 主键的裸 FK（`edge.To("creator")...Field("created_by")`，无租户约束），只保证用户存在、不保证与视图同租。
