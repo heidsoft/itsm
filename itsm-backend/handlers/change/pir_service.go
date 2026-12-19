@@ -81,48 +81,43 @@ func (s *ChangePIRService) CreatePIR(ctx context.Context, req *dto.CreateChangeP
 		durationMinutes = int(req.ActualEndTime.Sub(*req.ActualStartTime).Minutes())
 	}
 
-	// 创建PIR记录并关联变更
-	pir, err := s.client.ChangePIR.Create().
+	// 创建PIR记录并关联变更。审查人身份与所有可选字段必须在同一次 CREATE
+	// 中落库：旧实现先建必填行、再单独 UPDATE 可选字段并吞掉失败，既不落
+	// 审查人（reviewer_id 恒为 0），又会在 UPDATE 失败时拿着 nil 实体解引用。
+	create := s.client.ChangePIR.Create().
 		SetChange(changeEntity).
+		SetReviewerID(reviewerID).
 		SetOverallResult(req.OverallResult).
 		SetObjectivesAchieved(req.ObjectivesAchieved).
 		SetTenantID(tenantID).
 		SetReviewDate(time.Now()).
 		SetActualDurationMinutes(durationMinutes).
-		SetRollbackPerformed(req.RollbackPerformed).
-		Save(ctx)
+		SetRollbackPerformed(req.RollbackPerformed)
+	if req.SuccessSummary != nil {
+		create.SetSuccessSummary(*req.SuccessSummary)
+	}
+	if req.IssuesEncountered != nil {
+		create.SetIssuesEncountered(*req.IssuesEncountered)
+	}
+	if req.LessonsLearned != nil {
+		create.SetLessonsLearned(*req.LessonsLearned)
+	}
+	if req.ImprovementRecommendations != nil {
+		create.SetImprovementRecommendations(*req.ImprovementRecommendations)
+	}
+	if req.ActualStartTime != nil {
+		create.SetActualStartTime(*req.ActualStartTime)
+	}
+	if req.ActualEndTime != nil {
+		create.SetActualEndTime(*req.ActualEndTime)
+	}
+	if req.RollbackReason != nil {
+		create.SetRollbackReason(*req.RollbackReason)
+	}
+	pir, err := create.Save(ctx)
 	if err != nil {
 		s.logger.Errorw("Failed to create PIR", "error", err, "change_id", req.ChangeID)
 		return nil, fmt.Errorf("创建PIR失败: %w", err)
-	}
-
-	// 设置可选字段
-	update := pir.Update()
-	if req.SuccessSummary != nil {
-		update.SetSuccessSummary(*req.SuccessSummary)
-	}
-	if req.IssuesEncountered != nil {
-		update.SetIssuesEncountered(*req.IssuesEncountered)
-	}
-	if req.LessonsLearned != nil {
-		update.SetLessonsLearned(*req.LessonsLearned)
-	}
-	if req.ImprovementRecommendations != nil {
-		update.SetImprovementRecommendations(*req.ImprovementRecommendations)
-	}
-	if req.ActualStartTime != nil {
-		update.SetActualStartTime(*req.ActualStartTime)
-	}
-	if req.ActualEndTime != nil {
-		update.SetActualEndTime(*req.ActualEndTime)
-	}
-	if req.RollbackReason != nil {
-		update.SetRollbackReason(*req.RollbackReason)
-	}
-
-	pir, err = update.Save(ctx)
-	if err != nil {
-		s.logger.Warnw("Failed to update optional fields", "error", err)
 	}
 
 	s.logger.Infow("PIR created successfully", "pir_id", pir.ID, "change_id", req.ChangeID)

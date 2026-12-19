@@ -1,12 +1,14 @@
 
 
+> r126 更新：本轮基于 `origin/main@8f6f90c11`，新增并修复 QA-0367（PIR 审查人未落库 + 二次写入失败半提交/空指针）。
 
-## QA-0366 — 关单不进入工单活动历史（P2，场景 A 关闭→审计证据链断裂）
+## QA-0367 — 变更实施后审查未记录审查人，二次写入失败半提交（P1，审计证据链断裂 / API 假成功）
 
-- **影响范围**：`GET /api/v1/tickets/{id}/history`（Swagger 自述「状态流转与操作留痕（创建、指派、状态变更、评论等）」）。`itsm-backend/internal/services/ticket_service.go::GetTicketActivity` 合成 created/commented/assigned/first_response/resolved 五类活动，唯独不消费工单已落库的 `ClosedAt`，不生成 `closed` 活动。工单详情 `closedAt` 已正确持久化，但客户按历史 Tab 核对「谁在何时关闭工单」时看不到该动作，属任务书问题 8「工单与审计之间缺少一致性」、场景 A「用户确认 → 关闭 → 验证审计」证据缺口。不影响状态机与权限，故定 P2。
-- **复现步骤**：① 建工单并经 `new → open → resolved`；② `CloseTicket` 关闭，确认响应与库内 `closed_at` 非空；③ `GET /api/v1/tickets/:id/history` → 活动数组含 `resolved` 但无 `closed`；④ 关闭前后对比历史，最后一条仍是 `resolved`。修复前判别用例在同一路径上精确命中此差异（HTTP 层未单独起服务，服务层证据见下）。
-- **根因**：活动历史由「按时间戳合成」实现，`addActivity` 链条在 `resolved` 处截断；`CloseTicket`/生命周期 `SetClosedAt` 写的是工单行 `closed_at`，与该合成逻辑无关联，形成「数据库权威态有、操作留痕视图无」的分叉。与 r44/r45 的「重开时间戳/权威态漏回写」是同族：同一业务事实在不同视图间不对称。
-- **涉及代码**：仅 `itsm-backend/internal/services/ticket_service.go`（`GetTicketActivity` 增加 3 行）。零 schema / 迁移 / 路由 / 权限码 / API 契约（返回字段集合不变，新增一条既有 action 词表值）/ 前端变更。
-- **修复**：在 `resolved` 合成之后紧接 `if tkt.ClosedAt != nil { addActivity("closed", "工单已关闭", *tkt.ClosedAt, ...) }`，使关闭时间直接取自已持久化的权威时间戳，与 `resolved` 同构；倒序逻辑不变，未关闭工单不会产生该活动。
-- **回归用例**：并入既有 `itsm-backend/internal/services/ticket_service_ext_test.go::TestTicketService_GetTicketActivity_ClosedEntry`（2 子例，真实 ent + SQLite 内存库 + 既有 ticketFixture，C.6.4 产物面仍 388）：① 关闭后历史含 `closed`、details 为「工单已关闭」、`createdAt` 与 `ClosedAt` 同一时刻；② 未关闭工单不含 `closed`（防无条件伪造）。
-- **验收证据**：修复前精确红（正例 `Should be true` / 关单后历史无 closed，负例绿）；反向注入把新条件改为 `if false && tkt.ClosedAt != nil`（`MATCH_COUNT=1`，可编译）再精确红、负例仍绿；`cp` + `cmp` 逐字恢复 `BYTE_IDENTICAL`（SHA256 `9b5686c6efdea51d9658d136e3703e3d24b5e73a6cdd6da75b0e7a1dfe776589`），哨兵 0。隔离树 `origin/main@8f6f90c11`，PR 与包级/静态门禁结果见 `test-coverage-matrix.md` r124 节。真实浏览器 E2E / 真实 PG / 场景 A–G 本轮 **NOT_RUN**，不标记通过。
+- **严重程度**：P1（需求 8「审批与审计一致性」、Gate 2 领域逻辑；变更 PIR 是实施后结论的签字凭据，缺审查人等于结论不可追溯）。
+- **影响范围**：`POST /api/v1/changes/:id/pir`（`change:write`，`router/change_routes.go:54`）→ `handlers/change/service.go::CreatePIR` → `handlers/change/pir_service.go::CreatePIR`。所有经 HTTP 创建的 PIR。
+- **复现步骤**：① 以 `change:write` 用户对已完成变更提交 PIR，请求带审查人身份与可选字段（successSummary 等）；② 修复前响应 `reviewerId=0`，库中 `change_pir.reviewer_id=0`，尽管 handler 已把登录用户 ID 传入 service 且日志打印了它；③ 注入可选字段 UPDATE 失败：首次 CREATE 已提交必填行，错误被 `Warnw` 吞掉，随后在 `pir.ID` 处空指针 panic（gin.Recovery → 500），库内留下无可选字段的半提交行。
+- **根因**：`CreatePIR` 的 CREATE 链没有 `SetReviewerID(reviewerID)`；可选字段在第二次独立 `pir.Update().Save()` 中写入，失败只告警不返回，且失败时 `Save` 返回 nil 实体仍被解引用。
+- **涉及代码**：仅 `itsm-backend/handlers/change/pir_service.go`（审查人写入 + 单次 CREATE）。零 schema / 迁移 / 路由 / 权限码 / API 契约 / 前端变更；未新增文件，C.6.4 计数不变。
+- **修复**：把 `SetReviewerID(reviewerID)` 与全部可选字段（`success_summary`/`issues_encountered`/`lessons_learned`/`improvement_recommendations`/`actual_start_time`/`actual_end_time`/`rollback_reason`）合并进唯一 CREATE；删除第二次 UPDATE 及其吞错分支，任一写入失败即返回领域错误、不返回半提交结果。
+- **回归用例**：并入既有 `handlers/change/pir_service_test.go` 两例——`TestCreatePIR_PersistsReviewerIdentity`（响应与数据库双重断言审查人）与 `TestCreatePIR_OptionalFieldsSurviveFailedSecondWrite`（ent hook 注入 UPDATE 失败，断言不 panic、不误报成功、全部可选字段落库）。
+- **验收证据**：修复前精确红（`expected 7, actual 0` 两处；第二例 nil-pointer panic）；反向注入移除 `SetReviewerID`（`MATCH_COUNT=1`）与恢复二次写入吞错（各 `MATCH_COUNT=1`）分别再红，`cp`+`cmp` 逐字恢复 `BYTE_IDENTICAL`；修复后 4/4 PIR 用例绿。详见 `test-coverage-matrix.md` r126 节与 `release-gates.md` r126 记录。
