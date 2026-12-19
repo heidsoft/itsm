@@ -101,7 +101,7 @@ func (r *EntRepository) Create(ctx context.Context, a *Article) (*Article, error
 	created := toDomain(e)
 	// 创建响应与详情/列表是同一份 DTO，author 必须已回填；否则 POST 返回空作者，
 	// 客户端拿到「刚创建的文章没有作者」，与随后 GET 的结果自相矛盾。
-	names := r.userDisplayNames(ctx, []int{created.AuthorID})
+	names := r.userDisplayNames(ctx, a.TenantID, []int{created.AuthorID})
 	created.AuthorName = names[created.AuthorID]
 	return created, nil
 }
@@ -115,7 +115,7 @@ func (r *EntRepository) Get(ctx context.Context, id int, tenantID int) (*Article
 	}
 	a := toDomain(e)
 	// 作者展示名：DTO 的 author 字段此前从未被赋值，详情页只能显示空值。
-	names := r.userDisplayNames(ctx, []int{a.AuthorID})
+	names := r.userDisplayNames(ctx, tenantID, []int{a.AuthorID})
 	a.AuthorName = names[a.AuthorID]
 	return a, nil
 }
@@ -167,7 +167,7 @@ func (r *EntRepository) List(ctx context.Context, tenantID int, page, size int, 
 	for _, a := range results {
 		authorIDs = append(authorIDs, a.AuthorID)
 	}
-	names := r.userDisplayNames(ctx, authorIDs)
+	names := r.userDisplayNames(ctx, tenantID, authorIDs)
 	for _, a := range results {
 		a.AuthorName = names[a.AuthorID]
 	}
@@ -536,12 +536,25 @@ func (r *EntRepository) articleExistsForTenant(ctx context.Context, articleID, t
 }
 
 // userDisplayNames 批量查询用户展示名，供版本列表补 createdByName。
-func (r *EntRepository) userDisplayNames(ctx context.Context, ids []int) map[int]string {
+//
+// 租户收窄（QA-0351）：author_id 是指向 User 主键的裸整数字段，只保证用户
+// 存在、不保证与文章同租。历史脏数据（跨租导入 / 数据修复遗留）会让文章的
+// author_id 指向他租用户；此处若只按 ID 查，就会把他租用户的姓名回显到本租
+// 文章的作者列——这是一条**读面跨租身份泄漏**路径。
+//
+// 因此查询必须带租户谓词：他租作者一律视为查不到（展示名退化为空串，由前端
+// 兜底），而不是把他的身份显示出来。
+//
+// 与 handlers/ticket_comment、handlers/ticket_attachment 的处理同构
+// （见 PR #327 / QA-0350）。
+func (r *EntRepository) userDisplayNames(ctx context.Context, tenantID int, ids []int) map[int]string {
 	names := make(map[int]string, len(ids))
-	if len(ids) == 0 {
+	if len(ids) == 0 || tenantID <= 0 {
 		return names
 	}
-	users, err := r.client.User.Query().Where(user.IDIn(ids...)).All(ctx)
+	users, err := r.client.User.Query().
+		Where(user.IDIn(ids...), user.TenantIDEQ(tenantID)).
+		All(ctx)
 	if err != nil {
 		// 展示名缺失不阻断版本历史读取，退化为空串由前端兜底
 		return names
@@ -603,7 +616,7 @@ func (r *EntRepository) ListVersions(ctx context.Context, articleID, tenantID, p
 	for _, row := range rows {
 		authorIDs = append(authorIDs, row.AuthorID)
 	}
-	names := r.userDisplayNames(ctx, authorIDs)
+	names := r.userDisplayNames(ctx, tenantID, authorIDs)
 
 	out := make([]*ArticleVersion, 0, len(rows))
 	for _, row := range rows {
@@ -625,7 +638,7 @@ func (r *EntRepository) GetVersion(ctx context.Context, articleID, version, tena
 	if err != nil {
 		return nil, err
 	}
-	return toVersionDomain(row, r.userDisplayNames(ctx, []int{row.AuthorID})), nil
+	return toVersionDomain(row, r.userDisplayNames(ctx, tenantID, []int{row.AuthorID})), nil
 }
 
 func (r *EntRepository) RestoreVersion(ctx context.Context, articleID, version, tenantID, userID int) (*Article, error) {
