@@ -1,0 +1,15 @@
+kind: Fixed
+body: |-
+    `POST /api/v1/incidents/:id/convert-to-problem` 此前只插问题行并写一条 `problem_linked` 活动，既不写问题编号也不投起流命令，且无任何幂等身份。与「问题管理页直接新建问题」（`handlers/problem/repository_impl.go` 同事务发号 + `commandbus.EnqueueTx`）相比，同一实体两套事实：
+      - 转换出来的问题编号为空 → 列表与详情编号空白，按编号检索永远命中不到；
+      - 需要问题流程的租户拿到业务记录却拿不到起流交付，流程待办永不产生；
+      - 响应丢失后的重试会再建一张问题单，事件详情挂多个问题、起流命令翻倍。
+      修复：转换事务内补发号（`PRB-YYYYMMDD-XXXX`，与问题域同格式）+ 用 `commandbus.EnqueueTxIdempotent` 投 `workflow.start`（幂等键 `problem:<id>:workflow:start`，与问题域同口径），并按「问题行租户 + 未软删 + 关联边同租户」三条件回查既有转换结果实现幂等。零 schema / 迁移 / 路由 / 权限码 / API 契约 / 前端变更。
+time: 2026-12-19T15:33:23.390761+08:00
+custom:
+    Breaking: "false"
+    Domain: incident
+    ID: cl-20261219-13f90ef6
+    PR: TBD
+    QA: QA-0364
+    Upgrade: ""

@@ -11,8 +11,10 @@ import (
 	"itsm-backend/ent"
 	"itsm-backend/ent/incident"
 	"itsm-backend/ent/knownerror"
+	"itsm-backend/ent/problem"
 	"itsm-backend/ent/sladefinition"
 	"itsm-backend/ent/user"
+	"itsm-backend/internal/commandbus"
 
 	"go.uber.org/zap"
 )
@@ -230,6 +232,32 @@ func (s *RootCauseAnalysisService) MatchKnownErrors(ctx context.Context, tenantI
 	return result, nil
 }
 
+// findConvertedProblem 查找该事件已经转换出的问题单（幂等回查）。
+//
+// 判据：问题行属于本租户、未软删，且与该事件存在关联边。关联边同时限定
+// 事件租户——只判问题行不判边的话，异租户事件 ID 被写进关联边时会把
+// 本租户的问题单误认成「已转换」，从而让转换入口静默返回别人的问题。
+func (s *RootCauseAnalysisService) findConvertedProblem(ctx context.Context, incidentID, tenantID int) (*ent.Problem, error) {
+	problems, err := s.client.Problem.Query().
+		Where(
+			problem.TenantIDEQ(tenantID),
+			problem.DeletedAtIsNil(),
+			problem.HasIncidentsWith(
+				incident.IDEQ(incidentID),
+				incident.TenantIDEQ(tenantID),
+			),
+		).
+		Order(ent.Desc(problem.FieldID)).
+		First(ctx)
+	if err != nil {
+		if ent.IsNotFound(err) {
+			return nil, nil
+		}
+		return nil, fmt.Errorf("lookup converted problem: %w", err)
+	}
+	return problems, nil
+}
+
 // CreateProblemFromIncident 从事件创建问题
 func (s *RootCauseAnalysisService) CreateProblemFromIncident(
 	ctx context.Context,
@@ -258,6 +286,18 @@ func (s *RootCauseAnalysisService) CreateProblemFromIncident(
 	title := fmt.Sprintf("问题-%s", incidentEntity.Title)
 	description := incidentEntity.Description
 	rootCause := ""
+
+	// 幂等：同一事件重复转问题必须返回既有问题单，不得再插一行。
+	// 此前该入口无任何幂等身份，响应丢失后的重试会再建一张问题单，
+	// 事件详情里挂着多个问题、起流命令也翻倍（codex 审计 P1-05）。
+	existing, err := s.findConvertedProblem(ctx, incidentID, tenantID)
+	if err != nil {
+		return nil, err
+	}
+	if existing != nil {
+		return existing, nil
+	}
+
 	if req != nil {
 		if strings.TrimSpace(req.Title) != "" {
 			title = strings.TrimSpace(req.Title)
@@ -288,6 +328,29 @@ func (s *RootCauseAnalysisService) CreateProblemFromIncident(
 		Save(ctx)
 	if err != nil {
 		return rollback(err)
+	}
+
+	// 问题编号（PRB-YYYYMMDD-XXXX）与问题域创建同口径，且必须与主体行同事务：
+	// 此前事件转问题只插行不发号，转换出来的问题在列表/详情里编号空白，
+	// 按编号检索永远命中不到（codex 审计 P1-05）。
+	problemNumber := fmt.Sprintf("PRB-%s-%04d", time.Now().Format("20060102"), newProblem.ID)
+	if _, err := tx.Problem.UpdateOneID(newProblem.ID).SetProblemNumber(problemNumber).Save(ctx); err != nil {
+		return rollback(fmt.Errorf("写入问题编号失败: %w", err))
+	}
+	newProblem.ProblemNumber = problemNumber
+
+	// 起流命令与问题域创建同口径：单据 INSERT 与 workflow.start 同事务入箱。
+	// 此前事件转问题不发命令——需要问题流程的租户拿到业务记录却拿不到起流交付，
+	// 流程待办永不产生（codex 审计 P1-05）。幂等键按问题 ID 固定，重试不产生第二个实例。
+	if _, _, err := commandbus.EnqueueTxIdempotent(ctx, tx, commandbus.EnqueueRequest{
+		TenantID:       tenantID,
+		CommandType:    commandbus.CommandStartBPMN,
+		AggregateType:  "problem",
+		AggregateID:    newProblem.ID,
+		IdempotencyKey: fmt.Sprintf("problem:%d:workflow:start", newProblem.ID),
+		Payload:        map[string]interface{}{"businessType": "problem", "businessId": newProblem.ID},
+	}); err != nil {
+		return rollback(fmt.Errorf("enqueue problem workflow: %w", err))
 	}
 
 	_, err = tx.IncidentEvent.Create().
