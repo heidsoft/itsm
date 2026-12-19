@@ -586,8 +586,11 @@ test('release workflow uses least privilege, main-only dispatch, explicit releas
   const wf = fs.readFileSync(path.join(REPO_ROOT, '.github/workflows/changelog-release.yml'), 'utf8');
   // 顶层不授予权限，权限按 job 最小化
   assert.match(wf, /^permissions: \{\}$/m);
-  assert.match(wf, /prepare:[\s\S]*?permissions:\n\s+contents: write\n\s+pull-requests: write/);
+  assert.match(wf, /prepare:[\s\S]*?permissions:\n\s+contents: write\n\s+pull-requests: write\n(?:\s+#[^\n]*\n)*\s+actions: write/);
   assert.match(wf, /publish:[\s\S]*?environment: release\n\s+permissions:\n\s+contents: write\n\s+actions: write/);
+  // GITHUB_TOKEN 创建的 Release PR 不触发 pull_request 工作流：必须显式 dispatch 必需检查
+  assert.match(wf, /gh workflow run backend-ci\.yml --repo "\$\{GITHUB_REPOSITORY\}" --ref "\$\{BRANCH\}"/);
+  assert.match(wf, /gh workflow run frontend-ci\.yml --repo "\$\{GITHUB_REPOSITORY\}" --ref "\$\{BRANCH\}"/);
   // workflow_dispatch 可从任意 ref 运行该 ref 的工作流文件：两个 job 必须限定 main
   const mainGuards = wf.match(/if: github\.ref == 'refs\/heads\/main' && inputs\.mode == '(prepare|publish)'/g) || [];
   assert.equal(mainGuards.length, 2, 'prepare/publish 都必须限制从 main 触发');

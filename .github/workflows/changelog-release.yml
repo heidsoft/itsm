@@ -50,6 +50,8 @@ jobs:
     permissions:
       contents: write
       pull-requests: write
+      # GITHUB_TOKEN 创建的 PR 不会触发 pull_request 工作流，必需检查需显式 dispatch 补跑
+      actions: write
     steps:
       - name: Checkout main
         uses: actions/checkout@v7
@@ -134,6 +136,13 @@ jobs:
               --title "chore(release): v${VERSION} 候选变更日志" \
               --body "由 changelog-release.yml 自动生成/更新（基于 main ${BASE_SHA}）。合并前请核对版本表面与发布就绪度；合并后再以 mode=publish 人工审批打 tag 并触发 release.yml。"
           fi
+          # GITHUB_TOKEN 创建的 PR 不触发 pull_request 工作流 → 分支保护的必需检查
+          # （Lint/Build/Test/Frontend）永远不会报告，Release PR 会永久 BLOCKED。
+          # workflow_dispatch 是 GITHUB_TOKEN 允许触发新运行的例外：对 Release 分支
+          # 显式补跑两个必需工作流，检查会挂在同一 head SHA 上计入 PR 状态。
+          gh workflow run backend-ci.yml --repo "${GITHUB_REPOSITORY}" --ref "${BRANCH}"
+          gh workflow run frontend-ci.yml --repo "${GITHUB_REPOSITORY}" --ref "${BRANCH}"
+          echo "已显式 dispatch backend-ci.yml / frontend-ci.yml（ref=${BRANCH}）"
 
   publish:
     name: Publish Release Tag
