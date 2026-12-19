@@ -1,0 +1,10 @@
+kind: Docs
+body: 新增发布就绪判定、E2E 套件分级清单（75 spec 分 Smoke/Critical/Security/Regression 四级）、业务场景矩阵与 2026-12-18 每日报告。台账补记 QA-0363（backend-ci Lint 为 cd itsm-backend 子树检查，itsm-agent/ 与 scripts/ 下 Go 文件是门禁盲区，已致 5 个 gofumpt 漂移文件潜伏 main）。
+time: 2026-12-19T15:16:28.960931+08:00
+custom:
+    Breaking: "false"
+    Domain: docs
+    ID: cl-20261219-e7538cc6
+    PR: TBD
+    QA: QA-0363
+    Upgrade: ""
