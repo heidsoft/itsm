@@ -16,6 +16,9 @@ import (
 	"itsm-backend/ent/user"
 	"itsm-backend/internal/commandbus"
 
+	"entgo.io/ent/dialect"
+	"entgo.io/ent/dialect/sql"
+
 	"go.uber.org/zap"
 )
 
@@ -237,8 +240,11 @@ func (s *RootCauseAnalysisService) MatchKnownErrors(ctx context.Context, tenantI
 // 判据：问题行属于本租户、未软删，且与该事件存在关联边。关联边同时限定
 // 事件租户——只判问题行不判边的话，异租户事件 ID 被写进关联边时会把
 // 本租户的问题单误认成「已转换」，从而让转换入口静默返回别人的问题。
-func (s *RootCauseAnalysisService) findConvertedProblem(ctx context.Context, incidentID, tenantID int) (*ent.Problem, error) {
-	problems, err := s.client.Problem.Query().
+// client 由调用方注入：事务外传 s.client（快速路径），事务内必须传
+// tx.Client()——用外层句柄查事务内语义等于「有事务保护」的假象（见
+// bindSLAOnProblem 注释中同一教训：独立句柄绕开事务隔离）。
+func findConvertedProblem(ctx context.Context, client *ent.Client, incidentID, tenantID int) (*ent.Problem, error) {
+	problems, err := client.Problem.Query().
 		Where(
 			problem.TenantIDEQ(tenantID),
 			problem.DeletedAtIsNil(),
@@ -287,10 +293,9 @@ func (s *RootCauseAnalysisService) CreateProblemFromIncident(
 	description := incidentEntity.Description
 	rootCause := ""
 
-	// 幂等：同一事件重复转问题必须返回既有问题单，不得再插一行。
-	// 此前该入口无任何幂等身份，响应丢失后的重试会再建一张问题单，
-	// 事件详情里挂着多个问题、起流命令也翻倍（codex 审计 P1-05）。
-	existing, err := s.findConvertedProblem(ctx, incidentID, tenantID)
+	// 幂等快速路径：已提交的转换直接返回，省一次事务。（真正的并发窗口
+	// 在下方事务内用「行锁 + 事务内回查」关死，这里查不到不代表可以创建。）
+	existing, err := findConvertedProblem(ctx, s.client, incidentID, tenantID)
 	if err != nil {
 		return nil, err
 	}
@@ -314,6 +319,43 @@ func (s *RootCauseAnalysisService) CreateProblemFromIncident(
 	rollback := func(cause error) (*ent.Problem, error) {
 		_ = tx.Rollback()
 		return nil, cause
+	}
+
+	// 并发幂等：在事务内以 FOR UPDATE 行锁串行化同一事件的重复转换（仅 PG
+	// 方言加锁；SQLite 测试库不支持该语法，单写者语义天然串行）。
+	//
+	// 只把预检留在事务外挡不住真并发：两个事务可同时通过「事务外回查为空」，
+	// 各自插一行问题单——串行重试幂等测试对此全绿，是假绿。锁在事件行上后，
+	// 后到的事务阻塞至先到者提交，再在**同一事务内**回查（READ COMMITTED
+	// 下新语句能看到先到者已提交的问题行），命中即回滚并返回既有问题单，
+	// 竞态窗口关闭。真实 PG 并发证据见 root_cause_analysis_sla_binding_test.go
+	// 的 TestCreateProblemFromIncident_PostgresConcurrentConvert。
+	incidentEntity, err = tx.Incident.Query().
+		Where(
+			incident.IDEQ(incidentID),
+			incident.TenantIDEQ(tenantID),
+			incident.DeletedAtIsNil(),
+			func(sel *sql.Selector) {
+				if sel.Dialect() == dialect.Postgres {
+					sel.ForUpdate()
+				}
+			},
+		).
+		Only(ctx)
+	if err != nil {
+		if ent.IsNotFound(err) {
+			_ = tx.Rollback()
+			return nil, fmt.Errorf("incident not found")
+		}
+		return rollback(err)
+	}
+	existing, err = findConvertedProblem(ctx, tx.Client(), incidentID, tenantID)
+	if err != nil {
+		return rollback(err)
+	}
+	if existing != nil {
+		_ = tx.Rollback()
+		return existing, nil
 	}
 	newProblem, err := tx.Problem.Create().
 		SetTitle(title).

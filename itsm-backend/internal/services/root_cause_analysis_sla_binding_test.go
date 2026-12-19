@@ -2,10 +2,17 @@ package service
 
 import (
 	"context"
+	"database/sql"
 	"fmt"
+	"os"
 	"strings"
+	"sync"
 	"testing"
+	"time"
 
+	"entgo.io/ent/dialect"
+	entsql "entgo.io/ent/dialect/sql"
+	_ "github.com/lib/pq"
 	"itsm-backend/dto"
 	"itsm-backend/ent"
 	"itsm-backend/ent/auditlog"
@@ -379,4 +386,109 @@ func TestCreateProblemFromIncident_RejectsCrossTenantIncident(t *testing.T) {
 	problems, err := client.Problem.Query().All(ctx)
 	require.NoError(t, err)
 	assert.Empty(t, problems, "跨租户转换失败不得留下问题记录")
+}
+
+// ─────────────────────────────────────────────────────────────────────────────
+// 真实 PostgreSQL 并发幂等证据（V5.5 r124 / QA-0364）。
+//
+// 串行重试幂等（TestCreateProblemFromIncident_IsIdempotentOnRetry）挡不住
+// 「两个事务同时通过预检」的竞态：sqlite 内存库单写者语义天然串行，是假绿。
+// 本例在真实 PG 上以栅栏同时起两个转换事务，锁住唯一结论：
+//  1. 问题行恰好 1 条（不双建）
+//  2. workflow.start 命令恰好 1 条（不翻倍）
+//  3. 后到调用方无错误且返回先到者的问题 ID（行锁 + 事务内回查生效）
+//
+// 运行方式（与仓库既有 PG 守卫同约定，DSN 需指向专用空库）：
+//
+//	ITSM_RCA_CONVERT_DSN='host=127.0.0.1 port=5433 user=itsm ...' go test ./internal/services/ -run PostgresConcurrentConvert
+//
+// 未设置该环境变量时跳过（CI 由 pg 集成守卫另行调度；本地守卫不得静默当绿）。
+// openConvertPGClient 打开真实 PG 测试客户端（与仓库既有 PG 守卫同约定：
+// sql.Open + ent.Driver 直连，不用 enttest——需要显式控制连接池容量）。
+func openConvertPGClient(t *testing.T) *ent.Client {
+	t.Helper()
+	dsn := os.Getenv("ITSM_RCA_CONVERT_DSN")
+	if dsn == "" {
+		t.Skip("ITSM_RCA_CONVERT_DSN not set, skipping real-PostgreSQL concurrent convert verification")
+	}
+	// 库名护栏：守卫会建表写入，配错 DSN 会破坏目标库——拒绝连接任何
+	// 不以 itsm_init_test_convert 开头的库。同时支持 keyword=value 与
+	// URL 两种 DSN 形态，取 dbname / 末段路径。
+	name := dsn
+	if idx := strings.Index(dsn, "dbname="); idx >= 0 {
+		name = dsn[idx+len("dbname="):]
+		if sp := strings.IndexAny(name, " 	'"); sp >= 0 {
+			name = name[:sp]
+		}
+	} else if idx := strings.LastIndex(name, "/"); idx >= 0 {
+		name = name[idx+1:]
+		if sp := strings.Index(name, "?"); sp >= 0 {
+			name = name[:sp]
+		}
+	}
+	require.True(t, strings.HasPrefix(name, "itsm_init_test_convert"),
+		"DSN 指向的库不满足 itsm_init_test_convert 前缀护栏——拒绝连接（配错会破坏目标库）")
+
+	db, err := sql.Open("postgres", dsn)
+	require.NoError(t, err)
+	t.Cleanup(func() { _ = db.Close() })
+	// 池容量=并发数：确保两个 goroutine 真同时各持一个事务连接（真并发判据），
+	// 否则默认池会静默把「并发」退化为排队，测不出竞态。
+	db.SetMaxOpenConns(2)
+
+	client := ent.NewClient(ent.Driver(entsql.OpenDB(dialect.Postgres, db)))
+	t.Cleanup(func() { _ = client.Close() })
+	ctx := context.Background()
+	require.NoError(t, client.Schema.Create(ctx), "client.Schema.Create on PostgreSQL")
+	return client
+}
+
+func TestCreateProblemFromIncident_PostgresConcurrentConvert(t *testing.T) {
+	client := openConvertPGClient(t)
+
+	ctx := context.Background()
+	// 唯一后缀：PG 是持久库，固定后缀第二次跑会撞 (tenant.code)/(incident_number)
+	// 唯一约束——失败原因与被测逻辑无关的假红。
+	suffix := fmt.Sprintf("cc%d", time.Now().UnixNano()%1_000_000_000)
+	tenant, userEntity, incidentEntity, _ := seedRCAConversionFixture(t, ctx, client, suffix, false)
+	rca := newRCAWithSLA(t, client)
+
+	start := make(chan struct{})
+	var wg sync.WaitGroup
+	results := make([]*ent.Problem, 2)
+	errs := make([]error, 2)
+	for i := 0; i < 2; i++ {
+		wg.Add(1)
+		go func(idx int) {
+			defer wg.Done()
+			<-start // 栅栏：两事务同时起，排除先后串行的假并发
+			results[idx], errs[idx] = rca.CreateProblemFromIncident(
+				ctx, incidentEntity.ID, userEntity.ID, tenant.ID, nil)
+		}(i)
+	}
+	close(start)
+	wg.Wait()
+
+	require.NoError(t, errs[0], "并发转换调用方 0 不得出错")
+	require.NoError(t, errs[1], "并发转换调用方 1 不得出错")
+	require.NotNil(t, results[0])
+	require.NotNil(t, results[1])
+	require.Equal(t, results[0].ID, results[1].ID,
+		"并发重复转换必须收敛到同一张问题单（后到方返回先到者结果）")
+
+	problems, err := client.Problem.Query().All(ctx)
+	require.NoError(t, err)
+	require.Len(t, problems, 1, "真实 PG 并发下不得产生第二张问题单")
+
+	commands, err := client.OperationalCommand.Query().
+		Where(operationalcommand.TenantIDEQ(tenant.ID)).
+		All(ctx)
+	require.NoError(t, err)
+	startCount := 0
+	for _, cmd := range commands {
+		if cmd.CommandType == "workflow.start" {
+			startCount++
+		}
+	}
+	require.Equal(t, 1, startCount, "真实 PG 并发下不得投第二条起流命令")
 }
