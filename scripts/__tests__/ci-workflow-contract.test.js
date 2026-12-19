@@ -92,6 +92,9 @@ test('docs-gate triggers on every workflow and script the contract tests read', 
     '.github/workflows/api-contract-check.yml',
     'itsm-backend/docs/**',
     'scripts/check-ci-parity.sh',
+    // repo-go-quality.test.js 读取全仓 Go 质量门禁脚本；改它必须重跑守卫，
+    // 否则「门禁改坏但守卫没跑」= 静默失配（QA-0363）。
+    'scripts/static-gates/check-repo-go-quality.sh',
     'itsm-frontend/src/**/*.test.ts',
     'itsm-frontend/src/**/*.test.tsx',
     // docs.yml 是 docs-gate.yml 的复用方：改它会改变复用调用的形态

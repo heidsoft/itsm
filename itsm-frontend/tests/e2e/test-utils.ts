@@ -6,23 +6,18 @@
 import type { Page } from '@playwright/test';
 import { test as base } from '@playwright/test';
 
+import { loginAndReturn } from './auth-utils';
+
 /**
  * 统一的登录辅助函数
  * 在多个测试文件中使用
+ *
+ * 走 loginAndReturn（API 登录 + 会话缓存 + 429 退避），不再手填表单：
+ * 原实现硬编码 admin123，与 seeder 的 ADMIN_PASSWORD env 不一致时整段
+ * waitForURL 超时（CI 首跑 happy-path/navigation 的登录超时即此因）。
  */
 export async function loginAsAdmin(page: Page) {
-  await page.goto('/login');
-  await page.waitForLoadState('domcontentloaded');
-
-  // 等待 Ant Design 表单加载
-  await page.waitForSelector('.ant-input, input.ant-input', { timeout: 15000 });
-
-  const inputs = page.locator('input.ant-input');
-  await inputs.nth(0).fill('admin');
-  await inputs.nth(1).fill('admin123');
-
-  await page.click('button[type="submit"]');
-  await page.waitForURL(/\/(dashboard|tickets|incidents)/, { timeout: 20000 });
+  await loginAndReturn(page, 'admin');
 }
 
 /**

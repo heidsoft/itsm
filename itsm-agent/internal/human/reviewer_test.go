@@ -15,12 +15,17 @@ func TestApprovedFromPRView(t *testing.T) {
 	}{
 		{name: "merged via mergeStateStatus", state: "open", mergeStateStatus: "merged", want: true},
 		{name: "merged via state", state: "merged", mergeStateStatus: "behind", want: true},
-		{name: "approved review", state: "open", mergeStateStatus: "blocked",
-			reviews: []PRReviewState{{State: "APPROVED"}}, want: true},
-		{name: "changes requested is not approved", state: "open", mergeStateStatus: "blocked",
-			reviews: []PRReviewState{{State: "CHANGES_REQUESTED"}}, want: false},
+		{
+			name: "approved review", state: "open", mergeStateStatus: "blocked",
+			reviews: []PRReviewState{{State: "APPROVED"}}, want: true,
+		},
+		{
+			name: "changes requested is not approved", state: "open", mergeStateStatus: "blocked",
+			reviews: []PRReviewState{{State: "CHANGES_REQUESTED"}}, want: false,
+		},
 		{name: "auto-merge clean", state: "open", mergeStateStatus: "clean", want: true},
-		{name: "clean with rejected review still approved", state: "open", mergeStateStatus: "clean",
+		{
+			name: "clean with rejected review still approved", state: "open", mergeStateStatus: "clean",
 			reviews: []PRReviewState{{State: "REJECTED"}}, want: true,
 		},
 		{name: "pending without review", state: "open", mergeStateStatus: "pending", want: false},

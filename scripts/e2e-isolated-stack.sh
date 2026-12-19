@@ -21,6 +21,7 @@
 # 用法：
 #   scripts/e2e-isolated-stack.sh up                       # 构建+起栈+canary 证明
 #   eval "$(scripts/e2e-isolated-stack.sh up --print-env)" # 同时把环境变量（含 E2E_RUN_ID）注入当前 shell
+#   scripts/e2e-isolated-stack.sh prove [--print-env]      # 对已在跑的栈补 canary 证明+写 proof（CI 用）
 #   scripts/e2e-isolated-stack.sh status                   # 容器状态与 proof 摘要（需 E2E_RUN_ID）
 #   scripts/e2e-isolated-stack.sh down                     # 拆栈并删除 proof（需 E2E_RUN_ID）
 #
@@ -183,7 +184,217 @@ if [ "$ACTION" = "status" ]; then
   exit 0
 fi
 
-[ "$ACTION" = "up" ] || die "未知动作：${ACTION}（支持 up|down|status）"
+# ---------------------------------------------------------------------------
+# prove：对「已在跑的栈」补跑 canary 三步并写 proof 文件（不建栈、不拆栈）。
+#
+# 用例：CI（ga-gate）用 make dev-start-docker 起 docker-compose.dev.yml，
+# 不走本脚本的 up；但 harness 的 isolatedBaseURL() 在 ITSM_E2E_ISOLATED_STACK=1
+# 下硬要求 proof 文件（缺 → 抛错，2026-12-18 实测 12 个测试全红）。up 的
+# 前置校验（端口独占、同名 project 拆残留、重新 build 镜像）对「栈已由别处
+# 起好」是错误假设，所以单列 prove：只做与 up 等价的证明动作 + 写 proof。
+#
+# 容器按 compose label（project + service）发现，恰好 1 个才继续——拒绝在
+# 不确定的栈上签发证明。登录请求体用 jq 构造，口令字符集不受 up 的
+# `[A-Za-z0-9_-]+` 限制（dev 夹具口令含 `!`，拼字符串会被 up 的校验挡住，
+# jq --arg 对任意字节都安全）。
+#
+# 依赖环境：
+#   COMPOSE_PROJECT_NAME / E2E_PROJECT   栈的 compose project（必填）
+#   E2E_ADMIN_PASSWORD                  栈的 admin 口令（须与起栈时一致）
+#   E2E_FRONTEND_URL | PLAYWRIGHT_BASE_URL  前端基址（须与测试侧逐字符同 host）
+#   E2E_BACKEND_URL                     后端直连探针（默认 127.0.0.1:8090）
+#   E2E_PROOF_DIR                       proof 目录（默认 $TMPDIR/itsm-e2e-proofs）
+# ---------------------------------------------------------------------------
+if [ "$ACTION" = "prove" ]; then
+  command -v docker >/dev/null 2>&1 || die "docker 不可用"
+  docker info >/dev/null 2>&1 || die "docker daemon 未运行"
+  command -v jq >/dev/null 2>&1 || die "需要 jq（解析 canary 响应与写 proof）"
+  command -v curl >/dev/null 2>&1 || die "需要 curl"
+  [ -n "${E2E_ADMIN_PASSWORD:-}" ] || die "prove 需要 E2E_ADMIN_PASSWORD（与起栈时一致）"
+  [ "$E2E_ADMIN_PASSWORD" != "$TEARDOWN_PLACEHOLDER" ] ||
+    die "E2E_ADMIN_PASSWORD 是拆栈占位值，不能用于 prove"
+
+  PROVE_PROJECT="${E2E_PROJECT:-${COMPOSE_PROJECT_NAME:-}}"
+  [ -n "$PROVE_PROJECT" ] ||
+    die "prove 需要 E2E_PROJECT 或 COMPOSE_PROJECT_NAME：按 compose label 发现容器，拒绝猜测目标栈"
+
+  # 复用 up 的路径变量语义（proof 文件名按 project 唯一）。
+  PROJECT="$PROVE_PROJECT"
+  PROOF_FILE="$PROOF_DIR/${PROJECT}.json"
+  ENV_FILE="$PROOF_DIR/${PROJECT}.env"
+  PASSWORD_FILE="$PROOF_DIR/${PROJECT}.password"
+
+  # 前端基址必须与测试侧（PLAYWRIGHT_BASE_URL）同 host：harness 逐字符比对。
+  FRONTEND_URL="${E2E_FRONTEND_URL:-${PLAYWRIGHT_BASE_URL:-http://localhost:3000}}"
+  BACKEND_URL="${E2E_BACKEND_URL:-http://127.0.0.1:8090}"
+  E2E_FRONTEND_PORT="$(loopback_port "$FRONTEND_URL" E2E_FRONTEND_URL)"
+  E2E_BACKEND_PORT="$(loopback_port "$BACKEND_URL" E2E_BACKEND_URL)"
+  export E2E_FRONTEND_PORT E2E_BACKEND_PORT
+
+  # 按 compose label 精确发现容器；数量 ≠ 1 即 fail-closed（多副本/零副本
+  # 都意味着「不知道在证明哪个栈」，签出去的 proof 会把测试引向错误目标）。
+  prove_container_id() {
+    local svc="$1" ids count
+    ids="$(docker ps -q \
+      --filter "label=com.docker.compose.project=$PROVE_PROJECT" \
+      --filter "label=com.docker.compose.service=$svc")"
+    count="$(printf '%s' "$ids" | grep -c '^.' || true)"
+    [ "$count" -eq 1 ] ||
+      die "project=$PROVE_PROJECT 的 service=$svc 有 $count 个运行容器（期望 1）：拒绝在不确定的栈上签发 proof"
+    printf '%s' "$ids"
+  }
+  FRONTEND_CID="$(prove_container_id itsm-frontend)"
+  BACKEND_CID="$(prove_container_id itsm-backend)"
+  PG_CID="$(prove_container_id postgres)"
+
+  # proxyUpstream 必须是非环回服务名：harness 会拒绝环回（可能落到生产后端）。
+  PROXY_UPSTREAM="$(docker exec "$FRONTEND_CID" printenv ITSM_BACKEND_URL 2>/dev/null || true)"
+  [ -n "$PROXY_UPSTREAM" ] || die "前端容器缺少 ITSM_BACKEND_URL，无法证明代理指向"
+  UPSTREAM_HOST="$(printf '%s' "$PROXY_UPSTREAM" | sed -E 's#^https?://([^/:]+).*#\1#')"
+  case "$UPSTREAM_HOST" in
+  localhost | 127.0.0.1 | ::1 | '[::1]')
+    die "前端代理 upstream=$PROXY_UPSTREAM 指向环回，写请求可能落到别的后端（proof 拒绝签发）"
+    ;;
+  esac
+  BUILT_IMAGE_ID="$(docker inspect -f '{{.Image}}' "$BACKEND_CID")"
+  [ -n "$BUILT_IMAGE_ID" ] || die "取不到后端容器镜像 ID"
+
+  say "prove: project=$PROVE_PROJECT frontend=$FRONTEND_URL upstream=$PROXY_UPSTREAM"
+
+  # 等前端经代理就绪；/login 返回 200 同时把 Turbopack 首编译提前打掉
+  # （CI 实测 dev 模式首编译 15–77s，是 L1 waitForURL 超时的主因之一）。
+  waited=0
+  until [ "$(http_code "$FRONTEND_URL/login")" = "200" ]; do
+    waited=$((waited + 5))
+    [ "$waited" -lt "$UP_TIMEOUT" ] ||
+      die "前端 $FRONTEND_URL/login 在 ${UP_TIMEOUT}s 内未返回 200（栈未就绪）"
+    sleep 5
+  done
+  say "前端 /login 已就绪（$waited s，含首编译预热）"
+  # 预热登录后跳转目标 /dashboard：未登录会 307 到 /login，但 Next dev
+  # 在重定向前已编译目标路由——正是 waitForURL(/dashboard) 等的那次编译。
+  for warm in /dashboard /tickets; do
+    code="$(http_code "$FRONTEND_URL$warm")"
+    say "预热 $warm → HTTP $code"
+  done
+
+  CANARY_DIR="$(mktemp -d)"
+  JAR="$CANARY_DIR/cookies"
+  LOGIN_BODY="$CANARY_DIR/login.json"
+  USER_BODY="$CANARY_DIR/user.json"
+  trap 'rm -rf "$CANARY_DIR"' EXIT
+  CANARY="e2e-canary-$(openssl rand -hex 6)"
+  CANARY_PASSWORD="Canary#$(openssl rand -hex 8)7q"
+
+  csrf() {
+    curl -sS --noproxy '*' -b "$JAR" -c "$JAR" -H 'accept: application/json' \
+      "$FRONTEND_URL/api/v1/csrf-token" | jq -r '.data.csrfToken // empty'
+  }
+
+  say "prove 1/3：经 $FRONTEND_URL 取 csrf-token"
+  TOKEN="$(csrf)"
+  [ -n "$TOKEN" ] || die "经代理取 csrf-token 失败：前端到后端的代理链路不通"
+
+  say "prove 2/3：经代理以 admin 登录"
+  # 登录限流 10 次/分/IP（memoryStore），此前的 smoke/TicketType 步骤可能已
+  # 消耗额度 → 429 有界退避（共 4 次重试、间隔 15/30/45s），不无限重试。
+  LOGIN_PAYLOAD="$(jq -n --arg p "$E2E_ADMIN_PASSWORD" '{username:"admin",password:$p}')"
+  attempt=0
+  while :; do
+    LOGIN_STATUS="$(curl -sS --noproxy '*' -b "$JAR" -c "$JAR" -o "$LOGIN_BODY" -w '%{http_code}' \
+      --max-time 30 -X POST -H 'content-type: application/json' \
+      -d "$LOGIN_PAYLOAD" \
+      "$FRONTEND_URL/api/v1/auth/login")"
+    [ "$LOGIN_STATUS" = "429" ] || break
+    attempt=$((attempt + 1))
+    [ "$attempt" -le 4 ] || break
+    say "登录被限流(429)，$((attempt * 15))s 后重试（$attempt/4）"
+    sleep $((attempt * 15))
+  done
+  [ "$LOGIN_STATUS" = "200" ] || {
+    show_body "$LOGIN_BODY"
+    die "admin 经代理登录失败：HTTP ${LOGIN_STATUS}（口令与起栈时不一致？限流见上）"
+  }
+  grep -q 'access_token' "$JAR" || die "cookie jar 里没有 access_token：会话没有经由代理建立"
+
+  say "prove 3/3：经代理创建一次性用户 $CANARY"
+  USER_PAYLOAD="$(jq -n \
+    --arg u "$CANARY" --arg p "$CANARY_PASSWORD" \
+    '{username:$u, email:($u+"@e2e.invalid"), name:"E2E Canary", password:$p, role:"end_user"}')"
+  USER_STATUS="$(curl -sS --noproxy '*' -b "$JAR" -c "$JAR" -o "$USER_BODY" -w '%{http_code}' \
+    --max-time 30 -X POST -H 'content-type: application/json' -H "X-CSRF-Token: $(csrf)" \
+    -d "$USER_PAYLOAD" \
+    "$FRONTEND_URL/api/v1/users")"
+  [ "$USER_STATUS" = "200" ] || {
+    show_body "$USER_BODY"
+    die "经代理建用户失败：HTTP $USER_STATUS"
+  }
+
+  # 证明落点：本 project 的 postgres 里恰好 1 行。别的栈/生产后端收到写请求
+  # 时，这里就是 0 行 —— 立刻红，而不是把测试引向错误数据库。
+  pg_sql() {
+    docker exec "$PG_CID" psql -U "${E2E_PG_USER:-itsm_user}" -d "${E2E_PG_DB:-itsm}" -tAc "$1" |
+      tr -d '[:space:]'
+  }
+  CANARY_ROWS="$(pg_sql "select count(*) from users where username='$CANARY'")"
+  [ "$CANARY_ROWS" = "1" ] ||
+    die "本栈库里 canary 用户有 ${CANARY_ROWS} 行（期望 1）：写请求没有落到 project=${PROVE_PROJECT}，隔离不成立，禁止跑 e2e"
+
+  # canary 只是探针，清掉避免干扰用户列表类断言；失败不推翻证明。
+  CANARY_ID="$(pg_sql "select id from users where username='$CANARY'")"
+  DELETE_STATUS="$(curl -sS --noproxy '*' -b "$JAR" -c "$JAR" -o /dev/null -w '%{http_code}' \
+    --max-time 30 -X DELETE -H "X-CSRF-Token: $(csrf)" "$FRONTEND_URL/api/v1/users/$CANARY_ID")"
+  [ "$DELETE_STATUS" = "200" ] || say "canary 用户清理未成功（HTTP ${DELETE_STATUS}），不影响 proof"
+
+  # 写 proof：schema 与 up 完全一致（harness StackProof 接口）。
+  mkdir -p "$PROOF_DIR"
+  chmod 700 "$PROOF_DIR"
+  printf '%s\n' "$E2E_ADMIN_PASSWORD" >"$PASSWORD_FILE"
+  chmod 600 "$PASSWORD_FILE"
+  NOW="$(date -u +%s)"
+  EXPIRES=$((NOW + PROOF_TTL_SECONDS))
+  ISO="$(date -u -r "$NOW" +%Y-%m-%dT%H:%M:%SZ 2>/dev/null || date -u +%Y-%m-%dT%H:%M:%SZ)"
+  jq -n \
+    --arg project "$PROJECT" \
+    --arg runId "$E2E_RUN_ID" \
+    --arg baseURL "$FRONTEND_URL" \
+    --arg backendURL "$BACKEND_URL" \
+    --arg proxyUpstream "$PROXY_UPSTREAM" \
+    --arg imageID "$BUILT_IMAGE_ID" \
+    --arg canary "$CANARY" \
+    --arg adminPassword "$E2E_ADMIN_PASSWORD" \
+    --arg createdAt "$ISO" \
+    --argjson expiresAt "$EXPIRES" \
+    '{project: $project, runId: $runId, baseURL: $baseURL, backendDirectURL: $backendURL,
+      proxyUpstream: $proxyUpstream, imageID: $imageID, canaryUser: $canary,
+      adminUsername: "admin", adminPassword: $adminPassword,
+      createdAt: $createdAt, expiresAtEpoch: $expiresAt,
+      proved: "POST /api/v1/users via frontend proxy landed in this project postgres (prove subcommand)"}' \
+    >"$PROOF_FILE"
+  chmod 600 "$PROOF_FILE"
+
+  cat >"$ENV_FILE" <<EOF
+# 由 scripts/e2e-isolated-stack.sh prove 生成，权限 0600，含口令，勿提交。
+export ITSM_E2E_ISOLATED_STACK=1
+export ITSM_E2E_STACK_PROOF="$PROOF_FILE"
+export PLAYWRIGHT_BASE_URL="$FRONTEND_URL"
+export E2E_ADMIN_PASSWORD="$E2E_ADMIN_PASSWORD"
+export E2E_RUN_ID="$E2E_RUN_ID"
+EOF
+  chmod 600 "$ENV_FILE"
+
+  say "PASS: 代理→后端→数据库的写路径已证明（prove）；proof 有效期 $((PROOF_TTL_SECONDS / 3600)) 小时"
+  say "proof: $PROOF_FILE"
+
+  if [ "$PRINT_ENV" = "1" ]; then
+    # stdout 只输出 export 行（日志全在 stderr），供 eval "$(… prove --print-env)"。
+    printf 'export ITSM_E2E_ISOLATED_STACK=1\nexport ITSM_E2E_STACK_PROOF=%q\nexport PLAYWRIGHT_BASE_URL=%q\nexport E2E_ADMIN_PASSWORD=%q\nexport E2E_RUN_ID=%q\n' \
+      "$PROOF_FILE" "$FRONTEND_URL" "$E2E_ADMIN_PASSWORD" "$E2E_RUN_ID"
+  fi
+  exit 0
+fi
+
+[ "$ACTION" = "up" ] || die "未知动作：${ACTION}（支持 up|prove|down|status）"
 
 # ---------------------------------------------------------------------------
 # up：前置校验

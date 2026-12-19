@@ -1,5 +1,5 @@
 # ITSM Makefile - 构建和部署自动化
-.PHONY: help build build-backend build-frontend build-images build-parallel build-no-cache deploy deploy-backend deploy-frontend prod-init prod-deploy prod-health prod-status test test-backend test-frontend test-scripts test-unit test-e2e lint lint-backend lint-frontend type-check check-contracts docs-gate check-handlers-hygiene fresh-install-gate scope-creep product-drift verify-scripts fmt-backend entgen entgen-check entgen-verify ci-parity ci-parity-strict health dev-health dev-start-docker dev-start-local dev-stop dev-stop-docker dev-stop-local dev-clean dev-reset dev-rebuild dev-backend-local dev-frontend-only dev-seed-demo swagger-gen clean clean-all logs restart status version
+.PHONY: help build build-backend build-frontend build-images build-parallel build-no-cache deploy deploy-backend deploy-frontend prod-init prod-deploy prod-health prod-status test test-backend test-frontend test-scripts test-unit test-e2e lint lint-backend lint-frontend type-check check-contracts docs-gate check-handlers-hygiene fresh-install-gate scope-creep product-drift verify-scripts fmt-backend repo-go-gate repo-go-gate-quick entgen entgen-check entgen-verify ci-parity ci-parity-strict health dev-health dev-start-docker dev-start-local dev-stop dev-stop-docker dev-stop-local dev-clean dev-reset dev-rebuild dev-backend-local dev-frontend-only dev-seed-demo swagger-gen clean clean-all logs restart status version
 
 # 默认版本
 VERSION ?= $(shell git describe --tags --always --dirty 2>/dev/null || echo "latest")
@@ -305,6 +305,12 @@ fmt-backend: ## 用 CI 同版本 gofumpt 格式化后端（backend-ci / lint 前
 	  if [ ! -x "$$GOBIN/gofumpt" ]; then GOTOOLCHAIN=auto $(GO) install mvdan.cc/gofumpt@v0.7.0; fi; \
 	  "$$GOBIN/gofumpt" -w .
 	@echo "$(GREEN)完成。请用 git diff --stat 复核，并把格式化改动单独提交。$(NC)"
+
+repo-go-gate: ## 仓库级 Go 质量门禁：全模块 format+vet+build+Ent+Swagger（QA-0363）
+	@bash scripts/static-gates/check-repo-go-quality.sh --with-ent --with-swagger
+
+repo-go-gate-quick: ## 快速格式门禁：全模块 gofumpt（与 backend-ci Lint 同作用域）
+	@bash scripts/static-gates/check-repo-go-quality.sh --format-only
 
 ci-parity: ## 本地复现远端 CI 高频红灯（报告模式，不阻断）
 	@bash scripts/check-ci-parity.sh

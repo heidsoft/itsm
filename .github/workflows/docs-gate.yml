@@ -51,6 +51,9 @@ on:
       - 'scripts/test-trend.js'
       - 'scripts/test-coverage-guard.js'
       - 'scripts/generate-acl-manifest.js'
+      # repo-go-quality.test.js 读取全仓 Go 质量门禁脚本本体；改门禁不重跑守卫
+      # = 判别力静默失配（QA-0363）。
+      - 'scripts/static-gates/check-repo-go-quality.sh'
       - 'docker-compose.prod.yml'
       # k8s-migrate-job.test.js reads these two files; edits to either must
       # re-run the entrypoint contract guard (the Job was broken for releases).
@@ -118,6 +121,9 @@ on:
       - 'scripts/test-trend.js'
       - 'scripts/test-coverage-guard.js'
       - 'scripts/generate-acl-manifest.js'
+      # repo-go-quality.test.js 读取全仓 Go 质量门禁脚本本体；改门禁不重跑守卫
+      # = 判别力静默失配（QA-0363）。
+      - 'scripts/static-gates/check-repo-go-quality.sh'
       - 'docker-compose.prod.yml'
       # k8s-migrate-job.test.js 读取这两个文件；清单变更必须重跑入口契约守卫。
       - 'deploy/k8s/**'

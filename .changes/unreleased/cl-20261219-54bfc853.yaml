@@ -1,0 +1,10 @@
+kind: Fixed
+body: 'ga-gate L1 首跑暴露四类失败，全部按「真执行、不洗绿」修复：① **报告判定结构错位**——`scripts/e2e-layer-run.js` 的 `flattenTests` 把 `file`/`title` 当 test 层字段，而 Playwright JSON 真实结构是 spec 层（`suite → specs[{file,title,tests}]`），87 个已执行用例被误判 BLOCKED（退出码 2）；守卫 fixture 与 runner bug 同构导致 11 例全绿没拦住，已按真实结构重写 fixture 并补 3 例回归（spec 层识别 / file 缺失必须 BLOCKED / `specArg` 转义防跨目录误匹配）。② **限流误判**——`harness.ts` 按业务码 2003 判断限流，而限流码是 4290（`common/response.go RateLimitCode`），429 直接变成登录失败；现按 4290/HTTP 429 有界退避（`Retry-After` 优先），`auth-utils.ts` 同步 UI 侧退避并新增 30 分钟登录会话缓存（命中经 `/auth/session` 自省确认），避免 10 次/分钟/IP 限流打爆并行 worker。③ **账号供给**——seeder 安全基线只 seed admin，`login.spec`（`tenant1admin`）、`security.spec`（非法角色 `employee`）、`navigation`/`happy-path`（硬编码 `admin123`）、`ticket-flow`（不存在的 `user1`/`security1`）在 seeder 栈上全部 401；admin 登录一律改走 `E2E_ADMIN_PASSWORD` 环境变量，其余角色经 `uiCredentials()` 动态供给（`POST /api/v1/users` + `roleIds`，口令随机并按缓存 key 复用）。④ **隔离栈 proof**——新增 `scripts/e2e-isolated-stack.sh prove`：按 compose label 要求恰好 1 个运行容器才签发、登录探活（429 有界退避）、预热 `/login` `/dashboard` `/tickets` 打掉 Turbopack 首编译，proof schema 与 `up` 完全一致；ga-gate L1 步前接线，proof 缺失/过期/host 不一致时 harness 拒跑（fail-closed）。另：`playwright.layer.config.ts` 超时 60s→120s（首编译超时根因，超时仍计 failed、retries=0）；`docs/testing/e2e-layer-execution.md` 修 docs-gate C.3 断链（inventory 文件由 #330 引入，暂以纯文本引用，合并后由守卫测试交叉校验接管）。验证：守卫测试 14/14（含反向中和判别力复验）、docs-gate 8/8、type-check/lint:antd 绿；前端 jest 单测 105 个超时型失败经归因为本机负载 flaky（失败面 `src/**` 与本批 14 文件零交集，单独复跑绿）。'
+time: 2026-12-19T15:26:05.775763+08:00
+custom:
+    Breaking: "false"
+    Domain: other
+    ID: cl-20261219-54bfc853
+    PR: TBD
+    QA: N/A
+    Upgrade: ""

@@ -256,8 +256,10 @@ func (c *Creator) Merge(prNumber int) error {
 // mergeArgs 构造 gh pr merge 的命令行参数（独立纯函数，便于回归测试
 // 锁住「默认不绕过分支保护」这一安全语义）。
 func mergeArgs(ghCLI, owner, repo string, prNumber int, withAdmin bool) []string {
-	args := []string{"pr", "merge",
-		"--repo", fmt.Sprintf("%s/%s", owner, repo)}
+	args := []string{
+		"pr", "merge",
+		"--repo", fmt.Sprintf("%s/%s", owner, repo),
+	}
 	if withAdmin {
 		args = append(args, "--admin")
 	}
