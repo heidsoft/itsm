@@ -1,0 +1,10 @@
+kind: Fixed
+body: 工单视图创建人姓名富化限定请求租户：跨租遗留 created_by 不再显示他租用户姓名，创建人被移除时留空（QA-0352）。
+time: 2026-12-19T11:17:26.038102+08:00
+custom:
+    Breaking: "false"
+    Domain: ticket
+    ID: cl-20261219-83089f4d
+    PR: '#329'
+    QA: QA-0352
+    Upgrade: ""

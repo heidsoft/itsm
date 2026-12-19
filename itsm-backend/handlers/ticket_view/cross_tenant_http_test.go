@@ -227,3 +227,61 @@ func TestTicketViewCrossTenant_HTTP(t *testing.T) {
 		require.Error(t, err, "正控制：owner 删除必须真实删行")
 	})
 }
+
+// TestTicketViewCreatorIdentity_NoCrossTenantLeak 钉住「读面富化越权」契约：
+// 共享视图的 created_by 是指向 User 主键的裸 FK，只保证用户存在、不保证与视图同租。
+// 历史跨租写入、主键复用或身份上下文错配可留下「tenant_id=A 但 created_by=租户 B 用户」的引用。
+// 主查询带租户谓词正确，但展示用的 creator 富化若走裸主键反查，会把租户 B 的
+// 姓名/邮箱/登录名/角色回显给租户 A 的读者（与 QA-0350 评论/附件同族）。
+func TestTicketViewCreatorIdentity_NoCrossTenantLeak(t *testing.T) {
+	fx := newFixture(t)
+	ctx := context.Background()
+
+	// 构造「租户 A 的共享视图，但创建人指向租户 B 用户」的脏引用。
+	// 用裸 FK 落库（ent Create 不校验 edge 对端租户），模拟历史跨租数据/主键复用。
+	poisoned := fx.client.TicketView.Create().
+		SetName("Tenant A 共享视图-脏creator").
+		SetIsShared(true).
+		SetCreatedBy(fx.stranger.ID). // 租户 B 用户
+		SetTenantID(fx.tenantA.ID).
+		SaveX(ctx)
+
+	// 身份标记：租户 B 用户的姓名/邮箱/登录名，任何一处出现在响应即为跨租泄漏。
+	// 注意不检查 role：同租 reader 本身也是 super_admin，role 无法作判别信号。
+	leakMarkers := []string{"Stranger B", "view-b@example.com", "view-b-stranger"}
+
+	t.Run("列表 creator 富化不回显他租身份", func(t *testing.T) {
+		w := fx.do(t, http.MethodGet, "/api/v1/tickets/views", fx.sameTenant, nil)
+		require.Equal(t, http.StatusOK, w.Code, "body=%s", w.Body.String())
+		// 正控制：视图本身（租户 A 数据）对同租他人可见且配置正常。
+		require.Contains(t, w.Body.String(), "Tenant A 共享视图-脏creator")
+		for _, marker := range leakMarkers[:3] {
+			assert.NotContains(t, w.Body.String(), marker, "creator 富化泄漏了他租身份: %s", marker)
+		}
+	})
+
+	t.Run("详情 creator 富化不回显他租身份", func(t *testing.T) {
+		w := fx.do(t, http.MethodGet,
+			fmt.Sprintf("/api/v1/tickets/views/%d", poisoned.ID), fx.sameTenant, nil)
+		require.Equal(t, http.StatusOK, w.Code, "body=%s", w.Body.String())
+		require.Contains(t, w.Body.String(), "Tenant A 共享视图-脏creator")
+		for _, marker := range leakMarkers[:3] {
+			assert.NotContains(t, w.Body.String(), marker, "creator 富化泄漏了他租身份: %s", marker)
+		}
+	})
+
+	t.Run("正控制：同租创建人身份仍正常回显", func(t *testing.T) {
+		// viewA 的 created_by=租户 A 用户，共享后同租他人应能看到真实 creator 身份。
+		shared := fx.client.TicketView.Create().
+			SetName("Tenant A 共享视图-正常creator").
+			SetIsShared(true).
+			SetCreatedBy(fx.userA.ID). // 租户 A 用户
+			SetTenantID(fx.tenantA.ID).
+			SaveX(ctx)
+		w := fx.do(t, http.MethodGet,
+			fmt.Sprintf("/api/v1/tickets/views/%d", shared.ID), fx.sameTenant, nil)
+		require.Equal(t, http.StatusOK, w.Code, "body=%s", w.Body.String())
+		require.Contains(t, w.Body.String(), "Owner A", "同租 creator 必须正常显示（防「一律清空」假修）")
+		require.Contains(t, w.Body.String(), "view-a@example.com")
+	})
+}
