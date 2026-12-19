@@ -8284,28 +8284,6 @@ paths:
       summary: 获取资源健康状态
       tags:
       - dashboard
-  /api/v1/analytics/export:
-    post:
-      consumes:
-      - application/json
-      description: 导出分析数据为 CSV 或 Excel；PDF 渲染器尚未接入，显式拒绝。
-      parameters:
-      - description: 导出请求
-        in: body
-        name: request
-        required: true
-        schema:
-          $ref: '#/definitions/dto.DeepAnalyticsRequest'
-      produces:
-      - application/json
-      responses:
-        "200":
-          description: OK
-          schema:
-            $ref: '#/definitions/common.Response'
-      summary: 导出分析数据
-      tags:
-      - 数据分析
   /api/v1/analytics/tickets:
     get:
       description: 聚合工单的 status / priority 分布与 30 天趋势
@@ -21621,6 +21599,28 @@ paths:
       summary: 更新子任务
       tags:
       - 工单子任务
+  /api/v1/tickets/analytics/export:
+    post:
+      consumes:
+      - application/json
+      description: 导出分析数据为 CSV 或 Excel；PDF 渲染器尚未接入，显式拒绝。
+      parameters:
+      - description: 导出请求
+        in: body
+        name: request
+        required: true
+        schema:
+          $ref: '#/definitions/dto.DeepAnalyticsRequest'
+      produces:
+      - application/json
+      responses:
+        "200":
+          description: OK
+          schema:
+            $ref: '#/definitions/common.Response'
+      summary: 导出分析数据
+      tags:
+      - 数据分析
   /api/v1/tickets/assign:
     post:
       consumes:
