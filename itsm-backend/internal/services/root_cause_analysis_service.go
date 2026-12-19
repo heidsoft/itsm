@@ -11,8 +11,13 @@ import (
 	"itsm-backend/ent"
 	"itsm-backend/ent/incident"
 	"itsm-backend/ent/knownerror"
+	"itsm-backend/ent/problem"
 	"itsm-backend/ent/sladefinition"
 	"itsm-backend/ent/user"
+	"itsm-backend/internal/commandbus"
+
+	"entgo.io/ent/dialect"
+	"entgo.io/ent/dialect/sql"
 
 	"go.uber.org/zap"
 )
@@ -230,6 +235,35 @@ func (s *RootCauseAnalysisService) MatchKnownErrors(ctx context.Context, tenantI
 	return result, nil
 }
 
+// findConvertedProblem 查找该事件已经转换出的问题单（幂等回查）。
+//
+// 判据：问题行属于本租户、未软删，且与该事件存在关联边。关联边同时限定
+// 事件租户——只判问题行不判边的话，异租户事件 ID 被写进关联边时会把
+// 本租户的问题单误认成「已转换」，从而让转换入口静默返回别人的问题。
+// client 由调用方注入：事务外传 s.client（快速路径），事务内必须传
+// tx.Client()——用外层句柄查事务内语义等于「有事务保护」的假象（见
+// bindSLAOnProblem 注释中同一教训：独立句柄绕开事务隔离）。
+func findConvertedProblem(ctx context.Context, client *ent.Client, incidentID, tenantID int) (*ent.Problem, error) {
+	problems, err := client.Problem.Query().
+		Where(
+			problem.TenantIDEQ(tenantID),
+			problem.DeletedAtIsNil(),
+			problem.HasIncidentsWith(
+				incident.IDEQ(incidentID),
+				incident.TenantIDEQ(tenantID),
+			),
+		).
+		Order(ent.Desc(problem.FieldID)).
+		First(ctx)
+	if err != nil {
+		if ent.IsNotFound(err) {
+			return nil, nil
+		}
+		return nil, fmt.Errorf("lookup converted problem: %w", err)
+	}
+	return problems, nil
+}
+
 // CreateProblemFromIncident 从事件创建问题
 func (s *RootCauseAnalysisService) CreateProblemFromIncident(
 	ctx context.Context,
@@ -258,6 +292,17 @@ func (s *RootCauseAnalysisService) CreateProblemFromIncident(
 	title := fmt.Sprintf("问题-%s", incidentEntity.Title)
 	description := incidentEntity.Description
 	rootCause := ""
+
+	// 幂等快速路径：已提交的转换直接返回，省一次事务。（真正的并发窗口
+	// 在下方事务内用「行锁 + 事务内回查」关死，这里查不到不代表可以创建。）
+	existing, err := findConvertedProblem(ctx, s.client, incidentID, tenantID)
+	if err != nil {
+		return nil, err
+	}
+	if existing != nil {
+		return existing, nil
+	}
+
 	if req != nil {
 		if strings.TrimSpace(req.Title) != "" {
 			title = strings.TrimSpace(req.Title)
@@ -275,6 +320,43 @@ func (s *RootCauseAnalysisService) CreateProblemFromIncident(
 		_ = tx.Rollback()
 		return nil, cause
 	}
+
+	// 并发幂等：在事务内以 FOR UPDATE 行锁串行化同一事件的重复转换（仅 PG
+	// 方言加锁；SQLite 测试库不支持该语法，单写者语义天然串行）。
+	//
+	// 只把预检留在事务外挡不住真并发：两个事务可同时通过「事务外回查为空」，
+	// 各自插一行问题单——串行重试幂等测试对此全绿，是假绿。锁在事件行上后，
+	// 后到的事务阻塞至先到者提交，再在**同一事务内**回查（READ COMMITTED
+	// 下新语句能看到先到者已提交的问题行），命中即回滚并返回既有问题单，
+	// 竞态窗口关闭。真实 PG 并发证据见 root_cause_analysis_sla_binding_test.go
+	// 的 TestCreateProblemFromIncident_PostgresConcurrentConvert。
+	incidentEntity, err = tx.Incident.Query().
+		Where(
+			incident.IDEQ(incidentID),
+			incident.TenantIDEQ(tenantID),
+			incident.DeletedAtIsNil(),
+			func(sel *sql.Selector) {
+				if sel.Dialect() == dialect.Postgres {
+					sel.ForUpdate()
+				}
+			},
+		).
+		Only(ctx)
+	if err != nil {
+		if ent.IsNotFound(err) {
+			_ = tx.Rollback()
+			return nil, fmt.Errorf("incident not found")
+		}
+		return rollback(err)
+	}
+	existing, err = findConvertedProblem(ctx, tx.Client(), incidentID, tenantID)
+	if err != nil {
+		return rollback(err)
+	}
+	if existing != nil {
+		_ = tx.Rollback()
+		return existing, nil
+	}
 	newProblem, err := tx.Problem.Create().
 		SetTitle(title).
 		SetDescription(description).
@@ -288,6 +370,29 @@ func (s *RootCauseAnalysisService) CreateProblemFromIncident(
 		Save(ctx)
 	if err != nil {
 		return rollback(err)
+	}
+
+	// 问题编号（PRB-YYYYMMDD-XXXX）与问题域创建同口径，且必须与主体行同事务：
+	// 此前事件转问题只插行不发号，转换出来的问题在列表/详情里编号空白，
+	// 按编号检索永远命中不到（codex 审计 P1-05）。
+	problemNumber := fmt.Sprintf("PRB-%s-%04d", time.Now().Format("20060102"), newProblem.ID)
+	if _, err := tx.Problem.UpdateOneID(newProblem.ID).SetProblemNumber(problemNumber).Save(ctx); err != nil {
+		return rollback(fmt.Errorf("写入问题编号失败: %w", err))
+	}
+	newProblem.ProblemNumber = problemNumber
+
+	// 起流命令与问题域创建同口径：单据 INSERT 与 workflow.start 同事务入箱。
+	// 此前事件转问题不发命令——需要问题流程的租户拿到业务记录却拿不到起流交付，
+	// 流程待办永不产生（codex 审计 P1-05）。幂等键按问题 ID 固定，重试不产生第二个实例。
+	if _, _, err := commandbus.EnqueueTxIdempotent(ctx, tx, commandbus.EnqueueRequest{
+		TenantID:       tenantID,
+		CommandType:    commandbus.CommandStartBPMN,
+		AggregateType:  "problem",
+		AggregateID:    newProblem.ID,
+		IdempotencyKey: fmt.Sprintf("problem:%d:workflow:start", newProblem.ID),
+		Payload:        map[string]interface{}{"businessType": "problem", "businessId": newProblem.ID},
+	}); err != nil {
+		return rollback(fmt.Errorf("enqueue problem workflow: %w", err))
 	}
 
 	_, err = tx.IncidentEvent.Create().

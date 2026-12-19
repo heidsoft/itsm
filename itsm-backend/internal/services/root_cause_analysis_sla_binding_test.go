@@ -2,13 +2,22 @@ package service
 
 import (
 	"context"
+	"database/sql"
 	"fmt"
+	"os"
+	"strings"
+	"sync"
 	"testing"
+	"time"
 
+	"entgo.io/ent/dialect"
+	entsql "entgo.io/ent/dialect/sql"
+	_ "github.com/lib/pq"
 	"itsm-backend/dto"
 	"itsm-backend/ent"
 	"itsm-backend/ent/auditlog"
 	"itsm-backend/ent/enttest"
+	"itsm-backend/ent/operationalcommand"
 	"itsm-backend/ent/slastate"
 	slaEngine "itsm-backend/service/sla"
 
@@ -35,6 +44,24 @@ import (
 //
 // 绑定必须发生在 tx.Commit() 之后：sla.Store 持有独立 s.client 句柄而非
 // 事务句柄，放进事务内会绕开事务提交（SQLite 下还可能把表锁住）。
+//
+// ─────────────────────────────────────────────────────────────────────────────
+// 以下四例锁「事件转问题」的单据完整性（V5.5 r124 / QA-0364，codex 审计 P1-05）。
+//
+// 缺陷形态：CreateProblemFromIncident 此前只插问题行 + 写一条 problem_linked
+// 活动，既不发编号也不投起流命令，且无任何幂等身份。与「问题管理页直接新建
+// 问题」（handlers/problem/repository_impl.go 同事务发号 + commandbus.EnqueueTx）
+// 相比，同一实体两套事实：转换出来的问题编号空白、按编号检索命中不到、
+// 流程不启动、重试产生多张单据。
+//
+// 本组锁四件事，缺一不可：
+//  1. 转换后问题必须有编号（PRB-YYYYMMDD-XXXX，与问题域同格式）
+//  2. 转换必须投一条 workflow.start 起流命令，幂等键与问题域同口径
+//  3. 同一事件重复转换必须幂等（不产生第二个问题单 / 第二条命令）
+//  4. 事件属于别的租户时不得转换（租户谓词双条件：事件行 + 关联边）
+//
+// 并入本文件而非新建：C.6.4 产品表面棘轮按 `ls internal/services/*.go`
+// 计数，新测试文件会被当成新增生产文件（仓库先例 r44/r45/r57）。
 
 // seedRCAConversionFixture 建租户/用户/事件三件套，并按需写入 problem 类型的 SLA 定义。
 func seedRCAConversionFixture(
@@ -259,4 +286,209 @@ func TestCreateProblemFromIncident_SLABindingFailureAudit(t *testing.T) {
 			assert.Contains(t, *rows[0].RequestBody, expectedClass)
 		})
 	}
+}
+
+func TestCreateProblemFromIncident_AssignsProblemNumber(t *testing.T) {
+	client := enttest.Open(t, "sqlite3", testDSN())
+	defer client.Close()
+
+	ctx := context.Background()
+	tenant, userEntity, incidentEntity, _ := seedRCAConversionFixture(t, ctx, client, "number", false)
+	rca := newRCAWithSLA(t, client)
+
+	created, err := rca.CreateProblemFromIncident(ctx, incidentEntity.ID, userEntity.ID, tenant.ID, nil)
+	require.NoError(t, err)
+
+	assert.NotEmpty(t, created.ProblemNumber,
+		"事件转出来的问题必须有编号：没有编号的问题单列表显示空白，按编号检索永远命中不到")
+	assert.True(t, strings.HasPrefix(created.ProblemNumber, "PRB-"),
+		"问题编号格式必须是 PRB-YYYYMMDD-XXXX，实际=%q", created.ProblemNumber)
+}
+
+func TestCreateProblemFromIncident_EnqueuesWorkflowStartCommand(t *testing.T) {
+	client := enttest.Open(t, "sqlite3", testDSN())
+	defer client.Close()
+
+	ctx := context.Background()
+	tenant, userEntity, incidentEntity, _ := seedRCAConversionFixture(t, ctx, client, "cmd", false)
+	rca := newRCAWithSLA(t, client)
+
+	created, err := rca.CreateProblemFromIncident(ctx, incidentEntity.ID, userEntity.ID, tenant.ID, nil)
+	require.NoError(t, err)
+
+	commands, err := client.OperationalCommand.Query().
+		Where(operationalcommand.TenantIDEQ(tenant.ID)).
+		All(ctx)
+	require.NoError(t, err)
+
+	var startCommands []*ent.OperationalCommand
+	for _, cmd := range commands {
+		if cmd.CommandType == "workflow.start" {
+			startCommands = append(startCommands, cmd)
+		}
+	}
+	require.Len(t, startCommands, 1,
+		"事件转问题必须投一条 workflow.start 起流命令：没有它，需要问题流程的租户永远等不到流程待办")
+
+	cmd := startCommands[0]
+	assert.Equal(t, "problem", cmd.AggregateType)
+	assert.Equal(t, created.ID, cmd.AggregateID)
+	assert.Equal(t, fmt.Sprintf("problem:%d:workflow:start", created.ID), cmd.IdempotencyKey,
+		"起流命令幂等键必须与问题域创建同口径（problem:<id>:workflow:start）")
+}
+
+func TestCreateProblemFromIncident_IsIdempotentOnRetry(t *testing.T) {
+	client := enttest.Open(t, "sqlite3", testDSN())
+	defer client.Close()
+
+	ctx := context.Background()
+	tenant, userEntity, incidentEntity, _ := seedRCAConversionFixture(t, ctx, client, "idem", false)
+	rca := newRCAWithSLA(t, client)
+
+	first, err := rca.CreateProblemFromIncident(ctx, incidentEntity.ID, userEntity.ID, tenant.ID, nil)
+	require.NoError(t, err)
+
+	second, err := rca.CreateProblemFromIncident(ctx, incidentEntity.ID, userEntity.ID, tenant.ID, nil)
+	require.NoError(t, err)
+
+	assert.Equal(t, first.ID, second.ID,
+		"同一事件重复转问题必须幂等：重试不得产生第二张问题单")
+
+	problems, err := client.Problem.Query().All(ctx)
+	require.NoError(t, err)
+	assert.Len(t, problems, 1, "重复转换后只能有一张问题单")
+
+	commands, err := client.OperationalCommand.Query().
+		Where(operationalcommand.TenantIDEQ(tenant.ID)).
+		All(ctx)
+	require.NoError(t, err)
+	startCount := 0
+	for _, cmd := range commands {
+		if cmd.CommandType == "workflow.start" {
+			startCount++
+		}
+	}
+	assert.Equal(t, 1, startCount, "重复转换不得投第二条起流命令")
+}
+
+func TestCreateProblemFromIncident_RejectsCrossTenantIncident(t *testing.T) {
+	client := enttest.Open(t, "sqlite3", testDSN())
+	defer client.Close()
+
+	ctx := context.Background()
+	tenantA, userA, _, _ := seedRCAConversionFixture(t, ctx, client, "tenant-a", false)
+	_, _, incidentB, _ := seedRCAConversionFixture(t, ctx, client, "tenant-b", false)
+	rca := newRCAWithSLA(t, client)
+
+	_, err := rca.CreateProblemFromIncident(ctx, incidentB.ID, userA.ID, tenantA.ID, nil)
+	require.Error(t, err, "跨租户事件不得被转换成问题")
+
+	problems, err := client.Problem.Query().All(ctx)
+	require.NoError(t, err)
+	assert.Empty(t, problems, "跨租户转换失败不得留下问题记录")
+}
+
+// ─────────────────────────────────────────────────────────────────────────────
+// 真实 PostgreSQL 并发幂等证据（V5.5 r124 / QA-0364）。
+//
+// 串行重试幂等（TestCreateProblemFromIncident_IsIdempotentOnRetry）挡不住
+// 「两个事务同时通过预检」的竞态：sqlite 内存库单写者语义天然串行，是假绿。
+// 本例在真实 PG 上以栅栏同时起两个转换事务，锁住唯一结论：
+//  1. 问题行恰好 1 条（不双建）
+//  2. workflow.start 命令恰好 1 条（不翻倍）
+//  3. 后到调用方无错误且返回先到者的问题 ID（行锁 + 事务内回查生效）
+//
+// 运行方式（与仓库既有 PG 守卫同约定，DSN 需指向专用空库）：
+//
+//	ITSM_RCA_CONVERT_DSN='host=127.0.0.1 port=5433 user=itsm ...' go test ./internal/services/ -run PostgresConcurrentConvert
+//
+// 未设置该环境变量时跳过（CI 由 pg 集成守卫另行调度；本地守卫不得静默当绿）。
+// openConvertPGClient 打开真实 PG 测试客户端（与仓库既有 PG 守卫同约定：
+// sql.Open + ent.Driver 直连，不用 enttest——需要显式控制连接池容量）。
+func openConvertPGClient(t *testing.T) *ent.Client {
+	t.Helper()
+	dsn := os.Getenv("ITSM_RCA_CONVERT_DSN")
+	if dsn == "" {
+		t.Skip("ITSM_RCA_CONVERT_DSN not set, skipping real-PostgreSQL concurrent convert verification")
+	}
+	// 库名护栏：守卫会建表写入，配错 DSN 会破坏目标库——拒绝连接任何
+	// 不以 itsm_init_test_convert 开头的库。同时支持 keyword=value 与
+	// URL 两种 DSN 形态，取 dbname / 末段路径。
+	name := dsn
+	if idx := strings.Index(dsn, "dbname="); idx >= 0 {
+		name = dsn[idx+len("dbname="):]
+		if sp := strings.IndexAny(name, " 	'"); sp >= 0 {
+			name = name[:sp]
+		}
+	} else if idx := strings.LastIndex(name, "/"); idx >= 0 {
+		name = name[idx+1:]
+		if sp := strings.Index(name, "?"); sp >= 0 {
+			name = name[:sp]
+		}
+	}
+	require.True(t, strings.HasPrefix(name, "itsm_init_test_convert"),
+		"DSN 指向的库不满足 itsm_init_test_convert 前缀护栏——拒绝连接（配错会破坏目标库）")
+
+	db, err := sql.Open("postgres", dsn)
+	require.NoError(t, err)
+	t.Cleanup(func() { _ = db.Close() })
+	// 池容量=并发数：确保两个 goroutine 真同时各持一个事务连接（真并发判据），
+	// 否则默认池会静默把「并发」退化为排队，测不出竞态。
+	db.SetMaxOpenConns(2)
+
+	client := ent.NewClient(ent.Driver(entsql.OpenDB(dialect.Postgres, db)))
+	t.Cleanup(func() { _ = client.Close() })
+	ctx := context.Background()
+	require.NoError(t, client.Schema.Create(ctx), "client.Schema.Create on PostgreSQL")
+	return client
+}
+
+func TestCreateProblemFromIncident_PostgresConcurrentConvert(t *testing.T) {
+	client := openConvertPGClient(t)
+
+	ctx := context.Background()
+	// 唯一后缀：PG 是持久库，固定后缀第二次跑会撞 (tenant.code)/(incident_number)
+	// 唯一约束——失败原因与被测逻辑无关的假红。
+	suffix := fmt.Sprintf("cc%d", time.Now().UnixNano()%1_000_000_000)
+	tenant, userEntity, incidentEntity, _ := seedRCAConversionFixture(t, ctx, client, suffix, false)
+	rca := newRCAWithSLA(t, client)
+
+	start := make(chan struct{})
+	var wg sync.WaitGroup
+	results := make([]*ent.Problem, 2)
+	errs := make([]error, 2)
+	for i := 0; i < 2; i++ {
+		wg.Add(1)
+		go func(idx int) {
+			defer wg.Done()
+			<-start // 栅栏：两事务同时起，排除先后串行的假并发
+			results[idx], errs[idx] = rca.CreateProblemFromIncident(
+				ctx, incidentEntity.ID, userEntity.ID, tenant.ID, nil)
+		}(i)
+	}
+	close(start)
+	wg.Wait()
+
+	require.NoError(t, errs[0], "并发转换调用方 0 不得出错")
+	require.NoError(t, errs[1], "并发转换调用方 1 不得出错")
+	require.NotNil(t, results[0])
+	require.NotNil(t, results[1])
+	require.Equal(t, results[0].ID, results[1].ID,
+		"并发重复转换必须收敛到同一张问题单（后到方返回先到者结果）")
+
+	problems, err := client.Problem.Query().All(ctx)
+	require.NoError(t, err)
+	require.Len(t, problems, 1, "真实 PG 并发下不得产生第二张问题单")
+
+	commands, err := client.OperationalCommand.Query().
+		Where(operationalcommand.TenantIDEQ(tenant.ID)).
+		All(ctx)
+	require.NoError(t, err)
+	startCount := 0
+	for _, cmd := range commands {
+		if cmd.CommandType == "workflow.start" {
+			startCount++
+		}
+	}
+	require.Equal(t, 1, startCount, "真实 PG 并发下不得投第二条起流命令")
 }
