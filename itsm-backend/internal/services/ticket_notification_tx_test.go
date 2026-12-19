@@ -179,3 +179,82 @@ func TestCreateTicketRollsBackWhenNotificationEnqueueFails(t *testing.T) {
 	require.NoError(t, err)
 	require.Empty(t, commands, "rollback 后通知入箱行必须随业务事务一起消失")
 }
+
+// TestListTicketNotifications_NoCrossTenantRecipientLeak 验证 QA-0370：
+// 通知主查询按 ticket+tenant 限定，但收件人富化（WithUser 与兜底 User.Get）
+// 必须同样限定请求租户。历史跨租脏引用（user_id 指向他租用户）不得以 API 200
+// 把外租姓名/邮箱/租户号回显给本租读者；同租收件人仍须正常展示（正控制）。
+func TestListTicketNotifications_NoCrossTenantRecipientLeak(t *testing.T) {
+	client, ctx, tenantA, requester, _ := txNotificationFixture(t)
+
+	// 他租 + 他租用户（姓名/邮箱/租户号均带可判别标记）
+	tenantB, err := client.Tenant.Create().
+		SetName("Stranger Tenant").
+		SetCode("stranger-tenant-r130").
+		SetDomain("stranger-r130.example.com").
+		SetStatus("active").
+		Save(ctx)
+	require.NoError(t, err)
+
+	stranger, err := client.User.Create().
+		SetUsername("LEAK-Stranger-B").
+		SetEmail("stranger-b-r130@example.com").
+		SetName("LEAK-Stranger-B").
+		SetPasswordHash("hash").
+		SetRole("end_user").
+		SetActive(true).
+		SetTenantID(tenantB.ID).
+		Save(ctx)
+	require.NoError(t, err)
+
+	tk, err := client.Ticket.Create().
+		SetTitle("r130 notification tenant probe").
+		SetDescription("cross-tenant recipient enrichment probe").
+		SetTicketNumber("TK-R130-NOTIF-1").
+		SetRequesterID(requester.ID).
+		SetTenantID(tenantA.ID).
+		Save(ctx)
+	require.NoError(t, err)
+
+	// 本租通知，user_id 却指向他租用户：模拟历史脏引用（FK 只保证存在，不保证同租）
+	_, err = client.TicketNotification.Create().
+		SetTicketID(tk.ID).
+		SetUserID(stranger.ID).
+		SetType("assigned").
+		SetChannel("in_app").
+		SetContent("cross-tenant leak probe").
+		SetTenantID(tenantA.ID).
+		Save(ctx)
+	require.NoError(t, err)
+
+	// 同租正控制：收件人就是本租申请者
+	_, err = client.TicketNotification.Create().
+		SetTicketID(tk.ID).
+		SetUserID(requester.ID).
+		SetType("created").
+		SetChannel("in_app").
+		SetContent("same-tenant control").
+		SetTenantID(tenantA.ID).
+		Save(ctx)
+	require.NoError(t, err)
+
+	svc := NewTicketNotificationService(client, zap.NewNop().Sugar())
+	// admin 角色可见该工单全部通知（否则非收件人只能看到自己的那条）
+	got, err := svc.ListTicketNotifications(ctx, tk.ID, tenantA.ID, requester.ID, "admin")
+	require.NoError(t, err)
+	require.Len(t, got, 2)
+
+	for _, n := range got {
+		switch n.Content {
+		case "cross-tenant leak probe":
+			require.NotContains(t, fmt.Sprintf("%+v", n.User), "LEAK-Stranger-B",
+				"跨租收件人姓名不得进入本租通知响应")
+			require.NotContains(t, fmt.Sprintf("%+v", n.User), "stranger-b-r130@example.com",
+				"跨租收件人邮箱不得进入本租通知响应")
+			require.Nil(t, n.User, "跨租收件人不应被富化；富化查询必须限定请求租户")
+		case "same-tenant control":
+			require.NotNil(t, n.User, "同租收件人必须正常展示")
+			require.Equal(t, "Requester Tx", n.User.Name, "同租正控制姓名必须正确")
+		}
+	}
+}
