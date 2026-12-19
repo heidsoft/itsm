@@ -178,10 +178,19 @@ func (s *TicketRatingService) GetRating(
 		return nil, nil // 未评分
 	}
 
-	// 获取评分人信息
+	// 获取评分人信息：必须限定在工单所属租户内。ticket.rated_by 是无 FK edge
+	// 的裸整数字段，历史跨租写入 bug 可在租户 A 工单上留下指向他租用户的
+	// rated_by；用仅主键的 User.Get 会把他租真实姓名回显给本租读者（QA-0371
+	// 读面身份泄漏）。查不到即留空，与「引用对象已不存在/不可见」的既有降级
+	// 口径一致，不抛错、不放大信息。
 	var ratedByName string
 	if ticketEntity.RatedBy > 0 {
-		ratedByUser, _ := s.client.User.Get(ctx, ticketEntity.RatedBy)
+		ratedByUser, err := s.client.User.Query().
+			Where(entuser.ID(ticketEntity.RatedBy), entuser.TenantIDEQ(tenantID)).Only(ctx)
+		if err != nil && !ent.IsNotFound(err) {
+			s.logger.Warnw("Failed to resolve rating rater", "error", err,
+				"rated_by", ticketEntity.RatedBy, "tenant_id", tenantID)
+		}
 		if ratedByUser != nil {
 			ratedByName = ratedByUser.Name
 		}
