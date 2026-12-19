@@ -80,3 +80,63 @@ func TestDashboardGetters_FailClosedOnQueryError(t *testing.T) {
 		})
 	}
 }
+
+// TestDashboardTeamWorkload_NoCrossTenantAssigneeName 锁住团队负载「处理人姓名」富化的租户边界（QA-0369）。
+//
+// getTeamWorkload 的主查询按 ticket.tenant_id 限定，但历史脏数据/跨租重装可让
+// ticket.assignee_id（无租户约束的裸整数 FK edge）指向他租用户。旧实现用裸
+// User.Get(ctx, assigneeID) 富化姓名，使他租真实姓名出现在租户 A 的看板（API 200）。
+//
+// 负例：他租受指人姓名/用户名不得以任何形式出现在结果中；
+// 正控制：本租受指人姓名必须正常展示（避免「一律清空」式假修）。
+func TestDashboardTeamWorkload_NoCrossTenantAssigneeName(t *testing.T) {
+	dsn := fmt.Sprintf("file:dash_team_tenant_%d?mode=memory&cache=shared&_fk=1", time.Now().UnixNano())
+	client := enttest.Open(t, "sqlite3", dsn)
+	t.Cleanup(func() { _ = client.Close() })
+	svc := NewDashboardService(client, zaptest.NewLogger(t).Sugar())
+	ctx := context.Background()
+
+	tenantA, err := createDashboardTestTenant(ctx, client, "team-a")
+	require.NoError(t, err)
+	tenantB, err := createDashboardTestTenant(ctx, client, "team-b")
+	require.NoError(t, err)
+
+	requesterA, err := createDashboardTestUser(ctx, client, tenantA.ID, "team-requester")
+	require.NoError(t, err)
+	ownAssignee, err := createDashboardTestUser(ctx, client, tenantA.ID, "team-own")
+	require.NoError(t, err)
+	require.NoError(t, client.User.UpdateOne(ownAssignee).SetName("Own-Assignee-A").Exec(ctx))
+
+	strangerB, err := createDashboardTestUser(ctx, client, tenantB.ID, "team-stranger")
+	require.NoError(t, err)
+	require.NoError(t, client.User.UpdateOne(strangerB).SetName("LEAK-Stranger-B").Exec(ctx))
+
+	// 租户 A 的两张工单：一张指向他租用户（脏引用），一张指向本租用户（正控制）。
+	_, err = client.Ticket.Create().
+		SetTitle("cross-tenant assignee").
+		SetTicketNumber("DASH-TEAM-CROSS").
+		SetRequesterID(requesterA.ID).
+		SetAssigneeID(strangerB.ID).
+		SetTenantID(tenantA.ID).
+		Save(ctx)
+	require.NoError(t, err)
+	_, err = client.Ticket.Create().
+		SetTitle("same-tenant assignee").
+		SetTicketNumber("DASH-TEAM-OWN").
+		SetRequesterID(requesterA.ID).
+		SetAssigneeID(ownAssignee.ID).
+		SetTenantID(tenantA.ID).
+		Save(ctx)
+	require.NoError(t, err)
+
+	workload, err := svc.getTeamWorkload(ctx, tenantA.ID)
+	require.NoError(t, err)
+
+	var names []string
+	for _, row := range workload {
+		names = append(names, row.Assignee)
+		assert.NotContains(t, row.Assignee, "LEAK-Stranger-B", "他租处理人姓名不得出现在团队负载")
+		assert.NotContains(t, row.Assignee, "dashboarduserteam-stranger", "他租处理人用户名不得出现在团队负载")
+	}
+	assert.Contains(t, names, "Own-Assignee-A", "本租处理人姓名必须正常展示")
+}
