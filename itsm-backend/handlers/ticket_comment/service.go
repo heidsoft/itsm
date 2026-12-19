@@ -94,10 +94,11 @@ func (s *TicketCommentService) CreateTicketComment(ctx context.Context, ticketID
 		return nil, fmt.Errorf("failed to create ticket comment: %w", err)
 	}
 
-	// 查询用户信息
-	user, err := s.client.User.Get(ctx, userID)
+	// 查询用户信息。评论作者是认证用户（与 tenantID 同源），但仍按租户收窄：
+	// User 是主键反查，若 token 身份与 tenant 上下文错配，不能回显他租身份。
+	user, err := s.client.User.Query().Where(user.ID(userID), user.TenantID(tenantID)).Only(ctx)
 	if err != nil {
-		s.logger.Warnw("Failed to get user", "error", err, "user_id", userID)
+		s.logger.Warnw("Failed to get user", "error", err, "user_id", userID, "tenant_id", tenantID)
 		// 用户信息获取失败不影响评论创建
 		user = nil
 	}
@@ -151,7 +152,7 @@ func (s *TicketCommentService) ListTicketComments(ctx context.Context, ticketID,
 			ticketcomment.TenantID(tenantID),
 		).
 		Order(ent.Desc(ticketcomment.FieldCreatedAt)).
-		WithUser().
+		WithUser(func(q *ent.UserQuery) { q.Where(user.TenantID(tenantID)) }).
 		All(ctx)
 	if err != nil {
 		s.logger.Errorw("Failed to list ticket comments", "error", err)
@@ -178,8 +179,9 @@ func (s *TicketCommentService) ListTicketComments(ctx context.Context, ticketID,
 		if comment.Edges.User != nil {
 			userEntity = comment.Edges.User
 		} else {
-			// 如果没有加载用户信息，单独查询
-			userEntity, _ = s.client.User.Get(ctx, comment.UserID)
+			// 兜底反查同样限定请求租户：user_id 是指向 User 主键的 FK，
+			// 只保证用户存在、不保证与评论同租，裸 Get 会把跨租身份显示出来。
+			userEntity, _ = s.client.User.Query().Where(user.ID(comment.UserID), user.TenantID(tenantID)).Only(ctx)
 		}
 
 		responses = append(responses, dto.ToTicketCommentResponse(comment, userEntity))
@@ -199,7 +201,7 @@ func (s *TicketCommentService) UpdateTicketComment(ctx context.Context, ticketID
 			ticketcomment.TicketID(ticketID),
 			ticketcomment.TenantID(tenantID),
 		).
-		WithUser().
+		WithUser(func(q *ent.UserQuery) { q.Where(user.TenantID(tenantID)) }).
 		Only(ctx)
 	if err != nil {
 		s.logger.Errorw("Failed to get ticket comment", "error", err)
@@ -258,12 +260,12 @@ func (s *TicketCommentService) UpdateTicketComment(ctx context.Context, ticketID
 		return nil, fmt.Errorf("failed to update ticket comment: %w", err)
 	}
 
-	// 重新加载用户信息
+	// 重新加载用户信息（限定请求租户，避免跨租身份回显）
 	var userEntity *ent.User
 	if comment.Edges.User != nil {
 		userEntity = comment.Edges.User
 	} else {
-		userEntity, _ = s.client.User.Get(ctx, updatedComment.UserID)
+		userEntity, _ = s.client.User.Query().Where(user.ID(updatedComment.UserID), user.TenantID(tenantID)).Only(ctx)
 	}
 
 	return dto.ToTicketCommentResponse(updatedComment, userEntity), nil

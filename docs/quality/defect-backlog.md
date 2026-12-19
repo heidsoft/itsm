@@ -2,6 +2,7 @@
 
 > 每项必须有：ID / 级别 / 影响范围 / 复现 / 根因 / 涉及代码 / 修复 / 回归 / 验收证据。
 > 未验证的修复写「待回填」，不得预写「已通过」。
+> r109 更新：本轮基于 `origin/main@8f6f90c11`，新增并修复 QA-0350（工单评论/附件读面跨租户作者身份泄漏）。
 > r96 更新：本轮基于 `origin/main@f8442819c`，新增 QA-0337（BPMN 任务审计跨租户污染）。
 > r103 更新：本轮基于 `origin/main@4aa8f0414`，新增并修复 QA-0345（工单分类所属部门跨租户引用，API 200 但 DB 状态错误）。
 
@@ -14,6 +15,17 @@
 - **修复**：`validateDepartment(ctx, tenantID, departmentID)` 按 `department.ID + TenantID + DeletedAtIsNil()` 在请求租户内查存在性：缺失 / 跨租 / 已软删一律返回 `common.NewValidationError("所属部门不存在或不属于当前租户")` → handler `RespondError` 映射 400/4000 + 可操作文案，整笔不写入；查询失败 fail-closed；`departmentId=0`（清空）不参与校验。create 与 update 两条路径同口径。
 - **回归用例**：`handlers/ticket_category/handler_test.go` 4 例——跨租创建拒绝且计数 0、跨租更新拒绝且不改写既有合法引用、不存在部门拒绝（原 500）、本租部门创建/更新放行。
 - **验收证据**：修复前 3 精确红（200/200/500）+ 正控制绿；创建与更新两路反向注入各 `MATCH_COUNT=1` 可编译再精确红，`cp`+`cmp` 逐字恢复、哨兵零命中；整包 `go test ./handlers/ticket_category/` EXIT=0（1.433s）；pinned gofumpt v0.7.0 零命中；`go vet` / `go build -p1 -ldflags=-s -w ./...` EXIT=0（独占 GOCACHE，规避并行会话共享缓存损坏）。Playwright E2E / PG 集成 NOT_RUN（分支未部署、无 PG DSN，不伪造）。详见质量报告 `output/v4-round103-commercial-quality-report.md`。
+
+## QA-0350 — 工单评论/附件读面跨租户作者身份泄漏（P1，读面越权 / P0-04）
+
+- **严重程度**：P1（P0-04 租户数据边界；需求「API 成功但业务/数据不正确」——HTTP 200 却把他租身份显示给本租用户）。
+- **影响范围**：`itsm-backend/handlers/ticket_comment/service.go` 的 `CreateTicketComment`/`ListTicketComments`/`UpdateTicketComment` 与 `itsm-backend/handlers/ticket_attachment/service.go` 的 `UploadAttachment`/`ListAttachments`/`GetAttachment`。这些路径用 `s.client.User.Get(ctx, id)` 或 `WithUser()`/`WithUploader()` 按主键反查用户，**无租户谓词**。`user_id`/`uploaded_by` 是指向 `User` 主键的真实 FK edge，FK 只保证用户存在、不保证与评论/附件同租；历史跨租写入、重装主键复用或身份上下文错配可留下指向他租用户的引用，导致租户 A 的评论/附件列表把租户 B 真实姓名、邮箱、登录名、租户号回显给他租用户。`dto.UserInfo` 明确含 `Name`/`Email`/`Username`/`TenantID`，泄漏面真实。
+- **复现步骤**：① 建租户 A/B，A 下建工单；② 以裸 FK 落一条「tenant_id=A、user_id=租户 B 用户」的评论（及同型附件）；③ 以租户 A 用户 `GET /api/v1/tickets/:id/comments`（及 `/attachments`）；④ 修复前返回 200 且响应含租户 B 的 `Stranger B` / `comment-b@example.com` / `tenantId:2`（判别用例实测）；⑤ 同租作者身份仍正常显示。
+- **根因**：与 QA-0346（评分统计姓名富化）同族的**读面富化越权**——主查询带 `TenantID` 谓词正确，但展示用的用户富化另走主键反查、漏带租户谓词；两个权威源不一致，主查询安全掩盖了富化泄漏。
+- **涉及代码**：仅这两个 `service.go` 的 6 处用户反查（eager-load 加 `TenantID` 谓词、兜底 `Get` 改限定租户的 `Query().Where(ID, TenantID).Only`）。零 schema / 迁移 / 路由 / 权限码 / API 契约 / 前端变更；`UserInfo` DTO 字段不变。
+- **修复**：所有展示用户反查一律带请求租户谓词；查不到（跨租/已删除）留空（`user`/`uploader` 为 `omitempty`）并告警，数值字段（`userId`/`uploadedBy` 裸 ID）口径不变，评论/附件正文与落库不受影响。避免「一律清空」式假修——同租作者身份经正控制用例保留。
+- **回归用例**：并入既有 `cross_tenant_http_test.go`（不新建文件，不触发 C.6.4 产物面棘轮）各 1 例：`TestCommentListNoCrossTenantAuthorIdentity` / `TestAttachmentListNoCrossTenantUploaderIdentity`，各含跨租负向三断言 + 同租正向对照。
+- **验收证据**：修复前（服务文件还原到 HEAD）两例精确红，实测响应泄漏 `Stranger B` / `comment-b@example.com` / `att-b@example.com`；修复后整包 `go test -count=1` EXIT=0（comment 0.230s / attachment 0.445s）；单路反向注入（仅摘掉 comment list `WithUser` 租户谓词，MATCH_COUNT=1）使 comment 例精确红、attachment 例仍绿（判别力独立）；`cp` + `cmp` 逐字恢复两个 service.go `BYTE_IDENTICAL`、裸 `User.Get`/`WithUser()`/`WithUploader()` 哨兵 0。详见 `test-coverage-matrix.md` 与 `release-gates.md` r109 记录。
 
 ## QA-0337 — BPMN 任务审计归属由跨租户实例反推（P1，跨租户审计污染 / 审计丢失）
 
