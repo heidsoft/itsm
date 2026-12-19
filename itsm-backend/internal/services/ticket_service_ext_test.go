@@ -620,5 +620,50 @@ func TestTicketService_CreateTicket_DefaultsToNewStatus(t *testing.T) {
 		"新建工单默认状态应为 new")
 }
 
-// 时间戳 sanity check（用于未来 regression）
-var _ = time.Now
+// =====================================================================
+// QA-0366: 关单必须进入工单活动历史（场景 A 的「关闭 → 审计」证据链）
+// =====================================================================
+
+func TestTicketService_GetTicketActivity_ClosedEntry(t *testing.T) {
+	fx := newTicketFixture(t)
+	defer fx.client.Close()
+
+	tenantID := fx.tenantID()
+
+	t.Run("已关闭工单包含 closed 活动且时间戳取自 ClosedAt", func(t *testing.T) {
+		id := fx.makeTicket(t, "history-closed", ticket.StatusResolved)
+		closed, err := fx.svc.CloseTicket(fx.ctx, id, tenantID, "user confirmed")
+		require.NoError(t, err)
+		require.NotNil(t, closed.ClosedAt)
+
+		activities, err := fx.svc.GetTicketActivity(fx.ctx, id, tenantID)
+		require.NoError(t, err)
+
+		var found bool
+		for _, a := range activities {
+			if a["action"] != "closed" {
+				continue
+			}
+			found = true
+			assert.Equal(t, "工单已关闭", a["details"])
+			ts, ok := a["createdAt"].(time.Time)
+			require.True(t, ok, "createdAt 应为 time.Time，实际 %T", a["createdAt"])
+			assert.True(t, ts.Equal(*closed.ClosedAt),
+				"closed 活动时间必须取自工单 ClosedAt（期望 %v，实际 %v）", closed.ClosedAt, ts)
+		}
+		assert.True(t, found,
+			"关单后 /tickets/:id/history 必须包含 closed 活动（QA-0366）")
+	})
+
+	t.Run("未关闭工单不包含 closed 活动", func(t *testing.T) {
+		id := fx.makeTicket(t, "history-open", ticket.StatusOpen)
+
+		activities, err := fx.svc.GetTicketActivity(fx.ctx, id, tenantID)
+		require.NoError(t, err)
+
+		for _, a := range activities {
+			assert.NotEqual(t, "closed", a["action"],
+				"未关闭工单不应出现 closed 活动（防止无条件伪造）")
+		}
+	})
+}
