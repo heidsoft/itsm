@@ -3,14 +3,19 @@
 
 子命令：
   enter   --id ID [--claim file ...]    记录进入时的 HEAD / 工作树 / 认领文件
+                                          （V6.3 §4：原子互斥，冲突即拒绝）
   diff    --id ID                      对比进入快照与当前工作树，区分「我碰过」与「别人 WIP」
   check   --id ID [--commit]            提交前检查：认领冲突 / CHANGELOG 矛盾 / 敏感信息 / HEAD 漂移
   note    --id ID --commit <hash>       提交后写入账本与 HEAD 快照
   push-guard [--expect-head HASH]       push 前核对远端未被并行会话推进
+  heartbeat --id ID                    续租当前会话的认领（V6.3 §4）
+  release --id ID [--claim file ...]    释放认领（全部或指定）（V6.3 §4）
   status                               列出所有会话账本与活跃认领
 
 账本存放 .workbuddy/parallel/（已被 .gitignore 忽略），不入库。
 设计原则：只观察、只记账；除账本文件外不碰任何源码。
+
+认领互斥、路径规范化、目录重叠、租约与过期回收的实现见 `claims.py`。
 """
 
 from __future__ import annotations
@@ -18,15 +23,23 @@ from __future__ import annotations
 import argparse
 import hashlib
 import json
+import os
 import re
 import subprocess
 import sys
 from datetime import datetime, timezone
 from pathlib import Path
 
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+import claims as claimlib  # noqa: E402
+
 ROOT = Path(__file__).resolve().parents[2]
 LEDGER = ROOT / ".workbuddy" / "parallel"
 SESSIONS = LEDGER / "sessions"
+LOCKS = LEDGER / "locks"
+
+# 认领租约时长（秒）；超过未续租视为过期，可被回收。
+LEASE_SECONDS = claimlib.DEFAULT_LEASE_SECONDS
 
 SENSITIVE_PATTERNS = [
     (re.compile(r"(?i)(adminprod|rlsadmin)"), "已知明文口令标识"),
@@ -62,9 +75,12 @@ def load(session_id: str) -> dict:
 
 
 def save(session_id: str, data: dict) -> Path:
+    """原子写账本：写临时文件 + rename，避免并发读到半个 JSON。"""
     SESSIONS.mkdir(parents=True, exist_ok=True)
     p = session_path(session_id)
-    p.write_text(json.dumps(data, ensure_ascii=False, indent=2) + "\n", encoding="utf-8")
+    tmp = p.with_suffix(f".json.tmp.{os.getpid()}")
+    tmp.write_text(json.dumps(data, ensure_ascii=False, indent=2) + "\n", encoding="utf-8")
+    os.replace(tmp, p)
     return p
 
 
@@ -97,26 +113,91 @@ def file_hashes(paths: list[str]) -> dict[str, str]:
 
 
 def cmd_enter(args: argparse.Namespace) -> int:
-    wt = snapshot_worktree()
-    all_paths = sorted(set(wt["staged"]) | set(wt["modified"]) | set(wt["untracked"]))
-    data = {
-        "id": args.id,
-        "entered_at": now(),
-        "note": args.note or "",
-        "claims": sorted(set(args.claim or [])),
-        "baseline": head_info(),
-        "worktree_at_enter": wt,
-        "hashes_at_enter": file_hashes(all_paths),
-        "commits": [],
-    }
-    p = save(args.id, data)
+    # V6.3 §4：认领必须原子互斥 —— 冲突在「进入」时就拒绝，而不是等到
+    # 提交前的 check（那时文件早已被改）。
+    requested = claimlib.normalize_claims(args.claim, ROOT)
+    SESSIONS.mkdir(parents=True, exist_ok=True)
+    LOCKS.mkdir(parents=True, exist_ok=True)
+
+    with claimlib.FileLock(LOCKS / "claims.lock"):
+        sessions = claimlib.read_sessions(SESSIONS)
+        others = claimlib.active_claims(
+            sessions, ROOT, except_id=args.id, lease_seconds=LEASE_SECONDS
+        )
+        conflicts = claimlib.find_conflicts(requested, others)
+        if conflicts:
+            print(f"[enter] FAIL  认领冲突（{len(conflicts)} 项），拒绝进入：")
+            for mine, other, owners in conflicts:
+                print(f"  我的 {mine}  ×  他人的 {other}  <- {', '.join(owners)}")
+            print("  处理方式：① 换一个不重叠的文件范围；")
+            print("           ② 若对方会话已过期/已释放，用 --force-reclaim 回收；")
+            print("           ③ 若确需协同，请先与对方 Agent 约定分工再重试。")
+            return 1
+
+        wt = snapshot_worktree()
+        all_paths = sorted(set(wt["staged"]) | set(wt["modified"]) | set(wt["untracked"]))
+        data = {
+            "id": args.id,
+            "entered_at": now(),
+            "note": args.note or "",
+            # 存规范化后的独立路径（逗号写法已拆开），冲突检测才能匹配到真实文件。
+            "claims": requested,
+            "lease_renewed_at": now(),
+            "lease_seconds": LEASE_SECONDS,
+            "released_at": "",
+            "baseline": head_info(),
+            "worktree_at_enter": wt,
+            "hashes_at_enter": file_hashes(all_paths),
+            "commits": [],
+        }
+        p = save(args.id, data)
     total = len(all_paths)
     print(f"[enter] 会话 {args.id} 已记账 -> {p.relative_to(ROOT)}")
     print(f"  HEAD={data['baseline']['head'][:12]} {data['baseline']['subject']}")
     print(f"  origin/main={str(data['baseline']['origin_main'])[:12]}")
     print(f"  进入时工作树 WIP：{total} 个文件（暂存 {len(wt['staged'])} / 修改 {len(wt['modified'])} / 未跟踪 {len(wt['untracked'])}）")
     if data["claims"]:
-        print(f"  认领文件：{', '.join(data['claims'])}")
+        print(f"  认领文件（已规范化）：{', '.join(data['claims'])}")
+        print(f"  租约：{LEASE_SECONDS}s（用 heartbeat 续租）")
+    return 0
+
+
+def cmd_heartbeat(args: argparse.Namespace) -> int:
+    """续租当前会话的认领（V6.3 §4：租约与心跳）。"""
+    with claimlib.FileLock(LOCKS / "claims.lock"):
+        d = load(args.id)
+        if d.get("released_at"):
+            print(f"[heartbeat] FAIL  会话 {args.id} 已释放，无法续租")
+            return 1
+        d["lease_renewed_at"] = now()
+        p = save(args.id, d)
+    print(f"[heartbeat] 会话 {args.id} 续租至 {d['lease_renewed_at']}（{LEASE_SECONDS}s）")
+    return 0
+
+
+def cmd_release(args: argparse.Namespace) -> int:
+    """释放认领（全部或指定路径）（V6.3 §4：任务释放）。"""
+    target = claimlib.normalize_claims(args.claim, ROOT)
+    with claimlib.FileLock(LOCKS / "claims.lock"):
+        d = load(args.id)
+        current = claimlib.normalize_claims(d.get("claims") or [], ROOT)
+        if target:
+            keep = [c for c in current if c not in set(target)]
+            released = [c for c in current if c in set(target)]
+        else:
+            keep = []
+            released = current
+        if keep:
+            d["claims"] = keep
+        else:
+            d["claims"] = []
+            d["released_at"] = now()
+        d["lease_renewed_at"] = now()
+        save(args.id, d)
+    print(f"[release] 会话 {args.id} 释放 {len(released)} 个认领"
+          + (f"：{', '.join(released)}" if released else ""))
+    if keep:
+        print(f"  仍持有 {len(keep)} 个：{', '.join(keep)}")
     return 0
 
 
@@ -148,19 +229,20 @@ def cmd_diff(args: argparse.Namespace) -> int:
     return 0
 
 
-def active_claims(except_id: str) -> dict[str, list[str]]:
-    result: dict[str, list[str]] = {}
-    SESSIONS.mkdir(parents=True, exist_ok=True)
-    for p in SESSIONS.glob("*.json"):
-        try:
-            d = json.loads(p.read_text(encoding="utf-8"))
-        except (json.JSONDecodeError, OSError):
-            continue
-        if d.get("id") == except_id or not d.get("claims"):
-            continue
-        for f in d["claims"]:
-            result.setdefault(f, []).append(d["id"])
-    return result
+def active_claims(except_id: str, include_expired: bool = False) -> dict[str, list[str]]:
+    """当前有效认领：路径 -> 认领者 id 列表。
+
+    V6.3 §4 修复三处：
+      1. 旧账本里逗号拼接的整串会被拆成独立路径（否则历史冲突在检测视图里
+         凭空消失 —— 27 个会话的 claims 被污染，189 个文件的冲突检测失效）；
+      2. 路径规范化（`./docs/x.md`、`docs/../docs/x.md` 与 `docs/x.md` 同文件）；
+      3. 目录/文件重叠判定（认领 `docs/` 与认领 `docs/changelog/` 视为冲突）。
+    """
+    sessions = claimlib.read_sessions(SESSIONS)
+    return claimlib.active_claims(
+        sessions, ROOT, except_id=except_id,
+        lease_seconds=LEASE_SECONDS, include_expired=include_expired,
+    )
 
 
 def staged_diff_text() -> str:
@@ -191,10 +273,26 @@ def cmd_check(args: argparse.Namespace) -> int:
     touched_files = set(staged)
 
     # 1. 认领冲突：共享文件若被其他会话认领，必须人工确认。
+    #    V6.3 §4：改为目录/文件重叠判定 + 路径规范化 + 排除已过期/已释放的会话。
     claims = active_claims(args.id)
-    conflicts = {f: ids for f, ids in claims.items() if f in touched_files}
+    conflicts: list[tuple[str, str, list[str]]] = []
+    for f in sorted(touched_files):
+        norm = claimlib.normalize_path(f, ROOT)
+        if not norm:
+            continue
+        for other, owners in claims.items():
+            if claimlib.paths_overlap(norm, other):
+                conflicts.append((f, other, sorted(set(owners))))
     if conflicts:
-        problems.append("认领冲突：" + "; ".join(f"{f} <- {','.join(ids)}" for f, ids in conflicts.items()))
+        seen_msgs = set()
+        for mine, other, owners in conflicts:
+            key = (mine, other, tuple(owners))
+            if key in seen_msgs:
+                continue
+            seen_msgs.add(key)
+            problems.append(
+                f"认领冲突：{mine} × {other} <- {','.join(owners)}"
+            )
 
     # 2. CHANGELOG 矛盾：本次同时改了代码，但 changelog 里写着「未触碰 X」。
     changelog = ROOT / "CHANGELOG.md"
@@ -340,6 +438,15 @@ def main() -> int:
     p = sub.add_parser("push-guard", help="push 前核对远端漂移")
     p.add_argument("--expect-head", help="期望的本地 HEAD（默认取最新会话账本）")
     p.set_defaults(fn=cmd_push_guard)
+
+    p = sub.add_parser("heartbeat", help="续租当前会话的认领")
+    p.add_argument("--id", required=True)
+    p.set_defaults(fn=cmd_heartbeat)
+
+    p = sub.add_parser("release", help="释放认领（全部或指定）")
+    p.add_argument("--id", required=True)
+    p.add_argument("--claim", action="append", default=[], help="要释放的路径（可重复）")
+    p.set_defaults(fn=cmd_release)
 
     p = sub.add_parser("status", help="列出会话账本")
     p.set_defaults(fn=cmd_status)
