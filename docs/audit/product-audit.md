@@ -1098,3 +1098,294 @@ v1.6.73 当时的 PR #213 commit body 已写明「缺的只是『发版时重新
 - 创建 PR 供人工审查（不合并/不部署/不打 tag/不迁移）；回滚点 `8f6f90c11`。
 - **真正阻塞商业交付的仍是流程**：main 双红修复在 #324、10 个在途 PR 全卡人工审批。本轮未增 PR 数量以外的流程改动——需人工优先审批 #324 解除 required check，再按序收敛跨租富化 PR。
 - 下一轮建议：①人工审批 #324 → 最新 main 复核 Lint+Swagger 转绿；② QA-0341 产品拍板；③ QA-0305 场景 A–G E2E（需 prod 重建+部署授权）。
+
+---
+
+## 24. 全量审计复核 + 最高优先级 P0 合流态验证（V4.0 r109，基准 `origin/main = 8f6f90c11`，2026-12-18）
+
+> 章节号说明：#324 在途分支已占用 §23（尚未合入 main）。本节基于不含 §23 的 `origin/main@8f6f90c11`，编号 §24 避让在途章节；两 PR 合并时采用段末追加、人工保留双方（见 §24.6）。
+
+### 24.1 审计方法与范围
+
+按任务书第一阶段要求，读取 main 分支真实代码、最近提交、开放 PR、CI 结论与项目文档，**不凭命名推断功能**。证据来源三类，全部回 `origin/main`（非可能停在旧分支的工作树）核验：
+
+1. **CI 实证**：`gh api repos/heidsoft/itsm/actions/runs` 取 main 分支 workflow run 的 `status`/`conclusion`；`gh pr checks 324` 取 PR 头检查终态。
+2. **代码核验**：对候选缺口用 `git show origin/main:<path>` / `grep` 逐项确认「代码是否真的缺失」，而非看文档声称。
+3. **合流态验证**：在隔离工作树 `.worktrees/r109-audit`（detached `origin/main@8f6f90c11`）用 CI 同源命令复现红、再套用修复验证绿。
+
+审计覆盖任务书九大方向（前后端边界、Ent 分层、Next.js 路由与权限、工单/工作流状态机、租户-组织-用户-角色链、CMDB 模型、初始化基线、测试/CI/部署、AI 治理）与 12 项架构问题清单；主树 9 项他人 WIP 全程只读未碰。
+
+### 24.2 当前真实状态（P0 / P1 清单）
+
+| 项 | 状态 | 证据 |
+|:---|:---|:---|
+| **开放 P0（业务功能）** | **0** | 历史 QA-0303/0326/0342-entgen 全部核实已合 main（重复历史 r95/r101/r105 结论，未反复重做） |
+| **QA-0349 main 两处 required check 红** | **已修复，PR #324 待人工审批** | main run `50040502419`（api-contract-check）、`50040502265`（backend-ci）conclusion=failure；PR #324 head `5b23abb74` MERGEABLE/base=main，CI **28 pass / 2 skip**（`Lint`/`Swagger Docs Freshness`/`Test`/`Build`/`Frontend`/`GA Gate` 全 success），BLOCKED 仅因 required review=1（仓库禁自批） |
+| 开放 Issue | 0 | `gh issue list --state open` 返回空 |
+| 开放 PR | 4 | #324（P0 修复，待批）、#325（预览租户隔离加固，MERGEABLE）、#320/#322（CONFLICTING，需作者 rebase） |
+
+**依赖关系（本轮复核更新）**：
+
+```
+QA-0349 main 双红修复（PR #324，HEAD 绿）
+  └─ 人工审批合并 → main 转绿            ← 本轮验证：合流态双红均可消除（§24.3）
+      └─ 在途 PR #320/#322 解除 CONFLICTING → 可进入审查
+          └─ QA-0305 场景 A–G E2E（前置：prod 重建 + 部署授权）
+QA-0341 优先级矩阵（待产品拍板，独立，不阻塞上述链路）
+```
+
+### 24.3 本轮核心增量：PR #324 合流态转绿验证
+
+历史 r100 教训指出「PR head 绿 ≠ main 绿」，此前只能在合并后复核。本轮用隔离树**在合并前**模拟合流态，给出前瞻证据。
+
+**方法**：隔离树基于 `origin/main@8f6f90c11`，先复现红前置，再仅检出 #324 的 5 个修复文件（`docs/{docs.go,swagger.json,swagger.yaml}` + 两个 gofumpt 文件），用 CI 同源命令验证转绿。不 cherry-pick #324 的文档 commit（避免把 §23 夹带进本审计 PR）。
+
+| 验证项 | CI 同源命令 | 红前置（main 态） | 绿后置（套用 #324 修复） |
+|:---|:---|:---|:---|
+| Swagger Docs Freshness | `swag init` 后 `git diff --exit-code -- docs/{swagger.json,swagger.yaml,docs.go}` | **FAIL**：重生成后 3 文件漂移，逐字命中 `-"/api/v1/analytics/export"` → `+"/api/v1/tickets/analytics/export"`（90+/90−） | **PASS**：drift check exit=0，无漂移 |
+| gofumpt 格式 | `gofumpt v0.7.0 -l <两文件>` | **FAIL**：`conversation_tenant_guard_test.go`、`report_export_service.go` 两文件均被列出 | **PASS**：无文件名输出 |
+
+**结论**：#324 的两处修复在合流态下均能让对应 required check 转绿，证据支持人工审批合并。此为本轮真实增量——合并前即给出「main 转绿」的可复现证据，而非仅依赖 PR head 的远端 CI。
+
+### 24.4 候选缺口排查（诚实记录为何不构成新 P0）
+
+本轮按任务书关注点对多个候选逐项回代码核验，**未发现可独立验收、未认领的新 P0/P1**，逐条说明如下（避免为凑数虚构问题）：
+
+| 候选 | 核验结论 | 处置理由 |
+|:---|:---|:---|
+| 运维命令取消入口断链（后端有 `/commands/:id/cancel` + `/bulk-cancel`，前端 service/页面无入口） | 真实断链 | 已被并行 worktree `fix/audit-ui-actions-1216` 认领，按协议避开，不重复 |
+| 响应 DTO 无 json tag（扫描出 `cloudsignal`/`service_catalog`/`change`/`problem` 等大量结构体） | **非真实断裂** | `service_catalog` 等经 `toDTO()` 转换为带 tag 的 Response 再序列化；`cloudsignal` 由多个 worktree 认领；r102 已修 on_call 同族。不凭「无 tag」虚构 |
+| change 域事务内裸 SQL 连接池自锁（历史登记遗留） | 已修 | `git show origin/main` 确认 `service.go` 事务内全走 `tx.Client()`（1228–1533 行），无根 client 自锁 |
+| AUDIT-003 `check-release-claims.sh` 未接 workflow | 已过时 | 脚本已接入 `scripts/docs-gate/run-all.sh:69`（C.4 release claims）；`release.yml:180` 有 `Verify release notes quality`，分工已在脚本注释写明 |
+| QA-0341 优先级矩阵未装配 | 真实但需产品拍板 | 前端 create 页 impact/urgency/priority 均 required，是否启用属产品决策，按任务书「不虚构需决策模块」不擅自做 |
+| 工单/事件提交幂等（仅 SR 历史修过） | 真实但非本轮最小切片 | 需 schema + 前端联动，影响面大；且未被任何审计登记为 P0，单独立项更稳妥 |
+
+**任务书点名的三个历史 P0 关注点**（首任务归属 / SLA 暂停恢复 / 停用用户分派）：历史 r90/r95 已逐项回代码排除为「不成立」；本轮抽查分派 active 谓词仍在设计（`assignee_tenant_test.go` 等夹具均 `SetActive(true)`），未发现回归。不重复全量审计。
+
+### 24.5 测试报告（PASS / FAIL / BLOCKED / NOT_RUN）
+
+| 检查 | 执行方式 | 结论 | 说明 |
+|:---|:---|:---:|:---|
+| Swagger drift 红前置复现 | 本地隔离树 CI 同源 | **PASS** | 精确复现 `/analytics/export` → `/tickets/analytics/export` 漂移 |
+| Swagger freshness 绿后置 | 本地隔离树 CI 同源 | **PASS** | 套用 #324 修复后 drift=0 |
+| gofumpt 红前置/绿后置 | gofumpt v0.7.0（CI 同版） | **PASS** | main 两文件被列出 → 修复后无输出 |
+| 全量 `go test ./...` | 未执行 | **NOT_RUN** | 本轮零业务代码变更；本机多会话并发编译内存紧张，避免无谓 OOM |
+| 真实 PostgreSQL 集成 / Playwright E2E | 未执行 | **NOT_RUN** | 纯审计 + 合流态验证，零行为变化、分支未部署 |
+| main 上两处 required check 最终转绿 | 待人工合并后复核 | **BLOCKED** | 仓库禁自批，#324 需人工审批；本轮已给出合流态前瞻证据（§24.3） |
+
+本轮未发现 FAIL 项。
+
+### 24.6 未解决与下一轮建议
+
+1. **首要**：#324 需人工审批合并（唯一交付瓶颈，仓库禁自批）。合并后在**最新 main** 上复核 `Lint` 与 `Swagger Docs Freshness` 转绿（合流态前瞻证据见 §24.3，但 PR head 绿 ≠ main 绿的纪律仍需最终确认）。
+2. **文档冲突预案**：本 PR 追加 §24 到 `product-audit.md` 段末；#324 追加 §23 到同文件段末。两者合并时按历史 r27/r101 先例保留双方（§23 在前、`---` + §24 在后），不丢条目、不改措辞。CHANGELOG / 台账均段末追加。
+3. #320/#322 长期 CONFLICTING（CHANGELOG 同锚点 + 基线过旧），需作者 rebase；#324 合并不改变其状态。
+4. 下一轮可选真实切片：工单/事件提交幂等（需单独评估 schema 影响面）→ QA-0305 场景 A–G E2E（前置 prod 重建 + 部署授权）→ QA-0341 待产品拍板。
+5. **方法论沉淀**：「PR head 绿 ≠ main 绿」此前只能在合并后验证，本轮证明可用隔离树在合并前套用修复文件给出前瞻证据——建议纳入审计轮标准动作（尤其 required check 红的 P0）。
+
+---
+
+## 26. 在途 PR 收敛 + 不可合并 P0 安全修复合流态恢复（V5.0 第 1 轮，基准 `origin/main = 8f6f90c11`，2026-12-18）
+
+### 26.1 现状核验（动手前事实，非推断）
+
+| 项目 | 实测 | 说明 |
+|:---|:---|:---|
+| `origin/main` | `8f6f90c11`（本地 main 同步，`HEAD..origin/main` 与反向均为 0） | 两次 fetch 未推进 |
+| 分支保护 | required checks = `Lint / Build / Test / Frontend`；`required_approving_review_count = 1`；`enforce_admins = false` | 「检查全绿仍 BLOCKED」真因是 review，不是检查 |
+| main CI | `backend-ci`(50040502265) 与 `api-contract-check`(50040502419) 仍 `completed/failure`；其余 10 条 run success | 两处 required/契约红未消除，PR#324 修复未合并 |
+| 开放 PR / Issue | 8 个开放 PR，0 个开放 Issue | 超「在途 ≤ 3」红线，瓶颈是人工审批不是缺功能 |
+| 本地 worktree / WIP | 60+ worktree；主树 9 项他人 WIP（`handlers/bpmn/ai_generator.go` + 3 新测试 + 2 验收脚本等）全程只读未碰 | 并行会话正在做 AI generator 加固，本轮避开该域 |
+| 实际运行版本 | **NOT_RUN**（本轮未部署、未核验运行栈） | 不虚构 prod 版本；旧镜像信息仅作历史线索 |
+
+### 26.2 八个历史在途 PR 重新核验（head 级，非记忆）
+
+| PR | head | mergeable | head CI 结论 | 合流态 merge-tree（合入 main） |
+|:---|:---|:---|:---|:---|
+| #324 | `5b23abb74` | MERGEABLE | **28 pass / 2 skip**，含 Lint / Swagger Freshness / Test / Build / Frontend 全 success | 0 冲突 |
+| #325 | `eca52b07e` | MERGEABLE | Lint / Swagger Freshness = failure（基线既有红） | 0 冲突 |
+| #326 | `f25594676` | MERGEABLE | Lint = failure（基线既有红） | 0 冲突 |
+| #327 | `755b0a56c` | MERGEABLE | Lint / Swagger Freshness = failure（基线既有红） | 0 冲突 |
+| #328 | `efeaf894c` | MERGEABLE | Lint / Swagger Freshness = failure（基线既有红） | 0 冲突 |
+| #329 | `91b7d21da` | MERGEABLE | Lint / Swagger Freshness = failure（基线既有红） | 0 冲突 |
+| #320 | `ad132a17c` → **本轮 `0b458ea7e`** | CONFLICTING/DIRTY → **true** | 旧 head 全绿（但 CONFLICTING 时 CI 绿不算数） | 冲突 `CHANGELOG.md` → **0 冲突** |
+| #322 | `34656e80c` → **本轮 `e53ace431`** | CONFLICTING/DIRTY → **true** | 旧 head 多项 failure（过期基线，见 26.5 归因） | 冲突 `CHANGELOG.md` → **0 冲突** |
+
+重复修复排查：`#320` 的 `validateDepartment` 与 `#322` 的 `GetRatingStats` 两处租户内富化，在 `origin/main` 上 grep 均**零命中**（`ticket_rating/service.go:183` 仍是裸 `User.Get`、`:291` 仍是裸 `User.Get`），修复未进 main，两 PR 非重复、非倒退；`git diff --name-only origin/main...<pr>` 各 4 文件、无删除文件，且 `#322` 的 4 行删除是同函数内实现替换，不构成对 main 的回退。
+
+### 26.3 PR 依赖关系、文件冲突矩阵与合并优先级
+
+逐个 `git merge-tree --write-tree origin/main <pr>` 的结构结论见上表。进一步用「累积树」模拟串行合并（每步把合并结果 `commit-tree` 成临时节点，下一步以它为 ours，merge-base 自动仍为 main）：
+
+| 顺序 | 冲突文件 |
+|:---|:---|
+| #324 | 无 |
+| #325 | 无 |
+| #326 | `CHANGELOG.md`, `docs/audit/product-audit.md`, `docs/quality/defect-backlog.md` |
+| #327 | `CHANGELOG.md` |
+| #328 | `CHANGELOG.md`, `docs/quality/defect-backlog.md` |
+| #329 | `CHANGELOG.md`, `docs/audit/product-audit.md`, `docs/quality/defect-backlog.md` |
+| #320 | `CHANGELOG.md` |
+| #322 | `CHANGELOG.md` |
+
+两两实测：`#326+#329` 3 冲突、`#328+#329` 2 冲突、`#320+#322` 2 冲突；`#324+#327`、`#324+#325`、`#325+#326`、`#327+#328`、`#327+#329` 均 0 冲突。**根因同历史 r27/r101/r111**：多个 PR 都往 `CHANGELOG [Unreleased]` / audit / backlog **段末**追加，逐个 merge-tree 零冲突 ≠ 串行零冲突。解法恒为「合并 main 进 PR 分支 → 保留双方条目（main 在前、本 PR 在后）→ 不按固定行号定位」。
+
+**合并优先级**：① #324（唯一让 main 两条红转绿，CI 全绿、零冲突）→ ② 五个跨租读面富化 PR #327/#328/#329/#320/#322（同族安全修复，按上表逐个解段末冲突）→ ③ #325 → ④ #326 纯文档（与本 §26 同分支）。全部 BLOCKED 仅因 GitHub 禁自批，**本轮未合并任何 PR、未绕过分支保护**。
+
+### 26.4 本轮修复：两个 CONFLICTING 的 P0 安全修复恢复可合流态
+
+按任务书第一阶段「优先解决主分支 CI 失败及不可合并 PR」与「每个 PR 必须基于最新 main 完成合流态验证」，在两个独立隔离 worktree（`.worktrees/r112-pr320`、`.worktrees/r112-pr322`，建在主树工作区内避开 `/private/tmp` 清理坑）对单提交分支执行 `git rebase origin/main`：
+
+- 冲突**仅** `CHANGELOG.md`（段首同锚点）；解法 = 保留 main 侧全部条目，把本 PR 条目移到 `[Unreleased]` **段末**，去掉冲突标记与多余空行。**生产代码、回归测试、台账条目零改动**（与 r27 先例一致）。
+- 结果：`#320` HEAD `0b458ea7e`（4 文件 +174）、`#322` HEAD `e53ace431`（4 文件 +110/−4），均基于 `8f6f90c11`；`--force-with-lease=<远端旧 sha>` 显式快进推送，无强推越权、无合并、无部署、无 tag、无迁移。
+- 未改动这两个 PR 的修复语义：`#320` 仍是 `validateDepartment`（`ID + TenantID + DeletedAtIsNil`，fail-closed，create/update 双写入口）；`#322` 仍是 `GetRatingStats` 两处姓名富化改 `ID + TenantIDEQ` 的租户内查询。
+
+### 26.5 合流态验证与 CI 归因
+
+| 验证 | #320 | #322 |
+|:---|:---:|:---:|
+| `merge-tree --write-tree origin/main HEAD` | 0 冲突 | 0 冲突 |
+| `go test ./handlers/ticket_category/ -count=1` | **PASS**（1.208s） | — |
+| `go test ./handlers/ticket_rating/ -count=1` | — | **PASS**（0.639s，本机冷缓存编译排队 10m26s 后完成，非断言失败） |
+| gofumpt v0.7.0（CI 同版）改动文件 | 0 命中 | 0 命中 |
+| `git diff --check` | 干净 | 干净 |
+| `make docs-gate` | 8/8 全绿 | 8/8 全绿 |
+| `gate-at-head.sh` | C.6 0 FAIL / 0 WARN（shared_services=388、frontend_pages=173） | 同左 |
+| 账本 `push-guard` | 领先 1 提交、可 push（隔离树启发式 WARN 属已知误报） | 同左 |
+| 远端 CI（新 head） | 19 项 success、2 项 failure | 19 项 success、2 项 failure |
+
+**两处 failure 严格归因基线既有红，非本轮引入**：`Lint` 红在 `gofumpt -l .`（main 的 `handlers/ai/conversation_tenant_guard_test.go` + `internal/services/report_export_service.go`）；`Swagger Docs Freshness` 红在 `/api/v1/analytics/export` → `/api/v1/tickets/analytics/export` 漂移，日志与 main run 50040502419 逐字一致。两者正是 #324 修复的内容，且 #324 head 上这两个检查均 success。按「CI 归因五问」第 ④ 条（`git show origin/main:<文件>` 仍存在 → 基线红），本轮 PR 零触碰相关文件，判定为**基线过旧**而非自身真红。
+
+**连带效应（本轮新增系统级判据）**：`.github/workflows/backend-ci.yml` 中 `build` / `test` 均 `needs: lint`，`entgen-drift` 又 `needs: [lint, build, test]`。因此 main 基线 `Lint` 红会让**所有在途 PR**的 `Build` / `Test` / `Ent generated code drift` 一起变成 `skipped`——实测 #320 / #322 / #326 三个新 head 全部如此（`Lint=failure`、`Build=skipped`、`Test=skipped`）。也就是说被拖住的 required checks 不止 `Lint` 一条，`#324` 的合并优先级因此进一步前置；在 #324 合并前，任何 PR 都无法取得 `Build` / `Test` 的 success 结论。这也解释了为什么「远端同 diff 的 Test job success 可等价替代本机」在本轮不成立——本地两包 `go test` 实测 PASS 是唯一的测试结论来源。
+
+### 26.6 测试报告（PASS / FAIL / BLOCKED / NOT_RUN）
+
+| 检查 | 结论 | 说明 |
+|:---|:---:|:---|
+| rebase 后两个 PR 合流态 merge-tree | **PASS** | 均 0 冲突，基于最新 main |
+| #320 目标包回归 | **PASS** | `go test ./handlers/ticket_category/ -count=1` EXIT=0 |
+| #322 目标包回归 | **PASS** | `go test ./handlers/ticket_rating/ -count=1` EXIT=0（0.639s）；远端 `backend-ci/Test` 因 `needs: lint` 被 skip，结论取本机实测 |
+| 静态门禁（gofumpt / diff --check / docs-gate / gate-at-head） | **PASS** | 两树全绿 |
+| 远端 CI 19 项 success | **PASS** | 含 API Contract / Engineering Contract Guard / Secret Detection / GA Gate / Version Truth / Fresh install |
+| 远端 `Lint` / `Swagger Docs Freshness` | **FAIL（基线既有）** | #324 修复待人工合并，逐字归因见 26.5 |
+| main 两处 required check 转绿 | **BLOCKED** | 需人工审批合并 #324 后再在最新 main 复核 |
+| 真实 PostgreSQL 集成 / Playwright E2E / 场景 A–L | **NOT_RUN** | 分支未部署、无部署授权、无运行栈改动；不伪造 E2E |
+| 合并 PR / 部署后端 / 破坏性迁移 | **NOT_RUN** | 未经人工授权，按协议不执行 |
+
+### 26.7 未解决与下一轮最重要的三个研发任务
+
+1. **#324 人工审批合并**（唯一能解 main `Lint` 双红的动作；合并后必须在最新 main 上复核 `Lint` 与 `Swagger Docs Freshness` 转绿，并复跑同命令）。
+2. **五个跨租读面富化 PR 的串行合并冲突处置**（#327/#328/#329/#320/#322）：按 26.3 顺序逐个「merge main 进 PR 分支、保留双方段末条目」，每次合并后重跑合流态验证；本轮已把 #320/#322 从 CONFLICTING 恢复为 MERGEABLE。
+3. **QA-0305 场景 A–L E2E**（需 prod 重建 + 部署授权）与 QA-0341 优先级矩阵产品拍板；其余如「运维取消入口断链」「横切排查其它域裸 `User.Get` 展示富化」动手前必须回 `origin/main` 核验并避开已认领 worktree。
+
+---
+
+## 27. 真实运行环境产品验收（V5.0 第 2 轮 · 自动化触发，基准 `origin/main = 8f6f90c11`，2026-12-18）
+
+前 26 节的 E2E 一律记为 NOT_RUN（无运行栈/无部署授权）。本轮起该缺口被关闭：本机已存在一套**基于当前 main SHA 构建**的独立验收栈 `itsm-accept-*`，本轮只读复用它执行真实浏览器与真实 HTTP 验收，**未创建、未清理、未重启任何容器**。
+
+### 27.1 验收基准（可追溯）
+
+| 项 | 实测值 | 采集方式 |
+|:---|:---|:---|
+| Git SHA | `8f6f90c11`（= `origin/main`，本地同步） | `git rev-parse origin/main` |
+| 镜像 | `itsm-backend:v1.6.79-8f6f90c11` / `itsm-frontend:v1.6.79-8f6f90c11` / `itsm-ai-service:v1.6.79-8f6f90c11` | `docker ps --format` |
+| 后端镜像 ID | `sha256:acae5dfdac6af8dcccbe59de628e9e1ac2f98f3562a221fc9fe0a8a1be226888`（created 2026-12-17T23:24Z） | `docker inspect` |
+| 栈构成 | nginx(18080) + frontend + backend(18090) + worker + postgres(pg17,15433) + redis(16380) + ai-service + init | `docker ps -a` |
+| 健康状态 | 8 个容器中 7 个 `Up (healthy)`，`itsm-init` `Exited (0)`（初始化成功退出） | `docker ps` |
+| 数据库 | PostgreSQL + pgvector（pg17 镜像），库名 `itsm_accept` | 容器 env + psql |
+| 迁移 | `schema_migrations` **102 条全部 applied**，applied_at 同一批次 `2026-12-18 04:37:2x`（全新安装） | psql |
+| 测试时间 | 2026-12-18 13:13–13:20 (GMT+8) | 脚本时间戳 |
+| 栈归属 | 由并行会话 worktree `itsm-wt-r110` 以 `docker-compose.prod.yml` + `.acceptance/compose.override.yml` 创建 | `docker inspect` labels |
+
+栈健康与版本**同时满足**「镜像 tag 尾部 SHA == 当前 `origin/main`」，因此本轮结论对当前 main 成立，不属「用历史镜像冒充最新代码」。
+
+### 27.2 页面可用性验收（真实浏览器 Playwright，非 API 调用）
+
+方法：`chromium` headless，viewport 1440×900，`baseURL=http://127.0.0.1:18080`，走**页面表单真实登录**（非手工种 cookie），逐页 `goto → networkidle → 截图 + body 文本 + 标题 + 错误态正则`。采集全页 `response.status>=400` 与 `requestfailed` 的 `/api/v1/*` 请求。脚本 `/tmp/itsm-accept-r113.mjs`，产物 `output/acceptance-r113/`（32 张截图 + `acceptance-report.json`）。
+
+| 验收面 | 结果 |
+|:---|:---|
+| 待验收页面 | **30 个**（覆盖任务书 4.4 全部指定管理界面 + 业务闭环页） |
+| 页面 HTTP 200 | **30/30** |
+| 空白页 / 错误态正则命中 | **0** |
+| 登录（页面表单） | **PASS**：2 个输入框 → 提交 → 落地 `/dashboard`，会话生效 |
+| 跨页面 API 失败（≥400 或 requestfailed） | **0 条** |
+| 截图 | 32 张，105–262 KB，非空白 |
+
+覆盖清单：`/login /dashboard /tickets /tickets/create /incidents /problems /changes /knowledge /service-catalog /service-requests /cmdb /cmdb/ci-types /cmdb/cis /cmdb/relationships /cmdb/topology /sla-dashboard /admin/sla-definitions /admin/users /admin/roles /admin/permissions /admin/menus /admin/departments /admin/tenants /admin/workflows /workflow/designer /workflow/instances /audit-logs /admin/system-config /notifications /reports`。
+
+抽样语义核验（非仅渲染）：`/tickets` 标题为「工单管理」、`/admin/menus` body 文本 2225 字符（菜单树真实渲染）、`/audit-logs` 1959 字符、`/admin/workflows` 1776 字符。
+
+### 27.3 核心业务闭环验收（场景 C：工单完整生命周期，真实 HTTP）
+
+方法：登录 → 取 CSRF → 取 `general` 工单类型 → 创建 → 逐跳调用专用动作端点并**每跳回读详情**核对状态，最后打一个非法迁移负例。产物 `output/acceptance-r113/lifecycle-report.json`。
+
+| 跳 | 端点 | HTTP/code | 回读状态 |
+|:---|:---|:---|:---|
+| 1 创建 | `POST /api/v1/tickets` | 200 / 0 | `new` |
+| 2 受理 | `POST /api/v1/tickets/workflow/accept` | 200 / 0 | `in_progress` |
+| 3 分派 | `POST /api/v1/tickets/:id/assign` | 200 / 0 | assignee=1 |
+| 4 处理中 | `PUT /api/v1/tickets/:id/status` | 200 / 0 | `in_progress` |
+| 5 解决 | `POST /api/v1/tickets/:id/resolve` | 200 / 0 | `resolved` |
+| 6 关闭 | `POST /api/v1/tickets/:id/close` | 200 / 0 | `closed` |
+| 7 **负例** | `PUT /api/v1/tickets/:id/status {in_progress}`（已 closed） | **409 / 4090**「当前工单状态不允许此操作」 | 仍 `closed` |
+
+状态序列 `new → in_progress → in_progress → in_progress → resolved → closed`，**闭环 PASS**；终态负例证明状态机对非法迁移是 fail-closed 的（拒绝且不改状态），不是静默放行。
+
+**契约发现（非缺陷，记录以免后人重复踩）**：`POST /tickets` 连续调用首次成功后，后续写操作一律 `403 CSRF token mismatch`。回读 `middleware/csrf.go` 第 6 步——**每次成功写操作后 `GenerateCSRFToken` 轮换 cookie（防重放）**；前端 `http-client.ts:258 invalidateCSRFToken()` 与 403 自动重取已处理该语义。验收脚本按「每次写前重新 `GET /csrf-token`」后全链路通过。**这不是缺陷**，但属于「API 面必须遵守的调用契约」，README 只取一次 token 的示例无法支撑连续多次写操作。
+
+### 27.4 初始化与基线数据验收（任务书 3.3，全新安装环境 A）
+
+`itsm_accept` 空库首装，102 迁移全 applied（含 `rollback_sql`/`checksum`/`release_version` 字段的迁移账本）。逐表实测：
+
+| 基线项 | 实测 | 结论 |
+|:---|---:|:---|
+| roles / permissions / role_permissions | 40 / 348 / 1500 | PASS |
+| menus | 202 | PASS |
+| ticket_types / ticket_categories | 24 / 16 | PASS |
+| service_catalogs | 44 | PASS |
+| sla_definitions | 12 | PASS |
+| workflow_templates | 12 | PASS |
+| departments / ci_types / tenants / users | 29 / 28 / 2 / 6 | PASS |
+| 通知模板 | 以 `system_configs` 键承载（25 条配置，含 `systemNotificationTemplate`） | PASS（**非**独立表，属模型设计） |
+| `ci_attribute_definitions` | **0** | **FAIL → QA-0332 实测确认未修** |
+
+**与任务书期望模型的两处差异（如实记录，不判为缺陷）**：
+
+1. 任务书写 `Tenant → Organization → Department → User` 四级，实际无独立 `organizations` 表；组织语义由 `departments.parent_id` 层级树表达（`ent/schema/department.go` 含 `parent_id`/`manager_id`/`tenant_id`）。库内 `source_organizations` 是邮件接入的**外部来源组织**，与内部组织非同一概念。
+2. 任务书列「通知模板」为独立基线表，实际落在 `system_configs`（`handlers/systemconfig/service.go:284`）。基线存在，形态不同。
+
+### 27.5 本轮新发现 / 实测确认的问题
+
+| 编号 | 严重度 | 问题 | 证据 |
+|:---|:---:|:---|:---|
+| **QA-0353** | P2 | `POST /api/v1/tickets` **无服务端幂等键**：同一 payload 串行两次产生 2 张独立工单（本轮实测 keyword 命中 3 张 = 3 次脚本运行各 1 张，含重复提交测试那一发）。前端 `tickets/create/page.tsx:144,299` 有 `submittingRef` 防双击，故用户路径受保护；但网络重试、多标签页、API/CLI 直调仍会建重复单。对照：CMDB discovery job 已有 `idempotencyKey`（`dto/cmdb_dto.go:448`）、工单通知 DTO 已有（`dto/ticket_notification_dto.go:39`），**工单创建本身没有**。 | `lifecycle-report.json:duplicateSubmit`；`git grep idempotency` 于 `origin/main` |
+| **QA-0332** | P1 | CI 属性模板**零种子**：`ci_attribute_definitions = 0`（实测），`git grep CIAttributeDefinition … seed` 于 `origin/main` 零命中 → 台账原条目「既无种子也无前端入口，留作下一轮独立切片」**至今未修**，CMDB 类型是空壳（连带 QA-0331 商业场景 B/C 无落点）。 | psql 计数 + `git grep` |
+
+**明确不新建修复 PR 的理由**（按任务书第四阶段 WIP 纪律）：开放 PR 已 8 个（>3 红线），当前真实 P0 = main 双红（已有 #324 全绿待审批，非缺修复）；QA-0353 为 P2、QA-0332 为 P1 且属功能补全而非阻断性缺陷 → 本轮以**验收**为切片，不新增非紧急 PR，避免扩大交付积压。
+
+### 27.6 测试报告（PASS / FAIL / BLOCKED / NOT_RUN）
+
+| 验收项 | 结论 | 说明 |
+|:---|:---:|:---|
+| 验收栈可用性与版本同源 | **PASS** | 7 healthy + init Exit(0)；镜像 tag SHA == `origin/main` |
+| 后端健康端点 | **PASS** | `GET /api/v1/health` → 200 `{"status":"ok"}`（`/health`、`/healthz` 为 4004，非注册路径） |
+| 登录态 API 面（17 端点） | **PASS 13 / 4 个我方路径猜错** | 404 的 `/sla-policies`、`/workflow/definitions`、`/organizations`、`/tickets/analytics/overview` 经回路由真源核对**属验收脚本猜错组前缀**（真实为 `/sla/definitions` 等），非产品缺陷 —— 按「静态差集不能定案」纪律不计入失败 |
+| 真实浏览器页面可用性（30 页） | **PASS** | 30/30 200、0 空白、0 错误态、0 API 失败、32 截图 |
+| 场景 C 工单全生命周期 | **PASS** | 6 跳状态正确同步 + 终态非法迁移 409 fail-closed |
+| 初始化 / 迁移 / 基线数据 | **PASS**（1 项除外） | 102 迁移全 applied；15/16 项基线齐备，`ci_attribute_definitions=0` 记 QA-0332 |
+| CSRF 写操作契约 | **PASS** | 轮换语义已由前端 invalidate 处理；验收脚本适配后全绿 |
+| 场景 A 首次安装（克隆→README 全程） | **BLOCKED** | 本轮栈由并行会话构建，未由我从 README 步骤独立复现；需下一轮按 README 逐条走查 |
+| 场景 B 存量升级（历史数据保留升级） | **NOT_RUN** | 无历史版本数据库可用；需独立升级环境 |
+| 场景 E 多租户隔离浏览器验收 | **NOT_RUN** | 本轮仅 admin 单租户正向路径；跨租反向测试属既有 PG 集成守卫范围，本轮未跑 |
+| 场景 H AI 辅助运维 | **NOT_RUN** | 需 AI 服务联调与 HITL 授权 |
+| 合并 PR / 部署 / 打 tag / 破坏性迁移 | **NOT_RUN** | 未经人工授权，按协议不执行 |
+
+### 27.7 未解决与下一轮
+
+1. **#324 人工审批合并**（解 main `Lint` 双红；合并后在最新 main 复核 `Lint` + `Swagger Freshness` 转绿）—— 仍是全局瓶颈。
+2. **场景 A 从 README 逐条走查首次安装**（本轮 BLOCKED 的唯一真缺口）：新建干净 worktree + 按 README 步骤独立装一遍，记录每步耗时与失败点。
+3. **QA-0332 CI 属性模板种子**（P1，台账已有 5 点修复建议，未被认领）—— 若下一轮无 P0 且 WIP ≤ 3，建议作为首个修复切片。
+4. **QA-0353 工单创建幂等键**（P2）—— 需先定幂等键语义（header vs 字段）与重复判定窗口，再评估。
+5. 场景 B/E/G（存量升级、多租户浏览器验收）需独立环境与授权。

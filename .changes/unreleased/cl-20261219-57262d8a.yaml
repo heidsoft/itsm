@@ -1,0 +1,10 @@
+kind: Docs
+body: '复核 main `8f6f90c11`，开放 P0（业务功能）=0、Issue=0；最高优先级 P0（QA-0349 main 两处 required check 红）已由 PR #324 修复且 CI 全绿、仅待人工审批。本轮用隔离树在**合并前**套用 #324 的 5 个修复文件，以 CI 同源命令验证合流态转绿：swagger drift 红前置精确复现 `/analytics/export`→`/tickets/analytics/export`，套用修复后 drift=0；gofumpt v0.7.0 红前置两文件被列出、套用修复后无输出——给出「合并后 main 转绿」的前瞻证据（此前只能在合并后验证）。逐项排查运维取消入口（已被并行 worktree 认领）、无 json tag 响应 DTO（多为 DTO/已认领，非真实断裂）、change 事务自锁（已修）、AUDIT-003（已过时）等候选，未发现可独立验收的新 P0/P1，不虚构问题。详见 `docs/audit/product-audit.md` §24。'
+time: 2026-12-19T16:01:58.726751+08:00
+custom:
+    Breaking: "false"
+    Domain: docs
+    ID: cl-20261219-57262d8a
+    PR: TBD
+    QA: QA-0350
+    Upgrade: ""

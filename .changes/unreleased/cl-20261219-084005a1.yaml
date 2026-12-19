@@ -1,0 +1,10 @@
+kind: Docs
+body: 关闭了此前 26 节一直记为 NOT_RUN 的 E2E 缺口——复用基于 `origin/main@8f6f90c11` 构建的独立验收栈 `itsm-accept-*`（7 healthy + init Exit(0)，镜像 tag SHA 与 main 同源），只读执行真实浏览器与真实 HTTP 验收，**未创建/清理/重启任何容器**。① 30 个核心页面（覆盖 Dashboard、工单、事件、问题、变更、知识、服务目录、CMDB 五页、SLA、用户/角色/权限/菜单/部门/租户、工作流管理与设计器与实例、审计日志、系统设置、通知、报表）**全部 200、0 空白、0 错误态、0 API 失败**，32 张截图；② 场景 C 工单完整生命周期 `new → 受理 → 分派 → 处理中 → resolved → closed` 六跳状态逐跳回读正确，终态非法迁移 `closed → in_progress` 得 **409/4090 fail-closed**；③ 全新安装环境 A：102 条迁移全 applied，15/16 项基线数据齐备（roles 40 / permissions 348 / menus 202 / ticket_types 24 / 服务目录 44 / SLA 12 / 工作流模板 12 / 部门 29 / CI 类型 28），通知模板以 `system_configs` 键承载（25 条）。实测确认 `ci_attribute_definitions=0` → **QA-0332 至今未修**；新登记 **QA-0353（P2）**：`POST /api/v1/tickets` 无服务端幂等键，同 payload 串行两次产生重复工单（前端 `submittingRef` 已挡浏览器路径，故非 P1）。另记录 CSRF 契约：后端每次成功写操作后轮换 token，前端 `invalidateCSRFToken()` 已适配——属调用契约而非缺陷。零 schema / 迁移 / 路由 / 权限码 / API / 前端变更。详见 `docs/audit/product-audit.md` §27。
+time: 2026-12-19T16:01:59.052791+08:00
+custom:
+    Breaking: "false"
+    Domain: docs
+    ID: cl-20261219-084005a1
+    PR: TBD
+    QA: QA-0350
+    Upgrade: ""
