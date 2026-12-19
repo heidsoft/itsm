@@ -21,9 +21,14 @@
  *   Body: {}
  *   Response: { code, message }
  *
- * Confirmed RBAC behavior:
- * - super_admin: bypasses RBAC, write tool executes (creates pending invocation with permissionCheck=skipped for audit)
- * - end_user: RBAC enforced, write tool -> 403 denied (NO pending invocation created)
+ * Confirmed RBAC behavior（2026-12-19 对齐权威事实源重写，原期望基于 2026-08-31
+ * 影子模式旧快照，已被两次演进推翻）：
+ * - super_admin: 持全权限，RBAC 真实检查通过（permissionCheck=passed；影子模式
+ *   默认 skipped 已于 54894938f「P0 风险修复」收紧为 passed——授权不可绕过），
+ *   写工具仍创建 pending invocation 等待审批（审计链不变）
+ * - end_user: 持 ticket:write（authz/roles.go EndUser 自助门户最小集「报障人建单」），
+ *   create_ticket 工具 Resource=ticket/Action=write → RBAC 放行 → 写工具进审批流
+ *   （approvalState=pending，工具不直接执行）；「end_user 403」与角色权限设计矛盾
  * - Read tools: always allowed for all roles
  *
  * Key notes:
@@ -73,7 +78,8 @@ test.describe('AI-Native ITSM: Tool RBAC Gate 2', () => {
 
   /**
    * Test 2: super_admin write tool → creates pending invocation (for audit trail)
-   * super_admin bypasses RBAC but still creates a pending invocation with permissionCheck=skipped
+   * super_admin 持全权限，RBAC 真实检查通过（permissionCheck=passed，非影子模式
+   * 时期的 skipped——54894938f 起授权检查不可绕过），写工具仍创建 pending invocation
    */
   test('super_admin 写工具创建待审批调用（audit trail）', async ({ loginAs, apiPost, apiGet }) => {
     const title = `E2E-SuperAdmin-${Date.now()}`;
@@ -110,36 +116,43 @@ test.describe('AI-Native ITSM: Tool RBAC Gate 2', () => {
       status: 'pending',
       needsApproval: true,
       approvalState: 'pending',
-      permissionCheck: 'skipped',
+      // 54894938f 起授权检查不可绕过：super_admin 也走真实检查并通过（passed），
+      // 影子模式的 skipped 已退役（见头注释证据链）。
+      permissionCheck: 'passed',
     });
   });
 
   /**
-   * Test 3: end_user write tool → 403 denied (RBAC enforced, no pending invocation)
-   * This is the key RBAC gate: end_user cannot execute write tools, gets 403 directly
+   * Test 3: end_user write tool → RBAC 放行 + 审批流拦截（2026-12-19 语义反转）
+   * 证据链（见头注释）：authz/roles.go EndUser 持 ticket:write（报障人建单自助旅程），
+   * create_ticket 工具 Resource=ticket/Action=write → RBAC 正确放行；写工具
+   * ReadOnly=false → needsApproval → pending invocation，工具不直接执行。
+   * 关键安全面从「RBAC 403」变为「审批拦截：必须存在 pending 且未 executed」。
+   * 原期望「end_user 403 denied」与角色权限设计直接矛盾（end_user 报障建单是
+   * 产品核心自助旅程），基于 2026-08-31 影子模式旧快照，故反转而非放宽。
    */
-  test('end_user 写工具被 RBAC 拒绝（无 pending invocation）', async ({ loginAs, apiPost, apiGet }) => {
+  test('end_user 写工具经 RBAC 放行并进入审批流（不直接执行）', async ({ loginAs, apiPost, apiGet }) => {
     const endUserToken = await loginAs('user1');
     const adminToken = await loginAs('admin');
+    const marker = `E2E-EndUserApproval-${Date.now()}`;
 
     const execute = await apiPost(endUserToken, '/api/v1/agent/tools/execute', {
       name: 'create_ticket',
       args: {
-        title: `E2E-Denied-${Date.now()}`,
-        description: 'should be denied',
+        title: marker,
+        description: 'end_user 提单进入审批流',
         priority: 'high',
         category: 'general',
       },
     });
 
-    // RBAC should reject end_user's write tool.
-    // Playwright HTTP client may return status 200 with error body OR 403 — handle both.
-    const body = execute.data as ApiEnvelope<unknown>;
-    const isRejected = execute.status === 403 ||
-      (execute.status === 200 && body.code === 2003);
-    expect(isRejected, `end_user 应被拒绝: status=${execute.status} body=${JSON.stringify(execute.data)}`).toBe(true);
+    // RBAC 放行（end_user 持 ticket:write），响应 200 且调用进入待审批
+    expect(execute.status, `end_user 提单应被受理: ${JSON.stringify(execute.data)}`).toBe(200);
+    const body = execute.data as ApiEnvelope<{ status?: string; summary?: string }>;
+    expect(body.code).toBe(0);
+    expect((body.data as any)?.['status'] ?? (body.data as any)?.['summary']).toBeTruthy();
 
-    // Verify NO pending invocation was created for this denied request
+    // 安全面：调用必须停在待审批，不得被直接执行
     const pendingResponse = await apiGet(
       adminToken,
       '/api/v1/agent/tools/invocations?state=pending',
@@ -147,10 +160,17 @@ test.describe('AI-Native ITSM: Tool RBAC Gate 2', () => {
     expect(pendingResponse.status).toBe(200);
 
     const pendingBody = pendingResponse.data as ApiEnvelope<{ items: Invocation[]; state: string }>;
-    const deniedInvocation = pendingBody.data.items.find(
-      item => item.toolName === 'create_ticket' && item.arguments.includes('E2E-Denied'),
+    expect(pendingBody.code).toBe(0);
+    const invocation = pendingBody.data.items.find(
+      item => item.toolName === 'create_ticket' && item.arguments.includes(marker),
     );
-    expect(deniedInvocation, '被拒绝的调用不应创建 pending invocation').toBeUndefined();
+    expect(invocation, 'end_user 写工具应创建 pending invocation 等待审批').toBeDefined();
+    expect(invocation).toMatchObject({
+      status: 'pending',
+      needsApproval: true,
+      approvalState: 'pending',
+      permissionCheck: 'passed',
+    });
   });
 
   /**

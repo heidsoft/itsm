@@ -206,6 +206,9 @@ export interface StoredFixtureUser {
   username: string;
   password: string;
   roleCode: string;
+  /** provisionCrossTenantAdmin 夹具专用：所属夹具租户（不填即 default 租户）。 */
+  tenantId?: number;
+  tenantCode?: string;
 }
 
 // ---------------------------------------------------------------------------
@@ -608,6 +611,76 @@ export async function provisionRoleUser(
   }
 
   return { username, password, roleId: role.id, roleCode };
+}
+
+export interface ProvisionedTenantAdmin {
+  username: string;
+  password: string;
+  roleCode: string;
+  tenantId: number;
+  tenantCode: string;
+}
+
+/**
+ * 供给一个**真跨租户**夹具：新建一个独立租户，并在该租户内建一个 super_admin。
+ *
+ * 为什么不建普通角色用户：QA-0365（PR #331 实测）证明 seed 只有 default 一个租户，
+ * flow-9 的「跨租户必须被拒」断言在同租户夹具上前提不成立（返回 200 是合法行为）。
+ * 跨租户用户必须落在新租户里，而新租户的 roles 行由「租户基线安装」outbox 命令
+ * **异步**生成，roles API 又按调用者租户收敛（ListRoles `role.TenantID(tenantID)`），
+ * 夹具既拿不到新租户的 roleIds，也无法轮询其就绪时机。super_admin 走
+ * `req.Role`（内置码白名单）主角色路径——Rank 相等比较放行同秩授予，权限校验对
+ * super_admin 直接放行，不依赖 user_roles 边，因此不需要等待异步基线安装。
+ *
+ * 租户用 `e2e_t2_` 前缀 + 时间后缀保证 code 唯一；租户创建后处于 active 状态
+ * （中间件对非 active 租户的 JWT 全拒），副作用是自助注册在「多活跃租户」下
+ * 按产品契约 fail-closed——register.spec 对两种部署状态分别断言真实契约。
+ * 夹具账号与会话缓存复用 STORED_FIXTURE 机制，重复运行不堆垃圾租户/用户。
+ */
+export async function provisionCrossTenantAdmin(
+  admin: APIRequestContext
+): Promise<ProvisionedTenantAdmin> {
+  const suffix = `${Date.now()}`.slice(-6);
+  const tenantCode = `e2e_t2_${suffix}`;
+  const tenantCreated = await apiPost(
+    admin,
+    '/api/v1/tenants',
+    { code: tenantCode, name: `E2E 跨租户夹具 ${suffix}`, type: 'standard' },
+    'admin'
+  );
+  if (tenantCreated.status !== 200) {
+    throw new Error(
+      `夹具租户创建失败 ${tenantCode}：${tenantCreated.status} ${JSON.stringify(tenantCreated.data)}`
+    );
+  }
+  const tenantEnvelope = tenantCreated.data as ApiEnvelope;
+  const tenantId = Number((tenantEnvelope.data as { id?: number })?.id);
+  if (!Number.isFinite(tenantId) || tenantId <= 0) {
+    throw new Error(`夹具租户响应缺少 id：${JSON.stringify(tenantCreated.data)}`);
+  }
+
+  const username = `e2e_t2admin_${suffix}`;
+  const password = `E2e!t2ad${suffix}s7`;
+  const created = await apiPost(
+    admin,
+    '/api/v1/users',
+    {
+      username,
+      email: `${username}@e2e.invalid`,
+      name: `E2E tenant2 super_admin`,
+      password,
+      role: 'super_admin',
+      tenantId,
+    },
+    'admin'
+  );
+  if (created.status !== 200) {
+    throw new Error(
+      `夹具跨租户用户创建失败 ${username}(tenant=${tenantId})：${created.status} ${JSON.stringify(created.data)}`
+    );
+  }
+
+  return { username, password, roleCode: 'super_admin', tenantId, tenantCode };
 }
 
 export { pwRequest };

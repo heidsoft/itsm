@@ -56,6 +56,9 @@ test.describe('Dashboard - 仪表盘', () => {
       await page.goto('/dashboard', { timeout: 30000 });
       await page.waitForLoadState('domcontentloaded');
       await page.waitForTimeout(2000);
+      // 仪表盘图表已改为 Tabs 分组：SLA 达成率在「全部图表」标签下
+      // （默认 tab 是「工单与事件」，旧断言在默认视图里必然找不到）。
+      await page.getByRole('tab', { name: /全部图表/ }).click();
       // 验证SLA达成率图表
       await expect(page.locator('text=SLA 达成率监控').first()).toBeVisible({ timeout: 20000 });
     });
@@ -82,6 +85,8 @@ test.describe('Dashboard - 仪表盘', () => {
       await page.goto('/dashboard', { timeout: 30000 });
       await page.waitForLoadState('domcontentloaded');
       await page.waitForTimeout(2000);
+      // 团队负载图在「全部图表」标签下（默认 tab 是「工单与事件」）。
+      await page.getByRole('tab', { name: /全部图表/ }).click();
       // 验证团队工作负载图表
       await expect(page.locator('text=团队工作负载').first()).toBeVisible({ timeout: 20000 });
     });
