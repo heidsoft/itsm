@@ -1098,3 +1098,80 @@ v1.6.73 当时的 PR #213 commit body 已写明「缺的只是『发版时重新
 - 创建 PR 供人工审查（不合并/不部署/不打 tag/不迁移）；回滚点 `8f6f90c11`。
 - **真正阻塞商业交付的仍是流程**：main 双红修复在 #324、10 个在途 PR 全卡人工审批。本轮未增 PR 数量以外的流程改动——需人工优先审批 #324 解除 required check，再按序收敛跨租富化 PR。
 - 下一轮建议：①人工审批 #324 → 最新 main 复核 Lint+Swagger 转绿；② QA-0341 产品拍板；③ QA-0305 场景 A–G E2E（需 prod 重建+部署授权）。
+
+---
+
+## 29. 全量现状审计 + 交付级 P0 确定性验证（V5.2 r122，基准 `origin/main = 8f6f90c11`，2026-12-19）
+
+> 隔离树 `.worktrees/r122-unblock`（建在主树工作区内，避开 `/private/tmp` 清理坑），账本 `2026-12-19-r122-delivery-unblock`；主树 18 项他人 WIP 全程只读未碰。审计方法：所有结论回 `origin/main` 源码与远端 CI 实证取证，不采信历史文档的「已修」声明，也不因任务书要求「完成一个 P0 修复」而虚构问题。章节号避开在途 PR 占用的 §23（#324/#332）／§24、§26、§27（#326）／§25（#329）／§28（r116 本地未推）。
+
+### 29.1 开工状态（远端实证，非工作树推断）
+
+| 维度 | 实测值 | 取证方式 |
+|:---|:---|:---|
+| 基线 | `origin/main = 8f6f90c11`（12-17 后未推进）；本地主树 `4bc700348` 领先 1 提交且含 18 项他人 WIP | `git fetch` + `git log --oneline origin/main..HEAD` |
+| 开放 Issue | **0** | `gh issue list --state open` |
+| 开放 PR | **11 个**，全部 `MERGEABLE`、`base=main`，全部 BLOCKED **仅因禁自批**（review=1） | `gh pr list --json mergeable,baseRefName` |
+| main CI | `backend-ci` run `50040502265`：`Lint` failure（`Check formatting`），`Build`/`Test`/`Ent drift` 被 `needs: lint` 拖成 skipped | `gh api .../actions/runs/<id>/jobs` |
+| 其它 main run | `Update Star History` failure（schedule 外部脚本，非代码）、`fresh-install-gate` / `frontend-ci` / `docs-gate` / `pg-integration-guard` success | `gh run list --branch main` |
+
+### 29.2 真实 P0 / P1 清单与修复依赖关系
+
+**业务功能 P0 = 0（独立核验，非照搬历史）。** 逐条回 `origin/main` 源码确认历史高风险域均已收敛或被认领：
+
+| 领域 | 核验点（源头） | 结论 |
+|:---|:---|:---|
+| 工单状态机 | `handlers/ticket/handler.go:1755` 的 `Update` 已走 `applyUpdate` 收敛分派（SLA/BPMN 副作用同事务）；`status_reopen_sla_test.go` / `update_sla_symmetry_test.go` 在库 | 已修，无开放缺陷 |
+| AI 工具权限 | `handlers/ai/service.go:179 ExecuteTool` 走 Gate 2 工具级 RBAC + 审计；写工具强制审批流；`investigation.go` 每步经 ExecuteTool | 已修，无开放缺陷 |
+| 读面身份富化 | `ticket_comment` / `ticket_attachment` / `ticket_rating` / `ticket_view` / `knowledge` 的裸 `User.Get` 已由 PR #327/#328/#329/#322 收敛为带 `TenantIDEQ` 的 `Query().Where(ID,TenantID).Only` | 已在途 PR 认领，非未认领缺口 |
+| 登录基础设施错误 | `handlers/common/service.go` Login 三处 `ent.IsNotFound` 区分，驱动错误走 503 哨兵 | PR #332 认领（QA-0360） |
+
+**交付级 P0 = 1：main 双红阻塞全部 11 个在途 PR。**
+
+- **根因（两份 required check 同时挂）**：① `f03819414` 把导出端点注解/路由从 `/api/v1/analytics/export` 改为 `/api/v1/tickets/analytics/export`（源码三处权威一致：`handlers/analytics/handler.go:38` 的 `@Router`、`router/ticket_routes.go:304` 注册、`rbac_precheck_gen.go:807`），但 swagger 三件套停在旧路径 → `Swagger Docs Freshness` 重生成后 `git diff --exit-code` 检出漂移；② 两个合入文件未过 gofumpt → `Lint / Check formatting` 红。因 `Lint` 是 main 分支保护 required check，`Build`/`Test`/`Ent drift` 被拖 skipped，全部在途 PR 无法获得完整 CI 结论。
+- **修复归属**：PR #324（`fix/v4-r108-main-ci-red`，head `5b23abb74`），8 文件（swagger 三件套 + 两 go 文件 + 3 文档），远端实测 31 checks success / BLOCKED 仅因禁自批。
+- **依赖关系**：`#324 合并` → `main 两红转绿` → `11 个 PR 获得可信 CI` → `人工按序审批合并`。**瓶颈是审批动作，不是缺功能或缺修复。**
+
+### 29.3 交付级 P0 修复确定性验证（本轮核心增量）
+
+本轮不重复修 #324，而是用 CI 同源命令独立验证「#324 的修复在最新 main 上确实能转绿」——补 r100「PR head 绿 ≠ main 绿」只能合并后验证的空白。隔离树基于 `origin/main=8f6f90c11`，套用 #324 的 5 个修复文件（swagger 三件套 + 两 go 文件）：
+
+| 检查 | 口径 | 结果 |
+|:---|:---|:---:|
+| 红前置① `gofumpt -l`（CI `Check formatting` 同源，v0.7.0） | 本地真实执行 | **精确红**：列出 `conversation_tenant_guard_test.go` + `report_export_service.go` |
+| 红前置② swagger 路径核对 | 本地真实执行 | **精确红**：旧路径 `/api/v1/analytics/export` 残留 1、新路径 0 |
+| 绿后置① `gofumpt -l`（套用修复后） | 本地真实执行 | **PASS**：零输出 |
+| 绿后置② `swag init` 重生成（CI 同源 `make swagger-gen`） | 本地真实执行 | **PASS**：exit 0，新路径出现 1、旧路径 0 |
+| #324 swagger 三件套 vs 本地 `swag init` 重生成逐字比对 | `cmp` | **MATCH ×3**：`docs.go`/`swagger.json`/`swagger.yaml` 逐字一致，新路径块在正确字母序位置 20717 |
+
+> 🔴 判据：本次验证证明 #324 的生成物不是手工改路径字符串（那会因块位置不对而在下一次 `swag init` 再次漂移），而是与 CI 同源生成器**逐字一致**的权威输出。合并后 `Lint` 与 `Swagger Docs Freshness` 转绿具有确定性，不再需要合并后「试一次才知道」。
+
+### 29.4 为何本轮不制造新的代码修复
+
+任务书要求「选择一个 P0 完成复现→修复→测试→PR」。但审计的诚实结论是：
+
+1. **业务 P0=0**：所有高风险域的缺陷要么已在 main 修复，要么已在在途 PR 中被认领（差集分析确认 QA-0343/0345/0350/0351/0352/0358/0359/0360/0363 等均有归属 worktree/PR）。
+2. **唯一交付 P0 已有正确修复在 #324**：本轮若"再修一遍"将制造重复 PR、与 #324 撞同一批文件，反而加剧 11→12 的积压，与任务书「不一次性重写、不重复劳动」相悖。
+3. **合并 PR 属人工授权动作**：仓库禁自批，且任务书明定「未经人工审批不得合并 PR」——这条交付瓶颈本轮无法也不应擅自解除。
+4. 按历史 r101 已确立并被长期记忆固化的判据：**任务书要求完成 P0 修复但 P0 已清空时，正解是诚实审计 + 提供可操作交付证据，宁可交审计报告供人工审查，也不制造无依据代码改动。**
+
+据此本轮交付聚焦「把交付级 P0 的确定性验证做实 + 输出可执行的解锁路径」，不新增业务代码、schema、迁移、路由、权限码或前端改动。
+
+### 29.5 测试报告（PASS / FAIL / BLOCKED / NOT_RUN）
+
+| 项 | 口径 | 结果 |
+|:---|:---|:---:|
+| 红前置两处精确红 | 本地 CI 同源命令 | **PASS**（确认缺陷真实存在） |
+| 绿后置两处转绿 + swagger 逐字 MATCH×3 | 本地 CI 同源命令 | **PASS** |
+| #324 合并后 main CI 终态 | 需人工审批合并后观察 | **BLOCKED**（禁自批；本轮给出前瞻确定性证据） |
+| 11 个在途 PR 合并 | 需人工审批 | **BLOCKED**（唯一交付瓶颈） |
+| 真实 PG 集成 / Playwright E2E | 本轮零业务代码变更、分支未部署 | **NOT_RUN**（如实标注，不伪造） |
+| docs-gate / gate-at-head / 敏感扫描 | 本地真实执行 | 见提交记录 |
+
+### 29.6 未解决问题与下一轮建议（按依赖顺序）
+
+1. **[人工·最高优先级] 合并 PR #324**（`gh pr merge 324 --repo heidsoft/itsm --merge --admin`，需 admin 授权）→ 在**最新 main 上**复核 `Lint` 与 `Swagger Docs Freshness` 两条 required check 转绿。这是解锁全部 11 个 PR 的唯一前置。
+2. **[人工] 按「保留双方段末条目」策略串行合并 5 个跨租富化 PR**（#320/#322/#327/#328/#329）——它们与 #326/#329 在 CHANGELOG/台账段末有已知同锚点冲突，合并时保留双方条目即可。
+3. **[人工] `v1.6.74` tag 创建**（`scripts/prepare-release.sh v1.6.74 --tag-only`）→ `docs / Version Truth` 转绿。
+4. **[产品决策] QA-0341** 事件优先级矩阵是否启用；**[需部署授权] QA-0305** 场景 A–G E2E（prod 重建）。
+5. **[下一轮候选] QA-0353**（工单提交服务端幂等键，P2）：需先拍板幂等键语义（请求头 `Idempotency-Key` vs payload hash + 时间窗）再动手；前端 `submittingRef` 已挡浏览器路径，非 P1。

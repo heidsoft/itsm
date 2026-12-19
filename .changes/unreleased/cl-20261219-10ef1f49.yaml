@@ -1,0 +1,10 @@
+kind: Docs
+body: '审计确认业务功能 P0 为 0（工单状态机 / AI 工具 RBAC / 读面富化租户收窄均已修或在途认领），开放 Issue 0、在途 PR 11（全因禁自批 BLOCKED）。唯一交付级 P0 是 main 双红（`Lint / Check formatting` + `Swagger Docs Freshness`），修复已在 PR #324 待人工审批。本轮不重复修复，而是用 CI 同源命令验证其确定性：红前置两处精确红 → 套用 #324 修复后 gofumpt 零输出、`swag init` 重生成零漂移，且 #324 的 swagger 三件套与本地重生成逐字一致（证明非手工改字符串、不会再次漂移）。据此给出可执行解锁路径：人工合并 #324 → 最新 main 复核两红转绿 → 11 个 PR 获得可信 CI 后按序审批。本轮零业务代码 / schema / 迁移 / 路由 / 权限码 / 前端变更。详见[产品审计报告](./docs/audit/product-audit.md) §29。'
+time: 2026-12-19T16:01:59.635485+08:00
+custom:
+    Breaking: "false"
+    Domain: docs
+    ID: cl-20261219-10ef1f49
+    PR: TBD
+    QA: QA-0349
+    Upgrade: ""
