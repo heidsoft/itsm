@@ -1,6 +1,792 @@
+# 商业化缺陷 Backlog
 
+> 每项必须有：ID / 级别 / 影响范围 / 复现 / 根因 / 涉及代码 / 修复 / 回归 / 验收证据。
+> 未验证的修复写「待回填」，不得预写「已通过」。
 
-> r126 更新：本轮基于 `origin/main@8f6f90c11`，新增并修复 QA-0367（PIR 审查人未落库 + 二次写入失败半提交/空指针）。
+> **2026-12-19 台账恢复说明**：本文件曾在 `89b916cce`（合并 `origin/main` 进 `fix/v4-r104-rating-stats-tenant`
+> 的 merge 提交）中因冲突解决误选「整文件替换」，一次性删除 728 行、44 条已修缺陷的完整验收证据，
+> 并经 PR #322 合入 main；此后 main 上只剩 1 条（QA-0367）。本次从 git 历史逐条恢复：
+> 基线取 `dfa79957f`（含 46 条的最全版本）、`2ac360674`（QA-0346）、`3a449b3a0`，
+> 再并入 main 的 QA-0367、PR #332 的 QA-0360，共 55 条。
+> 新登记条目（QA-0363 门禁盲区、QA-0365 跨租断言前提不成立）随各自实现 PR 提交，不在本文件。
+> 同一编号曾被复用于两个不同缺陷（QA-0309 / 0336 / 0338 / 0340 / 0341 / 0342），
+> 本次统一加 `a`/`b` 后缀区分，**正文内的交叉引用仍写原编号**——仅标题行带后缀。
+> 缺陷编号规则见 `docs/audit/product-audit.md`；新增缺陷请勿复用已占用编号。
+>
+> **2026-12-19 测试矩阵恢复说明**：`docs/quality/test-coverage-matrix.md` 存在同源的截断问题
+> ——main 上该文件被缩到 17 行（仅剩 r126 一节），而历史执行记录共 41 节 / 720 行。
+> 本次一并恢复：以 PR #342 分支版本为基线（41 节中含 §r129），并入 PR #343 的
+> §r130 与 PR #344 的 §r131，以及 main 的 r126 节。三个 PR 的共有节逐字相同
+> （交叉验证：共有节内容差异为 0），恢复内容不引入任何新结论。
+
+## QA-0301 — 事务内二次借连接缺少静态防线（P1）
+
+- **影响范围**：任何「已开启 `*sql.Tx`/`*ent.Tx` 后调用 `database.WithTenantSQL`」的代码路径。
+  池=1 时请求静默挂死（无 error/无日志/无超时）；池=N 时并发占满池，退化为偶发慢。
+- **复现步骤**：r25 原缺陷在 `handlers/change.TransitionStatus`：单连接池下点「通过/驳回」，请求永不返回。
+  本轮缺陷形态是**防线缺失**：构造任意持有 tx 的函数调用 `WithTenantSQL`，现有门禁不会失败。
+- **根因**：r25 只修了已发现的两处调用点；没有静态守卫，后续把池读包进事务会重新引入同类挂死。
+- **涉及代码**：`itsm-backend/database/tenant_sql.go`、`itsm-backend/handlers/change/service.go`（已修）；
+  守卫落在 `itsm-backend/internal/layering/tx_connection_scope_guard_test.go`。
+- **修复**：新增 AST 守卫——函数持有事务句柄（`*sql.Tx`/`*ent.Tx`，或 `BeginTx`/`Begin`/`Tx`/`RawTx` 赋值）
+  且同一函数体出现精确命名 `WithTenantSQL` 调用 → FAIL。`WithTenantSQLTx` 不算；注释文本不算。
+- **回归**：`TestTxScopeGuardAnalyzerFixtures`（5 阳性 / 5 阴性夹具自证分析器）+
+  `TestProductionCodeHasNoTxScopePoolBorrow`（全仓生产文件零违规 + 扫描数下限防假绿）。
+- **验收证据**：11 夹具 + 全仓扫描 PASS；反向注入精确命中 `database/zzz_guard_probe_tmp.go:10`
+  并 EXIT=1，删除后复绿。命令与结果见 `test-coverage-matrix.md`，PR body 记录注入过程。
+
+## QA-0302 — 潜伏的 22 处池读未纳入事务感知（P2，潜伏）
+
+- **影响范围**：`internal/services/dashboard_repository.go`（3 处）、
+  `handlers/cloudsignal/repository_impl.go`/`bridge_repository.go`（19 处）等。
+- **复现步骤**：当前均为独立请求路径，**不构成现网缺陷**；把它们包进 `WorkflowTx` 即变成 QA-0301。
+- **根因**：`WithTenantSQL` 的契约前提是「调用方没有事务」，无类型系统约束。
+- **涉及代码**：上述 22 处调用点；`database.WithTenantSQLTx` 是既有正确形态。
+- **修复方案**：不批量改写（避免无关重构）；由 QA-0301 守卫在包事务时阻断，按需逐个迁移。
+- **回归**：守卫的阳性夹具覆盖「BeginTx 局部 + 池读」与「RawTx 包装 + 池读」。
+- **验收证据**：`grep -rn 'WithTenantSQL(' itsm-backend --include='*.go'` 静态清单。
+
+## QA-0303 — 值班人员确认机制缺失（P0，能力缺口）
+
+- **影响范围**：事件受理到 SLA 计时之间的责任边界。无确认动作即无法证明「故障已被正式受理」。
+- **复现步骤**：`handlers/on_call` 存在排班 CRUD，但工作区成熟度矩阵登记「人员确认机制 = L0」，
+  未找到确认/拒绝/超时升级入口。本轮仅静态核对，未做浏览器复现。
+- **根因**：值班通知只有投递侧，缺人员回执状态机与 SLA 计时联动。
+- **涉及代码**：`handlers/on_call/`、`internal/services/notification*`、SLA 计时入口（待定位）。
+- **修复方案**：作为独立业务闭环切片实施，需先定审批语义与幂等/审计契约，不并入本轮。
+- **回归**：待实现时补「确认→SLA 启动 / 拒绝→退回 / 超时→升级」三态判别用例。
+- **验收证据**：本轮**未通过**；`SELECTED_LOOP.md`（工作区未跟踪文件）仅说明已选该闭环，非实现证据。
+- **r72 更新（2026-12-12）**：三态回执契约已定稿入库（[docs/engineering/qa-0303-oncall-ack-contract.md](../engineering/qa-0303-oncall-ack-contract.md)）：
+  pending/acknowledged/declined/escalated 四态闭集、幂等键 `(tenant_id, target_type, target_id)`、
+  version CAS、审计字段、SLA 起算点方案 A/B（**待产品拍板，默认推荐 A**）、四切片实施计划。
+  「需先定契约」的停滞根因已解除；实现（Slice A 领域内核起步）待 §5 拍板后启动。
+  QA-0303 保持 P0 未闭合直至 Slice A–D 全部验收通过。
+- **r79 更新（2026-12-13，本轮）**：按方案 A（保守，零 SLA 口径变更）完成 Slice A–D 实现：
+  四态状态机 + 原生 SQL 迁移（唯一键/CAS/租户谓词）+ 4 路由 + `on_call:acknowledge` + 审计 +
+  邮件派单幂等建 pending + 超时 CAS 升级 + 值班工作台前端；并修复审计发现的 `EscalateOverdue`
+  死代码（新增 `AckDispatcher.RunEscalationWorker` 逐租户接线，反向验证中和后精确红）。
+  **状态：实现完成、PR 待人工审批合并；P0 尚未闭合**（合并后 main 复跑门禁 + QA-0305 场景 A/B
+  E2E 证据包方可关闭）。新发现 P1 `R79-2`：回执状态已 CAS 升级但审计 sink 失败时，调用方收到 500、
+  重放得到 409，责任凭证与反馈不一致（`acknowledgement_service.go` decide/审计段）——登记下一轮，
+  本批未修。详见 `docs/audit/product-audit.md` §3/§5。
+- **r82 更新（2026-12-14，QA-0303 已合并 main / mergeCommit 9ee209fb6）**：`R79-2` 已修复——
+  状态 CAS 与审计 INSERT 合入同一 PostgreSQL 事务（`DecideWithAudit` + `RecordAckTransitionTx`），
+  审计失败整笔回滚、状态回 `pending`、同 version 可安全重放；确认/拒绝/升级三路径统一经
+  `decideAtomically`。真实 PG 双路径回归 + 反向验证（中和后精确红、逐字恢复）通过。详见
+  `docs/audit/product-audit.md` §9。QA-0303 的 P0 实现与证据链一致性均已闭合；
+  余 QA-0305 场景 A/B E2E 证据包（前置 prod 重建）待验收。
+
+## QA-0304 — 主工作树并行 WIP 污染提交快照（P1，流程）
+
+- **影响范围**：主工作树 `/Users/heidsoft/Downloads/research/itsm` 当前有 12 个未提交文件
+  （`ticket_comment/*`、`datascope.go`、`router/*`、`middleware/ticket_read_scope*` 等）。
+- **复现步骤**：在该树提交任一 tracked Go 文件，若其依赖未跟踪的 `ticket_read_scope.go`，
+  快照在 CI 全新检出后会编译失败。
+- **根因**：多会话共享工作树；没有每轮隔离。
+- **涉及代码**：`git status --short` 输出所列文件。
+- **修复**：本轮改用独立 worktree（`fix/v4-r30-tx-scope-guard`），从 `origin/main` 拉出；
+  不动主工作树任何文件。
+- **回归**：PR diff 文件清单核对（`gh pr diff --name-only`）。
+- **验收证据**：`git worktree list` 与 PR 文件清单。
+
+## QA-0305 — 场景 A–G 端到端证据缺失（P1，交付）
+
+- **影响范围**：Gate 3 / Gate 6；客户验收无法签字。
+- **复现步骤**：`tests/e2e/` 有 74 个 spec，但本轮未执行任何浏览器用例；
+  无截图、Trace、Network Log、关键 DB 状态与审计记录的同场景串联证据。
+- **根因**：自动化金字塔已有骨架，缺「按场景组织的可重复执行证据包」。
+- **修复方案**：后续轮次逐个场景跑真实浏览器并落证据包；禁止直接改数据库代替用户操作。
+- **验收证据**：本轮**未通过**，不得标记 E2E Passed。
+
+## QA-0306 — 空卷首装门禁不校验身份/RBAC/服务目录基线（P1，门禁漏检，r31 已修复）
+
+- **影响范围**：Gate 3 / Gate 5；P0-02「系统管理员、租户、组织、角色、权限、菜单、服务目录」初始化链在门禁视角不可见。
+- **复现步骤**：在 r31 之前的 `scripts/fresh-install-gate.sh` 上，门禁只断言迁移入账/checksum、BPMN 模板、流程绑定、运营索引；把 seeder 的 `identity-rbac` 组件整体跳过（或削弱其内部 verify）后，`itsm-init` 仍可能退出 0，门禁照样 PASS。这不是假设：组件 apply/verify 是否在 CI 中被触发，门禁没有任何 SQL 级反证。
+- **根因**：门禁断言集与初始化验收清单不对齐；把「seeder 自报成功」当成「基线真的落库」。
+- **涉及代码**：`scripts/fresh-install-gate.sh`（唯一改动）；seeder 侧 `itsm-backend/pkg/seeder/initialization_adapter.go:87-115` 提供组件 apply/verify，未改动。
+- **修复**：新增平台租户 `code=default`、启用且 `role=super_admin` 的 admin、`super_admin` 角色三处精确断言；并对 roles/permissions/menus/role_permissions/departments/teams/service_catalogs/service_catalog_items 加保守下限（来自空卷实测 20/173/101/745/14/10/22/16，阈值约取 7 成）。下限而非等值，避免客户自定义配置使升级场景误报。
+- **回归**：`GATE_RUN_ID=r31verify1` 与 `r31final` 两次空卷门禁 PASS；`bash -n` 通过；docs-gate 8/8。
+- **验收证据**：判别性探针在一次性门禁库把 admin 置为非启用、删光基线 menus，同 SQL 返回 `admin=0` / `menus=0`（两条新断言均会 FAIL）；探针库随即销毁。完整命令见 `test-coverage-matrix.md` §3b；首装日志 `reports/fresh-install-gate/2026-12-09-run-r31fresh1/itsm-init.log`。
+
+## QA-0307 — 升级矩阵配置软删后重存丢失（P1，API 成功但状态错误）
+
+- **影响范围**：SLA 升级策略配置（`escalation.matrix`）。管理员经 `DELETE /system-configs/:id` 软删该配置后，
+  再通过 `PUT /escalation-matrices` 重新保存：HTTP 200，但下一步 `Load` 仍返回「未配置」→ 静默回落到默认矩阵。
+  运维以为自定义升级链已生效，实际回归默认值；故障升级策略在真正需要时不会按配置执行。
+- **复现步骤**：① 租户 A 保存自定义升级矩阵；② 用 system-configs 删除端点软删该行（`deleted_at` 置非 NULL）；
+  ③ 再次保存新矩阵（返回成功）；④ 读回矩阵 → 得到默认矩阵。
+- **根因**：`Load` 以 `DeletedAtIsNil()` 判定可见行，而 `Save` 的「存在性」查询只按 `(tenant_id, key)` 定位，
+  命中软删行后只更新 value、`deleted_at` 不清空 → 行仍对 `Load` 不可见。`Delete` 同样不过滤软删行，
+  把历史软删行物理删除，抹掉审计痕迹。
+- **涉及代码**：`itsm-backend/handlers/escalation_matrix/escalation_matrix_store.go`（`Save` / `Delete`）；
+  唯一索引 `uq_system_configs_tenant_key` 是 `WHERE deleted_at IS NULL` 部分索引，软删行与可见行可共存。
+- **修复**：`Save` 与 `Delete` 的存在性查询统一加 `systemconfig.DeletedAtIsNil()`，与 `Load` 同口径；
+  `Save` 走创建分支时由部分唯一索引保证同租户仅一行可见。
+- **回归**：`escalation_matrix_store_softdelete_test.go` 三例——软删后重存可读回、Delete 不清物理软删行、
+  租户隔离对照。
+- **验收证据**：修复前两断言精确红；反向注入分别移除 Save/Delete 谓词各精确红，`cmp` 逐字恢复；
+  修复后三例全绿、相关三包 `go test` 全绿。详见 `test-coverage-matrix.md` §5。
+
+## QA-0308 — SLA 多级升级一次扫描只升到 L1（P1，超时升级失效）
+
+- **影响范围**：`EscalationService.processSLAEscalations` 的多级连续升级。默认 critical 矩阵 L1/L2/L3 分别在 15/30/60 分钟触发；一条已跨多级的告警在单次扫描中只推进到 L1，L2/L3 的通知与升级被推迟到后续轮询周期，严重时故障升级永远到不了正确的责任层级。
+- **复现步骤**：① 创建 critical 工单 + 启用升级的 SLA 规则；② 建一条 `escalation_level=0`、`created_at` 为 70 分钟前的告警（跨 L1/L2/L3）；③ 调用一次 `processSLAEscalations`；④ 读回告警 → 级别停在 1 而非 3。日志把 L2 误记为 "claimed by concurrent scan"。
+- **根因**：`escalateToLevelByMatrix` 的 claim-once CAS 以 `alert.EscalationLevel` 为期望值做条件更新；循环内 L1 成功后落库为 1，但内存快照 `alert` 从未更新，下一轮 L2 的 CAS 仍以 0 为期望值 → 0 行命中 → `ErrEscalationLevelClaimed` → `break`，循环提前终止。日志据此误判为并发副本抢先。
+- **涉及代码**：`itsm-backend/handlers/escalation_matrix/escalation_service.go`（`processSLAEscalations` 循环）。
+- **修复**：仅在拿到推进权后，循环内同步 `alert.EscalationLevel = nextLevel.Level`，使下一次 CAS 以最新落库级别为期望值；落败副本仍走原 `break` 跳过语义，claim-once 去重不变。零 schema/迁移/权限码/路由/API 契约变更。
+- **回归**：`escalation_multilevel_test.go` 两例——单次扫描推进到 L3、重复扫描幂等不越级；并复跑 `TestEscalateToLevelByMatrix_ClaimOnce` 证明去重未破坏。
+- **验收证据**：修复前两断言精确红（停在 L1/L2）；反向注入移除该赋值行（匹配数=1）后两例精确红、EXIT=1；`cp`+`cmp` 逐字恢复后全绿。详见 `test-coverage-matrix.md` §4。
+
+## QA-0309a — 工作流实例列表不可达第 51 条起、接口失败伪装为空（P1，可观测性失真）
+
+- **影响范围**：`/workflow/instances` 运维监控页。后端 `GET /api/v1/bpmn/process-instances` 已支持 page/pageSize 与 total，但页面固定 `page:1,pageSize:50`、Table 用本地 `pageSize:10`，第 51 条起无任何入口可达；实例接口失败时 `setInstances([])` 且渲染无 error 分支，显示「暂无工作流实例」而统计卡仍保留上次数字——把「拉取失败」谎报成「没有实例」。
+- **复现步骤**：① 造 >50 条实例，打开页面 → 分页器只覆盖 50 条、无第 6 页；② mock `getInstances` reject → 页面显示空态、统计卡未清零。
+- **根因**：服务端 `total` 被丢弃 + 本地分页；catch 分支只清列表不清错误态，渲染三元表达式无 `listError`。
+- **涉及代码**：`itsm-frontend/src/app/(main)/workflow/instances/page.tsx`（`loadData`、Table `pagination`、`LoadingEmptyError` state）。
+- **修复**：页长统一为 10，`loadData(page=1)` 传服务端分页并消费 `total`；分页器受控翻页，失败时进入 error 态、清空列表/total/统计并保留重试入口。零 schema/迁移/权限码/路由/API 契约变更。
+- **回归**：`workflow/instances/__tests__/page.test.tsx` 新增两例（服务端分页可达第 2 页、失败错误态与重试），原有防抖/乱序两例保留。
+- **验收证据**：修复前 2 新例精确红（pageSize=50≠10；找不到「实例列表加载失败」），既有 2 例绿；两路反向注入各精确红 1 例、`cmp` 逐字恢复后 4/4 绿；`tsc`/eslint/lint:antd 干净。详见 `test-coverage-matrix.md` §6。
+
+## QA-0309b — 工作流实例详情页把接口失败伪装成无数据（P1，前端可用性）
+
+- **影响范围**：`/workflow/instances` 详情弹窗与 `/workflow/instances/[id]` 深链页三个 Tab。
+- **复现步骤**：登录 → 打开任一实例详情 → 拦截 `getInstance` / `getNodeInstances` / `getProcessTimeline` 使其返回 5xx →
+  基本信息 Tab 永久显示「正在加载基本信息...」；任务 Tab 显示「暂无任务数据」；
+  执行历史 Tab 的错误按钮标注「重试」但点击不发请求。
+- **根因**：`loadDetail` 对三路请求统一 `.catch(() => null/[])`，把失败与空结果合并；
+  摘要失败时保留旧 `summary` 快照；执行历史错误态未绑定 `onAction`。
+- **涉及代码**：`itsm-frontend/src/components/workflow/WorkflowInstanceDetail.tsx`。
+- **修复**：三路各自记录失败标志；摘要失败清空旧快照；三个 Tab 分别进入错误态并绑定可重试动作，
+  清掉重试后仍显示旧数据的可能。
+- **回归用例**：`.../__tests__/WorkflowInstanceDetail.error-honesty.test.tsx`（3 例）。
+- **验收证据**：3 例修复前精确红；三路反向注入各精确红 1 例；`cmp` 逐字恢复后复绿；
+  相关 4 suites / 29 tests 与工作流组件 14 suites / 175 tests 全绿。
+
+## 已关闭的历史问题（仅列与本轮相关者）
+
+| ID | 原级别 | 关闭依据 |
+|:---|:---|:---|
+| r25 变更审批事务内自锁 | P1 | 单连接池判别用例 + 三路反向注入；已并入 main（#224） |
+| r23 CMDB↔工单关联跨租户写 | P1 | 写语句自身带租户谓词 + 真实 PG 判别用例；PR #218 OPEN |
+| r27 AI 审计日志读面泄露 | P1 | 按 `ai:write` 分段 + 五键信封守卫；已并入 main（#225） |
+
+> r44 更新：本轮基于 `origin/main@68090d869`，新增 QA-0310。
+
+## QA-0310 — 工作流重开未清解决时间戳（P1，API 成功但 DB 状态错误）
+
+- **影响范围**：P0-01 工单闭环「重开后状态是否正确」；`POST /api/v1/tickets/workflow/reopen`。重开后工单 `status=open`，但行上 `resolved_at`/`closed_at` 仍保留旧值，导致 SLA 解决耗时（`ticket_sla_service.go`）、解决时间展示（`ticket_service.go` GetTicketSLAInfo）、仪表盘解决率与处理时长（`dashboard_service.go`）把仍在处理的工单当成已解决，报表失真且时间被冻结。
+- **复现步骤**：① 造一条 `status=resolved` 且 `resolved_at`、`closed_at` 非空的工单；② 调 `ReopenTicket` → 返回成功；③ 读回该工单 → `status=open` 但两个时间字段仍是旧值。
+- **根因**：`TicketWorkflowService.ReopenTicket` 的 CAS 更新只 `SetStatus("open")` + `SetVersion(+1)`，未清时间字段；而另两条重开路径——`TicketLifecycleService.UpdateStatus(open)` 用 `ClearResolvedAt().ClearClosedAt()`、`IncidentService.ReopenIncident` 用 `ClearResolvedAt().ClearClosedAt()`——都会在迁出 resolved/closed 时清理。工作流路径是唯一遗漏，造成同一业务动作三条入口状态分叉。
+- **涉及代码**：`itsm-backend/internal/services/ticket_workflow_service.go`（`ReopenTicket`）。
+- **修复**：在同一 CAS 更新链上补 `ClearResolvedAt().ClearClosedAt()`，与生命周期 / 事件重开语义对齐；零 schema / 零迁移 / 零路由 / 零权限码 / 零 API 契约变更。
+- **回归用例**：`itsm-backend/internal/services/ticket_workflow_service_test.go::TestTicketWorkflowService_ReopenTicket_ClearsResolutionTimestamps`（断言 status=open、版本 +1、两个时间字段清零；并入既有文件以不触发产物面棘轮）。
+- **验收证据**：修复前精确红（两断言 failure）；反向注入移除两行修复后再次精确红；`cp` + `cmp` 逐字恢复；修复后 2 个 reopen 用例全绿，三包 `go test` ok；详见 `test-coverage-matrix.md` §6、`release-gates.md` r44 增补。
+
+> r41 更新：本轮基于 `origin/main@977ec54b1`（r36–r40 仍在各自未合并 PR 中），新增 QA-0309。
+
+## QA-0311 — 工单重开后 SLA 权威状态仍停留 met/breached（P1，超时扫描漏单）
+
+- **影响范围**：`GET /api/v1/tickets/workflow/reopen`（前端「重新打开」按钮实际调用路径）重开工单后，`sla_states` 仍保留解决时写入的 `status=met|breached` 与 `resolved_at`。`FindOverdueAggregateIDs` 只扫描 `status=active`，因此已重开且早已越过解决截止时间的工单永久退出逾期列表、看板分母与超期过滤；下一次解决还会被 `RecordResolutionInTx` 的 `resolved_at` 幂等早退吞掉。
+- **复现步骤**：① 建已解决工单并写入 `sla_states{status:met, resolved_at:now, resolution_deadline:过去}`；② 调用 `POST /tickets/workflow/reopen`；③ 查 `sla_states` → 仍为 `met` 且 `resolved_at` 非空；④ `FindOverdueAggregateIDs` → 返回空列表。
+- **根因**：`TicketWorkflowService.ReopenTicket` 只把工单置 `open` 并写流转记录，与 `ResolveTicket` 的 `RecordResolutionInTx` 收口不对称；业务状态回到未解决，权威 SLA 表没有对应回写。
+- **涉及代码**：`internal/services/ticket_workflow_service.go`（`ReopenTicket`、`recordWorkflowReopenSLA`）；`service/sla/store.go`（`ReopenInTx`）。零 schema/迁移/路由/权限码/API 契约变更。
+- **修复**：在重开同一事务内调用 `ReopenInTx`：按 `(tenant_id, aggregate_type, aggregate_id)` 定位，CAS `ResolvedAtNotNil()` 后 `ClearResolvedAt()` + `SetStatus("active")`；截止时间保持原值（恢复计时而非重新起算）。未绑定 SLA 或已激活行按幂等跳过；未注入 recorder 仅告警不阻断，与解决路径降级语义一致。
+- **回归**：`ticket_workflow_service_test.go` 两例——重开后 SLA 状态/时间戳/逾期扫描三项断言、无 SLA 绑定重开不失败；并入既有文件（避免新增 `internal/services/*.go` 触发 C.6.4 产物面棘轮）。
+- **验收证据**：修复前精确红（status=met、resolved_at 非空、逾期列表空两例断言）；两路反向注入（摘掉事务 hook、移除 `ClearResolvedAt()`）各精确红、恢复 `cmp` 逐字一致后复绿；相关三包 `go test` 全绿（见 `test-coverage-matrix.md` §5）。
+- **未覆盖**：`PUT /tickets/:id/status` 的列表页重开路径与 incident/problem 域同类回写本轮未修，保留在下一轮 Backlog。
+
+## QA-0312 — 技能发布可覆盖并发拒绝结果（P1，审批门禁被绕过）
+
+- **影响范围**：`POST /api/v1/learning/candidates/:id/publish`。审批人 A 在详情页看到候选 `accepted` 后、点击发布前后，审批人 B 通过 `/reject` 把候选置 `rejected`；A 的发布仍返回成功，候选被改回 `published`，并凭空生成一条 `skill_versions` 已发布版本，`published_version_id` 指向该版本。双人审批与时间顺序失效——「接口 200 但数据库状态被污染」，是 Phase 6 HITL 治理门禁的可绕过缺陷。
+- **复现步骤**：① 构造 gatePassed + test split 通过的 accepted 候选；② 在 `PublishCandidate` 事务外快照读之后、状态写入之前，用第二条 DB 连接把候选 UPDATE 为 `rejected`（测试用共享内存 SQLite 的 `SkillVersion.Create` hook 精确注入该窗口）；③ 观察发布返回 nil error，候选状态变 `published`，`skill_versions` 多出一行。
+- **根因**：`PublishCandidate` 的六道门禁（`publishBlockers`）全部基于事务外读到的 `row`/`evals` 快照判定；`tx.SkillCandidate.Update()` 只带 `IDEQ + TenantIDEQ`，没有以 `status=accepted` 做 CAS，也没有检查受影响行数。竞态窗口内任何状态变更都会被静默覆盖。
+- **涉及代码**：`itsm-backend/handlers/learning/service.go`（`PublishCandidate` 状态写入）。
+- **修复**：同一 UPDATE 增加 `skillcandidate.StatusEQ(CandidateStatusAccepted)` 乐观锁条件；`n==0`（状态在窗口内已变）返回 `StateConflictError`，由既有 `defer tx.Rollback()` 连带回滚新建的版本行。零 schema / 迁移 / 路由 / 权限码 / API 契约变更。
+- **回归**：`handlers/learning/publish_candidate_cas_test.go` 一例——注入并发拒绝后发布必须报错、候选保持 `rejected`、`published_version_id==0`、无残留版本；既有 31 例发布/两原则/租户/校验全绿。
+- **验收证据**：修复前精确定位红（`An error is expected but got nil`）；反向注入移除 CAS 条件与 0 行守卫（`MATCH_COUNT=1/1`）再次精确红；`cp`+`cmp` 逐字恢复后复绿；`go build ./...`、`go vet ./handlers/learning/`、pinned gofumpt v0.7.0、docs-gate `--strict` 全绿。
+
+> r34 更新：本轮基于 `origin/main@d5f538a3`（r31/r32 仍在各自未合并 PR 中），新增 QA-0308。
+> r47 更新：基于 `origin/main@9195502ec`，新增 QA-0313。
+
+## QA-0313 — 并发发布被拒绝操作静默覆盖（P1，HITL 审批结果不一致）
+
+- **影响范围**：Agent Learning Plane 的技能候选双人审批。`RejectCandidate` 读快照判定「未发布」后，另一位审批人可在写回前完成发布；接口返回 200，但 `status` 被改回 `rejected`，而 `published_version_id` 与已发布 `skill_versions` 仍然存在，技能市场与审计读到互相矛盾的状态。
+- **复现步骤**：① 构造一个已 `accepted` 且通过六道发布门禁的候选；② 在 `RejectCandidate` 完成快照读取、尚未写回时，用第二个数据库连接执行 `PublishCandidate`；③ 观察拒绝返回成功；④ 读回候选 → `status=rejected`、`published_version_id` 非 0、版本仍为 `published`。
+- **根因**：`status != published` 只在事务外的快照上判定；写回 UPDATE 仅带 `IDEQ + TenantIDEQ`，无乐观锁，TOCTOU 窗口内并发发布被覆盖。
+- **涉及代码**：`itsm-backend/handlers/learning/service.go`（`RejectCandidate`）。
+- **修复**：写回 UPDATE 增加 `StatusNEQ(CandidateStatusPublished)`，`n==0` 返回 `StateConflictError`；正常拒绝（accepted→rejected）不变。零 schema / 迁移 / 路由 / 权限码 / API 契约变更。
+- **回归**：`handlers/learning/reject_candidate_cas_test.go` 两例——并发发布后拒绝必须失败且已发布版本保留；普通 accepted 拒绝仍成功。共享内存 SQLite 双连接 + `s.now()` 注入点确定性复现，无 goroutine。
+- **验收证据**：修复前竞态用例精确红（期望 error 得到 nil），正常用例绿；修复后两例全绿；反向注入分别移除 CAS 谓词与 `n==0` 守卫（`MATCH_COUNT=1`）各精确红，`cp`+`cmp` 逐字恢复后复绿。详见 `test-coverage-matrix.md` §5。
+
+> r48 更新：本轮基于 `origin/main@3d07db231`（含已合并 #248），新增 QA-0314（业务恢复确认不可重试）。
+> 历史条目保留其原轮次口径，不因主干推进而改写已记录的证据范围。
+> r55 更新：本轮基于 `origin/main@7bdcd16aa`，新增 B-r54-1（恢复确认白名单漂移）；
+> 该靶子由 r54 只读审计轮登记，r55 完成复现→修复→判别性回归，未合并/未部署。
+
+## B-r54-1 — 业务恢复确认：状态白名单与状态机单一事实源漂移（P2，拒绝不一致 + 意图残留）
+
+- **影响范围**：场景 B（物流仓储设备故障）最后一环 `POST /api/v1/incidents/:id/confirm-recovery`。
+  事件处于 `assigned` 时，业务人员点「确认恢复」得到 409「当前事件状态不允许此操作」，
+  看起来是操作不被允许，但事件 metadata 已被写入 `recoveryPendingBy/At/Note` 待确认意图；
+  同样被拒的 `acknowledged` 却返回「当前事件状态不允许业务恢复确认」且无残留。
+  同一类拒绝出现两种文案、两种副作用；残留意图落在 r48 的可重试保护内，不阻断正常闭环。
+- **复现步骤**：① 建一条 `assigned`、metadata 含 `ticketId` 的事件；② 调用 confirm-recovery；
+  ③ 观察 HTTP 409、message「当前事件状态不允许此操作」；④ 读回 metadata，
+  `recoveryPendingBy/At/Note` 已写入但状态仍是 `assigned`。
+- **根因**：`ConfirmRecovery` 手写白名单 `assigned, in_progress, resolved`，但
+  `common/constants.go` 的状态机只有 `in_progress → resolved`（`assigned → resolved` 非法）。
+  白名单先放行 `assigned`，落 pending 意图后再被权威 `ResolveIncident` 以非法转换拒绝，
+  错误经 `lifecycleError` 映射成另一种 409 文案；手写白名单与状态机各说一套，缺少推导关系。
+- **涉及代码**：`itsm-backend/handlers/incident/service.go`（`ConfirmRecovery` 状态门禁）；
+  `itsm-backend/common/constants.go`（`IsValidIncidentStatusTransition` / `incidentStatusTransitions` 单一事实源）。
+- **修复**：把白名单改成从状态机推导——`switch` 只显式保留 `closed` + pending 的重放分支；
+  其余状态用 `!common.IsValidIncidentStatusTransition(status, resolved)` 判定拒绝，
+  该函数同态自反故 `resolved` 自动允许，`in_progress` 由状态机放行，`assigned` 等非法状态
+  在进入两阶段写意图之前被统一拒绝。零 schema / 迁移 / 路由 / 权限码 / API 契约 / 前端变更。
+- **回归**：`recovery_contract_test.go` 新增 `TestConfirmRecoveryStatusWhitelistDerivesFromStateMachine`，
+  遍历 10 个事件状态常量，断言「被放行的状态 ⊆ 状态机允许 resolve 的状态」，且所有被拒路径
+  返回统一 409 文案、状态不变、不写任何 pending 意图；既有 8 例恢复确认契约测试保持全绿。
+- **验收证据**：修复前精确红——`assigned` 子例同时报 message「当前事件状态不允许此操作」
+  与 `recoveryPendingBy` 残留；反向注入「补回 assigned 放行分支」（`MATCH_COUNT=1`，保持可编译）
+  再精确红；`cp` + `cmp` 逐字恢复后 9 例全绿；`go vet`、pinned gofumpt v0.7.0 零输出；
+  详见 `test-coverage-matrix.md` r55 记录。
+
+## QA-0314 — 业务恢复确认：生命周期失败后不可重试（P1，事件闭环卡死）
+
+- **影响范围**：场景 B（物流仓储设备故障）最后一环 `POST /api/v1/incidents/:id/confirm-recovery`，
+  由 #248 新引入。业务人员确认恢复时，若 `ResolveIncident` 或 `CloseIncident` 瞬时失败
+  （版本冲突、SLA hook 失败、BPMN 桥接失败），事件被永久钉在 `recoveryConfirmed=true` 且未关闭的状态。
+- **复现步骤**：① 建一条 `in_progress`、metadata 含 `ticketId` 的事件；② 注入一次 `ResolveIncident` 失败；
+  ③ 调用确认恢复 → 返回错误；④ 修复瞬时故障后原样重试 → 返回 409「该事件已完成业务恢复确认」，
+  事件状态仍为 `in_progress`，无法再通过该入口关闭。
+- **根因**：`Service.ConfirmRecovery` 在权威生命周期**之前**用 `repo.Update` 写入 `recoveryConfirmed=true`；
+  后续生命周期失败不回滚该标记，而方法开头的重复确认守卫把该标记视为终态，重试被永久拒绝。
+  这是「API 报错但数据库状态错误」的反向形态：失败路径污染了成功语义所需的状态。
+- **涉及代码**：`itsm-backend/handlers/incident/service.go`（`ConfirmRecovery`）；
+  新增端点 `handlers/incident/recovery_handler.go`、路由 `router/incident_routes.go`（零 schema/迁移/权限码变更）。
+- **修复**：改为两阶段确认——先写 `recoveryPending*` 意图标记（不置 `recoveryConfirmed`），
+  再经权威 `ResolveIncident`/`CloseIncident` 收口，全部成功后按最新 CAS 版本落正式确认事实并清理 pending；
+  `closed` 状态仅在存在 pending 标记时允许重放补写，避免把手工关闭事件事后追认为业务确认。
+- **回归**：`recovery_contract_test.go` 两例（`Resolve` 失败 / `Close` 失败），断言失败后无正式确认标记、
+  故障解除后原样重试可关闭且保留原说明与关联；原有 6 例（含终态/重复确认 409）全部保持。
+- **验收证据**：修复前两例精确红在「生命周期失败后不得落正式确认标记」；反向注入提前写 `recoveryConfirmed`
+  （`MATCH_COUNT=1`）后两例精确红，`cp`+`cmp` 逐字恢复后复绿。详见 `test-coverage-matrix.md` §6。
+fix(incident): keep business recovery confirmation retryable)
+fix(incident): keep business recovery confirmation retryable)
+
+## QA-0315 — 告警提升记账失败后释放去重，重投重复建事件+工单（P1，场景 B 告警去重失效）
+
+- **影响范围**：`Promote` 收尾步骤 `MarkProcessed` 把去重结果状态写回 `connector_inbound_dedups`。事件与跟进工单**均已建成**后，若该写回瞬时失败（DB 抖动/约束/超时），`defer` 里的 `Forget` 会删除去重登记；监控平台收到 422 后原样重投（Webhook 重试是常态），第二投再次走完整条提升链，**重复创建第二个事件与跟进工单**。每条告警在 SLA/审计/看板里裂成两条，与场景 B「告警去重 + 事件唯一」要求直接冲突。这是「API 报错但数据库状态错误」的形态：失败路径污染了幂等语义所需的状态。
+- **复现步骤**：① 用真实 `connector.InboundDedup` 装配 `Promoter`；② 包装 `MarkProcessed` 让其第一次返回错误；③ 首次 `Promote` → 报错，但事件/工单各已建 1；④ 原样重投同一告警 → 判为新事件，事件/工单各变成 2。
+- **根因**：`completed` 标志只在全流程成功末尾置 true，`defer` 以 `!completed` 为唯一释放条件；未区分「建单失败（无业务记录，应释放让重投接管）」与「建单成功但收尾记账失败（已有业务记录，必须保留去重）」两种失败语义。
+- **涉及代码**：`itsm-backend/internal/alertpromotion/promoter.go`（`Promote` 的 `defer` 与 `completed` 标志）。零 schema / 迁移 / 路由 / 权限码 / API 契约变更。
+- **修复**：新增 `businessRecordsCreated` 标志，在跟进工单建成后立即置 true；`defer` 改为仅当 `!completed && !businessRecordsCreated` 才 `Forget`。建单失败路径行为完全不变（既有 `TestPromoteFailureReleasesDedup` / `TestPromoteWithRealDedupRecoversAfterFailure` 保持绿）。
+- **回归**：`promoter_test.go` 新增 `TestPromoteMarkProcessedFailureKeepsDedup`（记账失败后 `forgotten==0` 且事件/工单 ID 仍回传）；`dedup_integration_test.go` 新增 `TestPromoteWithRealDedupMarkFailureKeepsDedupOnRedelivery`（真实去重器 + `MarkProcessed` 一次性失败，重投判 `Duplicate` 且事件/工单各只建 1）。
+- **验收证据**：两例修复前精确红（实际重投建了 2 事件 + 2 工单、`forgotten==1`）；两路反向注入（把标志赋值改 false、把标志置位挪到 `MarkProcessed` 之后）各精确红且可编译；`cp`+`cmp` 逐字恢复后 9/9 绿。详见 `test-coverage-matrix.md` §7。
+> r54 更新：本轮基于 `origin/main@7bdcd16aa`（CI 绿），新增 QA-0316（列表页重开未恢复 SLA 计时）。
+
+## QA-0316 — 列表页重开工单未恢复 SLA 权威计时（P1，API 成功但 SLA 状态错误）
+
+- **影响范围**：P0-01 工单闭环的重开环节；`PUT /api/v1/tickets/:id/status` 写 `open`/`in_progress`
+  是列表页重开的唯一入口。工单行被清 `resolved_at`/`closed_at` 并置回在办态，但 `sla_states`
+  仍保留解决时的 `status=met|breached` 与 `resolved_at`。`FindOverdueAggregateIDs` 只扫
+  `status=active`，导致重开且早已越截止时间的工单永久退出逾期列表与看板分母；下次解决还被
+  `RecordResolutionInTx` 的 `resolved_at` 幂等早退吞掉。与 r45 修复的 `/tickets/workflow/reopen`
+  是同一业务动作的两个入口，后者已回写、本入口此前未回写，形成状态分叉。
+- **复现步骤**：① 造一条 `resolved` 工单，`sla_states{status:met, resolved_at:now, resolution_deadline:过去}`；
+  ② `PUT /api/v1/tickets/:id/status {"status":"open"}` → 200；③ 读回工单为 `open`；
+  ④ 读 `sla_states` → 仍 `met` 且 `resolved_at` 非空；⑤ `FindOverdueAggregateIDs` → 不含该工单。
+- **根因**：`handlers/ticket.Service.UpdateStatus` 对 `resolved` 与 `closed` 都接了同事务 hook，
+  唯独对「回到在办态」的重开没有对应分支，直接落到无 hook 的 `repo.UpdateStatus`。
+  仓储层的 `Update` 会清工单时间戳，但权威 SLA 表没有任何写入方。
+- **涉及代码**：`itsm-backend/handlers/ticket/service.go`（`UpdateStatus`、`isTicketReopen`）；
+  `handlers/ticket/contracts.go`（`TicketSLAReopenRecorder` / `TxTicketReopener` / `TxTicketReopenHook`）；
+  `handlers/ticket/repository_impl.go`（`ReopenTicketWithTxHook`）；
+  `internal/services/sla_monitor_service.go`（`ReopenTx` → `sla.Store.ReopenInTx`）。
+  零 schema / 迁移 / 路由 / 权限码 / API 契约变更。
+- **修复**：在 `UpdateStatus` 识别 `resolved -> open|in_progress`，经窄接口断言拿到事务钩子，
+  在 CAS 状态写入的同一事务内调用 `ReopenInTx`（清 `resolved_at` + 回 `active`，截止时间不变）；
+  hook 失败整笔回滚。未接线时显式告警并保留旧行为，不静默伪装成已收口。
+- **回归**：`handlers/ticket/status_reopen_sla_test.go` 两例——重开后 SLA 清戳/回 active/重新进入逾期列表；
+  hook 注入失败时工单与 SLA 双双回滚（无半截事实）。
+- **验收证据**：两例修复前精确红（SLA `resolved_at` 未清、hook 失败仍返回 200）；
+  反向注入 1 令 `isTicketReopen` 恒 false → 两例精确红；反向注入 2 移除 `ReopenInTx` 的
+  `SetStatus("active")` → active 断言精确红；`cp`+`cmp` 逐字恢复后复绿（四文件字节一致）。
+  `go build ./...`、`go vet`、pinned gofumpt v0.7.0 全绿；其余门禁结果见 `test-coverage-matrix.md` §7。
+
+> r59 更新：本轮基于 `origin/main@1dd23e7f1a`（由 `7bdcd16aa` rebase），新增 QA-0319（邮件报修人工修正半提交）。
+
+## QA-0317 — 重开后再次接单重置首次响应时间（P1，SLA 报表失真）
+
+- **影响范围**：P0-01 工单闭环 + 4.3 SLA；`AcceptTicket`（接单入口）无条件写 `ticket.first_response_at`。工单解决后重开回到 `open`，再次接单把原「首次响应」时间戳覆盖成第二次接单时间。SLA 首次响应耗时（`ticket_sla_service.go:116` `FirstResponseAt-CreatedAt`）、仪表盘平均响应时长（`dashboard_service.go`）、分析报表（`analytics_service.go`）全部读到被污染的时间——API 200 但数据库状态错误，报表对同一工单给出失真数字。
+- **复现步骤**：① 造一条 `status=open` 且 `first_response_at=2026-12-01T09:30:00Z` 的工单（模拟已接单后重开）；② 调 `AcceptTicket` 成功；③ 读回工单 → `status=in_progress` 但 `first_response_at` 变成当前接单时间，原值丢失。
+- **根因**：`AcceptTicket`（`ticket_workflow_service.go:158-164`）的 CAS 更新链无条件 `SetFirstResponseAt(now)`。首次响应是「一次性事实」，与 `sla_states.first_response_at` 的落戳语义（只在首次记录）不一致；重开路径只清 `resolved_at`/`closed_at`（r44），不重置首次响应，于是再接单再次写入造成分叉。
+- **涉及代码**：`itsm-backend/internal/services/ticket_workflow_service.go`（`AcceptTicket`）。
+- **修复**：仅在 `tk.FirstResponseAt.IsZero()` 时写入 `SetFirstResponseAt(now)`；首次接单照常落戳，重开后再接单保留原值。零 schema / 迁移 / 路由 / 权限码 / API 契约变更。
+- **回归用例**：并入 `internal/services/ticket_workflow_accept_owner_test.go`——`TestAcceptTicketPreservesFirstResponseAtOnReopen`（重开保留原值）、`TestAcceptTicketSetsFirstResponseAtOnFirstAccept`（首次仍落戳，防「只保留不写」假修复）。
+- **验收证据**：修复前保留用例精确红（期望 2026-12-01T09:30:00Z，实际 2026-12-11 接单时间），对照用例绿；反向注入无条件覆盖（`MATCH_COUNT=1`，仍可编译）再次精确红；`cp`+`cmp` 逐字恢复后两例全绿；`internal/services` 全包 95.54s、`handlers/ticket` 包、vet、pinned gofumpt v0.7.0 全绿。详见 `test-coverage-matrix.md` §7、`release-gates.md` r57 增补。
+
+## QA-0318 — 事件重开后 SLA 权威状态未回写（P1，计时失联 / 逾期漏单）
+
+- **影响范围**：事件闭环「重开后状态是否正确」与 SLA 逾期统计。
+  `POST /api/v1/incidents/:id/reopen`（`handlers/incident` → `IncidentService.ReopenIncident`）。
+  事件从 `resolved`/`closed` 重开后，事件侧 `resolved_at`/`closed_at` 已清空，
+  但 `sla_states` 仍停在 `status=met|breached` 且 `resolved_at` 非空。
+  由于 `FindOverdueAggregateIDs` / `FindResponseBreachedAggregateIDs` 只扫描
+  `status=active` 的行，重开且早已越过解决截止时间的事件**永久退出**逾期列表、
+  看板分母与超期过滤；后续再次解决时，`RecordResolutionInTx` 的「已 resolved 幂等早退」
+  还会把这次真正的解决吞掉，`resolved_at` 停在第一次的旧时间戳上，解决耗时随之失真。
+  这是 QA-0311（工单重开，SLA 未回写，r45 已修）的**事件域同构缺陷**。
+- **复现步骤**：① 建一条 `status=resolved` 的事件，并写 `sla_states{status:met, resolved_at:过去, resolution_deadline:过去}`；
+  ② 调用重开 → 返回成功；③ 读回 `sla_states` → 仍为 `met` 且 `resolved_at` 非空；
+  ④ `FindOverdueAggregateIDs(tenant, "incident", now)` → 返回空列表，该事件「消失」。
+- **根因**：`ReopenIncident` 的 CAS 更新链清了事件侧的 `resolved_at`/`closed_at`，
+  但从未调用 `sla.Store.ReopenInTx`；而同一文件的解决路径（`ResolveIncident`）
+  已经在同一事务内调用 `RecordResolutionInTx(... "incident" ...)` 收口 SLA——
+  **收口有、回开无**，两条路径不对称。
+- **涉及代码**：`itsm-backend/internal/services/incident_service.go`（`ReopenIncident`）。
+- **修复**：在重开事务内、事件流转记录之后同步调用 `sla.Store.ReopenInTx(ctx, tx, tenantID, "incident", id)`
+  （清 `resolved_at` + 回 `active`，截止时间保持原值以恢复计时而非重新起算）；
+  未注入 SLA store 或未绑定 SLA 均按降级跳过，与工单重开、解决路径的语义一致。
+  零 schema / 零迁移 / 零路由 / 零权限码 / 零 API 契约变更。
+- **回归**：`itsm-backend/internal/services/incident_service_test.go` 两例——
+  重开后 SLA 状态回 `active`、`resolved_at` 清零、已超期事件重新进入 `FindOverdueAggregateIDs`；
+  未绑定 SLA 的事件重开不失败（降级语义对照）。
+- **验收证据**：修复前精确红三项（`met≠active`、`resolved_at` 非空、逾期列表 `[]int{}`），
+  对照用例绿；反向注入移除回写调用（`MATCH_COUNT=1`，仍可编译）后同三项精确红；
+  `cp` + `cmp` 逐字恢复后复绿；`go test ./internal/services/` 整包 EXIT=0（137.567s）。
+  详见 `test-coverage-matrix.md` §5、`release-gates.md` r59 增补。
+- **同类未覆盖路径**：`problem` 域重开回写（问题管理域当前无独立的 SLA 收口入口），
+  以及 `PUT /tickets/:id/status` 的列表页重开（r45 已登记，均保留在下一轮 Backlog）。
+
+## QA-0319 — 人工修正半提交，失败后不可重试（P1，审计状态分叉）
+
+- **影响范围**：`POST /api/v1/email-intake/conversations/:id/corrections`（邮件报修人工复核）。会话主记录的「规范化字段 + 状态 + 版本」先落库，`field_sources` 与 `EmailIntakeAnalysis` 的 `corrected` 修订随后各自写入。第二次或第三次写入失败时，页面报失败，但会话已推进版本；操作员按原版本重试只会得到「已被他人修改」，AI 分析记录永远停在 `pending`，审计无法回答这次修正谁确认了哪些字段。
+- **复现步骤**：① 造一条 `MANUAL_REVIEW` 会话（带一条 `pending` AI 分析、`field_sources.title=ai`）；② 在 `EmailIntakeAnalysis.UpdateOne` 上注入一次性错误；③ 调 `ApplyCorrections` → 返回错误；④ 读回会话发现 `version` 已从 1 变成 2、状态已变为解析结果，但 `field_sources.title` 仍是 `ai`、分析仍是 `pending`；⑤ 用原版本 1 重试被拒。
+- **根因**：`ApplyCorrections` 三处业务写入不在同一事务；`updateConversation` 用 `o.client` 单独提交，后两处再用根客户端写，任一失败都不会回滚已提交的主记录。版本 CAS 保护了并发，却让失败恢复无路可走。
+- **涉及代码**：`itsm-backend/handlers/email_intake/orchestrator.go`（`ApplyCorrections`、`updateConversation`）。
+- **修复**：`ApplyCorrections` 开一个事务，三处写入统一用 `tx.Client()`（新增 `updateConversationWithClient` 承载连接归属）；任一写入失败整笔回滚，成功才 `Commit`。零 schema / 迁移 / 路由 / 权限码 / API 契约变更。
+- **回归用例**：新增 `handlers/email_intake/orchestrator_correction_atomicity_test.go`——失败注入用例断言版本/状态/字段来源/分析状态都保持原值；成功路径用例断言三处写入同时可见。
+- **验收证据**：修复前失败注入用例精确红（version 期望 1、实际 2），成功路径用例绿；两路反向注入（字段来源写回根客户端、`tx.Commit()` 改成 `tx.Rollback()`）各精确红且可编译；`cp` + `cmp` 逐字恢复后两例全绿；`handlers/email_intake` 整包、全 handler 包、build/vet/pinned gofumpt 全绿。详见 `test-coverage-matrix.md` §8、`release-gates.md` r59 增补。
+
+## QA-0320 — 问题重开后 sla_states 停留 met/breached（P1，逾期扫描漏单）
+
+- **影响范围**：`PUT /api/v1/problems/:id` 把 `resolved` 改回 `investigating`（状态机允许的重开路径）。业务侧清了问题的 `resolved_at`/`closed_at`，但 `sla_states` 仍是 `met|breached` 且 `resolved_at` 非空。`FindOverdueAggregateIDs` 只扫 `status=active` → 已重开且越过解决截止时间的问题永久退出逾期列表与看板分母；下次解决被 `RecordResolution` 的 `resolved_at` 早退吞掉，MTTR/达成率失真。与 QA-0311（工单）、QA-0318（事件）同构，问题域此前遗漏。
+- **复现步骤**：① 建问题并写入 `sla_states{aggregate_type:"problem", status:breached, resolved_at:now, resolution_deadline:过去}`；② `PUT /problems/:id {"status":"investigating"}`；③ 查 `sla_states` → 仍 `breached` 且 resolved_at 非空；④ `FindOverdueAggregateIDs("problem")` → 不含该问题。
+- **根因**：`handlers/problem.Service.Update` 的 `case "investigating"` 只清业务侧时间戳，SLA 解决收口（`recordResolutionOnSLA`）有、回开无；与工单 `ReopenTicket`/事件 `ReopenIncident` 的修复不对称。
+- **涉及代码**：`itsm-backend/handlers/problem/service.go`（`Update`、新增 `recordReopenOnSLAInTx`/`reopenSLAOutsideTx`）。零 schema / 迁移 / 路由 / 权限码 / API 契约变更。
+- **修复**：以 `reopenedFromResolved` 捕获「首次从 resolved/closed 回到 investigating」，原子路径在同一事务内调 `sla.Store.ReopenInTx`（清 resolved_at + 回 active，截止不变），失败整笔回滚；非原子仓储路径降级为业务提交后单独事务回写并告警。未绑定 SLA 由 Store 幂等跳过。
+- **回归**：`handlers/problem/sla_reopen_test.go` 两例——重开后状态回 active / resolved_at 清零 / 重新进入逾期扫描；未绑定 SLA 重开不失败。
+- **验收证据**：修复前精确红三项（active≠breached、resolved_at 未清、逾期列表空），未绑定对照绿；反向注入移除事务内 hook（`MATCH_COUNT=1`）再精确红；`cp`+`cmp` 逐字恢复后两例全绿。详见 `test-coverage-matrix.md` §7。
+
+> r61 更新：本轮基于 `origin/main@6223c8cf5`（CI 绿），新增 QA-0321（告警提升回写事件-工单关联静默丢失）。
+
+## QA-0321 — 告警提升回写事件-工单关联静默丢失，业务恢复确认永久不可用（P1，场景 B 闭环阻断）
+
+- **影响范围**：场景 B「告警 → 事件 + 跟进工单 → 业务恢复确认」。`Promote` 在事件、工单建成后把
+  `ticketId` 写回事件 metadata；这一步用的是**建单时返回的旧版本与旧 metadata 快照**做 CAS。
+  事件创建后规则/工作流/SLA 同步推进版本是常态，CAS 必然 0 行命中；旧实现只 `Warnw` 后继续，
+  并对调用方返回 `Applied=true`。事件永久缺少 `ticketId`，`ConfirmRecovery` 以 422
+  「该事件未关联跟进工单，无法执行业务恢复确认」拒绝，而去重登记已置 processed，重投判重复，
+  没有自动修复路径。属于「API 成功但数据库状态错误」且直接卡死业务闭环。
+- **复现步骤**：① 造 `CreateAutomatedIncident` 返回 version=1 的事件；② 令 metadata 回写第一次
+  抛 `VersionConflictError`（服务端已到 version=2，且新增了 `workflowInstanceId`）；③ 调 `Promote`
+  → 旧实现返回 nil error、`Applied=true`；④ 读回事件 metadata 无 `ticketId`；⑤ 调 `ConfirmRecovery`
+  → 422，事件无法关闭。
+- **根因**：① 关联写用陈旧快照 CAS，冲突后没有重读；② 写失败被降级为告警，业务事实与 API 响应分叉。
+- **涉及代码**：`itsm-backend/internal/alertpromotion/promoter.go`（`linkIncidentToTicket`、`Promote`）；
+  `itsm-backend/internal/services/incident_service.go`（新增窄读面 `GetIncidentMetadata`）。
+  零 schema / 迁移 / 路由 / 权限码 / API 契约 / 前端变更；生产装配无需改（IncidentService 天然满足可选读面）。
+- **修复**：写回遇版本冲突时，经可选窄接口重读最新 metadata + version，按最新版本重试（上限 3 次），
+  且始终基于最新 metadata 追加 `ticketId`，不覆盖并发写入字段；非冲突错误或重试耗尽如实上抛，
+  保留去重登记（业务单据已落地，重投判重复、不重复建单），不伪装成 `Applied=true`。
+- **回归**：`promoter_test.go` 新增 `TestPromoteRelinksTicketAfterIncidentVersionConflict`（冲突后第二次写
+  Version=2、保留 `workflowInstanceId` 与 `alertId`、`ticketId=77`、去重不释放）与
+  `TestPromoteFailsClosedWhenIncidentTicketLinkCannotBeWritten`（永久失败上抛、`forgotten==0`、`marked==0`）。
+- **验收证据**：两例修复前精确红（用例1 写回仅 1 次；用例2 期望 error 得到 nil）；两路反向注入
+  （关闭重试 / 吞掉关联错误，各 `MATCH_COUNT=1` 且可编译）各精确红；`cp` + `cmp` 逐字恢复后
+  `internal/alertpromotion`、`handlers/incident`、`internal/services` 三包全绿。详见 `test-coverage-matrix.md` §8。
+- **r65 复核（2026-12-12）**：上游 #266 合并后 PR #268 变 `CONFLICTING`；本轮 rebase 到
+  `origin/main@8e4b98fe4`，四处文档冲突均保留双方内容，零冲突标记；修复语义与代码未改。
+  新基线三包 `go test` EXIT=0，关闭重试反向注入精确红且逐字恢复，build/vet/pinned gofumpt/docs-gate 8/8 通过。
+  推送后 PR `mergeable=MERGEABLE`，技术性 merge 阻断已解除（仍 OPEN，未合并/未部署）。
+
+## QA-0322 — 工单批量删除伪造 deletedCount、跨租户 ID 静默跳过（P1，API 成功但数据库状态错误）
+
+- **影响范围**：`POST /api/v1/tickets/batch-delete`（路由带 `ticket:delete`，`super_admin` 走 DataScopeAll 跳过逐单归属校验）。管理员在批量删除中夹带他租户工单 ID、不存在 ID 或已软删 ID 时，仓储 UPDATE 的 `TenantID` / `DeletedAtIsNil` 谓词会跳过这些行，但 `Save()` 返回的 affected rows 被丢弃，handler 直接把 `len(req.TicketIDs)` 作为 `deletedCount` 返回 200 +「批量删除成功」。用户看到删除成功，库里部分或全部工单仍在，复发时无从追溯。
+- **复现步骤**：① 租户 A 建两张工单、租户 B 建一张；② 以租户 A `super_admin` 调 `POST /api/v1/tickets/batch-delete` 请求体 `{ticketIds:[A1,A2,B1,99999999]}`；③ 修复前返回 200、`deletedCount=4`、`message=批量删除成功`；④ 查库：仅 A1/A2 被软删，B1 与不存在 ID 从未被触及。
+- **根因**：`repository/ticket/repository_impl.go::BatchDelete` 丢弃 `Save()` 的影响行数；`handlers/ticket/service.go::BatchDelete` 与 handler 均无法得知真实删除行数，遂以请求条数代替落库事实。这是「API 200 ≠ 业务成功」的典型形态。
+- **涉及代码**：`repository/ticket/repository.go`、`repository/ticket/repository_impl.go`、`handlers/ticket/repository_impl.go`、`handlers/ticket/service.go`、`handlers/ticket/handler.go`（handler 未改，因成功响应现在由 Service 的 fail-closed 守卫保证诚实）。
+- **修复**：仓储新增 `BatchDeleteWithCount`，返回真正被 UPDATE 命中的行数（原 `BatchDelete` 委托给它，签名与既有调用方兼容）；`handlers/ticket.Service.BatchDelete` 经可选窄接口消费该计数，请求条数 ≠ 实际删除条数即返回 `StateConflictError`（409），文案提示刷新并核对工单归属/是否已删除。零 schema / 零迁移 / 零路由 / 零权限码 / 零 API 契约 / 零前端变更。
+- **回归用例**：`handlers/ticket/batch_delete_honesty_test.go` 三例——① 夹带他租户+不存在 ID 必须报错且对端数据零副作用；② 全部本租户 ID 照常成功（正控制）；③ 仓储计数只算真正命中的行且与软删标记一致。
+- **验收证据**：修复前 2 例精确红（「期望报错实得 nil」/ 窄接口不存在）、正控制绿；两路反向注入（服务层中和计数守卫 `if false &&`，仓储层伪造 `return len(ids)` 并 `_ = n` 保编译）各精确红；`cp`+`cmp` 逐字恢复后 3/3 绿。三包 `go test`（handlers/ticket / repository/ticket / internal/services）EXIT=0；build(`-p 1 -s -w`)/vet/pinned gofumpt v0.7.0/docs-gate --strict 8/8 全绿。详见 `test-coverage-matrix.md` 与 `release-gates.md` 的 r66 记录。
+
+## QA-0323 — 系统配置批量保存吞错、HTTP 200 假成功且半提交（P1）
+
+- **影响范围**：`PUT /api/v1/system-configs/batch`（生产路由 `router/system_config_routes.go:31,49`，权限 `system_config:write`，`/configs` 兼容别名同入口）。管理员一次性保存多项配置（如密码策略 + SMTP），其中一项写入失败时，服务层 `continue` 吞错，handler 仍 `common.Success` 返回 200 与只含成功项的结果数组。前端没有逐项失败信号，用户误以为全部保存；已成功项留在库中，失败项缺失，操作员按页面提示重试会造成重复的部分写入，安全相关配置（密码长度、2FA、登录锁定）可能停留在与界面显示不一致的旧值。
+- **复现步骤**：① 租户 7 已有 `sessionTimeout=30`；② 批量请求 `[{key:sessionTimeout,value:60},{key:smtpHost,value:mail.internal}]`；③ 令第二条 `Create` 抛错（DB 抖动/约束/超时）；④ 修复前调用返回 `err=nil`、结果数组仅 1 项，API 200；⑤ 读库 `sessionTimeout=60`、`smtpHost` 不存在。
+- **根因**：`handlers/systemconfig/service.go::BatchUpdateSystemConfigs` 对查询/创建/更新的每条错误都只 `logger.Errorf` 后 `continue`，且逐条用根客户端独立提交，既无失败上抛也无事务边界。
+- **涉及代码**：`itsm-backend/handlers/systemconfig/service.go`（仅该方法）；handler / 路由 / DTO 未改（成功响应现在由 Service 的 fail-closed 保证诚实）。零 schema / 迁移 / 路由 / 权限码 / API 契约 / 前端变更。
+- **修复**：整批一个 `s.client.Tx(ctx)`，查询/更新/创建全部走 `tx`；更新补 `TenantIDEQ + DeletedAtIsNil` 写谓词；任一错误带配置 key 上抛，整笔回滚；仅全部成功后 `Commit`。
+- **回归用例**：`handlers/systemconfig/batch_update_honesty_test.go` 三例——① 第二条写入失败必须返回错误、结果为空且第一条回滚、失败项未落库；② 两条全部成功返回完整结果并落库（防「一律报错」假绿）；③ 同名 key 跨租户更新不得改写他租户行。
+- **验收证据**：修复前用例①精确红（`Expected error ... but got nil`），另两例绿；两路反向注入（恢复 `continue` 吞错；错误返回前提前 `tx.Commit()`，各 `MATCH_COUNT=1` 且可编译）分别精确红在「期望 error 实得 nil」与「期望 30 实得 60」；`cp` + `cmp` 逐字恢复后 3/3 绿。详见 `test-coverage-matrix.md` §9。
+> r74 更新：本轮基于 `origin/main@bd4365515`（CI 绿），新增 QA-0324（CMDB 批量删除整批回滚后 successCount 仍 >0）。
+
+## QA-0324 — CMDB 批量删除整批回滚后仍报 successCount>0（P1，API 成功但数据库状态错误）
+
+- **影响范围**：`DELETE /api/v1/cmdb/cis/batch`（路由带 `cmdb:delete`，`ConfigurationItemService.BatchDeleteCI`）。批量里只要有一条 CI 在事务内 retire 失败（历史写入失败 / 版本冲突 / DB 抖动），整笔事务回滚、一条都没删，但响应仍把回滚前 `retireCIInTx` 成功过的条数计入 `successCount` 并以 HTTP 200 返回。运维/前端据此认为部分 CI 已删除，实际全部仍在；重试时又因状态未变产生重复判断，属于「API 200 ≠ 业务成功」。
+- **复现步骤**：① 同租户建两条 active CI（ci1、ci2）；② 用 ent hook 仅对 ci2 的 `ConfigurationItemHistory.Create` 注入非约束错误（ci1 的 retire 照常成功）；③ 调 `BatchDeleteCI({ids:[ci1,ci2]})` → 修复前返回 `successCount=1, failedCount=1`；④ 查库：ci1、ci2 均仍为原生命周期，历史一行未增——1 条「成功」是被回滚掉的假象。
+- **根因**：`BatchDeleteCI` 的 `len(failedIDs)>0` 回滚分支只 `tx.Rollback()`，未像同文件的 `BatchCreateCI` / `BatchUpdateCI` 那样把 `successCount` 归零。回滚抹掉了事务内所有 retire，`successCount` 却保留了回滚前的累加值。
+- **涉及代码**：`itsm-backend/internal/services/configuration_item_service.go`（`BatchDeleteCI` 回滚分支，新增 `successCount = 0`）。零 schema / 迁移 / 路由 / 权限码 / API 契约 / 前端变更。
+- **修复**：回滚分支在 `tx.Rollback()` 成功后置 `successCount = 0`，与 `BatchCreateCI`/`BatchUpdateCI` 语义一致；全部成功的提交路径不变。
+- **回归用例**：并入既有 `internal/services/cmdb_audit_regression_test.go` 两例——`TestCMDBAuditBatchDeleteRollbackReportsZeroSuccess`（部分失败回滚后 successCount=0 + 两条 CI 均未退役 + 历史未增）、`TestCMDBAuditBatchDeleteCommitsAllOnSuccess`（正控制：全成功时 successCount=2 且两条 CI 确已退役）。并入既有文件而非新建，避免 C.6.4 产物面棘轮（`internal/services` 仍 388）。
+- **验收证据**：修复前判别用例精确红（successCount=1 期望 0），正控制绿；反向注入（把 `successCount = 0` 改为 `_ = successCount`，`MATCH_COUNT=1` 且可编译）判别用例再次精确红、正控制仍绿；`cp`+`cmp` 逐字恢复后两例全绿。`internal/services` 整包 `go test` 105.345s 全绿，`go build -p 1 -ldflags='-s -w' ./...`、vet、pinned gofumpt v0.7.0 通过。详见 `test-coverage-matrix.md` §12 与 `release-gates.md` r74 增补。
+
+## QA-0326 — 全非法工作日配置导致 SLA 截止时间计算无限循环挂死（P0）
+
+- **影响范围**：`itsm-backend/service/sla/engine.go` 的 `parseBusinessHoursConfig` / `isWorkDay` / `nextWorkDayStart` / `adjustToBusinessHoursStart`。任何启用业务时间窗口（非 24×7）的 SLA 策略，一旦保存了全越界或类型不符的 `work_days`（如 `[8,9]` / `[0]` / `["Monday"]`），`workDays` 成空 map，`nextWorkDayStart` 的 `for !isWorkDay` 恒真无限推进日期，SLA 响应/解决截止时间计算把请求 goroutine 永久挂死。工单/事件创建与该租户 SLA 监控扫描均会堆积挂死 goroutine，可致服务整体不可用。
+- **复现步骤**：① `parseBusinessHoursConfig({"work_days":[8,9],"start_time":"09:00","end_time":"18:00"})` → `workDays` 为空 map；② `ComputeDeadlines` 传入该 BusinessHours + 任一 Monday 起始时间 → 3 秒内不返回（修复前）；③ parse 层断言 `len(cfg.workDays)==0` 直接成立。
+- **根因**：配置归一化缺少 fail-closed 边界。「非法配置」被静默归一成「无任何工作日」，下游循环把「无工作日」当有限状态处理，形成活锁。
+- **涉及代码**：仅 `itsm-backend/service/sla/engine.go`（`parseDays()` 后 +8 行守卫）。零 schema / 迁移 / 路由 / 权限码 / API 契约 / 前端变更。
+- **修复**：`if len(cfg.workDays) == 0 { cfg.workDays = defaultBusinessHoursConfig().workDays }` —— 与「未配置 work_days」同义（默认周一至周五），绝不放大成 24×7。
+- **回归用例**：并入既有 `engine_test.go` 两例——`TestParseBusinessHoursConfig_AllInvalidWorkDaysFailClosed`（work_days/workdays 两键：空表必回落默认工作日、周末不得被当工作日）、`TestComputeDeadlines_AllInvalidWorkDaysDoesNotHang`（端到端 3 秒超时锁不挂死 + 截止时间非 nil）。并入既有文件避免新增文件触发 C.6.4 棘轮。
+- **验收证据**：红前置两例精确红（parse 空表红 + 端到端 3 秒超时红证明真实挂死）；反向中和 fail-closed 后两例再次精确红，`cp`+`cmp` 逐字恢复后 sla 包全量 1.099s 全绿、gofumpt v0.7.0 零命中、哨兵=0。注：原承载 PR #283 含 7589 行删除（倒退分支，会回退 QA-0303 等），本轮从最新 main 干净隔离树只移植最小修复，见审计报告 §9.2。
+
+## QA-0327 — 变更评审组成员更新跨租户身份回显 + 空引用 panic（P1，水平越权 + 500）
+
+- **严重程度**：P1（跨租户用户身份泄漏 + 可触发的服务端 panic→500；身份面属审计敏感数据）。
+- **影响范围**：`PUT /api/v1/change-review/members/:id`（`router/change_review_routes.go:16`，`change:write`）。`handlers/change_review/service.go::UpdateMember` 在成员行通过本租校验后，用无租户谓词的 `s.client.User.Get(ctx, member.UserID)` 解析引用用户并回显 `userName`/`email`。`ChangeReviewMember.user_id` 是不带 FK edge 的普通整数字段（`ent/schema/change_review_member.go:21`），历史导入/迁移可能留下指向他租用户或已不存在用户的成员行——`ListMembers` 已有同类纵深防御注释，但 UpdateMember 遗漏。
+- **复现步骤**：① 租户 A 管理员；② 构造租户 A 的成员行，`user_id` 指向租户 B 用户（Stranger B / cr-b@example.com）；③ `PUT /change-review/members/{id} {"role":"chair","isActive":false}`；④ 修复前返回 200，响应体含 `"userName":"Stranger B","email":"cr-b@example.com"`（跨租户 IDOR）。变体：成员 `user_id` 指向不存在的用户 → `User.Get` 返回 nil+err，仅告警后 `user.Name` 解引用 → gin.Recovery 转 500，且成员角色已被改（半提交）。
+- **根因**：① 身份回显的用户解析缺租户谓词（`User.Get` 实为 `Query().Where(ID(id)).Only()`）；② not-found 时继续解引用 nil `user`；③ 用户解析放在成员更新之后，失败留下「角色已改、响应失败」半提交；④ handler 用 `FailWithErr` 丢弃领域安全文案，统一压成「操作失败」。
+- **涉及代码**：`itsm-backend/handlers/change_review/service.go`（`UpdateMember`）、`itsm-backend/handlers/change_review/handler.go`（`UpdateMember` 改 `RespondError`）。零 schema / 迁移 / 路由 / 权限码 / API 契约 / 前端变更。
+- **修复**：在请求租户内以 `Where(entuser.ID(existing.UserID), entuser.TenantID(tenantID)).Only(ctx)` 解析引用用户，且放在成员更新之前；缺失返回 `NewBusinessError(ParamErrorCode, "评审组成员关联的用户不存在或不属于当前租户，请先移除该成员", "")`，整笔拒绝（更新未发生）；handler 改用 `RespondError(c, err, "操作失败")` 透出领域安全文案、未知错误仍回落兜底。
+- **回归用例**：`handlers/change_review/update_member_user_scope_test.go` 3 例——① 他租 user 引用不回显他租身份且零副作用（拒绝后角色/激活态未变）；② dangling user 引用是 4xx 而非 500、无半提交；③ 本租正常成员仍更新并正确回显本租姓名。
+- **验收证据**：修复前两例精确红（① 200 泄漏 `Stranger B`/`cr-b@example.com`；② 500 + 真实 nil-deref 堆栈）；反向注入仅移除租户谓词（`MATCH_COUNT=1`，可编译）→ ① 再红（200 泄漏）；`cp`+`cmp` 逐字恢复两文件 `BYTE_IDENTICAL` 后整包 `go test ./handlers/change_review/... -count=1` EXIT=0（8 存量 + 3 新例全绿）；build(`-p 1 -s -w`)/vet/pinned gofumpt v0.7.0/docs-gate --strict 8/8 全绿。详见 `test-coverage-matrix.md` §11。
+- **验证边界**：本轮零业务装配变更，未跑 Playwright / 场景 A–G / 真实 PG 并发 / 空卷首装 / 升级预检 / 备份恢复；缺陷在同步 HTTP 请求路径，集成测试足以确定性复现与回归。
+
+## QA-0329 — 工单评分业务拒绝文案被吞成「操作失败」（P2，错误信息不可操作 / 需求 #9）
+
+- **影响范围**：`POST /api/v1/tickets/:id/rating`（路由带 `ticket:update`）。服务层对三类业务违规返回带可操作文案的 `BusinessError`：待解决工单「只能对已解决或已关闭的工单进行评分」、非申请人「只有申请人可以评分」、重复评分「该工单已经评分过了」；但 handler 用 `common.FailWithErr(c, err, "操作失败")`，`classifyError` 已提取领域文案却被 `FailWithErr` 丢弃，只写 publicMsg。用户看到「操作失败」无从判断该换工单、换账号还是查看已有评分——业务拒绝退化成无信息盖章，评分闭环在客户端无法自恢复。HTTP 状态码/业务码正确（400/1001、403/2003、409/4090），仅文案失信息；与「防枚举」无关（不涉及存在性泄露）。
+- **复现步骤**：① 造一条 `status=open` 工单，申请人持 `ticket:update` 提交 `{"rating":5}` → 修复前 400/1001 但 message=`操作失败`，不含状态原因；② 同租户非申请人对 `resolved` 工单评分 → 403/2003 但 message=`操作失败`；③ 申请人对已评分工单再提交 → 409/4090 但 message=`操作失败`。
+- **根因**：`handlers/ticket_rating/handler.go::SubmitRating` 错用 `FailWithErr`（其注释明确「保留 handler 传入的 publicMsg 而不是领域错误自带文案；需要领域文案时用 RespondError」）。领域文案是面向中文终端用户的可操作提示，正是应当透出的那一类；用错 helper 与 r81 的 change-review 同源。
+- **涉及代码**：`itsm-backend/handlers/ticket_rating/handler.go`（`SubmitRating` 错误分支一行改为 `common.RespondError`）。零 schema / 迁移 / 路由 / 权限码 / API 契约 / 前端变更；未分类错误仍回落 fallback 且不泄漏 `err.Error()`。
+- **修复**：`FailWithErr` → `RespondError`：分类成功透出领域安全文案；未分类（驱动错误等）回落 `操作失败`，`classifyError` 对未知错误返回 `ok=false` 保证不泄漏内部串。
+- **回归用例**：`handlers/ticket_rating/rating_error_message_test.go` 三例——三类业务拒绝的 message 必须包含各自可操作文案；另有一例未分类错误仍回落 generic、不含内部串（正控制）。复用同包 `newFixture`（真实 ent + SetupRoutes + JWT）。
+- **验收证据**：修复前三例精确红（message=`操作失败`，日志可见领域层已构造正确文案）；反向注入把 `RespondError` 改回 `FailWithErr`（`MATCH_COUNT=1`，可编译）三例再精确红；`cp`+`cmp` 逐字恢复后整包全绿（含既有 HTTP 契约 7 例）；`handlers/ticket_rating` 与 `common` 包 `go test` EXIT=0、vet/gofumpt v0.7.0 干净、docs-gate --strict 8/8、C.6.4 产物面 388=388 不变。
+> r85 更新：本轮基于 `origin/main@42555c9a`，新增 QA-0330（评审组审批人跨租户身份泄漏 + 停用成员可审批）。
+
+## QA-0330 — 变更审批链评审组解析注入他租审批人 / 停用成员（P1，跨租户身份泄漏 + 审批绕过）
+
+- **影响范围**：`review:REVIEW` / `review:EREVIEW` 审批链步骤（变更 / 服务申请的审批计划求值）。`resolveReviewMembers` 注释声明「租户隔离、仅活跃成员」，但成员行 `ChangeReviewMember.user_id` 是无 FK edge 的整数字段——历史脏数据、用户跨租户重装后主键复用都可能让它指向他租用户。旧实现只给成员行查询加 `TenantID` 谓词，用户详情却用无租户谓词的 `client.User.Get(ctx, m.UserID)` 解析，于是他租用户 ID + 姓名被注入本租变更审批链的 `ApproverIDs` / `ApproverNames`，外租人员成为本租变更的合法审批人（P0-04 租户隔离 + P0-01 审批归属一致性）；停用成员（`active=false`）同样被当成可审批人，指派给无法登录的账号会造成永久无人可批。
+- **复现步骤**：① 建租户 A、B；② 在 A 建 REVIEW 成员行，`user_id` 指向 B 的用户，另建一条指向 A 的停用用户和一条指向 A 的活跃用户；③ 用 `role="review:REVIEW"` 的审批链在租户 A 求值；④ 修复前 `ApproverIDs` 含 B 用户与停用用户 ID，`ApproverNames` 回显他租姓名。
+- **根因**：用户详情读取缺少租户谓词与 `active` 过滤；同文件 `resolveFallbackApprovers` 与 `handlers/change_review/service.go::ListMembers` 已有正确口径，唯独本路径遗漏。
+- **涉及代码**：`itsm-backend/internal/services/approval_chain_evaluation.go`（`resolveReviewMembers` 一处查询）。零 schema / 迁移 / 路由 / 权限码 / API 契约 / 前端变更。
+- **修复**：用户详情改用 `client.User.Query().Where(user.ID(m.UserID), user.TenantIDEQ(tenantID), user.Active(true)).Only(ctx)`，缺失即静默跳过，与同文件兜底解析与管理端列表口径一致。
+- **回归用例**：并入既有 `internal/services/approval_chain_evaluation_test.go` 两例——① `TestEvaluateApprovalChain_ReviewMembersTenantScopedAndActive`（经公开 `Evaluate` 断言他租/停用都不进候选、本租活跃保留）；② `TestResolveReviewMembers_TenantScopedAndActive`（直接断言解析函数，防「只堵 Evaluate 一条路」假修复）。
+- **验收证据**：修复前两例精确红（`[]int{1,2,3} should not contain 2 / 3`，姓名同样泄漏）；反向注入仅移除 `TenantIDEQ`（`MATCH_COUNT=1`，可编译）他租用户再次进入候选；`cp` + `cmp` 逐字恢复后两例全绿；`internal/services` 整包 `go test` 99.994s 全绿；build(`-p 1 -s -w`)/vet/pinned gofumpt v0.7.0 通过。详见 `test-coverage-matrix.md` 与 `release-gates.md` 的 r85 记录。
+> r86 更新：本轮基于 `origin/main@42555c9a0`，新增 QA-0331（CMDB 统一 CI 类型基线只给 8 类、缺 5 类统一抽象，商业场景 B/C 无落点，P1）。
+> r86 补登记：QA-0332（CI 属性模板既无种子也无前端入口，P1）—— 见文末与审计报告 §10.4，代码修复留作下一轮独立切片。
+> r81 更新：本轮基于 `origin/main@a9e4c1a1d`，新增 QA-0327（变更评审组成员更新跨租户身份回显 / 空引用 nil-deref 500）。
+
+## QA-0331 — CMDB 统一 CI 类型基线只给 8 类，缺 5 类统一抽象（P1，商业场景 B/C 无落点）
+
+- **影响范围**：`itsm-backend/pkg/seeder/manifest_definitions.go` 的 `ciTypeDefinitions()`、`itsm-backend/config/seed/default.json` 的 `ci_types`。CMDB 建项的类型下拉开箱只有 8 项通用类型（server/database/network/storage/application/middleware/cloud_vm/kubernetes），任务书要求的 13 类统一 CI 抽象缺 `business_service` / `application_environment` / `deployment` / `runtime_instance` / `container` / `industrial_equipment`。后果：①「一个应用多套独立生产环境」的应用拓扑（服务→应用→环境→部署→实例）无法建模；②工业设备（制造设备维护场景 C）没有类型可挂，CI 台账退化为自由文本 `ci_type` 字段；③业务服务节点缺失，影响分析无法从技术资产跨到业务线。
+- **复现步骤**：① `ciTypeDefinitions()` 返回 8 条，逐一比对 13 类必需 code，缺 6 条；② `config/seed/default.json` 的 `ci_types` 同样只有 8 条；③ 全新部署后打开 CMDB 建项表单，类型下拉只有 8 项。
+- **根因**：CMDB 类型目录是数据驱动的（`ci_types` 表 + `CIAttributeDefinition` 属性模板 + 父子层级），模型层完备；但产品基线只铺了通用 IT 资产，未按统一 CI 抽象补齐。`business_service` 仅出现在独立 CMDB 兼容入口（`cmd/cmdb/main.go` 的 `cmdb_ci_business_service`）与工具入参枚举中，主链路基线未落地——双轨且主链缺失。
+- **涉及代码**：`itsm-backend/pkg/seeder/manifest_definitions.go`（`ciTypeDefinitions()`，+6 条）、`itsm-backend/config/seed/default.json`（`ci_types`，+6 行）、`itsm-backend/pkg/seeder/manifest_digest_test.go`（+2 个守卫测试）。零 schema / 迁移 / 路由 / 权限码 / API 契约 / 前端变更。
+- **修复**：①内置基线补齐到 13 类；②shipped default.json 同步补齐——该段合并语义是**整体替换**（`mergeSeedConfig` 对 `override.CITypes` 直接赋值；`expectedCITypes()` 在 JSON 非空时完全以 JSON 为准），两处不同步则补的类型永不生效；③历史 code `server`/`cloud_vm`/`kubernetes`/`network` 不重命名——它们被 `ci_type` 字段默认值 `"server"`、云发现投影 `ecs|cvm|ec2→cloud_vm` 与 `pod→kubernetes`、规范类型排序白名单硬编码依赖，重命名会让存量 CI 指向已不存在的类型并打断发现链路。
+- **升级路径**：内置清单已计入 `cmdb-core` 组件摘要（`manifest_digest.go` 的 `ci-type-default=` 条目），新增类型改变 checksum → 存量部署升级时 cmdb-core 重放 → `seedCITypes` 的「存在则跳过、不存在则创建」把新类型补进存量租户。零 DDL、零数据迁移。
+- **回归用例**：并入既有 `manifest_digest_test.go` 两例——`TestBuiltinCITypesCoverUnifiedCIabstraction`（13 类齐备且属性非空）、`TestShippedDefaultJSONCITypesMatchBuiltinBaseline`（双向一致：shipped 有而内置无、内置有而 shipped 无、同名属性漂移均须红）。并入既有文件避免 C.6.4 产物面棘轮。
+- **验收证据**：红前置精确红于「CI type baseline missing business_service」；两路反向注入（shipped 删 `industrial_equipment` → 精确红「would never be installed」；内置删 `business_service` → 两例各自精确红）后 `cp`+`cmp` 逐字恢复，哨兵=0；`pkg/seeder` 整包 22.674s 全绿；`internal/initialization` / `cmd/...` / `internal/services` 全绿；gofumpt v0.7.0 零命中、vet 通过、docs-gate 8/8、gate-at-head C.6 判定行一致 0 FAIL。详见 `docs/audit/product-audit.md` §10.2。
+
+## QA-0332 — CI 属性模板既无种子也无前端入口，补齐的类型是空壳（P1）
+
+- **影响范围**：CI 属性模板（`ci_attribute_definitions`）。模型完备（`ent/schema/ciattributedefinition.go` 18 字段：type / required / unique / default_value / validation_rules / enum_values / reference_type / group_name / placeholder / is_searchable / is_system 等）；后端 CRUD 完整（`router/cmdb_routes.go:72-84` 列表 / 详情 / 增 / 改 / 删）。但 **① `pkg/seeder` 无 `seedCIAttribute*` 函数，属性模板不在 `manifest_digest.go` 任何组件摘要内 → 没有任何内置模板；② 前端 `app/(main)/cmdb/ci-types/page.tsx` 零 `attribute` 引用，`lib/api/cmdb-api.ts` 无属性模板 API 封装 → UI 上无处可维护**。后果：QA-0331 补齐的 13 类 CI 类型是**空壳**——有类型名、无属性定义；运营人员无法为 `industrial_equipment` 定义「设备编号 / 厂商 / 位置 / 运行状态 / 维保计划」，也无法为 `runtime_instance` 定义「副本数 / 镜像 / 端口」。任务书「工业设备模型支持扩展属性、但不污染通用 CI 核心模型」无法落地。
+- **复现步骤**：① `grep -rn "seedCIAttribute" itsm-backend/pkg/seeder/` → 零命中；② 全新部署后查 `ci_attribute_definitions` → 空表；③ 打开 CMDB「配置项类型」页 → 无属性模板入口；④ `GET /api/v1/cmdb/ci-types/:id/attributes` 返回空数组。
+- **根因**：属性模板是「类型 → 属性」的二级数据模型，产品基线只覆盖了一级（CI 类型），二级既无种子也无 UI 入口。
+- **修复建议（下一轮切片）**：① 新增 `seedCIAttributeDefinitions()`，与 CI 类型同事务、同组件（`cmdb-core`）落地，属性模板清单必须纳入 `cmdb-core` 摘要——否则存量租户收不到新模板；② 属性模板绑定 `ci_type_id`（表已有 `(tenant_id, ci_type_id, name)` 唯一索引，天然支持按类型挂模板，符合「不污染通用 CI 核心模型」）；③ 优先为 `industrial_equipment` 与 `runtime_instance` 提供内置模板；④ 前端在 `cmdb/ci-types/page.tsx` 增加属性模板抽屉（按类型分组、必填/唯一/枚举/引用类型编辑），`cmdb-api.ts` 补 5 个方法；⑤ 回归：播种幂等、摘要变更触发存量重放、前端组件测试覆盖属性模板增删改主路径。
+- **验收证据**：**V4.0 r90 已修复，待 PR 审批**。回代码复核修正根因：前端 `admin/cmdb-types/page.tsx` 已有完整属性模板编辑器（r87 结论），且前端从不调用 `/cmdb/attributes/*` CRUD（仅 `types/cmdb.ts` 声明），真实消费路径是 `CIType.attributeSchema`（`ci-editor-shared.ts:196` / `CIBasicInfo.tsx:41`）。缺口是 seeder 从未写该字段，不是二级表无种子。修复：`CITypeSeed` 增 `AttributeSchema`，`ciTypeDefinitions()` 为 business_service/application_environment/deployment/runtime_instance/industrial_equipment 5 类内置模板；`seedCITypes` 创建时写入并对存量空模板（NULL）按 `AttributeSchemaIsNil()` 回填、不覆盖租户自定义；`default.json` 同步（整体替换语义）；`cmdb-core` 摘要纳入 `ci-attr-schema-default=` 以触发存量重放。4 例判别测试（含真实 seeder 装配），两路反向中和精确红、`cmp` 逐字恢复。零 schema/迁移/路由/权限码/API/前端。细节见 `docs/audit/product-audit.md` §14。
+
+## AUDIT-004 — `cmd/cmdb/main.go` 存在第二套 CI 类型清单，与主链路 code 命名不同（P2）
+
+- **影响范围**：`itsm-backend/cmd/cmdb/main.go:245-263` 的 `ciClasses` 清单（`cmdb_ci` / `cmdb_ci_server` / `cmdb_ci_ip_switch` / `cmdb_ci_ip_router` / `cmdb_ci_ip_firewall` / `cmdb_ci_vm_instance` / `cmdb_ci_database` / `cmdb_ci_kubernetes` / `cmdb_ci_business_service`）与主链路 `pkg/seeder/manifest_definitions.go` 的 `ciTypeDefinitions()`（`server` / `cloud_vm` / `kubernetes` / `network` …）命名体系不同。
+- **复现步骤**：对比两处清单的 name 取值——前缀与取值均不同；主链路已补 `business_service`，独立入口是 `cmdb_ci_business_service`。
+- **根因**：`cmd/cmdb` 是独立 CMDB 兼容入口（历史上还有硬编码 `tenant_id = 1` 的问题记录），未收敛到主链路的类型词表。
+- **影响**：运营人员若从独立入口建 CI，会与主链路台账互不相通；本轮补齐的 13 类统一抽象在独立入口不可见。
+- **修复建议**：把 `cmd/cmdb` 的类型清单改为引用主链路 `ciTypeDefinitions()`（或明确标记该入口为 dev-only 并在 UI 隐藏），收敛为单一词表。
+- **验收证据**：待回填（本轮仅登记）。
+
+## QA-0333 — 值班回执 API 响应缺 json tag，前端读 undefined 致 UI 无法回执（P1）
+
+- **影响范围**：QA-0303 值班回执四个端点（列表 / 详情 / 确认 / 拒绝）的 HTTP 响应；场景 B（告警事件闭环 + 值班回执）UI 不可签字。
+- **复现步骤**：登录后进入值班回执列表，派单目标显示 `#`、值班人显示 `用户#undefined`、状态显示 `—`、操作列无「确认受理」按钮；抓包看 `GET /api/v1/on-call/acknowledgements` 响应为 `{"ID":4,"TargetType":"incident","TargetID":4,...}`（PascalCase），而前端按 camelCase 读取。
+- **根因**：`handlers/on_call/acknowledgement.go` 的 `Acknowledgement` 结构体无 json tag，Go 默认输出 PascalCase；前后端单测都不校验真实 JSON 序列化形态（后端用结构体字段访问、前端用 camelCase mock），只能由 E2E 暴露。
+- **涉及代码**：`handlers/on_call/acknowledgement.go`（+ 新增 `acknowledgement_json_contract_test.go`）。
+- **修复**：给结构体 14 字段补 camelCase json tag（可选字段加 omitempty），与前端 `OnCallAcknowledgement` 类型对齐。零 schema/迁移/路由/权限码/API 契约（字段名集合不变）/前端。
+- **验收证据**：V4.0 r102 已修复。红前置精确红于 PascalCase 键泄漏（真实 JSON 与证据包逐字一致）；反向中和后精确红、`cp`+`cmp` 逐字恢复、哨兵零命中；on_call 整包全绿；swagger 零漂移。详见 `docs/audit/product-audit.md` §21。
+
+## QA-0334 — 通知偏好批量保存吞错、HTTP 200 假成功且半提交（P1）
+
+- **严重程度**：P1（API 成功但数据库状态错误；通知渠道配置与界面不一致，直接影响 SLA 升级通知是否送达）。
+- **影响范围**：`PUT /api/v1/notification-preferences`（`router/common_system_routes.go:214`，`notification:write`）→ `handlers/notification/handler.go::BulkUpdatePreferences` → `preferenceService.BulkUpdatePreferences`。批量设置某事件类型的邮件/站内/短信/推送开关时，任一条写入失败（DB 抖动、约束、超时）旧实现只打 Warn 日志后 `continue`，handler 用 `nil` error 回 200 且结果数组只含成功项。用户看不到失败信号；失败渠道随后按旧偏好投递或漏投，SLA 告警/审批提醒链路失真，重试又对已落库项重复写入。
+- **复现步骤**：① 租户 A 用户 u1；② 批量请求 `[{eventType:ticket_created},{eventType:ticket_assigned}]`；③ 在第二条 `NotificationPreference.Create` 注入失败；④ 修复前返回 `err=nil`、响应仅 1 项、HTTP 200；⑤ 读库 `ticket_created` 已落库、`ticket_assigned` 不存在。更新分支变体：第一条已存在的 `ticket_created.email_enabled=true` 被改成 false、第二条失败 → 修复后旧值应保留 true。
+- **根因**：`BulkUpdatePreferences` 逐条调用单条写入、捕获错误后 `continue`，既不上抛也无事务边界，且逐条用根客户端独立提交。
+- **涉及代码**：`itsm-backend/handlers/notification/preference_service.go`（抽出 `createOrUpdatePreferenceWithClient`（`client *ent.Client` 承载查询/更新/创建），`BulkUpdatePreferences` 单事务 + `tx.Client()` + fail-fast）；`handlers/notification/handler.go`、路由、DTO 未改（Service 的 fail-closed 保证 200 响应诚实）。零 schema / 迁移 / 路由 / 权限码 / API 契约 / 前端变更。
+- **修复**：整批一个 `s.client.Tx(ctx)`，`defer tx.Rollback()`（Commit 后 no-op）；任一条错误带 `第 N 条（事件类型）` 上抛，全部成功才 `Commit`。与 `handlers/systemconfig.BatchUpdateSystemConfigs`（QA-0323/r73）及事务连接归属纪律（QA-0301/r25）同口径。
+- **回归用例**：`handlers/notification/preference_bulk_atomicity_test.go` 三例——① 创建分支部分失败：必须报错、不得返回部分数据、错误文案含 `ticket_assigned`、库中零行；② 正控制：全成功 2 条全部落库；③ 更新分支部分失败：第一条的旧值 `email_enabled=true` 必须回滚保留。全部使用真实 ent + SQLite 内存库（`cache=shared&_fk=1`，真实租户/用户 FK）+ ent hook 确定性故障注入。
+- **验收证据**：修复前 2 例精确红（`Expected error ... but got nil`）、正控制绿；反向注入恢复 `continue` 吞错（`MATCH_COUNT=1`，可编译）两例再精确红；`cp` + `cmp` 逐字恢复后三例与整包（含既有 15 例）全绿。`go vet` / pinned gofumpt v0.7.0 / `go build -p 1 -ldflags='-s -w' ./...` / docs-gate --strict 8/8 均通过。详见 `test-coverage-matrix.md` §r92。
+
+## QA-0335 — 分派规则畸形 actions：保存 200 假成功 + 执行 panic（P1，API 成功但业务不可用 / 错误信息不可操作）
+
+- **影响范围**：`POST /api/v1/tickets/assignment-rules`（`assignment_rule:write`）、`POST /api/v1/tickets/assignment-rules/test`、`POST /api/v1/tickets/:id/auto-assign`（`ticket:assign`）、工单自动化规则触发路径。管理员可通过 HTTP 提交任意 `actions` JSON，写面无校验即落库返回 200；执行侧 `internal/services/ticket_assignment_rule_service.go::executeRuleAction` 对 `actionValue.([]interface{})` 与 `users[idx].(float64)` 做 unchecked type assertion。把 `round_robin`/`load_balance` 配成标量（如 `{"type":"round_robin","value":7}`），或数组里放字符串，执行即 panic：请求线程被 Recovery 兜成 500，工单没有被分派；规则试运行同样 500，操作员看不到「哪个字段写错了」，只能反复重试或删规则。
+- **复现步骤**：① 以 `assignment_rule:write` 用户 POST `{"name":"坏规则","conditions":[],"actions":{"type":"round_robin","value":7},"isActive":true}` → 修复前 200 + 规则已落库；② 对任意工单 POST `/api/v1/tickets/:id/auto-assign` → panic → 500，工单 `assignee_id` 未变；③ 对历史脏规则 POST `/assignment-rules/test` → 500，无可执行原因。
+- **根因**：写面（`CreateAssignmentRule`/`UpdateAssignmentRule`）把 `map[string]interface{}` 当作不透明 JSON 直存；执行侧假定数组形态且成员必为 float64，两处 unchecked 断言在管理员可配置输入上 panic；handler 错误分支用 `FailWithErr` 丢弃领域文案。
+- **涉及代码**：`itsm-backend/internal/services/ticket_assignment_rule_service.go`（新增 `validateAssignmentRuleActions` / `ruleActionInt` / `ruleActionIntSlice` 单一判据，Create/Update/execute 三处共用；`executeRuleAction` 改 checked conversion）；`itsm-backend/handlers/assignment_smart/handler.go`（Create/Update 错误分支 `FailWithErr` → `RespondError`）。零 schema / 迁移 / 路由 / 权限码 / API 契约 / 前端变更。
+- **修复**：写面先校验再落库——`user` 必须正整数用户 ID，`round_robin`/`load_balance` 必须非空正整数 ID 数组，`type` 必须为三种受控值；执行面对历史坏配置复用同一校验，返回带字段指引的 400/4000 领域错误，试运行 reason 可见，不再 panic。数值转换兼容 JSON `float64` 与 Go 侧 `int`/`json.Number`，拒绝小数（避免静默截断责任人）。
+- **回归用例**：`internal/services/ticket_assignment_service_test.go` 的 `TestAssignmentRuleMalformedActionsNoPanic`（4 子例：标量 value / user 数组 / 字符串成员 / 未知 type）与 `TestCreateAssignmentRuleRejectsMalformedActions`；`handlers/assignment_smart/rule_lifecycle_http_test.go` 的 `TestAssignmentRuleMalformedActionsHttpHonesty`（写面 400/4000 + 文案含 value；历史坏规则试运行 200 且 reason 指明动作配置错误）。
+- **验收证据**：修复前服务层精确红（2 子例 `interface conversion ... not float64/[]interface{}` panic，另 1 例「期望 error 得到 nil」），HTTP 层修复前 200 把坏规则落库；反向注入移除写面与执行面两处校验（各 `MATCH_COUNT=1`、可编译）后两层精确红，`cp`+`cmp` 逐字恢复后 affected 两包全绿（`internal/services` 101.757s / `handlers/assignment_smart` 0.234s）；`go build -p 1 -ldflags='-s -w' ./...`、`go vet`、pinned gofumpt v0.7.0、docs-gate --strict 结果见 `test-coverage-matrix.md` §9。
+> r99 更新：本轮基于 `origin/main@f8442819c4`，新增 QA-0340（事件通用更新绕过解决/关闭/重开专用动作，SLA 与 BPMN 副作用失联）。
+> r102 更新：本轮基于 `origin/main@65e79e77d`，新增并修复 QA-0342（变更单受指人跨租户 / 停用写入，API 200 但 DB 状态错误）。
+
+## QA-0336a — 工单生命周期第三入口缺 SLA / BPMN 收敛（路径不对称，P1）
+
+- **影响范围**：`PUT /api/v1/tickets/:id`（`handlers/ticket/service.go` 的 `Service.Update`）。该端点把 `status` 字段随表单一起提交，因此「解决 / 重开 / 关闭」三个业务动作在这里有**第二个可达入口**。工单生命周期共四条写入口，其余三条已与权威事实同生共死：
+
+  | 入口 | 解决→SLA收口 | 重开→SLA复原 | 关闭→BPMN终止 |
+  |:--|:--:|:--:|:--:|
+  | `POST /tickets/:id/resolve` | ✅ | — | — |
+  | `POST /tickets/:id/close` | — | — | ✅ |
+  | `PUT /tickets/:id/status` | ✅ | ✅ | ✅ |
+  | `POST /tickets/workflow/reopen` | — | ✅ | — |
+  | **`PUT /tickets/:id`** | ❌ | ❌ | ❌ |
+
+  三处失联：
+  1. **重开**（`resolved → open/in_progress`）：`sla_states` 停留 `met|breached` 且 `resolved_at` 非空 → `FindOverdueAggregateIDs` 只扫 `status=active`，该工单**永久退出逾期列表与看板分母**；下一次解决还会被 `RecordResolutionInTx` 的「已 resolved 幂等早退」吞掉（`service/sla/store.go:348`），SLA 计时彻底失联。
+  2. **解决**（`→ resolved`）：`sla_states` 停留 `active`，解决后的工单仍被逾期扫描当作未解决计入分母。
+  3. **关闭**（`→ closed`）：BPMN 流程实例不终止、遗留待办不取消——**F1 同构形态**（`ebc01a701` 修过 `/close` 与 `/status` 两个入口，本入口被漏掉），表现为「工单已关闭却不断冒出新待办」。
+
+  属「API 200 但数据库状态错误 / 权威事实与业务事实分叉」，直接卡死场景 A（企业 IT 服务台）的 SLA 与流程闭环。
+- **复现步骤**：① 造 `status=resolved` 且 `sla_states.status=met` + `resolved_at` 非空、解决截止时间已过的工单；② `PUT /api/v1/tickets/:id` body `{"status":"open","version":<v>}` → 200，工单变 `open`；③ 读回 `sla_states` → 仍 `met` + `resolved_at` 非空；④ `FindOverdueAggregateIDs` → 该工单**不在**列表中；⑤ 再次 `PUT {"status":"resolved"}` → `RecordResolutionInTx` 因 `resolved_at` 非空**早退**，SLA 永不收口。关闭路径同理：`PUT {"status":"closed"}` 后 BPMN 实例仍 `running`、待办仍可完成。
+- **根因**：收敛点虽落在 service 层（对），但**分派逻辑只覆盖「专用状态入口」**（`ResolveTicket` / `CloseTicket` / `UpdateStatus` / `workflow/reopen`），通用更新入口 `Update` 自带 `status` 字段却未走分派。逐个 handler 补必漏——与 r59/r45 的判据同构：**「同一业务动作的多条路径必须对称」**。
+- **现网可达性**：非理论死路径。`itsm-frontend/src/components/ticket/TicketDetail.tsx:1325` 编辑表单含 `status` 字段 → `TicketApi.updateTicket` → `PUT /api/v1/tickets/:id`；`itsm-frontend/src/components/ticket/TicketKanban.tsx:196` 看板拖拽 → `updateTicket(ticket.id, { status: newStatus })` → 同一端点。
+- **修复**：`handlers/ticket/service.go` 新增 `applyUpdate`，把 `Update` 的写面按「本次是否改变工单状态」分派到与其它入口**同一条**收敛路径——`→ closed` 走 `closeWithWorkflowTermination`（拿事务 client 终止 BPMN 实例）；`→ resolved` 走 `ResolveTicketWithTxHook` + `slaResolutionHook`（SLA 收口与状态写入同事务）；`→ open/in_progress` 且属重开走 `ReopenTicketWithTxHook` + `ReopenTx`（SLA 复原与状态写入同事务）；状态未变或其余状态回落普通 `repo.Update`。零 schema / 迁移 / 路由 / 权限码 / API 契约 / 前端变更。
+- **回归**：`handlers/ticket/update_sla_symmetry_test.go` 4 例——重开后清 `resolved_at`、回 `active`、**重新进入逾期扫描分母**（闭环断言）；解决后写入 `resolved_at`、退出 `active`、**不再出现在逾期列表**（闭环断言）；SLA hook 失败时整笔状态写入回滚（不留「工单已 resolved 但 SLA 仍 active」的半截事实）；写 closed 必须经事务钩子并终止 BPMN 实例、终止器拿到**事务 client**（F1 同构锁）。
+- **r95b 补强（Codex 自动评审两发现，均成立）**：① **生命周期分派丢弃同请求提交的其它字段**——r95 的 `applyUpdate` 分派到三个 **status-only** 钩子，它们各自构造只含 `Status`/`Version`（解决时另加 `Resolution`）的新 params，同请求提交的 title/description/priority/assignee/category/formFields 全部被丢弃而 API 返回 200（假成功）；现网载荷=详情页编辑表单（`TicketDetail.tsx` 的 status 下拉与 title/priority 同表单提交）。② **丢失客户端 version，stale 写入被静默放行**——r95 三个分派分支都传 `current.Version`（服务端刚读到的版本），CAS 永远命中，而旧 `repo.Update` 用 `params.Version` 会返回 409；分派等于把乐观锁从「客户端版本」降级成「无条件覆盖」，过期客户端可覆盖别人刚做的生命周期决策。**修复**：新增窄契约 `TxTicketLifecycleUpdater`（`UpdateTicketWithTxHook`）+ `TxTicketLifecycleHook`，由 `EntRepository` 走底层 `TransactionalUpdater.UpdateWithTxHook` 携带**完整 UpdateParams** 与**客户端 version**，在同一事务内既写全部字段又执行 SLA/流程钩子；`applyUpdate` 三个分支统一改走它。**回归**：新增三例——解决分支字段保全（标题+优先级+解决方案全部落库且 SLA 收口语义不变）、关闭分支字段保全、stale version 解决写入必须 409 且状态不得被推进。三路反向验证（退回普通更新 / 模拟 status-only 丢字段 / 放行 stale version）各自精确红在对应断言，`cp`+`cmp` 逐字恢复，哨兵=0。零 schema/迁移/路由/权限码/API/前端。补强后的不变式：**同一业务动作的每条路径，必须在同一事务里写入「客户端提交的完整字段集 + 客户端提交的 version」，并在该事务内完成权威副作用。** 详见 `docs/audit/product-audit.md` §16。
+- **验收证据**：**V4.0 r95 已修复（r95b 补强），待 PR 审批**。四例红前置精确红于「重开后必须清除 SLA 权威解决时间戳」「解决后必须写入 SLA 权威解决时间戳」「hook 失败不得返回成功」；三路反向注入（中和 closed 分支 / 中和 resolved 分支 / 中和重开分支）各自精确红在对应断言，`cp`+`cmp` 逐字恢复，哨兵=0。`handlers/ticket` 整包 1.5s 全绿；`internal/services` 101s / `internal/layering` / `service/sla` 全绿；`go build ./...` EXIT=0、vet 通过、gofumpt 零命中。详见 `docs/audit/product-audit.md` §15。
+
+## QA-0336b — 规则自动分派把工单指派给跨租户/停用用户（P1，API 200 但 DB 悬空引用 / P0-01+P0-04）
+
+- **影响范围**：两个生产入口——① 工单创建时按 TicketType 绑定规则自动分派（`ticket_service.go` → `AutoAssignWithRule`）；② `POST /api/v1/tickets/:id/auto-assign`（`ticket_assignment_smart_service.go::tryRuleBasedAssignment`，路由带 `ticket:assign`）。规则 `actions` 的 `type=user` / `round_robin` / `load_balance` 产出裸用户 ID 后直接 `SetAssigneeID` 落库，无归属/激活校验。
+- **复现步骤**：① 租户 A 管理员建规则 `{"type":"user","value":<租户 B 用户 ID>}`（误配或接口篡改）；② 租户 A 建工单触发绑定规则自动分派，或对新工单调 `auto-assign`；③ 修复前返回 200 + `AssignedTo=<租户 B 用户 ID>`，读回 `ticket.assignee_id` 为他租 ID——本租处理人列表查不到该单，他租账号按租户谓词也查不到（悬空引用），SLA 责任人与工作流执行人不一致。④ 规则指向本租已停用用户（`active=false`）时同样落库，工单指派给无法登录账号。
+- **根因**：`executeRuleAction` 只做类型断言与取模，返回裸 ID，不带租户/激活语义；两个调用点信任这个 ID 直接写库。对比 `ForwardTicket`（转发接收人 `user.TenantIDEQ(tenantID)+Active(true)`）与 `AssignTicket`（`getAvailableUsers` 同样双谓词），规则路径是唯一遗漏面。
+- **涉及代码**：`itsm-backend/internal/services/ticket_assignment_smart_service.go`（新增 `validateRuleAssignee`，在 `AutoAssignWithRule` 与 `tryRuleBasedAssignment` 两处写库前调用）。零 schema / 迁移 / 路由 / 权限码 / API 契约 / 前端变更。
+- **修复**：新增 `validateRuleAssignee(ctx, tenantID, userID)`：拒绝 `userID<=0`，并要求 `user.ID + user.TenantIDEQ(tenantID) + user.Active(true)` 命中后再落库，与既有接收人口径一致。绑定规则入口命中即返回领域错误（400/1001「分配规则指向的用户不存在、已停用或不属于当前租户」）；自动分派入口跳过该规则并 `continue` 到下一条/智能分配，记录 Warn 日志，保证整体可用性。
+- **回归用例**：并入既有 `approval_service_auto_assignment_test.go`（避免 C.6.4 产物面增长）的 `TestRuleAutoAssignRejectsForeignAndInactiveAssignee` 四子例：跨租户被指派人拒绝（绑定规则入口）、停用被指派人拒绝（绑定规则入口）、本租激活用户正控制仍落库、跨租户被指派人在 auto-assign 入口被拒并降级。真实 ent + SQLite 内存库（`cache=shared&_fk=1`）。
+- **验收证据**：修复前两入口精确红（「An error is expected but got nil」+ auto-assign 落他租 ID）；反向注入把租户/激活拒绝中和为 `_ = ok`（`MATCH_COUNT=1`，可编译，保留 import 使用）后三子例再精确红；`cp`+`cmp` 逐字恢复后 4/4 全绿。`internal/services` 整包 116.571s ok（另一次 110.992s 因 timer 时序用例在满载下偶发失败，单独重跑 `TestTimerScheduler_ScheduleAndFire` PASS、整包重跑 PASS，非本批引入）、`handlers/assignment_smart` 整包 0.166s ok、vet EXIT=0、pinned gofumpt v0.7.0 两文件零输出、C.6.4 产物面 388=388 不变。
+> r93 更新：本轮基于 `origin/main@f8442819c4`，新增并修复 QA-0335（分派规则畸形 actions 保存假成功 + 执行 panic）。
+
+## QA-0337 — BPMN 任务审计归属由跨租户实例反推（P1，跨租户审计污染 / 审计丢失）
+
+- **影响范围**：`itsm-backend/internal/services/bpmn_audit_service.go` 的 `RecordTaskAssigned` / `RecordTaskClaimed` / `RecordTaskCompletedWithClient`。三处都用无租户谓词的 `client.ProcessInstance.Get(ctx, task.ProcessInstanceID)` 取实例，并把 `instance.TenantID` 作为审计行的 `TenantID`。`ProcessTask.process_instance_id` 是无 FK edge 的普通整数字段（`ent/schema/process_task.go`），历史导入、跨租户主键复用、数据修复都可能留下指向他租实例的悬空引用；实例行不存在时 `tenantID` 保持 0 仍写审计。后果：A 租户操作人姓名、候选人、流程变量写进 B 租户审计流（跨租户审计污染）；`tenant_id=0` 的审计在所有租户作用域查询中不可见（操作发生但无审计）。属 P0-04 租户隔离 + 需求 8「工单/资产/审批/审计一致性」。
+- **复现步骤**：① 建租户 A/B，在 B 下建运行中的流程实例；② 建 `tenant_id=A`、`process_instance_id=B实例.ID` 的任务（schema 无 FK edge，合法落库）；③ 以 A 租户操作人调用 `RecordTaskClaimed`；④ 修复前审计行 `tenant_id=B`（判别用例实测 2 而非 1），B 租户管理员可见 A 的操作人；⑤ 变体：任务指向不存在的实例，审计行 `tenant_id=0`，任何租户都查不到。
+- **根因**：审计归属取自「被引用的实例」而非「已通过对象级归属校验的任务」。任务侧 `AuthorizeTaskAccess` 已校验 `task.TenantID == 请求租户`，但审计写入另起炉灶、用无租户谓词读实例反推归属，两个权威源不一致。
+- **涉及代码**：仅 `itsm-backend/internal/services/bpmn_audit_service.go`（新增 `taskAuditInstanceEnrichment`，三处 `TenantID` 赋值改为 `task.TenantID`）。零 schema / 迁移 / 路由 / 权限码 / API 契约 / 前端变更。
+- **修复**：实例业务键与定义 ID 只在 `task.TenantID` 内查询（同 tenant 时行为完全不变）；查不到时不写他租键/ID，用 `process_instance_key="unavailable"` 与按任务所属租户解析的定义 ID（再查不到用占位 1）——两者都是 `NotEmpty`/`Positive` 字段，不能返回空值让审计写入校验失败而丢审计。审计 `TenantID` 恒取 `task.TenantID`。
+- **回归用例**：并入既有 `bpmn_process_executor_audit_test.go` 四例——分派/认领/完成三条写入各一例跨租户实例引用（断言审计行落在任务租户、操作人姓名未被改写）；一例同租户正控制（键/定义 ID 正常回填，防「一律置空」假修复）。并入既有文件以不触发 C.6.4 产物面棘轮。
+- **验收证据**：修复前 3 例精确红（`expected 1, actual 2`，正控制绿）；反向注入旧口径（补回无租户谓词的实例查询、审计归属改从实例取，`MATCH_COUNT=3/1`）3 例再红、正控制仍绿；`cp` + `cmp` 逐字恢复（`BYTE_IDENTICAL`，哨兵计数 0）后 4/4 绿。相关三包 `go test -count=1` EXIT=0（96.973s / 2.821s / 5.835s）。详见 `test-coverage-matrix.md` r96 节与 `release-gates.md` r96 记录。
+> r97 更新：基于 `origin/main@f8442819c` 修复 QA-0338（密码找回邮件服务生产装配遗漏）并登记 QA-0339。
+> r98 更新：QA-0339 已修（配置化 `PUBLIC_BASE_URL` + 组合根注入 `SetBaseURL`，叠加 r97 分支同 PR #308）。
+> r100 更新：基于 `origin/main@f986c8b3f` 修复 QA-0341（通用工单自动分配派给管理员，服务台接单 409 阻断）。
+> r46 更新：本轮基于 `origin/main@9195502ec`（CI 绿），新增 QA-0312（Agent Learning Plane 发布门禁 TOCTOU）。
+> r51 更新：本轮基于 `origin/main@7bdcd16aa`（CI 绿），新增 QA-0315（告警提升去重记账失败后重投重复建单）。
+> r60 更新：本轮基于 `origin/main@0439958cd2`，新增 QA-0320（问题重开未回写 SLA 权威状态）。
+> r66 更新：本轮基于 `origin/main@8e4b98fe4`，新增 QA-0322（批量删除假成功 / 跨租户 ID 静默跳过）。
+> r73 更新：本轮基于 `origin/main@bd4365515`，新增 QA-0323（系统配置批量保存假成功 / 半提交）。
+> r84 更新：本轮基于 `origin/main@42555c9a0`，登记并修复 QA-0326（全非法工作日配置导致 SLA 截止时间无限循环挂死，P0）。
+> r83 更新：本轮基于 `origin/main@42555c9a0`，新增 QA-0329（评分业务拒绝文案被吞成「操作失败」）。
+> r97 更新：本轮基于 `origin/main@f8442819c`，新增 QA-0338（资产/许可证请求体夹带他租关联 ID，API 200 但落库跨租引用）。
+
+## QA-0338a — 密码找回邮件服务生产装配遗漏，生产恒返 503（P1，商业交付 / 账号自助）
+
+- **影响范围**：全新部署后「忘记密码」对任意已注册邮箱恒返 `503/5003`，用户无法自助找回密码，只能求助管理员。前端 `/forgot-password`、`/reset-password` 与登录入口完整，产品承诺可达。
+- **复现步骤**：① 全新部署（不注入任何 mock）；② 登录页点「忘记密码」提交已注册邮箱；③ 修复前恒 503「密码重置功能未启用：邮件服务未配置」。
+- **根因**：`NewApplication`（`internal/bootstrap/app.go:1297`）构造 `authService` 后从未调用 `SetEmailService`，全仓亦无生产代码调用 `NewEmailService`；`s.emailService==nil` 走 fail-closed 分支。服务级/路由级测试自注入 mock 而全绿，属「测试注入 ≠ 生产装配」盲区（同 `SetSSOService`/`SetMatrixService`）。
+- **涉及代码**：`internal/bootstrap/app.go`（NewApplication）、新增 `internal/bootstrap/auth_email_wiring.go`（字段映射）。
+- **修复**：按 `cfg.SMTP.Enabled` 开关注入生产邮件服务；`passwordResetEmailConfig` 完成 SMTPConfig→EmailConfig 全字段映射；默认 `enabled=false` 行为不变。零 schema/迁移/路由/权限码/API/前端。
+- **回归**：`internal/bootstrap/auth_email_wiring_test.go` 2 例（装配链 + 字段映射），红前置精确红、两路反向中和精确红后 `cmp` 逐字恢复、哨兵=0。
+- **验收证据**：`go test ./internal/bootstrap/ ./handlers/auth/` EXIT=0；`go build ./...` EXIT=0；PR 待人工审批合并。浏览器 E2E NOT_RUN（分支未部署、prod 旧镜像，不伪造）。
+
+## QA-0338b — 资产/许可证关联对象缺少租户校验（P1，跨租户引用写入 + 200 假成功）
+
+- **严重程度**：P1（P0-04 租户数据边界 + 「API 成功但数据库状态不正确」；影响场景 B/C 设备↔CMDB↔许可证一致性）。
+- **影响范围**：`POST /api/v1/assets`、`PUT /api/v1/assets/:id`、`PUT /api/v1/assets/:id/status`、`PUT /api/v1/assets/:id/assign`（`asset:{write,delete}`）；`POST /api/v1/licenses`、`PUT /api/v1/licenses/:id`（`license:{write}`）。`Asset.ci_id/assigned_to/parent_asset_id` 与 `AssetLicense.asset_id` 均为普通整数字段，写前无租户谓词。
+- **复现步骤**：① 建租户 A/B，各自有用户、资产与 CI；② 租户 A 管理员 `POST /assets {"assetNumber":"X","name":"X","ciId":<B的CI>}` → 修复前 200，库里 A 资产 `ci_id` 指向 B 的 CI；③ 同法夹带 `assignedTo=<B用户>`、`parentAssetId=<B资产>`、`assetId=<B资产>` 均 200；④ `PUT /assets/:id/assign` 指派他租用户同样 200。
+- **根因**：服务层只校验「目标行属于本租」，请求体携带的关联对象 ID 直接进 `SetNillableCiID/SetNillableAssignedTo/SetNillableParentAssetID/SetNillableAssetID`；handler 用 `FailWithErr` 即使有领域错误也会吞掉文案。
+- **涉及代码**：`itsm-backend/handlers/asset/service.go`、`license_service.go`、`handler.go`。零 schema/迁移/路由/权限码/API 契约/前端变更；未改 C.6.4 计数（无 `internal/services` 新增文件）。
+- **修复**：新增 `validateTenantOwnedReferences` / `validateAssetReference`，所有关联 ID 写入前在请求租户内按实体 ID + `TenantIDEQ` 查存在性，非正整数或跨租/不存在即 400 + 可操作文案，零写入；五个 handler 错误分支改 `RespondError` 透出领域文案，未分类错误仍回落 generic。
+- **回归用例**：并入既有 `handlers/asset/cross_tenant_http_test.go`：`TestAssetPayloadReferenceTenantScope`（5 子例：建单三种他租引用、更新/指派拒绝且零副作用、同租引用正控制）与 `TestLicenseAssetReferenceTenantScope`（3 子例：创建拒绝、更新拒绝且原值不变、同租正控制）。
+- **验收证据**：修复前 6 个负向子例精确红（全为 200 + 跨租 ID 已落库），正控制绿；反向注入移除四个租户谓词（`MATCH_COUNT=1`，可编译）6 个负向子例再红、正控制仍绿；`cp`+`cmp` 逐字恢复后整包 `go test ./handlers/asset -count=1` EXIT=0（1.416s）。详见 `test-coverage-matrix.md` §16 与 `release-gates.md` r97 增补。
+> r94 更新：本轮基于 `origin/main@f8442819c`，新增 QA-0336（规则自动分派把工单派给跨租户/已停用用户）。
+
+## QA-0339 — 密码重置邮件链接 baseURL 硬编码 localhost（P1，已修，V4.0 r98）
+
+- **影响范围**：即便 QA-0338 完成装配，重置邮件里的链接仍是 `http://localhost:3000/reset-password?token=...`（`handlers/auth/service.go:33` `SetBaseURL` 全仓无生产调用点、`baseURL` 在 `NewService` 硬编码），生产用户点开指向本机，仍无法完成重置。
+- **根因**：缺少生产 URL 配置项与注入；config/config.go 无 PublicBaseURL/FrontendURL 字段，compose/k8s 仅有前端 `NEXT_PUBLIC_*`（构建期 bake），无后端可用的对外域名来源。
+- **修复（r98）**：配置先行——`config` 新增 `PublicBaseURL` + `PUBLIC_BASE_URL` env 覆盖 + 尾部斜杠归一 + 空值回落；各 compose/.env 配好对外地址（prod=`https://itsm.cloudmesh.top`，SaaS 从 `SAAS_DOMAIN` 派生，默认 dev=localhost）。代码侧 `NewApplication` 无条件注入 `SetBaseURL(cfg.PublicBaseURL)`。附带补齐 compose 缺失的 `SMTP_ENABLED` 与 `SMTP_FROM_EMAIL`（否则 r97 注入分支不触发 / From 空致 503）。- **验收**：配置守卫 2 例 + 装配守卫 1 例 + 行为守卫 1 例全绿，反向验证两路精确红、cmp 恢复、哨兵 0。浏览器 E2E NOT_RUN（未部署）。
+
+> r92 更新：本轮基于 `origin/main@ae55ad674`（CI 27 success / 1 skipped），新增 QA-0334（通知偏好批量保存吞错、HTTP 200 假成功 / 半提交，P1）。
+
+## QA-0340a — 事件通用更新绕过解决/关闭/重开专用动作（P1，API 200 但 SLA/BPMN/审计副作用失联）
+
+- **影响范围**：`PUT /api/v1/incidents/:id` 与 `PUT /api/v1/incidents/:id/status`（共用 `handlers/incident/handler.go::Update` → `handlers/incident/service.go::updateIncident`）。该入口把 `status` 随表单一起写库，是事件生命周期动作的第二条可达入口：
+  - `→ resolved`：无「解决方案」必填校验，不写 `RecordResolutionInTx`（SLA 停留 `active`，解决后的事件仍被逾期扫描计入分母），不写 `resolution` 审计事件，不推进 BPMN 待办（`advanceIncidentWorkflow`）；
+  - `→ closed`：无「关闭说明」必填校验，不写 `closure` 事件、不推进 BPMN；
+  - `resolved/closed → in_progress`：绕过专用重开动作，`ReopenInTx` 不回写，`sla_states` 停留 `met/breached` 且 `resolved_at` 非空 → 重开后的超期事件永久退出逾期扫描（与 QA-0311/QA-0318 同构）；
+  - 附带数据污染：编辑已解决事件时表单原样回传 `status=resolved`，旧逻辑无条件 `ResolvedAt = now`，把首次解决时间重写为当前时间，MTTR 与 SLA 报表失真。
+  生产服务 `internal/services/incident_service.go::UpdateIncident` 早有「解决/关闭必须走专用动作」守卫，但 HTTP 路径走的是 `handlers/incident` 自有的 `updateIncident`（直接 `repo.Update`），守卫被整条绕过。
+- **复现步骤**：① 造 `status=in_progress` 事件并绑定 `sla_states.status=active`；② `PUT /api/v1/incidents/:id` body `{"status":"resolved"}` → 修复前 200，事件变 `resolved`、`resolved_at` 写入，但无 `resolution` 事件、`sla_states` 仍 `active`；③ `{"status":"closed"}` 同理；④ 对 `resolved` 事件（`sla_states.status=met` + `resolved_at` 非空）发 `{"status":"in_progress"}` → 200 且 SLA 仍 `met`；⑤ 对 `resolved` 事件发 `{"status":"resolved","title":"改标题"}` → 200 且 `resolved_at` 被刷新为当前时间。
+- **根因**：同一业务动作存在多条写入口，HTTP 通用更新入口自带 `status` 字段却未接入生命周期领域用例的约束；守卫只落在其中一条路径上。与 QA-0336（工单 `PUT /tickets/:id` 失联 SLA/BPMN）同构——**收敛点必须覆盖所有能写该状态的入口**。
+- **涉及代码**：`itsm-backend/handlers/incident/service.go`（`updateIncident` + 新增 `rejectLifecycleStatusViaUpdate`，移除无条件 `ResolvedAt`/`ClosedAt` 写入）；`itsm-backend/internal/services/incident_service.go`（`UpdateIncident` 补「重开必须走专用动作」、同状态视为普通更新、不再原地改写状态时间戳）。零 schema / 迁移 / 路由 / 权限码 / API 契约 / 前端变更。
+- **修复**：通用入口在写入前拒绝三类转换并返回 `409/4090` 可操作文案（「解决事件请使用『解决事件』操作并填写解决方案…」「关闭事件请使用『关闭事件』操作…」「已解决或已关闭的事件请使用『重新打开』操作…」），请求零写入、不推进 version、不写审计事件；状态未变化（编辑表单回传当前状态）视为普通字段更新，不触发状态机也不改写时间戳。专用动作 `/resolve`、`/close`、`/reopen` 仍是唯一生命周期执行者（必填凭据 + SLA 回写 + BPMN 推进 + 专用事件）。
+- **回归用例**：`handlers/incident/update_contract_test.go::TestUpdateGenericEntryCannotBypassIncidentLifecycle`（5 子例：resolve 409 零写入且 SLA 不变、close 409 零写入、reopen 409 且 SLA 不变、同状态编辑保留 `resolved_at`、专用 `/resolve` 正控制回写 SLA）；`internal/services/incident_service_test.go` 补 2 子例（生产服务重开拒绝、同状态不重写解决时间）。
+- **验收证据**：修复前 4 例精确红（200 + 状态被改写 / `resolved_at` 被刷新）+ 正控制绿；反向注入 4 路（中和 HTTP 守卫 / 恢复 HTTP 时间戳写入 / 中和生产重开守卫 / 去掉生产同状态跳过）各自精确红在对应断言，`cp`+`cmp` 逐字恢复；`handlers/incident` 整包 6.6s、`internal/services` 整包 116.1s 全绿；vet / pinned gofumpt v0.7.0 / `go build ./...` / docs-gate --strict 全过。
+
+## QA-0340b — 自动化规则「智能分配 / 发送通知」生产装配遗漏（P1，规则静默失效）
+
+- **影响范围**：工单自动化交付（场景 A 服务台）。前端 `admin/tickets/automation-rules/page.tsx` 把 `auto_assign`（智能分配）、`send_notification`（发送通知）作为可选动作暴露给运营，后端 `TicketAutomationRuleService.executeActions` 对应分支有完整实现，但都包在 `if s.assignmentService != nil` / `if s.notificationService != nil` 内。组合根 `NewApplication` 构造自动化规则服务后从未注入这两个依赖，全仓无生产调用点 → 生产上两字段恒 nil：规则保存成功、页面显示已启用，却既不分配也不通知、无任何日志。
+- **复现步骤**：① `grep -rn '\.SetAssignmentService(\|\.SetNotificationService(' itsm-backend --include=*.go | grep -v _test` → 零命中；② 读 `executeActions` 两分支确认 nil 检查包裹；③ 生产创建一条含 `auto_assign`/`send_notification` 的规则并触发 → 无分配、无通知、无错误。
+- **根因**：组合根装配遗漏，与 r97 `SetEmailService` / SSO `SetSSOService` 同属「测试注入 ≠ 生产装配」盲区——服务级测试自注入 mock 全绿掩盖生产缺口。
+- **涉及代码**：`itsm-backend/internal/bootstrap/app.go`（`NewApplication`）。零 schema/迁移/路由/权限码/API/前端变更。
+- **修复**：在 `NewApplication` 复用已构造的 `ticketAssignmentService`（415 行）与 `ticketNotificationService`（411 行）注入 `ticketAutomationRuleService`（567 行构造），保留 nil 降级语义。
+- **回归用例**：`itsm-backend/internal/bootstrap/automation_rule_assembly_test.go::TestAutomationRuleServicesAreInjectedInNewApplication`（复用 `functionSource` 范式锁定两条注入链）。
+- **验收证据**：红前置源码谓词两注入均 MISSING（精确红）；两路反向中和各自精确红且另一谓词仍绿（判别力独立），`cp`+`cmp` 逐字恢复、哨兵=0；绿后置两注入均 FOUND、变量声明早于使用、作用域正确。详见 `docs/audit/product-audit.md` §17。
+
+## QA-0341a — 事件优先级矩阵服务未装配（P1，待产品确认是否启用）
+
+- **影响范围**：`internal/services/incident_service.go:288-289/717-730` 用 `priorityMatrixService.CalculatePriority(tenantID, impact, urgency)` 由影响度×紧急度算优先级，但 `NewPriorityMatrixService` 全仓无生产调用点、`SetPriorityMatrixService` 无生产调用 → 生产上 `priorityMatrixService==nil`，优先级恒回落默认 `medium`（有显式 priority 时不受影响）。
+- **根因**：与 QA-0340 同族的组合根装配遗漏；但该服务还缺租户矩阵配置来源（`GetMatrix`/`SetMatrix` 走 system_configs），是否启用需产品拍板。
+- **处置**：本轮仅登记不修——启用的话需同时注入服务 + 补全租户矩阵配置 + 回归优先级计算，单独立切片；若产品确认事件优先级恒由显式 priority 指定则关闭为「设计取舍」。
+- **验收证据**：待回填（本轮静态审计登记）。
+
+## QA-0341b — 通用工单创建即被自动派给管理员，服务台接单 409 卡单（P0，P0-01 服务台闭环阻断）
+
+- **影响范围**：P0-01「员工创建工单 → 服务台接单 → 指派工程师 → 工程师处理 → 用户确认 → 关闭」。全新安装后员工在 `/tickets/create` 提交通用工单（不选工单类型），`POST /api/v1/tickets` 返回 `assigneeId=1`（系统管理员）；服务台坐席打开详情点「接单」→ `POST /api/v1/tickets/workflow/accept` 返回 `409/4090 工单已分配给其他处理人，请刷新后查看最新分配`，工单状态停在 `new`、BPMN 停在「任务分配」，闭环第一步即中断。浏览器 E2E 实测复现（工单 #2，`assigneeId=1`）。
+- **复现步骤**：① 全新一次性栈，租户内存在管理员（最小 ID）、end_user、agent；② 员工浏览器登录 → `/tickets/create` 提交工单；③ 读回工单 `assigneeId=1`、`assigneeName=系统管理员`；④ 服务台坐席浏览器打开工单点「接单」→ 409，状态仍 `new`。
+- **根因**：① `TicketService.CreateTicket`（`internal/services/ticket_service.go`）在 `configuredType == nil` 时也调用 `assignmentSmartService.AutoAssign`，绕过「未分配进入服务台待领取队列」与 `tier1-support` 组默认处理人语义；② `TicketAssignmentService.getAvailableUsers`（`internal/services/ticket_assignment_service.go`）查询租户内**全部**活跃用户（无角色过滤），评分并列时按主键先命中管理员（id=1）；③ `AcceptTicket` 的「已分配给其他处理人」冲突校验本身正确，是上游错误分配把合法接单人挡在门外。
+- **涉及代码**：`itsm-backend/internal/services/ticket_service.go`（创建时自动分配触发条件）、`itsm-backend/internal/services/ticket_assignment_service.go`（自动分配候选池角色过滤）。零 schema/迁移/路由/权限码/API 契约/前端变更。
+- **修复**：① 自动分配仅在 `configuredType != nil && configuredType.AutoAssignEnabled` 时触发（绑定规则优先，否则智能分配）；通用工单保持未分配进入待领取队列；② `getAvailableUsers` 在 `AutoAssign=true` 时候选池限定 `agent`/`technician`（`domain/role` 单一词表），推荐列表口径不变。
+- **回归用例**：`internal/services/ticket_service_test.go`（并入既有文件）3 例——`TestCreateTicketWithoutTypeLeavesUnassignedForServiceDeskQueue`（未配置类型工单 `assignee_id=0`）、`TestAutoAssignCandidatePoolExcludesNonHandlingRoles`（类型开启自动分配时只派给 agent/technician）、`TestServiceDeskCanAcceptUntypedTicketCreatedByEmployee`（员工建单 → 坐席接单成功、状态 `in_progress`、处理人=坐席）。
+- **验收证据**：修复前 3 例精确红（`assignee_id=1` 管理员 / 派给管理员 / 接单 409）；两路反向注入（恢复 `configuredType == nil` 触发条件、移除角色过滤）各精确红；`cp`+`cmp` 逐字恢复后 3 例全绿；`go test ./internal/services ./handlers/ticket ./handlers/assignment_smart ./handlers/ticket_workflow ./router` 全绿（EXIT=0）；`go build ./...` EXIT=0；`go vet ./internal/services` EXIT=0；pinned gofumpt v0.7.0 零输出。浏览器 E2E 场景 A 修复后复跑结果以 r98 证据包为准，未跑通前不标记 Passed。
+
+## QA-0342a — main 分支 Ent 生成代码漂移导致 backend-ci 持续红线（P0，交付阻塞）
+
+- **影响范围**：`origin/main@65e79e77d` 的 `backend-ci` run `49727793350` 中 Ent generated code drift job 真红（`make entgen-check` 报 4 文件 differ、exit 2）。main 红线被所有新 PR 继承；任何触碰 `Makefile` / ent schema / 生成器的 PR 都撞红。
+- **复现步骤**：干净树 `bash itsm-backend/scripts/entgen.sh --check` → `M servicerequest.go` / `servicerequest/where.go` / `servicerequest_create.go` / `servicerequest_update.go`，`4 file(s) differ`。
+- **根因**：r15（`0606faf54`）改服务申请幂等键 schema 后，4 个生成物被手工 gofumpt 成「本地包 import 单独分组」，与 pinned 生成器（ent v0.14.6）原始输出不一致。两种分组都满足 `gofumpt -l .`（Lint 一直绿）故长期潜伏；`backend-ci.yml` 的 entgen job 由 change-detection 门控（`ENTGEN_PATHS` 含 `Makefile`），PR #315 改了 Makefile → 门控转 true → main 上首次真正跑 `entgen-check` → 漂移显形。
+- **涉及代码**：4 个生成文件（纯 import 分组），零 schema/迁移/路由/权限码/API/前端/语义变更。
+- **修复**：`scripts/entgen.sh --apply` 同步 4 文件为生成器原始输出；回退 go.sum 的本地 Go 版本 side effect。未改生成器、未放宽门禁。
+- **验收证据**：红前置 `--check` 4 文件 differ/exit 1（与 CI 逐字一致）；修复后 `--check` 0 文件 differ/exit 0；`gofumpt -l .` 全后端 0 文件；`git diff --check` 干净；build/vet 见审计报告 §19.4。浏览器 E2E / PG NOT_RUN（纯分组变更无运行时行为变化）。详见 `docs/audit/product-audit.md` §19。
+
+## QA-0342b — 变更单受指人跨租户 / 停用写入（P1，API 200 但 DB 状态错误 + 跨租户身份泄漏）
+
+- **影响范围**：`POST /api/v1/changes/:id/assign`（路由 `router/change_routes.go:21`，权限 `change:write`）与共用写漏斗 `Service.UpdateChange`（`handlers/change/service.go`）。`change.assignee_id` 是 `field.Int(...).Optional()` 的裸整数、无 user FK edge。变更域此前对受指人没有任何同租户 / 在职校验——而 ticket / incident / problem 三域都有 `ValidateAssignee`（`internal/services/ticket_service.go:1385`、`incident_service.go:197`、`handlers/problem/service.go:393`）。
+- **复现步骤**：① 租户 A 的 super_admin 建一条 draft 变更；② `POST /changes/{id}/assign {"assigneeId": <租户B在职用户ID>}`（或本租户已停用用户 ID）；③ 修复前返回 200，响应 `assigneeId` 为该越界 ID；④ 查库 `changes.assignee_id=<越界 ID>`——变更单含风险快照 / 实施与回滚方案被静默指向他租员工或停用账号，详情/列表的 `assigneeName` 因 `hydrateUsers` 租户过滤而为空（跨租时），处理人永远看不到该变更（停用时），闭环断裂。
+- **根因**：`AssignChange` handler 把请求体 `AssigneeID` 原样塞进 `existing` 后调 `UpdateChange`，后者只校验写权限（`datascope.CanWriteResource`，super_admin 恒真）与受影响 CI 归属，唯独漏掉受指人归属 / 在职校验；裸整数字段 + 无 FK 让越界 ID 直接落库。
+- **涉及代码**：`itsm-backend/handlers/change/service.go`（新增 `validateAssignee`（requested/stored/tenantID）并在 `UpdateChange` 写入前调用，新增 `ent/user` import）。零 schema / 迁移 / 路由 / 权限码 / API 契约 / 前端变更。
+- **修复**：受指人实际变化（新指派或改派，与 stored 不同）时才校验：`id>0` + `User.Query().Where(ID, TenantIDEQ, ActiveEQ(true)).Exist()`，缺失返回可操作 400/4000 文案并点名 ID；查询失败 fail-closed（409 + 稍后重试）；受指人未变化（历史脏数据 / 后来停用的老受理人）跳过，不阻断无关字段编辑；`entClient==nil` 属 legacy/单测装配跳过（生产组合根恒注入）。
+- **回归用例**：`handlers/change/assignee_tenant_guard_test.go` 4 例——① 跨租户受指人拒绝且零写入；② 本租户停用受指人拒绝且零写入；③ 本租在职受指人照常指派（正控制）；④ 受指人未变化时停用不阻断普通字段编辑（边界）。真实 ent + SQLite 内存库，复用同包 `newTestService` 夹具。
+- **验收证据**：修复前 2 负例精确红（`An error is expected but got nil`）、2 正控制绿；反向注入关闭守卫（`s.entClient == nil || true`，`MATCH_COUNT=1` 可编译）后 2 负例再精确红、正控制仍绿；`cp`+`cmp` 逐字恢复（SHA256 一致）、哨兵零命中。修复后 `go test ./handlers/change/ -count=1` 整包 5.562s EXIT=0（含存量全绿）；build/vet/pinned gofumpt v0.7.0/docs-gate --strict 见质量报告。
+
+## QA-0345 — 工单分类所属部门跨租户引用（P1，API 200 但 DB 落了他租引用 + 裸 FK 错误 500）
+
+- **影响范围**：`POST /api/v1/ticket-categories` 与 `PUT /api/v1/ticket-categories/:id`（权限 `ticket_category:create/update`）把请求体的 `departmentId` 原样写入 `ticket_category.department_id`（`ent/schema/ticketcategory.go` 中是对 Department 的真实 FK edge）。同一 service 里 `parentId` 按 `ID + TenantID` 校验、`workflowDefinitionKey` 经 `validateWorkflowKey` 校验租户，唯独 `departmentId` 零校验。数据库外键只保证部门行存在、不保证属于当前租户，故租户 A 可把分类挂到租户 B 的部门：API 200 + 库里留下跨租引用，部门维度的数据归属错乱（需求 P0-04 租户隔离 + 缺陷模式#2「API 成功但数据库状态不正确」）。传不存在的部门 ID 则暴露裸 FK 错误 → 500「操作失败」（需求 9 错误信息不可操作）。
+- **复现步骤**：① 在租户 2 建部门 `FOREIGN-DEPT`；② 以租户 1 认证 `POST /ticket-categories` body `{"name":"网络故障","code":"net-fault","departmentId":<租户2部门ID>}` → 修复前 200，库里分类 `department_id` 指向租户 2 部门；③ `PUT /:id` body `{"departmentId":<租户2部门ID>}` → 200 且覆盖既有合法引用；④ 传 `departmentId=999999` → 500 + `FOREIGN KEY constraint failed`。
+- **根因**：与 QA-0342（变更单受指人）/ QA-0338（资产关联对象）同构——请求体可控的外键引用只靠数据库「存在性」约束，缺应用层「租户归属」校验。跨租户但真实存在的部门能通过 FK，造成跨租引用。
+- **涉及代码**：仅 `itsm-backend/handlers/ticket_category/service.go`（新增 `validateDepartment`，create/update 两处写入前调用）。零 schema / 迁移 / 路由 / 权限码 / API 契约 / 前端变更。
+- **修复**：`validateDepartment(ctx, tenantID, departmentID)` 按 `department.ID + TenantID + DeletedAtIsNil()` 在请求租户内查存在性：缺失 / 跨租 / 已软删一律返回 `common.NewValidationError("所属部门不存在或不属于当前租户")` → handler `RespondError` 映射 400/4000 + 可操作文案，整笔不写入；查询失败 fail-closed；`departmentId=0`（清空）不参与校验。create 与 update 两条路径同口径。
+- **回归用例**：`handlers/ticket_category/handler_test.go` 4 例——跨租创建拒绝且计数 0、跨租更新拒绝且不改写既有合法引用、不存在部门拒绝（原 500）、本租部门创建/更新放行。
+- **验收证据**：修复前 3 精确红（200/200/500）+ 正控制绿；创建与更新两路反向注入各 `MATCH_COUNT=1` 可编译再精确红，`cp`+`cmp` 逐字恢复、哨兵零命中；整包 `go test ./handlers/ticket_category/` EXIT=0（1.433s）；pinned gofumpt v0.7.0 零命中；`go vet` / `go build -p1 -ldflags=-s -w ./...` EXIT=0（独占 GOCACHE，规避并行会话共享缓存损坏）。Playwright E2E / PG 集成 NOT_RUN（分支未部署、无 PG DSN，不伪造）。详见质量报告 `output/v4-round103-commercial-quality-report.md`。
+
+## QA-0346 — 评分统计姓名富化缺少租户边界（P1，读面跨租户身份泄漏）
+
+- **严重程度**：P1（P0-04 租户数据边界 / 需求 3 权限与数据一致；不篡改数值，只外泄身份标签）。
+- **影响范围**：`GET /api/v1/tickets/rating-stats`（`ticket:read`）。`handlers/ticket_rating/service.go::GetRatingStats` 对本租已评分工单按 `assignee_id`/`category_id` 聚合后，用 `s.client.User.Get(ctx, assigneeID)` 与 `s.client.TicketCategory.Get(ctx, categoryID)` 取姓名——两个都是仅主键、无租户谓词的全局查询。
+- **复现步骤**：① 建租户 A/B；② 在 B 下建用户「Stranger B」与分类「Stranger Cat B」；③ 在 A 下建已评分工单（`rating>0`、`tenant_id=A`），其 `assignee_id`/`category_id` 指向 B 的两个 ID（历史跨租写入遗留、主键复用或脏数据均可产生，两字段均为无 FK edge 的普通整数）；④ 以 A 租户用户 `GET /rating-stats` → 修复前 `byAssignee[*].assigneeName` 显示 `Stranger B`、`byCategory[*].categoryName` 显示 `Stranger Cat B`，API 200。
+- **根因**：工单行查询本身带 `ticket.TenantID(req.TenantID)`，但富化阶段回到「按全局主键 Get」的旧习惯，与主查询的租户作用域脱节；同一类读面身份泄漏已在 QA-0330/0337/0342 被逐个修复，评分统计是尚未覆盖的一处。
+- **涉及代码**：仅 `itsm-backend/handlers/ticket_rating/service.go`（两处姓名富化改为租户内 `Query().Where(ID, TenantIDEQ).Only`）+ `rating_http_contract_test.go`。零 schema / 迁移 / 路由 / 权限码 / API 契约 / 前端变更；未改 C.6.4 计数（无 `internal/services` 新增文件）。
+- **修复**：处理人与分类姓名都限定在 `req.TenantID` 内查询；查不到（他租 / 已删 / 不可见）留空并 `Warnw`，与既有「引用对象不可见则姓名留空」降级口径一致；非 NotFound 查询错误仅告警不影响报表，不放大任何他租信息。
+- **回归用例**：并入既有 `rating_http_contract_test.go` 的 `TestRatingStatsNoCrossTenantNameLeak`——他租处理人/分类引用各一例（断言姓名为空）+ 本租正控制各一例（断言姓名正常解析），避免「一律置空」的假修复。
+- **验收证据**：修复前精确红（`Should be empty, but was LEAK-Stranger-Assignee-B`，API 200）；反向注入①两处租户谓词全移除 → 精确红在处理人断言；反向注入②仅移除分类租户谓词 → 精确红在分类断言（两路判别力独立）；`cp` + `cmp` 逐字恢复（`BYTE_IDENTICAL`，SHA256 `06a34d3a...`，哨兵计数 0）后整包 `go test ./handlers/ticket_rating -count=1` EXIT=0（0.630s）、`./router` EXIT=0（12.359s）；`go build -p 1 -ldflags='-s -w' ./...` / vet / pinned gofumpt v0.7.0 / docs-gate --strict 8/8 / gate-at-head 判定行一致 0 FAIL 全 PASS。
+
+## QA-0347 — 发版流程不完整导致 main 双红、阻塞所有在途 PR（P0，交付阻塞）
+
+- **影响范围**：`origin/main@321ac0f1f`（PR #321 发布 v1.6.74 之后）。两条真红同时挂在 main：`backend-ci / Test`（run `49955651133`）与 `docs / Version Truth`（run `49955651128`）。其中「Test」是 main 分支保护的 required check（`required_status_checks.contexts = [Lint, Build, Test, Frontend]`）→ **所有在途 PR 全部被阻塞**（实测 PR #320 / #322 的 CI 均撞这条）。
+- **复现步骤**：① `gh api repos/heidsoft/itsm/actions/runs/49955651133/jobs` → `Test` conclusion=failure，日志中 `--- FAIL: TestAcceptanceVersionIsNotBehindLatestRelease`，消息逐字为「能力矩阵验收基线 2026.12.08 早于最新发布 2026-12-17（1.6.74）：发版时必须复核矩阵并同批更新」；② 同 run 集合中 `gh api .../runs/49955651128/jobs` → `Version Truth` conclusion=failure，10 个表面逐条 FAIL，canonical 为 `v1.6.73`；③ 本地隔离树复现：`node scripts/check-version-consistency.js --canonical="v1.6.73" --strict` → 逐字同一批 FAIL、exit 1；`go test ./handlers/capability/ -run TestAcceptanceVersion -count=1` → 精确红在同一断言。
+- **根因（两层，同一源头）**：v1.6.74 的发版 PR 只做完了「对齐 10 个版本表面」这一件事——① 没复核能力矩阵（`acceptanceVersion` 停在 `2026.12.08`，而发布日是 `2026-12-17`）；② 没打 `v1.6.74` tag（canonical 取自 `git describe --tags`，tag 不存在 → canonical 停在 `v1.6.73` → 10 个表面全部被判漂移）。守卫本身**按设计工作**（它就是要拦下发版未复核），问题在于「发版必复核矩阵 + 必打 tag」这件事此前只存在于流程文档与人的记忆里，没有任何机器在发版提交上检查过。同一坑已在 v1.6.60 / v1.6.61 / v1.6.72 / v1.6.73 / v1.6.74 上复发**五次**。
+- **涉及代码**：`itsm-backend/handlers/capability/handler.go`（基线常量）、`docs/product/itsm-commercial-capability-contract.md`、`docs/product/current-state.md`、`scripts/check-release-completeness.js`（新增）、`scripts/__tests__/release-completeness.test.js`（新增）、`scripts/check-version-consistency.js`（导出 + 假绿修复）、`scripts/__tests__/version-consistency.test.js`（新增 2 例回归）、`scripts/prepare-release.sh`、`/.github/workflows/docs.yml`。零 schema / 迁移 / 路由 / 权限码 / API 契约 / 前端变更。
+- **修复**：① 复核能力矩阵后基线推进到 `2026.12.17`（三处同改；机械取证：registry 成熟度零变化、README/README.en 成熟度表 15 行逐行比对零等级变化、商业契约仅基线日期一行变化；v1.6.74 内容为域内加固与契约新增，不构成成熟度晋升）——**未改动任何成熟度等级、未放宽任何断言**；② 新增发版完备性守卫：①版本表面对齐 ②能力矩阵基线不早于发布日且与商业契约同源 ③tag 已存在，三者缺一即 fail-closed；接入 `prepare-release.sh`（打 tag 之前拦截）与 `docs.yml` Version Truth job；③ 修掉 `check-version-consistency.js` 的一处假绿路径（导出分支吞掉 `main()` → 静默 exit 0）。
+- **验收证据**：能力矩阵整包 `go test ./handlers/capability/ -count=1` 全绿；脚本守卫测试 152/152 全绿；完备性守卫 7 例（版本推导 / 能力基线早于发布日 / 商业契约不同源 / 版本表面对齐 / --version 指向非最新条目 / CHANGELOG 缺失 fail-closed / 无带日期发布条目 fail-closed）；三路反向中和各自精确红、互不干扰，`cp`+`cmp` 逐字恢复；假绿路径反向注入后 5 例精确红（DIRECT_EXIT=0 而表面 1.6.74 ≠ canonical 1.6.73），恢复后 7/7 绿。详见 `docs/audit/product-audit.md` §22。
+- **CI 实证（PR #323）**：首轮 `backend-ci/Lint` FAIL——红在 `scripts/static-gates/check-shell-var-boundary.sh`：`scripts/prepare-release.sh:159: $COMPLETENESS_CHECKER` 的中文逗号被 bash 当作变量名的一部分，`set -u` 下抛 unbound variable 掩盖真实失败（本轮引入）；改 `${COMPLETENESS_CHECKER}` 定界后第二轮 `Lint` SUCCESS、`Test` SUCCESS（核心修复在 CI 上确认生效）、`Build`/`Frontend`/`Fresh install`/`GA Gate` 全绿。首轮 `Version Truth` 的 job 日志里 `##[group]Run` 只有四步——**新接的完备性守卫与两个守卫测试根本没跑**：根因是 `check-version-consistency.js --strict` 在 tag 未创建时 exit 1，GitHub Actions 立即中止 job，其后步骤未执行；修法=把会失败的检查移到 job 最后（既有的红不因调序消失，只是不再掩盖其它检查）。
+
+- **未闭合（需人工审批）**：`v1.6.74` tag 仍未创建 → `docs / Version Truth` 在打 tag 前必然仍红。打 tag 属发布动作，按协议不擅自执行；执行后需复核 main 上该 job 转绿。
+
+### QA-0347 复核（V5.2 r125，2026-12-19，基准 `origin/main=8f6f90c11`）
+- **状态变更（纠正旧记载）**：旧 §22 / 本条记载「`v1.6.74` tag 仍未创建 → Version Truth 必然红」已过时。远端实证 `refs/tags/v1.6.74`（annotated `371e38efc`，指向 `0def79cfc9df7e9e3fea927818dc1c981a8bd68b`）**已存在**；PR #324 head 的 `Version Truth` check 实测 `pass`。QA-0347 的「tag 缺失」子问题已闭合。
+- **剩余未闭合**：main 两条 required check 红（backend-ci/Lint 两文件 gofumpt + api-contract-check/Swagger 旧路径）仍未消除，修复在 PR #324（20 项 CI 全绿、`MERGEABLE`、BLOCKED 仅因禁自批）。main run `50040502265`/`50040502419` 截至本轮仍 failure。审批顺序：先 #324 → 其余 rebase 重跑。本轮无人审批授权，未合并。详见 `docs/audit/product-audit.md` §31。
+
+### QA-0358 二次复现（V6.2 r128，2026-12-19，基准 `origin/main=8f6f90c11`）
+- **新证据**：在 `itsm-accept-*` 栈做场景三验收时，`POST /api/v1/cmdb/cis` 用重复 `serialNumber` 创建工业设备 CI，返回 **HTTP 500 / code=5001「创建配置项失败」**，后端日志逐字为 `pq: duplicate key value violates unique constraint "configurationitem_tenant_id_serial_number" (23505)`。改唯一序列号后 200。
+- **结论**：QA-0358（唯一约束冲突应返回 409 而非 500）在 CMDB 配置项创建路径二次复现，**已由 r120 worktree（`fix/v5-r120-unique-constraint-409`，PR 在途）认领**，非本轮新缺陷。请合并时确认其覆盖面包含 `configuration_items` 的 `tenant_id+serial_number` 唯一约束，而不仅是工单路径。
+- **溯源**：证据见 `output/acceptance-v62/` 与 `docs/audit/product-audit.md` §33.3。
+
+## QA-0349 — main required check 双红（Swagger 契约漂移 + gofumpt 格式）阻塞全部在途 PR（P0，交付阻塞）
+
+- **影响范围**：`origin/main@8f6f90c11`（及前一次 `aa2ba732f8`）。两条 required check 持续失败：`backend-ci / Lint`（run `50040502265`）与 `api-contract-check / Swagger Docs Freshness`（run `50040502419`）。`Lint` 是 main 分支保护必需检查 → **所有在途 PR 无法合入**（开工时 #320/#322 均 CONFLICTING）。这是当前商业交付最大阻塞项，但非业务功能缺陷（生成物/格式同步缺口）。
+- **复现步骤**：① `gh api repos/heidsoft/itsm/actions/runs/50040502265/jobs` → `Lint` failure，日志 `Run 'gofumpt -w .' to fix formatting`，diff 命中两文件；② `gh api .../runs/50040502419/jobs` → `Swagger Docs Freshness` failure，`itsm-backend/docs is stale`，重生成 diff 显示旧→新路径；③ 本地隔离树 `gofumpt -l` 两文件精确列出；④ 本地 `swag init` 重生成后 `git diff` 逐字显示 `/api/v1/analytics/export` → `/api/v1/tickets/analytics/export`。
+- **根因（两份守卫都按设计工作，缺口在合入前未同步）**：① `f03819414`（fix reports）把导出端点注解/路由改为 `/api/v1/tickets/analytics/export`（源码三处权威一致：`handlers/analytics/handler.go:38` / `router/ticket_routes.go:304` / `export_format_contract_test.go`），但 `docs/{swagger.json,swagger.yaml,docs.go}` 停在旧路径 → Freshness job 重生成后 diff 检出漂移；② `6d6eb37e6` 与 `b92a46279` 合入的两个文件未过 gofumpt（import 分组错误 / 方法间缺空行）→ Lint 检出。
+- **涉及代码**：`itsm-backend/docs/{docs.go,swagger.json,swagger.yaml}`（纯路径同步）、`handlers/ai/conversation_tenant_guard_test.go` 与 `internal/services/report_export_service.go`（纯格式）。零 schema / 迁移 / 路由 / 权限码 / API 契约 / 前端 / 业务逻辑变更。
+- **修复**：按 CI 同源命令重生成 swagger 三件套（go.mod pin 版本 `swag init`）+ gofumpt v0.7.0 格式化两文件。
+- **验收证据**：红前置两处精确红（与 CI 逐字一致）、绿后置 `gofumpt -l` 全后端 0 文件、`git diff --check` 干净、diff 对称性审查通过（每个变化行 +N/−N 对称，仅一处路径变更）；build/vet 与 PR CI 见 `docs/audit/product-audit.md` §23.4。真实 PG / Playwright NOT_RUN（纯生成物与格式变更、零行为变化、分支未部署）。
+- **未闭合**：PR #324 head CI 已全绿（2026-12-18 核实 28 pass / 2 skip，`Lint` 与 `Swagger Docs Freshness` 均转绿，run `50082962569` / `50082962649`），但仍需人工审批合并；合并后须在**最新 main 上**确认两条 job 转绿（PR head 绿 ≠ main 绿，参考 r100 教训）。当前 BLOCKED 仅因 GitHub 禁自批（required approving review=1），非检查红。根因是流程——建议下一轮评估在 PR 合并门禁前置「改 handler 注解必须带 swagger 生成物」检查（需确认与现有 Freshness job 不重复）。
+
+## QA-0350 — 工单评论/附件读面跨租户作者身份泄漏（P1，读面越权 / P0-04）
+
+- **严重程度**：P1（P0-04 租户数据边界；需求「API 成功但业务/数据不正确」——HTTP 200 却把他租身份显示给本租用户）。
+- **影响范围**：`itsm-backend/handlers/ticket_comment/service.go` 的 `CreateTicketComment`/`ListTicketComments`/`UpdateTicketComment` 与 `itsm-backend/handlers/ticket_attachment/service.go` 的 `UploadAttachment`/`ListAttachments`/`GetAttachment`。这些路径用 `s.client.User.Get(ctx, id)` 或 `WithUser()`/`WithUploader()` 按主键反查用户，**无租户谓词**。`user_id`/`uploaded_by` 是指向 `User` 主键的真实 FK edge，FK 只保证用户存在、不保证与评论/附件同租；历史跨租写入、重装主键复用或身份上下文错配可留下指向他租用户的引用，导致租户 A 的评论/附件列表把租户 B 真实姓名、邮箱、登录名、租户号回显给他租用户。`dto.UserInfo` 明确含 `Name`/`Email`/`Username`/`TenantID`，泄漏面真实。
+- **复现步骤**：① 建租户 A/B，A 下建工单；② 以裸 FK 落一条「tenant_id=A、user_id=租户 B 用户」的评论（及同型附件）；③ 以租户 A 用户 `GET /api/v1/tickets/:id/comments`（及 `/attachments`）；④ 修复前返回 200 且响应含租户 B 的 `Stranger B` / `comment-b@example.com` / `tenantId:2`（判别用例实测）；⑤ 同租作者身份仍正常显示。
+- **根因**：与 QA-0346（评分统计姓名富化）同族的**读面富化越权**——主查询带 `TenantID` 谓词正确，但展示用的用户富化另走主键反查、漏带租户谓词；两个权威源不一致，主查询安全掩盖了富化泄漏。
+- **涉及代码**：仅这两个 `service.go` 的 6 处用户反查（eager-load 加 `TenantID` 谓词、兜底 `Get` 改限定租户的 `Query().Where(ID, TenantID).Only`）。零 schema / 迁移 / 路由 / 权限码 / API 契约 / 前端变更；`UserInfo` DTO 字段不变。
+- **修复**：所有展示用户反查一律带请求租户谓词；查不到（跨租/已删除）留空（`user`/`uploader` 为 `omitempty`）并告警，数值字段（`userId`/`uploadedBy` 裸 ID）口径不变，评论/附件正文与落库不受影响。避免「一律清空」式假修——同租作者身份经正控制用例保留。
+- **回归用例**：并入既有 `cross_tenant_http_test.go`（不新建文件，不触发 C.6.4 产物面棘轮）各 1 例：`TestCommentListNoCrossTenantAuthorIdentity` / `TestAttachmentListNoCrossTenantUploaderIdentity`，各含跨租负向三断言 + 同租正向对照。
+- **验收证据**：修复前（服务文件还原到 HEAD）两例精确红，实测响应泄漏 `Stranger B` / `comment-b@example.com` / `att-b@example.com`；修复后整包 `go test -count=1` EXIT=0（comment 0.230s / attachment 0.445s）；单路反向注入（仅摘掉 comment list `WithUser` 租户谓词，MATCH_COUNT=1）使 comment 例精确红、attachment 例仍绿（判别力独立）；`cp` + `cmp` 逐字恢复两个 service.go `BYTE_IDENTICAL`、裸 `User.Get`/`WithUser()`/`WithUploader()` 哨兵 0。详见 `test-coverage-matrix.md` 与 `release-gates.md` r109 记录。
+
+## QA-0351 — 知识文章作者名富化未限定租户，读面跨租身份泄漏（P1，读面跨租身份泄漏）
+
+- **严重程度**：P1（P0-04 租户数据边界 + 「API 200 但返回他租身份」；不破坏数据正确性，但把另一租户的自然人姓名暴露给本租用户）。
+- **影响范围**：`itsm-backend/handlers/knowledge/repository_impl.go` 的 `userDisplayNames`，共 6 处调用点，覆盖知识域三处读面：`Get`（详情）、`List`（列表）、`ListVersions` / `GetVersion`（版本历史）。对应接口 `GET /api/v1/knowledge/articles/:id`、`GET /api/v1/knowledge/articles`、`GET /api/v1/knowledge/articles/:id/versions`。
+- **复现步骤**：① 建租户 A 与租户 B，B 下有用户 `victim`（姓名如「他租机密姓名」）；② 在 A 下造一篇知识文章，`author_id` 指�� B 的 `victim`（历史脏数据：跨租导入 / 数据修复遗留；`author_id` 是无 FK edge 的裸整数字段，只保证用户存在、不保证与文章同租）；③ 以 A 的身份 `GET /api/v1/knowledge/articles/:id`；④ 修复前响应的 `authorName` 回显「他租机密姓名」；⑤ 列表与版本历史读面同样回显。
+- **根因**：`userDisplayNames` 原实现是 `r.client.User.Query().Where(user.IDIn(ids...)).All(ctx)`——**只有 ID 谓词，没有租户谓词**。与 `handlers/ticket_comment`（`WithUser()` 未加租户谓词、兜底反查用裸 `User.Get`）、`handlers/ticket_attachment` 完全同构（该族已由 PR #327 / QA-0350 修复，**知识域未被覆盖**）。
+- **写入路径核查（已确认无缺口）**：`dto.CreateKnowledgeArticleRequest` **不含** `authorId`，handler 由认证上下文注入 `AuthorID: userID`；`UpdateKnowledgeArticleRequest` 同样不含 `authorId`；版本表 `author_id` 取自文章的 `AuthorID`。因此**客户端无法直接写入他租作者**，残留风险仅来自历史脏数据。
+- **修复**：`userDisplayNames` 增加 `tenantID` 参数并加 `user.TenantIDEQ(tenantID)`；他租作者一律视为查不到（展示名退化为空串由前端兜底），**不回退到无租户谓词的主键查询**；`tenantID<=0`（缺租户上下文）时直接返回空映射，不猜归属。5 处调用点按所在函数的租户参数传入（`Create` 用 `a.TenantID`，其余用函数参数 `tenantID`）。
+- **涉及代码**：`itsm-backend/handlers/knowledge/repository_impl.go`（`userDisplayNames` 加租户谓词 + 5 处调用点传租户）、`itsm-backend/handlers/knowledge/author_tenant_scope_test.go`（新增）。零 schema / 迁移 / 路由 / 权限码 / API 契约 / 前端变更。
+- **回归用例（6 例，四类断言齐备）**：
+  1. **跨租负向**：`TestAuthorDisplayName_ExcludesForeignTenantAuthor`——脏数据下 `authorName` 必须为空，不得含他租用户名；
+  2. **同租正向**：`TestAuthorDisplayName_KeepsSameTenantAuthor`——同租作者名必须回填为「本租作者」（防「一律清空」的假修复）；
+  3. **列表读面负向 + 正控制**：`TestAuthorDisplayName_ListExcludesForeignTenantAuthor`——批量富化不得让一个他租作者污染整页，且本租作者仍须出现；
+  4. **无副作用断言**：`TestAuthorDisplayName_ReadHasNoSideEffect`——读文章前后文章数与用户数不变（纯读）；
+  5. **历史脏数据不被静默改写**：`TestForeignTenantAuthorRowIsNotMutated`——读面不得改写存量 `author_id`，他租用户记录本身必须完好（不做无审计的破坏性「清理」）；
+  6. **版本历史读面负向**：`TestAuthorDisplayName_VersionListExcludesForeignTenantAuthor`——版本表无 `tenant_id`（租户经 `article_id` 间接确定），该路径同样必须收窄。
+- **验收证据**：修复后 6/6 绿；**反向中和**（移除 `user.TenantIDEQ(tenantID)` 谓词并保持可编译）后 3 例负例精确红（「他租作者姓名不得回显」「列表读面不得回显」「版本列表不得回显」）、3 例正控制仍绿，判别力独立；`cp` + `cmp` 逐字恢复（`BYTE_IDENTICAL`）、哨兵计数 0；`go test ./handlers/knowledge/ -count=1` 整包绿；`go test ./internal/layering/` 棘轮绿（新增测试在 handlers 域下，不计入 `shared_services_go_files` 棘轮）；`go vet` 零输出；整目录 `gofumpt -l .` 对本次两个文件零漂移。
+
+## QA-0360 — DB 断开时登录返回「用户名或密码错误」（P2，V5.2 r121 已修）
+
+- **复核基准**：`origin/main@8f6f90c11`（2026-12-19）。本条为 r121 对本缺陷的复核与修复记录；r117 文档分支（PR #326）已有 QA-0360 登记，合并时保留双方。
+- **影响范围**：`POST /api/v1/auth/login`。`handlers/common/service.go` 的 `Login` 把三类 DB 查询错误（tenantCode 解析 `First`、用户名全库 `All`、指定租户 `Only`）**一律**折叠成 `invalid credentials` → handler 返回 401「用户名或密码错误」。
+- **复现步骤**：① 建好租户+用户；② `client.Close()` 关闭底层 DB（模拟连接断开，查询返回驱动错误 `sql: database is closed`，非 `ent.NotFoundError`）；③ 调登录 → 当前返回 401「用户名或密码错误」，而非 503。
+- **根因**：把「基础设施故障」与「凭证缺失」合并成同一错误分支。真实数据库宕机被伪装成撞库/输错密码，运维无法从响应区分，掩盖根因；前端也不会进入「服务不可用」处理路径。
+- **涉及代码**：`itsm-backend/handlers/common/service.go`（哨兵 `ErrAuthInfrastructure` + 三处 `ent.IsNotFound` 区分）、`itsm-backend/handlers/common/handler.go`（503 分支 + 安全文案）、`itsm-backend/handlers/common/login_infra_error_test.go`（新增）。零 schema / 迁移 / 路由 / 权限码 / API 契约 / 前端变更。
+- **修复**：保留 {NotFound/密码错/账户锁定}→401 防枚举不变；{连接断开/驱动错误}→包装 `ErrAuthInfrastructure` → handler 返回 503（业务码 5003）+ 安全文案「认证服务暂时不可用，请稍后重试」，原始错误只进服务端日志（不触发 error-leak 棘轮）。
+- **验收证据**：红前置两路径精确红（401 而非 503）、负控制（用户不存在仍 401）PASS；绿后置 6 例全 PASS；两路反向验证（handler 503 分支 / service tenantCode 区分）各自精确红，判别力独立，`cp`+`cmp` 逐字恢复；`go test ./handlers/common/ ./tests/contract/ ./internal/layering/` 全绿；vet / gofumpt v0.7.0 / diff --check 净。详见 `docs/audit/product-audit.md` §34。
 
 ## QA-0367 — 变更实施后审查未记录审查人，二次写入失败半提交（P1，审计证据链断裂 / API 假成功）
 
@@ -13,12 +799,12 @@
 - **回归用例**：并入既有 `handlers/change/pir_service_test.go` 两例——`TestCreatePIR_PersistsReviewerIdentity`（响应与数据库双重断言审查人）与 `TestCreatePIR_OptionalFieldsSurviveFailedSecondWrite`（ent hook 注入 UPDATE 失败，断言不 panic、不误报成功、全部可选字段落库）。
 - **验收证据**：修复前精确红（`expected 7, actual 0` 两处；第二例 nil-pointer panic）；反向注入移除 `SetReviewerID`（`MATCH_COUNT=1`）与恢复二次写入吞错（各 `MATCH_COUNT=1`）分别再红，`cp`+`cmp` 逐字恢复 `BYTE_IDENTICAL`；修复后 4/4 PIR 用例绿。详见 `test-coverage-matrix.md` r126 节与 `release-gates.md` r126 记录。
 
-## QA-0360 — DB 断开时登录返回「用户名或密码错误」（P2，V5.2 r121 已修）
+## QA-0370 — 工单通知列表收件人富化跨租身份泄漏（P1，P0-04）
 
-- **复核基准**：`origin/main@8f6f90c11`（2026-12-19）。本条为 r121 对本缺陷的复核与修复记录；r117 文档分支（PR #326）已有 QA-0360 登记，合并时保留双方。
-- **影响范围**：`POST /api/v1/auth/login`。`handlers/common/service.go` 的 `Login` 把三类 DB 查询错误（tenantCode 解析 `First`、用户名全库 `All`、指定租户 `Only`）**一律**折叠成 `invalid credentials` → handler 返回 401「用户名或密码错误」。
-- **复现步骤**：① 建好租户+用户；② `client.Close()` 关闭底层 DB（模拟连接断开，查询返回驱动错误 `sql: database is closed`，非 `ent.NotFoundError`）；③ 调登录 → 当前返回 401「用户名或密码错误」，而非 503。
-- **根因**：把「基础设施故障」与「凭证缺失」合并成同一错误分支。真实数据库宕机被伪装成撞库/输错密码，运维无法从响应区分，掩盖根因；前端也不会进入「服务不可用」处理路径。
-- **涉及代码**：`itsm-backend/handlers/common/service.go`（哨兵 `ErrAuthInfrastructure` + 三处 `ent.IsNotFound` 区分）、`itsm-backend/handlers/common/handler.go`（503 分支 + 安全文案）、`itsm-backend/handlers/common/login_infra_error_test.go`（新增）。零 schema / 迁移 / 路由 / 权限码 / API 契约 / 前端变更。
-- **修复**：保留 {NotFound/密码错/账户锁定}→401 防枚举不变；{连接断开/驱动错误}→包装 `ErrAuthInfrastructure` → handler 返回 503（业务码 5003）+ 安全文案「认证服务暂时不可用，请稍后重试」，原始错误只进服务端日志（不触发 error-leak 棘轮）。
-- **验收证据**：红前置两路径精确红（401 而非 503）、负控制（用户不存在仍 401）PASS；绿后置 6 例全 PASS；两路反向验证（handler 503 分支 / service tenantCode 区分）各自精确红，判别力独立，`cp`+`cmp` 逐字恢复；`go test ./handlers/common/ ./tests/contract/ ./internal/layering/` 全绿；vet / gofumpt v0.7.0 / diff --check 净。详见 `docs/audit/product-audit.md` §34。
+- **影响范围**：`GET /api/v1/tickets/:id/notifications` 全量读者（含管理角色）。读面跨租身份泄漏同族第七例（QA-0346/0350/0351/0352/0368/0369 之后）。
+- **复现步骤**：租户 A 的通知行 `user_id` 指向租户 B 用户（历史脏引用；FK 只保证存在、不保证同租）→ 以租户 A 管理角色请求该工单通知列表 → API 200，`user` 字段回显他租 `Username/Name/Email/Role/Department/TenantID`。
+- **根因**：`internal/services/ticket_notification_service.go::ListTicketNotifications` 主查询 `TicketID + TenantID + 行级可见性` 正确，但收件人富化用无谓词 `WithUser()` 与兜底 `User.Get(ctx, userID)`；`ticket_notification.user_id` 是 edge 上的裸整数字段，FK 不约束租户。`dto.ToTicketNotificationResponse` 把 `UserInfo` 整包下发，故泄漏姓名/邮箱/租户号。
+- **涉及代码**：`itsm-backend/internal/services/ticket_notification_service.go`（两处富化）；测试并入 `internal/services/ticket_notification_tx_test.go`。零 schema / 迁移 / 路由 / 权限码 / API 契约 / 前端变更。
+- **修复**：`WithUser(func(q *ent.UserQuery){ q.Where(user.TenantID(tenantID)) })`；兜底改 `User.Query().Where(user.ID(id), user.TenantID(tenantID)).Only(ctx)`，查不到留空 + Warn，绝不回退裸主键查询。行级可见性与响应字段集合不变。
+- **回归用例**：`TestListTicketNotifications_NoCrossTenantRecipientLeak`（他租姓名/邮箱/租户号三重断言 + 同租正控制）。
+- **验收证据**：V6.5 r130 修复前精确红（`"&{ID:3 Username:LEAK-Stranger-B ... TenantID:2}" should not contain "LEAK-Stranger-B"`，API 200）；两路反向注入（只摘 `WithUser` 谓词 / 只把兜底退回裸 `Get`，各 `MATCH_COUNT=1` 可编译）各自精确红、判别力独立；`cp`+`cmp` 逐字恢复 BYTE_IDENTICAL（SHA256 `cc106fa32dcd3c4b09ce3836794bafc1fb5cbffdc2d4457ae2b5fdc141eda83e`），生产代码裸 `User.Get(ctx, notification.UserID)` / 无谓词 `WithUser()` 哨兵 0。详见 `output/v65-r130-commercial-quality-report.md`。
