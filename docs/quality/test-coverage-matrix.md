@@ -4,6 +4,17 @@
 >
 > 「有测试文件」≠「测试通过」≠「证明真实业务闭环」。本表区分**存量规模**与**本轮执行**。
 
+## r127（2026-12-19）QA-0368 发布详情跨租姓名富化判别用例
+
+| 项 | 类型 | 结论 | 证据 |
+|:---|:---|:---|:---|
+| `TestGetReleaseByID_NoCrossTenantNameLeak` | Go 单测（真实 ent + SQLite `cache=shared&_fk=1`） | 修复前**精确红**：`Should be empty, but was LEAK-Stranger-B`（createdByName）；同租正控制绿 | 隔离树 `/private/tmp/itsm-r127-release-tenant`，基线 `origin/main@8f6f90c11` |
+| 反向注入：移除 `scopedReleaseUser` 的 `user.TenantIDEQ(tenantID)`（`MATCH_COUNT=1`，可编译） | 判别性回归 | **精确红**，逐字复现修复前泄漏 | 恢复 `cp`+`cmp` BYTE_IDENTICAL（sha `85d0a198…`），哨兵 0 |
+| 修复后目标用例 | Go 单测 | **PASS**（0.08s），同租 `OWN-Name-A` 正常富化 | `go test ./internal/services -run TestGetReleaseByID_NoCrossTenantNameLeak -count=1 -v` |
+| 修复后整包 | Go 单测 | 见下方门禁节 | `go test ./internal/services -count=1` |
+
+并入既有 `release_reference_tenant_test.go`（不新建文件，C.6.4 产物面 388 不变）。未执行：真实 PostgreSQL、浏览器 E2E、场景 A–G 全链路（无授权隔离栈，不标记通过）。
+
 ## 1. 存量测试资产
 
 | 层级 | 数量/入口 | 覆盖范围 | 证据 |

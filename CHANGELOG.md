@@ -1,5 +1,7 @@
 ## [Unreleased]
 
+- **Fix（发布单创建人/负责人姓名富化跨租身份泄漏，QA-0368 / V5.3 r127）**：发布详情的 `createdByName`/`ownerName` 走裸 `User.Get(ctx, id)` 按主键反查，而 `created_by`/`owner_id` 是指向 User 主键的裸整数字段（只保证用户存在、不保证与发布单同租）。历史跨租写入、主键复用或身份上下文错配可留下「发布单属 A 租、引用用户属 B 租」的脏数据，同租读者读取发布详情即看到他租用户姓名（API 200）。统一收敛到 `scopedReleaseUser`：`User.Query().Where(ID, 请求租户).Only`，查不到（跨租/已删除）留空并告警；`GetReleaseByID` 两处与 `CreateRelease` 创建人一处共用同一判据。裸 ID 口径与响应字段集合不变（`ownerName` 仍 `omitempty` 语义），零 schema / 迁移 / 路由 / 权限码 / API 契约 / 前端变更。
+
 - 修复知识搜索命中后页面仍报错、历史事件误链到知识文章的问题。`POST /api/v1/ai/rag/search` 统一使用 `objectType` 和 `searchType`。历史事件检索还需 `incident:read`，详见[升级指南](./UPGRADE.md)。
 
 - AI 助手续写前验证会话归属。工具复核沿用审批队列的可见范围，审批必须明确传布尔值。流式问答只允许调用本轮提供的工具，异常中断后保留已收到的文字并提示核查，避免自动重放。
