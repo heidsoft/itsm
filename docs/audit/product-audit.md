@@ -1280,3 +1280,52 @@ v1.6.73 当时的 PR #213 commit body 已写明「缺的只是『发版时重新
 - 测试报告：红前置/绿后置/反向验证/相关套件/vet/gofumpt/layering 全 PASS；真实 PG / Playwright **NOT_RUN**（零 schema/迁移，单测用 enttest SQLite 已覆盖富化边界，部署需授权）。
 - 安全检查：未触碰凭据/secrets；`git diff --check` 净；敏感扫描 0。
 - 未闭合/下一轮：①本 PR 人工审查；②#360/#361/#362 人工审批；③ QA-0341/0353 产品拍板；④ 场景 A–L E2E 需 prod 重建+授权。
+
+## 40. 审批中心「我的待办」assignee 富化跨租泄漏（V7.4 r143 · 自动化触发，基准 `origin/main@ca97f2577`，2026-12-20）
+
+### 40.1 阶段零：真实基线核验（先查远端事实，不读工作树主树下结论）
+- `origin/main = ca97f2577556eb7522c6bf86e4b4f56fd26fe339`（较 §38 基准 `cd024335f` 又推进：`#355` 规范收敛、`#356` 工作流实例任务查询/模板授权/AI 草稿、`#357` SLA 收件人、`#364` 变更评审组成员写路径租户谓词等已合并）。本地主树停在 `1c23e2e56` + 他人 WIP（bpmn 2 改 + 多未跟踪），全程只读未碰；隔离树 `.worktrees/r143-audit-20261220` 基于 `origin/main`（WIP=0），账本 `2026-12-20-r143-assignee-tenant`。
+- **分支保护 required checks = Lint/Build/Test/Frontend**（`gh api branches/main/protection`：`strict=false`、`reviews=0`）。main HEAD `ca97f2577` 全量 check-runs 中四项 required + GA Gate · Approved + Docs Gate + Ent drift + Version Truth 等均 success；唯一失败项 `update` 是 GitHub Actions 自动同步 job（非 required、日志仅退出码 1），**不构成交付阻塞**。
+- **开放 PR 4 个**：#367（抄送富化 QA-0378，MERGEABLE）、#362（自动化规则 creator 富化 QA-0377，CONFLICTING）、#361（飞书受指人 QA-0375，MERGEABLE）、#360（富化棘轮守卫 QA-0374，CONFLICTING），全部 fail=0、BLOCKED 仅因禁自批。开放 Issue = 0。r141-audit 会话僵死（PR #365 已合并、commits=0），按账本规则强制回收其对审计文档/changelog 的占用。
+
+### 40.2 九方向回源码独立复核（不照搬 §36–§38）
+| 方向 | 本轮核验动作 | 结论 |
+|:---|:---|:---|
+| 工单↔工作流状态机 | 工单通用更新 `handlers/ticket/service.go:306` 同事务保留完整字段集 + CAS，status-only 钩子字段丢失已由 `update_sla_symmetry_test.go` 红前置覆盖 | 已在 main，无新缺口 |
+| 变更审批并发 | `UpdateStatusCAS` + `SubmitApprovalRecordTx` 事务幂等、反自审守卫 | 已在 main（正确行为）|
+| AI 委托执行边界 | `handlers/ai` tool decision + `HasResourcePermission` + 审批 CAS（`handler.go:1373/1466`）| 已在 main |
+| **租户隔离（读面富化）** | 全仓裸 `User.Get`/`IDIn` 逐处：dashboard 富化已带 `user.TenantID`（QA-0369）、`configuration_item_service.go:74` `resolveOwner` 带 `TenantIDEQ`、`release_service.go:250` `scopedReleaseUser` 带租户谓词；**但 `internal/services/bpmn_task_service.go:381` `ListUserTaskViews` 的 assignee 姓名富化用裸 `user.IDIn(assigneeIDs...)` 无租户谓词** | **发现干净未认领 P1（见 40.3）** |
+| 通知收件人富化 | SLA 收件人 `sla_alert_service.go:599` `TenantIDEQ`+`IDIn`+`ActiveEQ`；飞书受指人 #361 在途 | 已修/已认领 |
+| SLA 时区/日历 | `LoadTenantLocation`+`ExcludeHolidays`+`extractBusinessHoursWindow`+暂停/恢复 | 已在 main |
+| 初始化幂等 | checksum + `fencing_token` + `ON CONFLICT DO UPDATE` | 已在 main |
+| 通知可靠性 | `MaxAttempts` 重试上限 + outbox 幂等键 | 已在 main |
+| 权限/菜单统一 | `super_admin` 仅主角色、tenant fail-closed、菜单单一真源 | 已在 main |
+| Ent 生成 | 无 schema 改动，无漂移 | 一致 |
+
+### 40.3 问题复现（红前置，真实执行）
+- **发现方式**：同函数同类富化横切——`ListUserTaskViews` 下方「流程定义显示名」富化带 `if req.TenantID > 0` 保护，而 assignee 富化（`:381`）裸 `user.IDIn` 无谓词；在途 4 PR 均未触及该文件、历史 backlog 未登记。
+- **缺陷**：`ListUserTaskViews` 经 `ListUserTasks` 用 `processtask.TenantID(req.TenantID)` 收窄任务（安全），但把 `process_task.assignee`（无租户约束的字符串用户 ID）解析成 `AssigneeName` 时用裸主键反查；历史跨租脏引用 / 主键复用可让本租任务的 assignee 指向他租用户 ID → 富化查询命中他租用户 → 以 API 200 回显其 `Name`/`Username`。该视图有 3 个真实 handler 入口（`handlers/bpmn/workflow.go:835/867/908`）。
+- **红前置实测**：新增 `TestListUserTaskViews_AssigneeName_NoCrossTenantLeak`（租户 A 任务的 assignee 指向租户 B 用户「Stranger-B-LEAK」+ 本租正控制）→ 修复前断言精确红：`Should not be: "Stranger-B-LEAK"`、`Should be empty, but was Stranger-B-LEAK`；本租正控制绿。证据链成立，缺陷真实。
+
+### 40.4 根因、影响范围与修复
+- **根因**：主查询已按租户收窄，但身份富化回到「按全局主键批量反查」旧习惯，与主查询租户作用域脱节；与 QA-0350/0352/0369/0373/0378 同族（读面富化跨租泄漏第 13 例）。
+- **影响范围**：仅身份标签（姓名/用户名）外泄，不篡改数值、不越权操作；涉及审批中心「我的待办/全部任务/实例节点任务」三读面。
+- **修复**：`user.IDIn(assigneeIDs...)` 叠加 `user.TenantID(req.TenantID)`，查不到（他租/已删）自然留空 fail-closed，绝不回退裸主键查询。零 schema / 迁移 / 路由 / 权限码 / API 契约 / 前端变更；C.6.4 产物面 388 不变。
+- **依赖关系**：与 #360 富化棘轮守卫同族但不同点（#360 检测 `User.Get`/eager-load，不检测本处 `IDIn` 批量反查），无冲突；与 #367/#362/#361 无文件交集。
+
+### 40.5 测试报告（PASS / FAIL / BLOCKED / NOT_RUN）
+| 项目 | 命令 | 结论 |
+|:---|:---|:---|
+| 红前置复现 | `go test ./internal/services/ -run TestListUserTaskViews_AssigneeName_NoCrossTenantLeak` | FAIL（精确红，见 40.3）|
+| 绿后置 | 同上 + `TestListUserTaskViews_ResolvesAssigneeName` | PASS |
+| 反向验证 | 中和 `user.TenantID` 谓词后重跑负例 | FAIL（精确红，判别力真实）；Edit 逐字恢复后哨兵 0、diff 仅预期 5 行 |
+| 相关测试 | `go test ./internal/services/ -run TestListUserTaskViews` | PASS |
+| layering 守卫 | `go test ./internal/layering/` | PASS |
+| 静态检查 | `go vet ./internal/services/` | PASS |
+| 真实 PG / Playwright / 部署 | — | NOT_RUN（零 schema/路由/前端变更，enttest SQLite 已覆盖跨租负例）|
+
+### 40.6 交付与未闭合
+- 业务代码仅 `internal/services/bpmn_task_service.go`（1 处谓词 + 注释）+ 回归测试并入既有 `bpmn_task_assignee_name_test.go`（不新建文件，遵守 C.6.4 棘轮）。产出：本审计 §40 + backlog QA-0379 + changelog fragment `cl-20261220-c5c162c1.yaml`。
+- 创建 PR 供人工审查（不合并/不部署/不打 tag/不迁移）；回滚点 `ca97f2577`。
+- **安全检查**：未触碰凭据/secrets；`git diff --check` 净；敏感扫描 0。
+- 未闭合/下一轮：①#360/#361/#362/#367 人工审批（读面富化族收尾，唯一交付瓶颈仍是审批非缺功能）；②#362/#360 CONFLICTING 需 rebase；③ QA-0341/0353 产品拍板；④ 场景 A–L E2E 需 prod 重建+部署授权；⑤ 读面富化跨租家族已第 13 例，建议把 `IDIn` 批量反查纳入守卫检测面（本轮不扩面，避免与 #360 冲突）。
