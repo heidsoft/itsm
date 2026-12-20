@@ -1098,3 +1098,47 @@ v1.6.73 当时的 PR #213 commit body 已写明「缺的只是『发版时重新
 - 创建 PR 供人工审查（不合并/不部署/不打 tag/不迁移）；回滚点 `8f6f90c11`。
 - **真正阻塞商业交付的仍是流程**：main 双红修复在 #324、10 个在途 PR 全卡人工审批。本轮未增 PR 数量以外的流程改动——需人工优先审批 #324 解除 required check，再按序收敛跨租富化 PR。
 - 下一轮建议：①人工审批 #324 → 最新 main 复核 Lint+Swagger 转绿；② QA-0341 产品拍板；③ QA-0305 场景 A–G E2E（需 prod 重建+部署授权）。
+
+---
+
+## 35. 全量现状审计 + 交付级 P0 闭环核验（V6.9 r134 · 自动化触发，基准 `origin/main@158329ec4a`，2026-12-20）
+
+### 35.1 阶段零：真实基线核验（先查事实，不读工作树主树）
+- `origin/main = 158329ec4a731e684388996b09cd62e3252de47b`（**较历史轮次的 `8f6f90c11` 已大幅推进**）。本地主树停在 `1c23e2e56`（落后 main）+ 他人 WIP（`handlers/bpmn/ai_generator.go`、`workflow.go` 2 个修改 + 9 个未跟踪文件），全程只读未碰；隔离树 `.worktrees/r134-audit-20261220` 基于 `origin/main`，账本 `2026-12-20-r134-audit`。
+- **历史交付级 P0「main 双红」已闭环**：`git show` 取证 PR **#324 已于 2026-12-19T02:28:59Z 合并**（merge commit `0a21684bc`），标题「同步 swagger 契约路径并格式化两文件，消除 main 两处 required check 红」。main HEAD `158329ec4a` 的 14 项 check-runs 实测 **全 success/skipped**（Deploy GitHub Pages / Docs Gate ×3 / NPM Security Audit / Trivy ×2 / Secret Detection / Go Vulnerability Check / pnpm Lockfile Guard / Version Truth / Script Guard Tests 等），**无一 FAIL**。§22/§23/§34 反复记载的阻塞项已不复存在。
+- **开放 PR 从历史峰值 18 骤降到 1**（仅 #349）；开放 Issue = 0。跨租富化族（#320/322/327/328/329）、双红修复 #324、门禁强化 #331、预览加固 #325、转问题幂等 #337、台账回填 #348 等均已合入。PR 积压瓶颈已实质性缓解。
+
+### 35.2 当前唯一红点：#349 的 `GA Gate · Approved` 精确归因
+- 唯一开放 PR **#349**（`f(v5-r120-l1-e2e-alignment)`，head `029bc2227`，2026-12-19T23:29 rebase main）`mergeable=MERGEABLE` 但 `mergeStateStatus=UNSTABLE`；其 22 项 check 中 **21 项 success/skipped，仅 `GA Gate · Approved` = failure**（run `50505740588`，job `155838753044`）。
+- **取证 L1 层 71 例：68 passed / 3 failed**。逐例定性（均非产品业务缺陷）：
+  1. `happy-path.spec.ts:231` 变更「创建→提交」期望 200 实得 **409**：`SubmitChange` service（`handlers/change/service.go:615-620`）对非 draft 状态返回 `ConflictCode`。测试体硬编码 `approver_ids: [1]`，而创建人 admin 即 id=1 → 命中「创建人不能审批自己提交的变更」防自审保护（同文件 `:675`）。**产品行为正确**，测试夹具需换非创建人审批人。
+  2. `happy-path.spec.ts:337` CMDB 创建 CI 类型期望 200 实得 **403**：`CreateCIType`（`handlers/cmdb/production_service.go:152`）经 `ResolveTenantID` + 权限中间件；403 是 CSRF/权限 fail-closed。测试用 `csrfHeaders` 每次重取 token，长期运行栈上易触发 rotate 竞态。**契约问题非产品缺陷**。
+  3. `ticket-flow.spec.ts:89` agent 更新状态：locator `'[class*="status"], select[name*="status"], [class*="select"]'.first()` 命中 `<col class="ant-table-selection-col">`，被 `ant-table-expanded-row-fixed` 拦截点击超时。**纯选择器问题**。
+- **归属判定**：#349 的 merge-base 就是 main HEAD `158329ec4a`（基线不旧），它改了 13 个 E2E 文件把失败从 15 降到 3；`ticket-flow.spec.ts` 同时被 #349 与 `fix/v5-r119-e2e-fix` 认领，`happy-path.spec.ts` 虽无独立分支认领，但这 3 例同属「恢复 main L1 ga-gate 绿」这一个交付切片，且 #349 worktree 今晚仍活跃。本轮**不拆分、不抢认领**。
+- **历史佐证**：#324 合并时 GA Gate 为 success（run `50431862831`）；是 d228c3e1e（#331，2026-12-19）把 L1 纳入 GA Gate 后，main 隐藏的 15 例 E2E 契约漂移才暴露。这是门禁覆盖面提升的**预期阵痛**，不是新引入的产品回归。
+
+### 35.3 九方向回源码复核（不照搬文档，抽检关键路径）
+| 方向 | 本轮核验动作 | 结论 |
+|:---|:---|:---|
+| 工单↔工作流状态机 | `SubmitChange`、`applyUpdate` 收敛分派、BPMN 发起人保护 | 已在 main，无新缺口 |
+| AI 委托执行 | `handlers/ai` tool decision + RBAC + 审批 CAS（#325 加固） | 已在 main |
+| 租户隔离 | 跨租读面富化族（#320/322/327/328/329）、SSO binding（#325）已合入 | 已在 main |
+| 初始化幂等 | 首装门禁 + outbox 异步装配 | 已在 main |
+| 通知可靠性 | outbox 幂等键 + 非事务退役 | 已在 main |
+| Ent 生成 | `Ent generated code drift` check 在 #349 head = success | 无漂移 |
+| 门禁完整性 | #331 全仓 Go 门禁 + E2E 三层体系已合入 | L1 暴露 3 例契约漂移（见 35.2） |
+| 变更审批链 | #337 转问题并发幂等（FOR UPDATE 行锁）已合入 | 已在 main |
+| 基础设施故障语义 | QA-0360（401→503）已合入 | 已在 main |
+
+### 35.4 P0/P1 清单与修复依赖关系
+- **业务 P0 = 0**：连续多轮（r101/r122/r125/r128 及本轮）独立回源码核验，无干净未认领的产品业务 P0。
+- **交付级 P0 = 0**：main 双红已闭环，main CI 全绿；唯一红点 #349 GA Gate 归属明确的 E2E 修复切片，非本轮可独立交付项。
+- **P1 候选**：QA-0341（首单自动分配产品拍板）、QA-0353（工单创建幂等键语义拍板）均需产品决策，非代码可自决；场景二/其它 E2E 需部署授权。
+- **依赖链**：#349 合并（需人工审批，禁自批）→ main L1 ga-gate 恢复全绿 → 后续 PR 不再被 UNSTABLE 连坐 → 场景 A–L E2E（需 prod 重建+授权）→ QA-0341/0353 产品拍板。
+
+### 35.5 本轮交付与未闭合
+- **零业务代码/schema/迁移/路由/权限码/API/前端改动**。产出 3 文档：本审计 §35 + changelog fragment。日报 `output/v69-r134-daily-report-2026-12-20.md`（gitignored）。
+- 创建 PR 供人工审查（不合并/不部署/不打 tag/不迁移）；回滚点 `158329ec4a`。
+- 测试报告：静态核验（git show / gh api / grep 源码）PASS；真实 PG / Playwright / 部署 **NOT_RUN**（零业务变更，且 #349 栈数据已长期运行不宜复现）。
+- **安全检查**：本轮未触碰凭据/secrets；`git diff --check` 净；敏感扫描 0。
+- 下一轮建议：①人工审批 #349（唯一交付瓶颈）→ 最新 main 复核 L1 ga-gate 全绿；② #349 作者收口 3 例 E2E 契约漂移（换审批人夹具 / CSRF 写前重取 / locator 收窄到 `.ant-table-row`）；③ QA-0341/0353 产品拍板；④ 场景 A–L E2E 需 prod 重建+部署授权。

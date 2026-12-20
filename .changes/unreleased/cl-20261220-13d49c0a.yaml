@@ -1,0 +1,11 @@
+kind: Internal
+body: |-
+    全量现状审计：核验历史交付级 P0「main 双红」已随 PR #324 闭环，main HEAD 14 项 CI check 全绿、开放 PR 由 18 降至 1；精确归因唯一开放 PR #349 的 GA Gate 3 例 E2E 残留（变更 409 防自审保护 / CMDB 403 CSRF fail-closed / ticket-flow locator 选择器）均为测试契约问题、非产品缺陷，归属 #349 修复切片。本轮业务 P0=0、交付级 P0=0，无干净未认领缺陷，未做业务代码改动。
+time: 2026-12-20T00:15:00+08:00
+custom:
+    Breaking: "false"
+    Domain: "docs"
+    ID: "cl-20261220-13d49c0a"
+    PR: "TBD"
+    QA: "N/A"
+    Upgrade: ""
