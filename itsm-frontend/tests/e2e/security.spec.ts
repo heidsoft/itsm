@@ -10,13 +10,19 @@ test.describe('Security - 浏览器侧安全验证', () => {
     const user = await uiCredentials('user1');
     await loginAndReturn(page, user.username, user.password);
     await page.goto('/admin/users');
-    await page.waitForLoadState('networkidle');
 
-    const forbidden = page.locator(
-      'text=403, text=Forbidden, text=无权限, text=Access Denied, .ant-result-403, .ant-alert-error'
-    );
-    const blocked = !page.url().includes('/admin/users') || (await forbidden.count()) > 0;
-    expect(blocked).toBeTruthy();
+    // 403 结果页由 (main) 布局的会话探测 + 权限校验客户端渲染，networkidle
+    // 可能早于它出现（CI 首跑实测竞态：URL 未变且 403 UI 未渲染即断言）。
+    // 改为轮询等待「403 结果组件或无权限文案」出现——出现即说明前端/后端
+    // 双层都拒绝了对 admin 页的未授权访问。CSS 与 text 引擎必须分开写：
+    // 混在同一个 selector 字符串里会报 CSS 解析错。
+    const forbiddenIndicator = page
+      .locator('.ant-result-403, .ant-result')
+      .or(page.getByText('无权限'))
+      .or(page.getByText('Forbidden'))
+      .or(page.getByText('Access Denied'))
+      .first();
+    await expect(forbiddenIndicator).toBeVisible({ timeout: 15000 });
   });
 
   test('XSS payload should not execute when rendered in ticket detail', async ({ page }) => {

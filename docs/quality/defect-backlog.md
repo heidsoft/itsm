@@ -882,3 +882,11 @@ fix(incident): keep business recovery confirmation retryable)
 - **验收证据**：修复前精确红（`Should be empty, but was LEAK-Rater-Stranger-B`，API 200）；反向注入恢复裸 `User.Get`（`MATCH_COUNT=1`，可编译）→ 同一负例精确红；`cp` + `cmp` 逐字恢复（`BYTE_IDENTICAL`，SHA256 `ef3f85d6...`，哨兵计数 0）后整包 `go test ./handlers/ticket_rating -count=1` EXIT=0（0.679s）。
 
 > r104 更新：本轮基于 `origin/main@82299467c`，修复 QA-0346（评分统计读面跨租户姓名泄漏）。
+
+## QA-0365 — flow-9 跨租隔离断言前提不成立：夹具同租户，「必须被拒」断言在同租户对上假红（P1，测试有效性）
+
+- **影响范围**：`itsm-frontend/tests/e2e/flows/flow-9-tenant-isolation.spec.ts`（T074/T075）。夹具 `tenant1admin`/`user1`/`admin` 全部由 default 租户管理员经 `provisionRoleUser` 供给（无 tenantId 参数）——「跨租户 GET/UPDATE/DELETE 必须拒绝」「LIST 必须按 tenant 过滤」在同租户对上前提不成立：返回 200 是正确行为而非产品泄漏（CI 首跑 L1 实测 T074 断言 `user1 GET tenant1admin 工单必须被拒绝，实际状态: 200`、T075 断言 `admin 列表不应包含 user1 的工单`双双假红）。
+- **根因**：测试夹具结构缺陷。产品侧租户隔离未见缺陷（工单读/写/列表均带租户谓词），但 E2E 层缺少真跨租户夹具，隔离断言从未真正执行过。
+- **修复（V5.2 r119，2026-12-19）**：新增真跨租户夹具 `provisionCrossTenantAdmin`——管理员 API 新建独立租户（`e2e_t2_` 前缀唯一 code），并在该租户内建 super_admin（走 `req.Role` 内置码主角色路径，Rank 同秩放行；新租户 roles 行由基线安装 outbox 命令异步生成且 roles API 按调用者租户收敛，普通角色用户夹具既拿不到 roleIds 也无法轮询就绪，super_admin 不依赖 user_roles 边，无需等待）。`tenant2admin` 并入 fixtures/auth.ts 角色夹具（缓存复用机制不变）。T074/T075 改用 `admin`/`tenant2admin` 真跨租户对重写，断言语义不变（跨租 GET/UPDATE/DELETE 仍必须 403/404、LIST 仍必须按租户过滤、响应体仍不得泄露他租标题），未放宽任何断言。
+- **副作用契约**：夹具租户为 active 态（中间件对非 active 租户 JWT 全拒，租户须可用），使栈内活跃租户数 >1，自助注册按后端契约 fail-closed（`AuthService.Register` 多活跃租户返回 5003「暂未开放」）。register.spec 相应改为按注册响应分支断言两份真实契约：开放态走完整注册→登录旅程；fail-closed 态断言 503+文案+账号不创建，登录半程由 seed 管理员覆盖。两分支均为真实产品行为断言，无跳过。
+- **验收证据**：L1 门禁由 15 failed/56 passed 收敛至 0 failed（CI 复跑验证）；T074/T075 修复前精确红（CI run 50481112646 日志）、修复后绿（同门禁复跑）。

@@ -30,6 +30,7 @@ import {
   getFixtureUser,
   isolatedBaseURL,
   openSession,
+  provisionCrossTenantAdmin,
   provisionRoleUser,
   RateLimitedError,
   storeFixtureUser,
@@ -44,6 +45,8 @@ const ROLE_FIXTURES = {
   engineer1: { role: 'technician', usernamePrefix: 'e2e_eng' },
   manager1: { role: 'manager', usernamePrefix: 'e2e_mgr' },
   tenant1admin: { role: 'admin', usernamePrefix: 'e2e_t1admin' },
+  // 真跨租户夹具（QA-0365）：独立租户 + 租户内 super_admin，供 flow-9 等隔离断言用。
+  tenant2admin: { role: 'super_admin', usernamePrefix: 'e2e_t2admin', crossTenant: true },
 } as const;
 
 export type TestRole = keyof typeof ROLE_FIXTURES;
@@ -87,6 +90,18 @@ async function openRoleSession(role: Exclude<TestRole, 'admin'>): Promise<APIReq
     }
 
     const controller = await adminSession();
+    // 真跨租户夹具走独立供给路径：新租户 + 租户内 super_admin（见 harness 注释）。
+    if ('crossTenant' in spec && spec.crossTenant) {
+      const provisioned = await provisionCrossTenantAdmin(controller);
+      storeFixtureUser(role, {
+        username: provisioned.username,
+        password: provisioned.password,
+        roleCode: provisioned.roleCode,
+        tenantId: provisioned.tenantId,
+        tenantCode: provisioned.tenantCode,
+      });
+      return openSession(provisioned.username, provisioned.password);
+    }
     const provisioned = await provisionRoleUser(controller, spec.role, spec.usernamePrefix);
     storeFixtureUser(role, {
       username: provisioned.username,
