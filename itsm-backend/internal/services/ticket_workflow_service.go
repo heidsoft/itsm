@@ -551,7 +551,7 @@ func (s *TicketWorkflowService) ListMyCCRecords(ctx context.Context, userID, ten
 	if err != nil {
 		return nil, fmt.Errorf("查询我的抄送失败: %w", err)
 	}
-	return s.buildCCListResponse(ctx, records)
+	return s.buildCCListResponse(ctx, records, tenantID)
 }
 
 // ListTicketCCRecords 查询单个工单抄送记录
@@ -571,7 +571,7 @@ func (s *TicketWorkflowService) ListTicketCCRecords(ctx context.Context, ticketI
 	if err != nil {
 		return nil, fmt.Errorf("查询工单抄送记录失败: %w", err)
 	}
-	return s.buildCCListResponse(ctx, records)
+	return s.buildCCListResponse(ctx, records, tenantID)
 }
 
 // bpmnFirstMode 返回是否启用 BPMN 优先审批模式。
@@ -2080,7 +2080,7 @@ func (s *TicketWorkflowService) createCCNotifications(ctx context.Context, tk *e
 	}
 }
 
-func (s *TicketWorkflowService) buildCCListResponse(ctx context.Context, records []*ent.TicketCC) (*dto.TicketCCListResponse, error) {
+func (s *TicketWorkflowService) buildCCListResponse(ctx context.Context, records []*ent.TicketCC, tenantID int) (*dto.TicketCCListResponse, error) {
 	response := &dto.TicketCCListResponse{
 		Items: make([]dto.TicketCCRecordResponse, 0, len(records)),
 		Total: len(records),
@@ -2096,11 +2096,19 @@ func (s *TicketWorkflowService) buildCCListResponse(ctx context.Context, records
 		userIDs = append(userIDs, record.UserID, record.AddedBy)
 	}
 
-	tickets, err := s.client.Ticket.Query().Where(ticket.IDIn(uniqueInts(ticketIDs)...)).All(ctx)
+	// 富化查询必须按当前租户收窄：TicketCC.user_id/added_by 是指向 User 主键的裸 FK，
+	// schema 无 edge、无租户约束；历史脏数据/迁移/MSP 场景可能留下「本租户 CC 记录
+	// 指向异租户用户/工单」。若用裸 IDIn 富化，会回显异租户身份（用户名/邮箱/角色/部门）
+	// 与异租户工单标题，构成读面跨租身份泄漏。查不到时映射留空（fail-closed）。
+	tickets, err := s.client.Ticket.Query().Where(
+		ticket.IDIn(uniqueInts(ticketIDs)...), ticket.TenantID(tenantID),
+	).All(ctx)
 	if err != nil {
 		return nil, fmt.Errorf("查询抄送工单信息失败: %w", err)
 	}
-	users, err := s.client.User.Query().Where(user.IDIn(uniqueInts(userIDs)...)).All(ctx)
+	users, err := s.client.User.Query().Where(
+		user.IDIn(uniqueInts(userIDs)...), user.TenantID(tenantID),
+	).All(ctx)
 	if err != nil {
 		return nil, fmt.Errorf("查询抄送用户信息失败: %w", err)
 	}

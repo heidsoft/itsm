@@ -926,3 +926,15 @@ fix(incident): keep business recovery confirmation retryable)
 - **回归用例**：`TestRemoveMemberWriteCarriesTenantScope`、`TestUpdateMemberWriteCarriesTenantScope`（ent Query 拦截器在校验读后精确注入归属迁移，断言返回 error 且他租行仍在、字段未被改写）+ `TestWriteGuardSameTenantStillSucceeds`（本租正控制，防「一律拒绝」伪修复）。
 - **验收证据**：修复前两负例精确红（日志 `Change review member removed/updated` + `An error is expected but got nil`）、正控制绿；两路反向注入分别摘掉 DELETE/UPDATE 谓词（`MATCH_COUNT=1`，可编译）各精确红且另一例仍绿；`cp`+`cmp` 逐字恢复 BYTE_IDENTICAL，SHA256 `929cb1c32d25e19d1650249344866c271a0563e4af4da13c6923f3c48674cd47`；修复后定点 3/3、整包 `go test ./handlers/change_review -count=1` EXIT=0。详见 `test-coverage-matrix.md` §r141 与 `output/v613-r141-commercial-quality-report.md`。
 - **未闭合**：两租户 IDOR 全矩阵因 1 个真实 PG DSN 用例 SKIP 而 fail-closed 判 FAIL（非产品缺陷）；Playwright E2E / 场景 A–G 未执行。Gate 4 仅补本写面单点。
+
+## QA-0378 — 抄送列表读面富化跨租身份泄漏（P1，P0-04 租户隔离）
+
+- **严重程度**：P1（P0-04 租户数据边界；HTTP 200 但回显异租户用户身份与工单信息）。
+- **影响范围**：`GET /api/v1/tickets/cc/my`、`GET /api/v1/tickets/:id/cc` 的 `user`/`addedBy` 富化字段（username/fullName/email/role/department）与工单标题/编号/状态/优先级。
+- **复现步骤**：① 建租户 A/B，在 B 下建陌生人用户（username=`cc-leak-stranger-b`、role=`super_admin`、department=`B-SECRET-DEPT`）；② 建 tenant A 工单与 readerA，插入一条 `tenant_id=A`、`user_id=readerA`、`added_by=陌生人B` 的 CC 记录（模拟脏数据/迁移/MSP 场景）；③ 以 readerA 调 `ListMyCCRecords` → 修复前 `addedBy` 回显陌生人 B 的 5 个身份字段。
+- **根因**：`buildCCListResponse` 用裸 `ticket.IDIn`/`user.IDIn` 批量富化，无租户谓词；`TicketCC.user_id`/`added_by` 是指向 User 主键的裸 FK（schema 无 edge、无租户约束）。写入路径 `CCTicket` 有同租户校验，但读面未独立 fail-closed。与同文件 `:1842` 已带 `user.TenantID` 的同类富化不一致，属遗漏。
+- **涉及代码**：仅 `itsm-backend/internal/services/ticket_workflow_service.go`（`buildCCListResponse` 加 `tenantID` 参数 + 两处查询叠加 `TenantID(tenantID)`）+ 回归 `ticket_cc_scope_test.go`（追加 1 用例）。零 schema / 迁移 / 路由 / 权限码 / API 契约 / 前端变更；C.6.4 产物面 388 不变（测试已在既有的非 `internal/services/` 顶层新文件之外追加，且 `internal/services/` 下既有测试文件不计入新增生产文件）。
+- **修复**：富化查询叠加租户谓词；异租户 FK 查不到 → `workflowUserInfoFromEnt(nil)` 返回空结构、工单字段留空（fail-closed）。
+- **回归用例**：`TestListMyCCRecords_CreatorEnrichmentScopedToTenant`（5 身份字段逐一断言不泄漏）。
+- **验收证据**：修复前 5 字段精确红（`cc-leak-stranger-b`/邮箱/`CC-STRAY-B`/`super_admin`/`B-SECRET-DEPT` 全回显）、修复后绿；中和两处租户谓词后测试重新精确红（判别力来自本修复）、`cp`+`cmp` 逐字恢复 BYTE_IDENTICAL（SHA256 `f0d327500be2f5c59110bd98f8cc8787cc7fdaf2931acd1183c8c08f49e21fd4`）；既有 CC 测试全绿；`go vet` EXIT=0、gofumpt 0 输出、`go test ./internal/layering/` 绿。详见审计 §39。
+- **未闭合**：真实 PG / Playwright E2E 未执行（零 schema/迁移，enttest SQLite 已覆盖富化边界；部署需授权）。
