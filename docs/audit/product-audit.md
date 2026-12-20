@@ -1233,7 +1233,7 @@ v1.6.73 当时的 PR #213 commit body 已写明「缺的只是『发版时重新
 
 ### 37.5 交付与未闭合
 - 改动 2 文件：`internal/services/ticket_automation_rule_service.go`、`internal/services/ticket_automation_rule_service_test.go`（追加 1 测试函数）。零生成物/路由/schema/迁移/权限码/前端变更，无需 authz-gen / swagger-gen。
-- QA-0375 登记于本审计节（**未改 `docs/quality/defect-backlog.md`**——该文件被活跃会话 r140 认领，避免冲突；合并时由集成方把 QA-0375 补入台账）。Changie 分片 `cl-20261220-<id>.yaml`（Domain=security）。
+- QA-0377 对应 [PR #362](https://github.com/heidsoft/itsm/pull/362) 和回归测试 `TestAutomationRuleCreatorTenantScope`。飞书工单同步保留 QA-0375。发布说明分片为 `cl-20261220-a138a1f3.yaml`。
 - 创建 PR 供人工审查（不合并/不部署/不打 tag/不迁移）；回滚点 `29eb9a34df`。
 - **真正阻塞商业交付的仍是流程**：#354 全绿卡人工审批（唯一交付瓶颈，合并后须在最新 main 复核 ga-gate 转绿）；其余 4 PR 待审批。本轮未因任务书措辞虚构 P0。
 - 下一轮建议：①人工审批 #354 → 最新 main 复核 ga-gate → 其余 PR 按序审查；② r139 守卫 #360 合并后，本轮消除的 4 处裸调用会使基线 23→更低，守卫只允许下降故无需改基线；③ QA-0341/0353 产品拍板；④ 场景 A–L E2E 需 prod 重建+部署授权。

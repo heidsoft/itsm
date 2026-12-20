@@ -35,25 +35,16 @@ func NewTicketAutomationRuleService(
 	}
 }
 
-// scopedCreator 在同一租户内反查创建人，单一判据收敛展示富化。
-// created_by 是指向 User 主键的裸 FK（schema 无租户约束），历史跨租脏引用或主键复用
-// 可让本租规则的 created_by 指向他租用户；展示富化必须限定请求租户，查不到即留空并告警，
-// 绝不回退到裸主键查询（避免以 API 200 回显他租 Username/Name/Email/Role）。
-func (s *TicketAutomationRuleService) scopedCreator(
-	ctx context.Context, creatorID, tenantID int,
-) *ent.User {
-	if creatorID <= 0 {
-		return nil
+// 创建和更新响应使用与列表相同的租户、软删除条件。
+func (s *TicketAutomationRuleService) scopedCreator(ctx context.Context, creatorID, tenantID int) (*ent.User, error) {
+	if creatorID <= 0 || tenantID <= 0 {
+		return nil, nil
 	}
-	u, err := s.client.User.Query().
-		Where(user.ID(creatorID), user.TenantID(tenantID)).
-		Only(ctx)
-	if err != nil {
-		s.logger.Warnw("creator not found in tenant for read-face enrichment",
-			"creator_id", creatorID, "tenant_id", tenantID, "error", err)
-		return nil
+	u, err := s.client.User.Query().Where(user.ID(creatorID), user.TenantID(tenantID), user.DeletedAtIsNil()).Only(ctx)
+	if ent.IsNotFound(err) {
+		return nil, nil
 	}
-	return u
+	return u, err
 }
 
 // SetTicketService 设置工单服务（用于依赖注入）
@@ -76,11 +67,14 @@ func (s *TicketAutomationRuleService) ListAutomationRules(
 	ctx context.Context,
 	tenantID int,
 ) ([]*dto.AutomationRuleResponse, error) {
+	if tenantID <= 0 {
+		return nil, common.NewBusinessError(common.AuthFailedCode, "缺少有效租户上下文", "")
+	}
 	rules, err := s.client.TicketAutomationRule.Query().
 		Where(ticketautomationrule.TenantID(tenantID)).
 		Order(ent.Desc(ticketautomationrule.FieldPriority)).
 		Order(ent.Desc(ticketautomationrule.FieldCreatedAt)).
-		WithCreator(func(q *ent.UserQuery) { q.Where(user.TenantID(tenantID)) }).
+		WithCreator(func(q *ent.UserQuery) { q.Where(user.TenantID(tenantID), user.DeletedAtIsNil()) }).
 		All(ctx)
 	if err != nil {
 		s.logger.Errorw("Failed to list automation rules", "error", err, "tenant_id", tenantID)
@@ -89,13 +83,7 @@ func (s *TicketAutomationRuleService) ListAutomationRules(
 
 	responses := make([]*dto.AutomationRuleResponse, 0, len(rules))
 	for _, rule := range rules {
-		var creator *ent.User
-		if rule.Edges.Creator != nil {
-			creator = rule.Edges.Creator
-		} else {
-			creator = s.scopedCreator(ctx, rule.CreatedBy, tenantID)
-		}
-		responses = append(responses, dto.ToAutomationRuleResponse(rule, creator))
+		responses = append(responses, dto.ToAutomationRuleResponse(rule, rule.Edges.Creator))
 	}
 
 	return responses, nil
@@ -106,25 +94,21 @@ func (s *TicketAutomationRuleService) GetAutomationRule(
 	ctx context.Context,
 	ruleID, tenantID int,
 ) (*dto.AutomationRuleResponse, error) {
+	if tenantID <= 0 {
+		return nil, common.NewBusinessError(common.AuthFailedCode, "缺少有效租户上下文", "")
+	}
 	rule, err := s.client.TicketAutomationRule.Query().
 		Where(
 			ticketautomationrule.ID(ruleID),
 			ticketautomationrule.TenantID(tenantID),
 		).
-		WithCreator(func(q *ent.UserQuery) { q.Where(user.TenantID(tenantID)) }).
+		WithCreator(func(q *ent.UserQuery) { q.Where(user.TenantID(tenantID), user.DeletedAtIsNil()) }).
 		Only(ctx)
 	if err != nil {
 		return nil, fmt.Errorf("automation rule not found: %w", err)
 	}
 
-	var creator *ent.User
-	if rule.Edges.Creator != nil {
-		creator = rule.Edges.Creator
-	} else {
-		creator = s.scopedCreator(ctx, rule.CreatedBy, tenantID)
-	}
-
-	return dto.ToAutomationRuleResponse(rule, creator), nil
+	return dto.ToAutomationRuleResponse(rule, rule.Edges.Creator), nil
 }
 
 // CreateAutomationRule 创建自动化规则
@@ -133,7 +117,18 @@ func (s *TicketAutomationRuleService) CreateAutomationRule(
 	req *dto.CreateAutomationRuleRequest,
 	userID, tenantID int,
 ) (*dto.AutomationRuleResponse, error) {
+	if tenantID <= 0 {
+		return nil, common.NewBusinessError(common.AuthFailedCode, "缺少有效租户上下文", "")
+	}
 	s.logger.Infow("Creating automation rule", "name", req.Name, "user_id", userID, "tenant_id", tenantID)
+
+	creator, err := s.scopedCreator(ctx, userID, tenantID)
+	if err != nil {
+		return nil, fmt.Errorf("resolve automation creator: %w", err)
+	}
+	if creator == nil || !creator.Active {
+		return nil, common.NewBusinessError(common.ForbiddenCode, "当前用户无权在此租户创建规则", "")
+	}
 
 	rule, err := s.client.TicketAutomationRule.Create().
 		SetName(req.Name).
@@ -150,7 +145,6 @@ func (s *TicketAutomationRuleService) CreateAutomationRule(
 		return nil, fmt.Errorf("failed to create automation rule: %w", err)
 	}
 
-	creator := s.scopedCreator(ctx, userID, tenantID)
 	return dto.ToAutomationRuleResponse(rule, creator), nil
 }
 
@@ -161,6 +155,9 @@ func (s *TicketAutomationRuleService) UpdateAutomationRule(
 	req *dto.UpdateAutomationRuleRequest,
 	tenantID int,
 ) (*dto.AutomationRuleResponse, error) {
+	if tenantID <= 0 {
+		return nil, common.NewBusinessError(common.AuthFailedCode, "缺少有效租户上下文", "")
+	}
 	s.logger.Infow("Updating automation rule", "rule_id", ruleID, "tenant_id", tenantID)
 
 	updateQuery := s.client.TicketAutomationRule.UpdateOneID(ruleID).
@@ -193,7 +190,10 @@ func (s *TicketAutomationRuleService) UpdateAutomationRule(
 		return nil, fmt.Errorf("failed to update automation rule: %w", err)
 	}
 
-	creator := s.scopedCreator(ctx, updatedRule.CreatedBy, tenantID)
+	creator, lookupErr := s.scopedCreator(ctx, updatedRule.CreatedBy, tenantID)
+	if lookupErr != nil {
+		s.logger.Warnw("failed to resolve creator after update", "tenant_id", tenantID, "error", lookupErr)
+	}
 	return dto.ToAutomationRuleResponse(updatedRule, creator), nil
 }
 
@@ -202,6 +202,9 @@ func (s *TicketAutomationRuleService) DeleteAutomationRule(
 	ctx context.Context,
 	ruleID, tenantID int,
 ) error {
+	if tenantID <= 0 {
+		return common.NewBusinessError(common.AuthFailedCode, "缺少有效租户上下文", "")
+	}
 	s.logger.Infow("Deleting automation rule", "rule_id", ruleID, "tenant_id", tenantID)
 
 	err := s.client.TicketAutomationRule.DeleteOneID(ruleID).
@@ -221,6 +224,9 @@ func (s *TicketAutomationRuleService) TestAutomationRule(
 	req *dto.TestAutomationRuleRequest,
 	tenantID int,
 ) (*dto.TestAutomationRuleResponse, error) {
+	if tenantID <= 0 {
+		return nil, common.NewBusinessError(common.AuthFailedCode, "缺少有效租户上下文", "")
+	}
 	s.logger.Infow("Testing automation rule", "rule_id", req.RuleID, "ticket_id", req.TicketID)
 
 	// 获取规则
