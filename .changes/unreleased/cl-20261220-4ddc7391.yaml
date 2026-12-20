@@ -1,0 +1,11 @@
+kind: Security
+body: |-
+    修复工单活动历史的跨租户身份泄漏：GET /api/v1/tickets/{id}/history 合成 commented 活动时使用裸 WithUser() 富化评论作者，历史跨租脏引用会将他租用户姓名/用户名随工单历史回显给本租客户。现按当前租户收窄 eager-load，查不到则姓名留空，本租作者照常展示。
+time: 2026-12-20T10:31:00+08:00
+custom:
+    Breaking: "false"
+    Domain: "ticket"
+    ID: "cl-20261220-4ddc7391"
+    PR: "#359"
+    QA: "QA-0373"
+    Upgrade: ""
