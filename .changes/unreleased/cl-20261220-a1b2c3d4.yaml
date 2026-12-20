@@ -1,0 +1,11 @@
+kind: Internal
+body: |-
+    使用 Go 语法树检查用户主键查询和 Ent 用户关联加载，按调用位置与表达式核对历史例外，阻止新增风险抵消已清理的旧调用。
+time: 2026-12-20T11:20:00+08:00
+custom:
+    Breaking: "false"
+    Domain: "other"
+    ID: "cl-20261220-a1b2c3d4"
+    PR: "#360"
+    QA: "QA-0374"
+    Upgrade: ""

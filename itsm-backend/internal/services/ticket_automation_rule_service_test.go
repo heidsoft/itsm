@@ -4,6 +4,9 @@ import (
 	"context"
 	"strconv"
 	"testing"
+	"time"
+
+	"itsm-backend/dto"
 
 	"itsm-backend/ent"
 	"itsm-backend/ent/auditlog"
@@ -279,4 +282,125 @@ func TestAutomationCommandHandlerEntryAppliesStateMachine(t *testing.T) {
 	after, err := client.Ticket.Get(ctx, tk.ID)
 	require.NoError(t, err)
 	assert.Equal(t, "closed", after.Status, "终态工单不得被自动化复活")
+}
+
+// TestAutomationRuleCreatorTenantScope 读面富化租户边界：
+// 自动化规则 created_by 是指向 User 主键的裸 FK（schema 无租户约束）。历史跨租脏引用
+// 或主键复用可让 tenant A 的规则 created_by 指向 tenant B 用户。列表/详情的 creator
+// 富化必须限定请求租户，绝不把他租用户身份（Username/Name/Email/Role）以 API 200 回显。
+// 同租正控制必须保留正常富化，避免「一律清空」式假修。
+// QA-0377 covers cross-tenant creator enrichment in both list and detail responses.
+func TestAutomationRuleCreatorTenantScope(t *testing.T) {
+	client, svc, ctx := setupAutomationRuleTest(t)
+	defer client.Close()
+
+	tenantA, err := createIncidentTestTenant(ctx, client, "arule-a")
+	require.NoError(t, err)
+	tenantB, err := createIncidentTestTenant(ctx, client, "arule-b")
+	require.NoError(t, err)
+
+	// 租户 B 的「陌生人」用户，带可判别身份标记。
+	stranger, err := client.User.Create().
+		SetUsername("arule_stranger_b").
+		SetEmail("arule-stranger-b@example.com").
+		SetName("LEAK-Stranger-B").
+		SetPasswordHash("hashedpassword").
+		SetRole("agent").
+		SetActive(true).
+		SetTenantID(tenantB.ID).
+		Save(ctx)
+	require.NoError(t, err)
+
+	// 租户 A 的同租用户，用于正控制。
+	owner, err := client.User.Create().
+		SetUsername("arule_owner_a").
+		SetEmail("arule-owner-a@example.com").
+		SetName("Owner-A").
+		SetPasswordHash("hashedpassword").
+		SetRole("agent").
+		SetActive(true).
+		SetTenantID(tenantA.ID).
+		Save(ctx)
+	require.NoError(t, err)
+
+	mkRule := func(name string, createdBy int) *ent.TicketAutomationRule {
+		t.Helper()
+		r, e := client.TicketAutomationRule.Create().
+			SetName(name).
+			SetPriority(1).
+			SetConditions([]map[string]interface{}{}).
+			SetActions([]map[string]interface{}{}).
+			SetIsActive(true).
+			SetCreatedBy(createdBy).
+			SetTenantID(tenantA.ID).
+			Save(ctx)
+		require.NoError(t, e)
+		return r
+	}
+
+	// 脏数据：tenant A 的规则 created_by 指向 tenant B 用户。
+	dirty := mkRule("dirty-rule", stranger.ID)
+	// 正控制：tenant A 的规则 created_by 指向同租用户。
+	clean := mkRule("clean-rule", owner.ID)
+
+	t.Run("List no cross-tenant creator identity", func(t *testing.T) {
+		list, err := svc.ListAutomationRules(ctx, tenantA.ID)
+		require.NoError(t, err)
+		byName := map[string]bool{}
+		for _, resp := range list {
+			byName[resp.Name] = true
+			if resp.Name == "dirty-rule" {
+				assert.Nil(t, resp.Creator, "跨租 creator 必须留空，不得回显他租身份")
+				if resp.Creator != nil {
+					assert.NotContains(t, resp.Creator.Name, "LEAK-Stranger-B")
+					assert.NotContains(t, resp.Creator.Email, "arule-stranger-b@example.com")
+					assert.NotContains(t, resp.Creator.Username, "arule_stranger_b")
+				}
+			}
+			if resp.Name == "clean-rule" {
+				require.NotNil(t, resp.Creator, "同租 creator 必须正常富化")
+				assert.Equal(t, "Owner-A", resp.Creator.Name)
+			}
+		}
+		assert.True(t, byName["dirty-rule"])
+		assert.True(t, byName["clean-rule"])
+	})
+
+	t.Run("Get no cross-tenant creator identity", func(t *testing.T) {
+		got, err := svc.GetAutomationRule(ctx, dirty.ID, tenantA.ID)
+		require.NoError(t, err)
+		assert.Nil(t, got.Creator, "详情跨租 creator 必须留空")
+		if got.Creator != nil {
+			assert.NotContains(t, got.Creator.Name, "LEAK-Stranger-B")
+		}
+
+		gotClean, err := svc.GetAutomationRule(ctx, clean.ID, tenantA.ID)
+		require.NoError(t, err)
+		require.NotNil(t, gotClean.Creator, "同租 creator 必须正常富化")
+		assert.Equal(t, "Owner-A", gotClean.Creator.Name)
+	})
+
+	t.Run("reject missing and foreign creators before persistence", func(t *testing.T) {
+		req := &dto.CreateAutomationRuleRequest{Name: "new-rule", Conditions: []map[string]interface{}{}, Actions: []map[string]interface{}{}}
+		before := client.TicketAutomationRule.Query().CountX(ctx)
+		for _, actor := range []int{0, stranger.ID, 999999} {
+			_, err := svc.CreateAutomationRule(ctx, req, actor, tenantA.ID)
+			assert.Error(t, err)
+		}
+		require.Equal(t, before, client.TicketAutomationRule.Query().CountX(ctx))
+		created, err := svc.CreateAutomationRule(ctx, req, owner.ID, tenantA.ID)
+		require.NoError(t, err)
+		require.NotNil(t, created.Creator)
+		require.Equal(t, owner.ID, created.Creator.ID)
+	})
+	t.Run("deleted creator never reappears", func(t *testing.T) {
+		client.User.UpdateOneID(owner.ID).SetDeletedAt(time.Now()).ExecX(ctx)
+		got, err := svc.GetAutomationRule(ctx, clean.ID, tenantA.ID)
+		require.NoError(t, err)
+		require.Nil(t, got.Creator)
+	})
+	t.Run("no tenant", func(t *testing.T) {
+		_, err := svc.ListAutomationRules(ctx, 0)
+		require.Error(t, err)
+	})
 }

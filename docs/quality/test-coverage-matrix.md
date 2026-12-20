@@ -1,5 +1,10 @@
 
 
+## QA-0377 自动化规则创建人（PR #362）
+
+在 itsm-backend 下运行 `go test ./internal/services ./handlers/automation_rule -run '^Test(AutomationRuleCreatorTenantScope|CreateAutomationRuleTenantScope)$' -count=1 -v`。
+本地组合验证通过（Gin 测试上下文、Ent、SQLite）。同租户创建成功，伪造字段不生效，跨租户及缺少租户分别返回 403 和 401 且零写入。软删除及跨租户创建人不返回身份。未验证生产认证链。
+
 ## r130 执行记录（QA-0370 工单通知收件人跨租身份泄漏）
 
 > 隔离树 `/private/tmp/itsm-r130-notif-tenant`，基线 `origin/main@1120e34f957c`（未合并、未部署）。
@@ -13,6 +18,26 @@
 | 逐字恢复 | `cp` + `cmp` vs FIXED 备份 | BYTE_IDENTICAL，SHA256 `cc106fa32dcd3c4b09ce3836794bafc1fb5cbffdc2d4457ae2b5fdc141eda83e`；裸 `User.Get(ctx, notification.UserID)` / 无谓词 `WithUser()` 哨兵 0 |
 | 包级结果 | `go test ./internal/services -count=1` | 见 `output/v65-r130-commercial-quality-report.md` |
 | 判据口径 | 真实 ent + SQLite 内存库（`cache=shared&_fk=1`），两租户 + 一工单 + 两条通知（脏引用/正控制）；admin 角色可见全量 | 未执行 Playwright / 真实 PG / 场景 A–G（无隔离栈授权） |
+
+## r139 执行记录（QA-0374 读面富化裸主键反查静态棘轮守卫）
+
+**更新（da23fc4a6）** 运行 `go test internal/layering/read_face_enrichment_scope_guard_test.go -count=1 -v` 通过。9 类关联，34 处历史例外。隔离叠加 #357、#361、#362 后旧清单失败，移除 9 处并核对两处行号后 25 处通过。
+
+### 初版历史记录（已被上述实现取代）
+
+
+> 隔离树 `/private/tmp/itsm-r139-enrichment-guard`，基线 `origin/main@29eb9a34d`（rebase 后；未合并、未部署）。
+
+| 判据 | 命令/口径 | 结果 |
+|:---|:---|:---:|
+| 守卫三例（修复后） | `go test ./internal/layering -run 'TestReadFaceEnrichment' -count=1 -v` | PASS（3/3，0.491s；全仓扫描 494 文件 / 14 命中文件 / 23 命中，基线 23） |
+| 反向注入 A | 中和 `User.Get` 正则为 `User\.Get\(NEVER`（可编译，`MATCH_COUNT=1`） | FAIL（`bare-call hits = 2, want 3`），`cp`+`cmp` 逐字恢复 BYTE_IDENTICAL |
+| 反向注入 B | 中和 `WithUser|WithUploader` 正则（可编译，`MATCH_COUNT=1`） | FAIL（`bare-call hits = 1, want 3`），`cp`+`cmp` 逐字恢复 BYTE_IDENTICAL |
+| 反向注入 C | 向 `internal/services/ticket_workflow_service.go` 追加一条真裸 `c.User.Get(ctx, id)` 调用 | FAIL（`unscoped read-face user enrichment grew to 24 (baseline 23)`），`cp`+`cmp` 逐字恢复 BYTE_IDENTICAL |
+| 反向注入 D | 跳过 `stripGoComments`（注释串重新计入，可编译，`MATCH_COUNT=1`） | FAIL（`scoped-call fixture hits = 2, want 0`），`cp`+`cmp` 逐字恢复 BYTE_IDENTICAL |
+| 恢复后复验 | 同守卫三例命令 | PASS（3/3，EXIT=0） |
+| 包级回归 | `go test ./internal/layering -count=1` | 见本轮质量报告 |
+| 判据口径 | 纯静态扫描 + 临时夹具自证，不依赖 PG / 浏览器；扫描数下限 400 文件 + 命中文件下限 10 防假绿 | 未执行 Playwright / 真实 PG / 场景 A–G（无隔离栈授权） |
 
 ## r131 执行记录（QA-0371 单工单评分详情读面跨租身份泄漏）
 
