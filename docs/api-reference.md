@@ -23,7 +23,7 @@ POST /api/v1/bpmn/ai/preview
 GET  /api/v1/bpmn/ai/templates/suggestions?keyword=事件&processType=incident
 ```
 
-`generate` 需要 `workflow:create` 权限，`preview` 和模板推荐需要 `workflow:read` 权限。生成响应包含 `bpmnXml`、`lintResult` 和待人工确认的 `candidateDefinition`；只有 Lint 没有错误时才允许自动部署。自动部署成功时同时返回 `deploymentId`、`processDefinitionId` 和实际版本 `version`。AI provider、模型和失败原因记录在现有 AI 可观测链路中，服务不可用返回 `5003`，不会返回空成功结果。
+`generate` 需要 `workflow:write` 权限，`preview` 和模板推荐需要 `workflow:read` 权限。生成响应包含 `bpmnXml`、`lintResult` 和待人工确认的 `candidateDefinition`。生成仅返回草稿，传入 `autoDeploy=true` 或 `auto_deploy=true` 返回 HTTP 400。请预览并人工确认后单独部署。AI provider、模型和失败原因记录在现有 AI 可观测链路中，服务不可用返回 `5003`，不会返回空成功结果。
 
 ### AI 工作流模板治理
 

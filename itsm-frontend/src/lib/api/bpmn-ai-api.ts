@@ -88,16 +88,9 @@ export class BPMNAIApi {
   private static readonly baseUrl = '/api/v1/bpmn/ai';
 
   static async generateBPMN(
-    request: GenerateBPMNRequest,
-    options?: { autoDeploy?: boolean }
+    request: GenerateBPMNRequest
   ): Promise<GenerateBPMNResponse> {
-    const tenantId = request.tenantId ?? httpClient.getTenantId() ?? 1;
-    const endpoint = `${this.baseUrl}/generate${options?.autoDeploy ? '?autoDeploy=true' : ''}`;
-
-    return httpClient.post<GenerateBPMNResponse>(endpoint, {
-      ...request,
-      tenantId,
-    });
+    return httpClient.post<GenerateBPMNResponse>(`${this.baseUrl}/generate`, { ...request, tenantId: httpClient.getTenantId() });
   }
 
   static async previewBPMN(request: PreviewBPMNRequest): Promise<PreviewBPMNResponse> {

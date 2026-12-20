@@ -1046,7 +1046,7 @@ const docTemplate = `{
         },
         "/api/v1/bpmn/ai/generate": {
             "post": {
-                "description": "根据用户输入的业务需求自动生成BPMN工作流定义",
+                "description": "根据用户输入的业务需求自动生成BPMN工作流定义。仅产出流程草稿，不自动部署；携带 autoDeploy=true 会被拒绝（400）。",
                 "consumes": [
                     "application/json"
                 ],
@@ -1066,12 +1066,6 @@ const docTemplate = `{
                         "schema": {
                             "$ref": "#/definitions/dto.GenerateBPMNRequest"
                         }
-                    },
-                    {
-                        "type": "boolean",
-                        "description": "是否自动部署生成的流程",
-                        "name": "auto_deploy",
-                        "in": "query"
                     }
                 ],
                 "responses": {

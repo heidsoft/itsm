@@ -882,20 +882,30 @@ func (c *WorkflowHandler) ListInstanceTasks(ctx *gin.Context) {
 		return
 	}
 
-	tenantID := ctx.GetInt("tenant_id")
-	if tenantID <= 0 {
-		common.AuthFailed(ctx, "未授权访问：缺少有效租户上下文")
+	workflowCtx, tenantID, ok := getBPMNTenantContext(ctx)
+	if !ok {
 		return
 	}
+	pg := common.GetPaginationFromQuery(ctx)
+	// 与实例详情共用业务键和数字 ID 解析。不存在和跨租访问均返回空列表。
+	instance, err := c.processEngine.ProcessInstanceService().GetProcessInstance(workflowCtx, ctx.Param("id"))
+	if ent.IsNotFound(err) {
+		common.Success(ctx, common.NewListResponse([]*dto.BPMNTaskResponse{}, common.NewPaginationResponse(pg.Page, pg.PageSize, 0)))
+		return
+	}
+	if err != nil {
+		common.RespondError(ctx, err, "获取流程实例失败")
+		return
+	}
+	req.ProcessInstanceKey = ""
 	req.TenantID = tenantID
 	req.UserID = 0
 	req.AllTasks = true
-	req.ProcessInstanceKey = ctx.Param("id")
-	pg := common.GetPaginationFromQuery(ctx)
+	req.ProcessInstanceID = instance.ID
 	req.Page = pg.Page
 	req.PageSize = pg.PageSize
 
-	tasks, total, err := c.processEngine.TaskService().ListUserTaskViews(ctx.Request.Context(), &req)
+	tasks, total, err := c.processEngine.TaskService().ListUserTaskViews(workflowCtx, &req)
 	if err != nil {
 		common.RespondError(ctx, err, "获取实例任务列表失败")
 		return
