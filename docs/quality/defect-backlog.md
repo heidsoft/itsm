@@ -19,6 +19,12 @@
 > §r130 与 PR #344 的 §r131，以及 main 的 r126 节。三个 PR 的共有节逐字相同
 > （交叉验证：共有节内容差异为 0），恢复内容不引入任何新结论。
 
+## QA-0377 — 自动化规则创建人跨租户引用（P1）
+
+- 复现与根因：租户 A 的规则引用租户 B 的用户。单列外键不保证租户一致，旧查询可返回 B 的身份，创建也未验证归属。
+- 修复：[PR #362](https://github.com/heidsoft/itsm/pull/362) 在 ticket_automation_rule_service.go 约束创建人查询，拒绝无效写入。
+- 回归与证据：见测试矩阵 QA-0377。历史数据只读检查见 itsm-backend/sql/check_ticket_identity_scope.sql，尚未对存量环境执行。
+
 ## QA-0301 — 事务内二次借连接缺少静态防线（P1）
 
 - **影响范围**：任何「已开启 `*sql.Tx`/`*ent.Tx` 后调用 `database.WithTenantSQL`」的代码路径。

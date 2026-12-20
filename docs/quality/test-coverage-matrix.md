@@ -1,5 +1,10 @@
 
 
+## QA-0377 自动化规则创建人（PR #362）
+
+在 itsm-backend 下运行 `go test ./internal/services ./handlers/automation_rule -run '^Test(AutomationRuleCreatorTenantScope|CreateAutomationRuleTenantScope)$' -count=1 -v`。
+本地组合验证通过（Gin 测试上下文、Ent、SQLite）。同租户创建成功，伪造字段不生效，跨租户及缺少租户分别返回 403 和 401 且零写入。软删除及跨租户创建人不返回身份。未验证生产认证链。
+
 ## r130 执行记录（QA-0370 工单通知收件人跨租身份泄漏）
 
 > 隔离树 `/private/tmp/itsm-r130-notif-tenant`，基线 `origin/main@1120e34f957c`（未合并、未部署）。
