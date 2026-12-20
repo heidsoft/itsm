@@ -21,7 +21,7 @@ const REAL_ENV = {
   PLAYWRIGHT_BASE_URL: process.env.PLAYWRIGHT_BASE_URL,
 };
 
-/** 每个用例用不同的合法环回地址，避免 harness 的 proof 缓存串到下一个用例。 */
+/** 每个用例用不同的合法环回地址，覆盖主机名与端口组合。 */
 const TARGETS = [
   'http://localhost:3000',
   'http://127.0.0.1:3000',
@@ -120,4 +120,19 @@ test('proof 一致时放行并返回 proof 记录的地址', () => {
   process.env.ITSM_E2E_STACK_PROOF = proofFile({}, baseURL);
   expect(isolatedBaseURL()).toBe(baseURL);
   rmSync(join(process.env.ITSM_E2E_STACK_PROOF, '..'), { recursive: true, force: true });
+});
+
+test('同一目标的证明被撤销后必须重新拒绝', () => {
+  const target = TARGETS[0];
+  const file = proofFile({}, target);
+  try {
+    process.env.ITSM_E2E_ISOLATED_STACK = '1';
+    process.env.PLAYWRIGHT_BASE_URL = target;
+    process.env.ITSM_E2E_STACK_PROOF = file;
+    expect(isolatedBaseURL()).toBe(target);
+    delete process.env.ITSM_E2E_STACK_PROOF;
+    expect(() => isolatedBaseURL()).toThrowError(/缺少 ITSM_E2E_STACK_PROOF/);
+  } finally {
+    rmSync(join(file, '..'), { recursive: true, force: true });
+  }
 });
