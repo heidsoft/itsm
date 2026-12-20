@@ -5,7 +5,6 @@ handlers/common/repository_impl.go:435:3 *EntRepository.teamOfUser WithUsers ac1
 handlers/common/repository_impl.go:529:3 *EntRepository.GetTeam WithUsers 1cd3ca72d341903688458322	common	团队成员投影及租户成员发现，需核对成员表与主体授权
 handlers/common/repository_impl.go:561:3 *EntRepository.ListTeams WithUsers e0ee89f4f68e70742682b759	common	团队成员投影及租户成员发现，需核对成员表与主体授权
 handlers/common/service.go:356:29 *Service.GetUserTenants Get c69f27777bf491f8fe44dcf3	common	团队成员投影及租户成员发现，需核对成员表与主体授权
-handlers/feishu/service.go:195:37 *FeishuSyncService.ticketToFeishuTask Get 84cf48346e41fe1b261f7ffc	feishu	工单同步受理人旧路径，随 #361 清退
 handlers/group/service.go:43:3 *GroupService.GetGroup WithMembers 57c5601013e847a47db859cc	group	历史组成员关联加载，待核验跨租脏边
 handlers/group/service.go:70:3 *GroupService.ListGroups WithMembers b09aa4c1a7b7c97f8e633b53	group	历史组成员关联加载，待核验跨租脏边
 handlers/msp/allocation_service_impl.go:335:3 *MSPAllocationService.ListHistory WithMspUser 732e9f33876b0f6701fe6d76	msp	委派关系展示 MSP 主体，须核对授权范围
@@ -18,19 +17,11 @@ internal/services/bpmn_process_executor.go:450:32 *CustomProcessEngine.recordTas
 internal/services/bpmn_process_executor.go:548:29 *CustomProcessEngine.recordApprovalDecision Get 258a8adc0585e64937c54cb0	bpmn	历史流程执行人审计与候选组展开，待验证实例租户边界
 internal/services/bpmn_process_lifecycle.go:385:33 *CustomProcessEngine.lifecycleActor Get 2ea164ea7551d261bf806bd8	bpmn	历史流程执行人审计与候选组展开，待验证实例租户边界
 internal/services/bpmn_task_service.go:269:30 *bpmnTaskService.ListUserTasks Get a51685b287f5425d8c643872	bpmn	历史流程执行人审计与候选组展开，待验证实例租户边界
-internal/services/sla_alert_service.go:603:38 *SLAAlertService.checkAndCreateAlert Get c69f27777bf491f8fe44dcf3	sla	告警邮件历史收件人查询，随 #357 清退
 internal/services/tenant_aware_repository.go:103:26 *TenantAwareRepository.LoadUserTenant Get b99639f7af52cd74fcfc6f2b	tenant	解析用户所属租户的历史引导路径，限身份上下文审查
 internal/services/ticket_assignment_service.go:584:26 *TicketAssignmentService.AssignTickets Get 3aed606de3a0f8c2f3a23b4b	ticket	存量工单权限与分派校验，待核对工单和主体同租
 internal/services/ticket_assignment_smart_service.go:205:36 *TicketAssignmentSmartService.GetAssignRecommendations Get 8478804a37b8a66965e5a007	ticket	存量工单权限与分派校验，待核对工单和主体同租
-internal/services/ticket_automation_rule_service.go:62:3 *TicketAutomationRuleService.ListAutomationRules WithCreator 3260a80f315f726d33afc3d9	ticket	规则创建人历史富化，随 #362 清退
-internal/services/ticket_automation_rule_service.go:75:31 *TicketAutomationRuleService.ListAutomationRules Get 263fabc09a07366bf8c3e745	ticket	规则创建人历史富化，随 #362 清退
-internal/services/ticket_automation_rule_service.go:93:3 *TicketAutomationRuleService.GetAutomationRule WithCreator 363e3a8af3569d864afa90d0	ticket	规则创建人历史富化，随 #362 清退
-internal/services/ticket_automation_rule_service.go:103:30 *TicketAutomationRuleService.GetAutomationRule Get 263fabc09a07366bf8c3e745	ticket	规则创建人历史富化，随 #362 清退
-internal/services/ticket_automation_rule_service.go:132:30 *TicketAutomationRuleService.CreateAutomationRule Get c69f27777bf491f8fe44dcf3	ticket	规则创建人历史富化，随 #362 清退
-internal/services/ticket_automation_rule_service.go:175:30 *TicketAutomationRuleService.UpdateAutomationRule Get a0cebeb30db2d6d58899f018	ticket	规则创建人历史富化，随 #362 清退
 internal/services/ticket_notification_service.go:160:37 *TicketNotificationService.SendNotification Get c69f27777bf491f8fe44dcf3	ticket	历史通知收件人解析，需按事件租户限制；违规邮件随 #357 清退
-internal/services/ticket_notification_service.go:572:35 *TicketNotificationService.NotifySLABreached Get c69f27777bf491f8fe44dcf3	ticket	历史通知收件人解析，需按事件租户限制；违规邮件随 #357 清退
-internal/services/ticket_notification_service.go:746:23 *TicketNotificationService.NotifyChangeApprovalRequiredTx Get 63ba4da434733b1c1f0e529d	ticket	历史通知收件人解析，需按事件租户限制；违规邮件随 #357 清退
-internal/services/ticket_notification_service.go:788:23 *TicketNotificationService.NotifyChangeApprovalDecidedTx Get e827ffb3675989f71fc95b6f	ticket	历史通知收件人解析，需按事件租户限制；违规邮件随 #357 清退
+internal/services/ticket_notification_service.go:752:23 *TicketNotificationService.NotifyChangeApprovalRequiredTx Get 63ba4da434733b1c1f0e529d	ticket	历史通知收件人解析，需按事件租户限制；违规邮件随 #357 清退
+internal/services/ticket_notification_service.go:794:23 *TicketNotificationService.NotifyChangeApprovalDecidedTx Get e827ffb3675989f71fc95b6f	ticket	历史通知收件人解析，需按事件租户限制；违规邮件随 #357 清退
 internal/services/ticket_workflow_service.go:1472:29 *TicketWorkflowService.CanUserAccessTicket Get c69f27777bf491f8fe44dcf3	ticket	存量工单权限与分派校验，待核对工单和主体同租
 service/bpmn/bpmn_group_resolver.go:104:3 *GroupResolver.ExpandGroupsToUsers WithMembers aa681e7e8e957797559e218c	bpmn	历史流程执行人审计与候选组展开，待验证实例租户边界
