@@ -667,3 +667,97 @@ func TestTicketService_GetTicketActivity_ClosedEntry(t *testing.T) {
 		}
 	})
 }
+
+// =====================================================================
+// QA-0373: 工单活动历史的评论作者富化必须按租户收窄（P0-04 租户隔离）
+//
+// GET /api/v1/tickets/{id}/history 的 GetTicketActivity 用裸 WithUser() 富化
+// 评论作者姓名；ticket_comment.user_id 是无租户约束的 FK edge（只保证用户存在，
+// 不保证同租）。历史跨租脏引用使租户 A 的工单历史以 200 回显租户 B 用户姓名。
+// 与 handlers/ticket_comment/service.go::ListTicketComments（QA-0350 已修）同族，
+// 但本路径此前遗漏。修复前本用例精确红，修复后绿。
+// =====================================================================
+
+func TestTicketService_GetTicketActivity_CommentAuthorTenant(t *testing.T) {
+	fx := newTicketFixture(t)
+	defer fx.client.Close()
+
+	tenantA := fx.tenantID()
+	ctx := fx.ctx
+
+	// 租户 B 与跨租用户：姓名/用户名带可识别哨兵，便于断言绝不外泄。
+	tenantB, err := fx.client.Tenant.Create().
+		SetName("Other Tenant").SetCode("other-tenant").
+		SetDomain("other.example.com").SetStatus("active").Save(ctx)
+	require.NoError(t, err)
+	stranger, err := fx.client.User.Create().
+		SetUsername("activity-stranger-b").
+		SetEmail("activity-stranger-b@example.com").
+		SetName("LEAK-Stranger-B").
+		SetPasswordHash("h").SetRole("agent").SetActive(true).
+		SetTenantID(tenantB.ID).Save(ctx)
+	require.NoError(t, err)
+
+	// 本租作者（正对照）
+	localAuthor, err := fx.client.User.Create().
+		SetUsername("activity-local").
+		SetEmail("activity-local@example.com").
+		SetName("LocalAuthor").
+		SetPasswordHash("h").SetRole("agent").SetActive(true).
+		SetTenantID(tenantA).Save(ctx)
+	require.NoError(t, err)
+
+	t.Run("跨租评论作者姓名不得泄漏", func(t *testing.T) {
+		id := fx.makeTicket(t, "activity-foreign-comment", ticket.StatusOpen)
+		// 模拟历史脏引用：评论挂在租户 A 工单上，但 user_id 指向租户 B 用户。
+		_, err := fx.client.TicketComment.Create().
+			SetTicketID(id).
+			SetUserID(stranger.ID).
+			SetTenantID(tenantA).
+			SetContent("cross-tenant dirty author ref").
+			Save(ctx)
+		require.NoError(t, err)
+
+		activities, err := fx.svc.GetTicketActivity(ctx, id, tenantA)
+		require.NoError(t, err)
+
+		var commented bool
+		for _, a := range activities {
+			if a["action"] != "commented" {
+				continue
+			}
+			commented = true
+			userName, _ := a["userName"].(string)
+			assert.NotContains(t, userName, "LEAK-Stranger-B",
+				"跨租评论作者姓名不得出现在工单活动历史")
+			assert.NotContains(t, userName, "activity-stranger-b",
+				"跨租评论作者用户名不得出现在工单活动历史")
+		}
+		assert.True(t, commented, "应存在 commented 活动")
+	})
+
+	t.Run("本租评论作者姓名正常显示", func(t *testing.T) {
+		id := fx.makeTicket(t, "activity-local-comment", ticket.StatusOpen)
+		_, err := fx.client.TicketComment.Create().
+			SetTicketID(id).
+			SetUserID(localAuthor.ID).
+			SetTenantID(tenantA).
+			SetContent("local author").
+			Save(ctx)
+		require.NoError(t, err)
+
+		activities, err := fx.svc.GetTicketActivity(ctx, id, tenantA)
+		require.NoError(t, err)
+
+		var found bool
+		for _, a := range activities {
+			if a["action"] != "commented" {
+				continue
+			}
+			found = true
+			assert.Equal(t, "LocalAuthor", a["userName"],
+				"本租评论作者姓名应正常显示（正控制）")
+		}
+		assert.True(t, found, "应存在 commented 活动")
+	})
+}
