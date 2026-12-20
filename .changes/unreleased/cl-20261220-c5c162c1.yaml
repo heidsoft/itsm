@@ -1,0 +1,10 @@
+kind: Fixed
+body: 修复审批中心「我的待办」视图在处理人姓名富化时未按租户收窄，导致历史跨租脏引用可能以 API 200 回显他租用户姓名/用户名的问题（QA-0379）。
+time: 2026-12-20T18:14:00+08:00
+custom:
+    Breaking: "false"
+    Domain: security
+    ID: cl-20261220-c5c162c1
+    PR: TBD
+    QA: QA-0379
+    Upgrade: ""
