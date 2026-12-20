@@ -30,6 +30,11 @@
 
 ## r139 执行记录（QA-0374 读面富化裸主键反查静态棘轮守卫）
 
+**更新（da23fc4a6）** 运行 `go test internal/layering/read_face_enrichment_scope_guard_test.go -count=1 -v` 通过。9 类关联，34 处历史例外。隔离叠加 #357、#361、#362 后旧清单失败，移除 9 处并核对两处行号后 25 处通过。
+
+### 初版历史记录（已被上述实现取代）
+
+
 > 隔离树 `/private/tmp/itsm-r139-enrichment-guard`，基线 `origin/main@29eb9a34d`（rebase 后；未合并、未部署）。
 
 | 判据 | 命令/口径 | 结果 |

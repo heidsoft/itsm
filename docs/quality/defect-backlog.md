@@ -905,6 +905,11 @@ fix(incident): keep business recovery confirmation retryable)
 
 ## QA-0374 — 读面用户富化裸主键反查缺静态防线（P1，防线缺失 / 预防）
 
+**更新（da23fc4a6）** 当前实现按 Go 语法树及 Ent 用户关联逐处核对例外。文件、调用位置、函数、方法与表达式摘要必须匹配，新增调用与失效例外均会失败。历史例外只表示待复核，不代表安全。
+
+### 初版历史记录（已被上述实现取代）
+
+
 - **严重程度**：P1（不直接产生新的泄漏点，但已有十次同族复发，缺守卫意味着第十一次必然发生）。
 - **影响范围**：`itsm-backend/handlers/`、`internal/services/`、`service/` 下全部生产 `.go` 文件（当前 494 个）。任何新增的 `.User.Get(ctx, id)` / 无谓词 `WithUser()` / `WithUploader()` 富化点都不会被 CI 拦截。
 - **复现步骤**：① 在任一生产文件新增一个函数，写 `_, _ = c.User.Get(ctx, id)`；② 运行 `go test ./internal/layering -run TestReadFaceEnrichmentScopeRatchet`；③ 修复前该目录无任何守卫，命令只跑既有测试、不会因新调用失败（缺陷=防线缺失）。历史证据：QA-0346/0350/0351/0352/0368/0369/0370/0371/0372/0373 十次逐函数修复，均无预防机制。
