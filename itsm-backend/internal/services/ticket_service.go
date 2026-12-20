@@ -1969,7 +1969,10 @@ func (s *TicketService) GetTicketActivity(ctx context.Context, ticketID int, ten
 
 	comments, err := s.client.TicketComment.Query().
 		Where(entTicketComment.TicketID(ticketID)).
-		WithUser().
+		// QA-0373: 评论作者富化必须按当前租户收窄。ticket_comment.user_id 是无租户
+		// 约束的 FK edge（只保证用户存在、不保证同租），历史跨租脏引用若用裸
+		// WithUser() 富化会把租户 B 用户姓名/用户名随工单历史回显给租户 A。
+		WithUser(func(q *ent.UserQuery) { q.Where(user.TenantID(tenantID)) }).
 		Order(ent.Asc(entTicketComment.FieldCreatedAt)).
 		All(ctx)
 	if err == nil {

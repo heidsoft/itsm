@@ -1,0 +1,11 @@
+kind: Internal
+body: |-
+    全量现状审计：main HEAD 从 158329ec4a 推进到 df95c31ad（#349 已合并），实测 ga-gate run 50560910525 仍 2 failed（变更提交 409 命中反自审守卫、ticket-flow status locator 超时）——均为 E2E 测试契约问题，较 §35 的 3 例收敛 1 例，非产品缺陷。修复已由 draft PR #354 认领（CI 16 SUCCESS/0 FAILURE、merge-tree 无冲突），待人工审批合并后在最新 main 复核转绿。九方向回源码独立复核：工单状态机 CAS、变更审批并发、AI 委托权限、租户隔离、SLA 时区日历、初始化幂等、通知重试上限、权限菜单统一均无干净未认领缺陷，业务 P0=0。本轮零业务代码改动。
+time: 2026-12-20T10:20:00+08:00
+custom:
+    Breaking: "false"
+    Domain: "docs"
+    ID: "cl-20261220-a7c3f1e9"
+    PR: "TBD"
+    QA: "N/A"
+    Upgrade: ""
