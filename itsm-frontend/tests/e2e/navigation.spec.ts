@@ -48,7 +48,7 @@ test.describe('导航测试 - 需要登录', () => {
     // 直接通过 URL 导航到仪表盘页面
     await page.goto('/dashboard');
     await page.waitForURL(/\/dashboard/);
-    await expect(page.locator('h1, h2')).toBeVisible();
+    await expect(page.getByRole('heading', { level: 1, name: /AI-Native ITSM 运营仪表盘/ })).toBeVisible();
   });
 
   test('should have proper page title', async ({ page }) => {
