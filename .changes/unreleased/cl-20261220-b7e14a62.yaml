@@ -1,0 +1,11 @@
+kind: Fixed
+body: |-
+    修复变更评审组成员管理写路径的租户隔离缺口：PUT/DELETE /api/v1/change-review/members/:id 原先用租户谓词做读校验，但增删/改仍按全局主键定位，读与写之间归属变化时可能跨租销毁或改写他租成员行，进而污染 review:REVIEW/EREVIEW 审批人解析。现将租户谓词钉在 UPDATE/DELETE 语句上，写侧未命中按既有 404/4004 同形返回；新增 TOCTOU 判别性回归与本租正控制。
+time: 2026-12-20T14:10:00+08:00
+custom:
+    Breaking: "false"
+    Domain: "change"
+    ID: "cl-20261220-b7e14a62"
+    PR: "#364"
+    QA: "QA-0376"
+    Upgrade: ""

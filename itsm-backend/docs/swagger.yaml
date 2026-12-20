@@ -8862,7 +8862,7 @@ paths:
     post:
       consumes:
       - application/json
-      description: 根据用户输入的业务需求自动生成BPMN工作流定义
+      description: 根据用户输入的业务需求自动生成BPMN工作流定义。仅产出流程草稿，不自动部署；携带 autoDeploy=true 会被拒绝（400）。
       parameters:
       - description: 生成请求
         in: body
@@ -8870,10 +8870,6 @@ paths:
         required: true
         schema:
           $ref: '#/definitions/dto.GenerateBPMNRequest'
-      - description: 是否自动部署生成的流程
-        in: query
-        name: auto_deploy
-        type: boolean
       produces:
       - application/json
       responses:

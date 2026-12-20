@@ -19,6 +19,12 @@
 > §r130 与 PR #344 的 §r131，以及 main 的 r126 节。三个 PR 的共有节逐字相同
 > （交叉验证：共有节内容差异为 0），恢复内容不引入任何新结论。
 
+## QA-0377 — 自动化规则创建人跨租户引用（P1）
+
+- 复现与根因：租户 A 的规则引用租户 B 的用户。单列外键不保证租户一致，旧查询可返回 B 的身份，创建也未验证归属。
+- 修复：[PR #362](https://github.com/heidsoft/itsm/pull/362) 在 ticket_automation_rule_service.go 约束创建人查询，拒绝无效写入。
+- 回归与证据：见测试矩阵 QA-0377。历史数据只读检查见 itsm-backend/sql/check_ticket_identity_scope.sql，尚未对存量环境执行。
+
 ## QA-0301 — 事务内二次借连接缺少静态防线（P1）
 
 - **影响范围**：任何「已开启 `*sql.Tx`/`*ent.Tx` 后调用 `database.WithTenantSQL`」的代码路径。
@@ -909,6 +915,18 @@ fix(incident): keep business recovery confirmation retryable)
 - **副作用契约**：夹具租户为 active 态（中间件对非 active 租户 JWT 全拒，租户须可用），使栈内活跃租户数 >1，自助注册按后端契约 fail-closed（`AuthService.Register` 多活跃租户返回 5003「暂未开放」）。register.spec 相应改为按注册响应分支断言两份真实契约：开放态走完整注册→登录旅程；fail-closed 态断言 503+文案+账号不创建，登录半程由 seed 管理员覆盖。两分支均为真实产品行为断言，无跳过。
 - **验收证据**：L1 门禁由 15 failed/56 passed 收敛至 0 failed（CI 复跑验证）；T074/T075 修复前精确红（CI run 50481112646 日志）、修复后绿（同门禁复跑）。
 
+## QA-0372 — SLA 出站邮件用裸主键解析收件人：历史跨租脏引用外发工单详情（P1，P0-04）
+
+- **严重程度**：P1（租户数据边界；出站通道泄漏，不改 DB 状态）。
+- **影响范围**：① `internal/services/sla_alert_service.go::checkAndCreateAlert` 的 critical 预警邮件；② `internal/services/ticket_notification_service.go::NotifySLABreached` 的违规通知邮件。两处都从工单的 `requester_id` / `assignee_id`（裸整数、无租户约束）取 ID，再用 `User.Get(ctx, id)` 全局主键反查邮箱，把「工单编号 + 标题 + 告警内容」发给该邮箱。
+- **复现步骤**：① 建租户 A/B；② 在 A 建工单（正控制处理人属 A）并把 `requester_id` 指向 B 的用户（历史跨租写入遗留的同形态脏引用）；③ 配置 critical SLA 预警规则并使工单超时；④ 触发 `CheckAndTriggerAlerts` → 修复前 SMTP 收件人同时包含 A 与 B 的用户；⑤ 直接触发 `NotifySLABreached` → 同一泄漏。
+- **根因**：主业务写入面早已为工单关联 ID 加租户校验，但出站通知的收件人解析仍沿用「按全局主键 Get」；与读面富化越权族（QA-0346/0350/0351/0352/0368/0369/0370/0371）同构，只是出口从 API 响应变成邮件。站内通知路径 `SendNotification` 已做同租户校验，唯独邮件旁路遗漏。
+- **涉及代码**：`internal/services/sla_alert_service.go`（事务内 `tx.User.Query()` 按 `tenant_id` + `IDIn` + `active` + 邮箱非空批量取收件人）、`internal/services/ticket_notification_service.go`（`NotifySLABreached` 校验 tenant/ticket 参数、工单按租户查询、收件人按租户+有效账号查询）；零 schema / 迁移 / 路由 / 权限码 / API 契约 / 前端变更；测试并入既有 `sla_alert_breach_test.go`。
+- **修复**：两处均不再回退裸主键查询；历史跨租引用、已停用账号与空邮箱不参与投递；本租有效收件人照常收到站内与邮件通知。
+- **回归用例**：`TestCheckAndTriggerAlerts_CriticalEmailStaysInTenant` 与 `TestNotifySLABreached_EmailStaysInTenant`——测试内最小 SMTP 接收端捕获 RCPT TO，他租邮箱不得出现 + 本租邮箱必须出现（正控制）。
+- **验收证据**：修复前两例均捕获 2 个收件人（含他租邮箱）；修复后仅本租户有效用户；反向注入分别摘除两处租户谓词后对应用例精确红、另一例保持绿，判别力独立。
+- **未闭合**：真实 SMTP/PG 环境出站审计、工作流/角色授权与完整升级链、两租户 IDOR 全矩阵、Playwright E2E 未执行；Gate 4 仅补 SLA 出站单点。
+
 ## QA-0373 — 工单活动历史评论作者富化跨租泄漏（P1，P0-04 租户隔离）
 
 - **严重程度**：P1（P0-04 租户数据边界；只外泄身份标签，不篡改数值）。
@@ -920,3 +938,39 @@ fix(incident): keep business recovery confirmation retryable)
 - **回归用例**：`TestTicketService_GetTicketActivity_CommentAuthorTenant`——跨租作者姓名/用户名双断言 + 本租正控制，覆盖真实生产方法（handler → `handlers/ticket/service.go::GetTicketActivity` → `productionSvc.GetTicketActivity` 即本实现）。
 - **验收证据**：修复前精确红（`"LEAK-Stranger-B" should not contain "LEAK-Stranger-B"`，正控制绿）；反向注入恢复裸 `WithUser()`（`MATCH_COUNT=1`，可编译）再精确红；`cp` + 重建比对逐字恢复 BYTE_IDENTICAL（源 SHA256 `9b5686c6…` 基准 + 修复块，哨兵计数 0）；修复后定点用例与整包 `go test ./internal/services/ -count=1` EXIT=0（99.573s）绿。
 - **未闭合**：两租户 IDOR 全矩阵、真实 PG 并发、Playwright E2E 未执行；Gate 4 仅补工单活动历史读面单点。
+
+## QA-0375 — 飞书工单同步出站被指派人跨租身份泄漏（P1，P0-04 租户隔离）
+
+- **严重程度**：P1（P0-04 租户数据边界；向外部系统泄漏他租身份并错误指派，不篡改数值）。
+- **影响范围**：`POST /api/v1/feishu/sync/ticket/:ticket_id`（`ticket:update`）。`handlers/feishu/service.go::ticketToFeishuTask` 构造飞书任务载荷时，用裸 `s.client.User.Get(ctx, ticket.AssigneeID)` 解析被指派人的飞书 OpenID。`ticket.assignee_id` 是无租户约束的裸整数（历史脏引用 / 跨租写入可指向他租用户），使租户 A 的工单把租户 B 用户的 OpenID 写进飞书任务负责人——出站身份泄漏 + 错误指派。属读面富化越权家族（QA-0346…0373）的出站变体，站点此前未覆盖。
+- **复现步骤**：① 建租户 A/B；② 在 B 下建用户，飞书 OpenID=`ou-STRANGER-B-QA0375`；③ 在 A 下建工单，`assignee_id` 指向 B 的用户（模拟历史脏引用）；④ 调 `ticketToFeishuTask(ctx, ticket)`（HTTP 入口 `/feishu/sync/ticket/:id` 真实调用的载荷构造器）→ 修复前 `task.Assignees` 含他租 OpenID。正控制：本租被指派人 OpenID 正常带入。
+- **根因**：工单查询本身带 `ticket.TenantID(tenantID)` 作用域正确，但被指派人 OpenID 富化回到「全局主键 Get」旧习惯，与主查询租户边界脱节；`assignee_id` 无 FK edge 租户保证，裸主键查询把他租身份带出站外。
+- **涉及代码**：仅 `itsm-backend/handlers/feishu/service.go`（一处富化改租户内 `Query().Where(ID, TenantIDEQ).Only`）+ 新测试 `handlers/feishu/feishu_assignee_tenant_test.go`（不在 `internal/services/` 下，不触发 C.6.4 产物面棘轮）。零 schema / 迁移 / 路由 / 权限码 / API 契约 / 前端变更。
+- **修复**：被指派人反查限定在 `ticket.TenantID` 内；查不到（他租 / 已删）时负责人留空、非 NotFound 仅告警，绝不回退裸主键；本租正控制 OpenID 照常带入。
+- **回归用例**：`TestTicketToFeishuTask_CrossTenantAssigneeNotLeaked`（他租 OpenID 不得进入负责人 + 留空双断言）+ `TestTicketToFeishuTask_SameTenantAssigneeStillResolved`（本租正控制），覆盖真实生产载荷构造器。
+- **验收证据**：修复前精确红（`Should not be: "ou-STRANGER-B-QA0375"`，正控制绿）；反向注入恢复裸 `User.Get`（`MATCH_COUNT=1`，可编译）同一负例精确红、正控制仍绿（判别力独立）；`cp`+`cmp` 逐字恢复 BYTE_IDENTICAL（SHA256 `7c41eba29856d9c…`）、哨兵 0；修复后定点 2/2 与整包 `go test ./handlers/feishu -count=1` EXIT=0（2.379s）绿。
+- **未闭合**：两租户 IDOR 全矩阵、真实 PG 并发、Playwright E2E 未执行；Gate 4 仅补飞书出站富化单点。
+
+## QA-0376 — 变更评审组成员写路径用裸主键增删/改，租户校验只是读侧（P1，P0-04 租户隔离）
+
+- **严重程度**：P1（P0-04 租户数据边界；HTTP 200 但可跨租销毁/改写成员行）。
+- **影响范围**：`PUT /api/v1/change-review/members/:id`、`DELETE /api/v1/change-review/members/:id`（`change:write`）。评审组成员决定「review:REVIEW / review:EREVIEW」审批链解析出的审批人，跨租改写会污染变更审批归属。
+- **复现步骤**：① 建租户 A/B 与 A 下成员行 #1；② 在 `ChangeReviewMemberQuery` 的租户校验读返回后、写操作前，把 #1 的 `tenant_id` 迁到 B（模拟历史脏数据 / 跨租重装 / 并发归属变化）；③ 以 A 用户调 `DELETE /members/1` → 修复前 API 200 且 B 的行被物理删除；`PUT /members/1` → API 200 且 B 行角色/激活状态被改写。
+- **根因**：`RemoveMember` / `UpdateMember` 先用 `Query().Where(ID, TenantID).Only(ctx)` 做租户校验，随后却用 `DeleteOneID(memberID)` / `UpdateOneID(memberID)` 按全局主键写——读校验是唯一防线。与 QA-0323 同族（r23 修的 CMDB 关联写回）。
+- **涉及代码**：仅 `itsm-backend/handlers/change_review/service.go`（两处写补 `Where(changereviewmember.TenantID(tenantID))`，并把写侧 NotFoundError 映射为既有 404/4004）+ 新回归 `write_path_tenant_guard_test.go`。零 schema / 迁移 / 路由 / 权限码 / API 契约 / 前端变更；C.6.4 产物面 388 不变（测试不在 `internal/services/` 下）。
+- **修复**：租户谓词钉在 UPDATE/DELETE 语句上；读与写之间归属变化时写命中 0 行 → NotFoundError → 404/4004，与前置读校验同形，防存在性探测；真不存在与跨租仍同码同文案。
+- **回归用例**：`TestRemoveMemberWriteCarriesTenantScope`、`TestUpdateMemberWriteCarriesTenantScope`（ent Query 拦截器在校验读后精确注入归属迁移，断言返回 error 且他租行仍在、字段未被改写）+ `TestWriteGuardSameTenantStillSucceeds`（本租正控制，防「一律拒绝」伪修复）。
+- **验收证据**：修复前两负例精确红（日志 `Change review member removed/updated` + `An error is expected but got nil`）、正控制绿；两路反向注入分别摘掉 DELETE/UPDATE 谓词（`MATCH_COUNT=1`，可编译）各精确红且另一例仍绿；`cp`+`cmp` 逐字恢复 BYTE_IDENTICAL，SHA256 `929cb1c32d25e19d1650249344866c271a0563e4af4da13c6923f3c48674cd47`；修复后定点 3/3、整包 `go test ./handlers/change_review -count=1` EXIT=0。详见 `test-coverage-matrix.md` §r141 与 `output/v613-r141-commercial-quality-report.md`。
+- **未闭合**：两租户 IDOR 全矩阵因 1 个真实 PG DSN 用例 SKIP 而 fail-closed 判 FAIL（非产品缺陷）；Playwright E2E / 场景 A–G 未执行。Gate 4 仅补本写面单点。
+
+## QA-0379 — 审批中心我的待办 assignee 姓名富化跨租泄漏（P1，P0-04 租户隔离）
+
+- **严重程度**：P1（P0-04 租户数据边界；只外泄身份标签，不篡改数值、不越权操作）。
+- **影响范围**：`ListUserTaskViews` 驱动的审批中心三个读面（`handlers/bpmn/workflow.go:835/867/908`，我的待办/全部任务/实例节点任务）。`process_task.assignee` 存无租户约束的字符串用户 ID，历史跨租脏引用/主键复用使其指向他租用户 ID 时，富化以 API 200 回显他租用户姓名/用户名到 `BPMNTaskResponse.AssigneeName`。
+- **复现步骤**：① 建租户 A/B；② 在 B 下建用户「Stranger-B-LEAK」(`username=stranger_b`)；③ 在 A 下建流程定义/实例与任务，`task.assignee=strconv.Itoa(B用户ID)`、`task.tenant_id=A`（模拟脏引用）；④ 以 A 用户 `ListUserTaskViews(TenantID=A, AllTasks=true)` → 修复前 `AssigneeName` 显示 `Stranger-B-LEAK`；正控制：本租用户姓名正常显示。
+- **根因**：`ListUserTasks` 已按 `processtask.TenantID(req.TenantID)` 收窄任务，但 assignee 姓名富化 `user.IDIn(assigneeIDs...)` 回到全局主键批量反查旧习惯，与主查询租户作用域脱节；同函数下方「流程定义显示名」富化带 `req.TenantID > 0` 保护，唯独此处遗漏。与 QA-0350/0352/0369/0373/0378 同族（第 13 例）。
+- **涉及代码**：仅 `itsm-backend/internal/services/bpmn_task_service.go`（1 处 `IDIn` 叠加 `user.TenantID`）+ 既有 `bpmn_task_assignee_name_test.go`（并入跨租负例，不新建文件）。零 schema / 迁移 / 路由 / 权限码 / API 契约 / 前端变更；C.6.4 产物面 388 不变。
+- **修复**：`Where(user.IDIn(assigneeIDs...), user.TenantID(req.TenantID))`；查不到（他租/已删）自然留空 fail-closed，不回退裸主键查询；本租正控制姓名照常展示。
+- **回归用例**：`TestListUserTaskViews_AssigneeName_NoCrossTenantLeak`——他租姓名/用户名双断言 + 本租正控制，覆盖真实生产方法 `ListUserTaskViews`。
+- **验收证据**：修复前精确红（`Should not be: "Stranger-B-LEAK"` + `Should be empty`）；中和 `user.TenantID` 谓词后精确红（判别力真实）、Edit 逐字恢复后哨兵 0、diff 仅预期 5 行；修复后 `go test ./internal/services/ -run TestListUserTaskViews`、`go test ./internal/layering/`、`go vet ./internal/services/` 全 PASS。
+- **未闭合**：两租户 IDOR 全矩阵、真实 PG 并发、Playwright E2E 未执行；Gate 4 仅补本读面单点。建议把 `IDIn` 批量反查纳入富化守卫检测面（本轮不扩面，避免与在途 #360 冲突）。

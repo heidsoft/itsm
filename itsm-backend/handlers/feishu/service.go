@@ -192,7 +192,17 @@ func (s *FeishuSyncService) ticketToFeishuTask(ctx context.Context, ticket *ent.
 		},
 	}
 	if ticket.AssigneeID > 0 {
-		if assignee, err := s.client.User.Get(ctx, ticket.AssigneeID); err == nil && assignee.FeishuOpenID != "" {
+		// QA-0375：assignee_id 是无租户约束的裸整数，历史脏引用/跨租写入可指向他租用户。
+		// 反查负责人必须把工单租户谓词钉在查询上，查不到就留空，绝不回退裸主键。
+		// 否则租户 A 的工单会把租户 B 用户的 OpenID 写进飞书任务负责人，向外部系统泄漏身份。
+		assignee, err := s.client.User.Query().
+			Where(user.ID(ticket.AssigneeID), user.TenantIDEQ(ticket.TenantID)).
+			Only(ctx)
+		if err != nil {
+			if !ent.IsNotFound(err) {
+				s.logger.Warnw("解析飞书任务负责人失败", "ticket_id", ticket.ID, "error", err)
+			}
+		} else if assignee.FeishuOpenID != "" {
 			task.Assignees = []string{assignee.FeishuOpenID}
 		}
 	}

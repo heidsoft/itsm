@@ -534,7 +534,10 @@ func (s *TicketNotificationService) NotifySLABreached(
 	exceededMinutes float64,
 	tenantID int,
 ) error {
-	ticket, err := s.client.Ticket.Get(ctx, ticketID)
+	if tenantID <= 0 || ticketID <= 0 {
+		return fmt.Errorf("invalid SLA breach notification scope")
+	}
+	ticket, err := s.client.Ticket.Query().Where(ticket.IDEQ(ticketID), ticket.TenantIDEQ(tenantID)).Only(ctx)
 	if err != nil {
 		return fmt.Errorf("failed to get ticket: %w", err)
 	}
@@ -547,12 +550,23 @@ func (s *TicketNotificationService) NotifySLABreached(
 	content := fmt.Sprintf("【SLA违规】工单 #%s 的%s已违反SLA，超时 %.1f 分钟",
 		ticket.TicketNumber, slaType, exceededMinutes)
 
-	// 获取需要通知的用户列表（创建人、处理人、相关经理）
-	userIDs := []int{ticket.RequesterID}
-	if ticket.AssigneeID > 0 {
-		userIDs = append(userIDs, ticket.AssigneeID)
+	// 站内和邮件共用租户内的有效收件人，历史跨租户引用不得参与投递。
+	ids := uniquePositiveRecipients(ticket.RequesterID, ticket.AssigneeID)
+	recipients, err := s.client.User.Query().Where(user.IDIn(ids...), user.TenantIDEQ(tenantID), user.ActiveEQ(true)).Select(user.FieldID, user.FieldEmail).All(ctx)
+	if err != nil {
+		return fmt.Errorf("resolve SLA breach recipients: %w", err)
 	}
-
+	if len(recipients) == 0 {
+		return nil
+	}
+	var userIDs []int
+	var emails []string
+	for _, recipient := range recipients {
+		userIDs = append(userIDs, recipient.ID)
+		if recipient.Email != "" {
+			emails = append(emails, recipient.Email)
+		}
+	}
 	// 根据配置的通知渠道发送
 	// 1. 站内消息
 	if err := s.SendNotification(ctx, ticketID, &dto.SendTicketNotificationRequest{
@@ -566,14 +580,6 @@ func (s *TicketNotificationService) NotifySLABreached(
 
 	// 2. 邮件通知
 	if s.emailService != nil {
-		// 获取所有需要通知的用户邮箱
-		var emails []string
-		for _, userID := range userIDs {
-			userEntity, _ := s.client.User.Get(ctx, userID)
-			if userEntity != nil && userEntity.Email != "" {
-				emails = append(emails, userEntity.Email)
-			}
-		}
 		if len(emails) > 0 {
 			if err := s.emailService.SendTicketNotification(ctx, emails, ticket.TicketNumber, ticket.Title, "sla_breached", content); err != nil {
 				s.logger.Warnw("failed to send SLA breach email notification", "error", err, "ticket_id", ticketID)

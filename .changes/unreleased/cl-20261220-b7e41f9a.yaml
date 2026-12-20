@@ -1,0 +1,10 @@
+kind: Docs
+body: 移除停用的 Spec Kit 和旧编排模板，清理过期和重复的研发技能，统一跨工具的工作树安全、协作与按需验证规则。
+time: 2026-12-20T01:36:00+08:00
+custom:
+    Breaking: "false"
+    Domain: docs
+    ID: cl-20261220-b7e41f9a
+    PR: TBD
+    QA: N/A
+    Upgrade: ""
