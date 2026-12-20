@@ -163,7 +163,6 @@ func TestListInstanceTasks_ReturnsAllTasksRegardlessOfAssignee(t *testing.T) {
 			require.Empty(t, got)
 		}
 	}
-
 }
 
 func TestStartProcess_RequiresAuthenticatedActor(t *testing.T) {
