@@ -938,3 +938,15 @@ fix(incident): keep business recovery confirmation retryable)
 - **回归用例**：`TestRemoveMemberWriteCarriesTenantScope`、`TestUpdateMemberWriteCarriesTenantScope`（ent Query 拦截器在校验读后精确注入归属迁移，断言返回 error 且他租行仍在、字段未被改写）+ `TestWriteGuardSameTenantStillSucceeds`（本租正控制，防「一律拒绝」伪修复）。
 - **验收证据**：修复前两负例精确红（日志 `Change review member removed/updated` + `An error is expected but got nil`）、正控制绿；两路反向注入分别摘掉 DELETE/UPDATE 谓词（`MATCH_COUNT=1`，可编译）各精确红且另一例仍绿；`cp`+`cmp` 逐字恢复 BYTE_IDENTICAL，SHA256 `929cb1c32d25e19d1650249344866c271a0563e4af4da13c6923f3c48674cd47`；修复后定点 3/3、整包 `go test ./handlers/change_review -count=1` EXIT=0。详见 `test-coverage-matrix.md` §r141 与 `output/v613-r141-commercial-quality-report.md`。
 - **未闭合**：两租户 IDOR 全矩阵因 1 个真实 PG DSN 用例 SKIP 而 fail-closed 判 FAIL（非产品缺陷）；Playwright E2E / 场景 A–G 未执行。Gate 4 仅补本写面单点。
+
+## QA-0379 — 审批中心我的待办 assignee 姓名富化跨租泄漏（P1，P0-04 租户隔离）
+
+- **严重程度**：P1（P0-04 租户数据边界；只外泄身份标签，不篡改数值、不越权操作）。
+- **影响范围**：`ListUserTaskViews` 驱动的审批中心三个读面（`handlers/bpmn/workflow.go:835/867/908`，我的待办/全部任务/实例节点任务）。`process_task.assignee` 存无租户约束的字符串用户 ID，历史跨租脏引用/主键复用使其指向他租用户 ID 时，富化以 API 200 回显他租用户姓名/用户名到 `BPMNTaskResponse.AssigneeName`。
+- **复现步骤**：① 建租户 A/B；② 在 B 下建用户「Stranger-B-LEAK」(`username=stranger_b`)；③ 在 A 下建流程定义/实例与任务，`task.assignee=strconv.Itoa(B用户ID)`、`task.tenant_id=A`（模拟脏引用）；④ 以 A 用户 `ListUserTaskViews(TenantID=A, AllTasks=true)` → 修复前 `AssigneeName` 显示 `Stranger-B-LEAK`；正控制：本租用户姓名正常显示。
+- **根因**：`ListUserTasks` 已按 `processtask.TenantID(req.TenantID)` 收窄任务，但 assignee 姓名富化 `user.IDIn(assigneeIDs...)` 回到全局主键批量反查旧习惯，与主查询租户作用域脱节；同函数下方「流程定义显示名」富化带 `req.TenantID > 0` 保护，唯独此处遗漏。与 QA-0350/0352/0369/0373/0378 同族（第 13 例）。
+- **涉及代码**：仅 `itsm-backend/internal/services/bpmn_task_service.go`（1 处 `IDIn` 叠加 `user.TenantID`）+ 既有 `bpmn_task_assignee_name_test.go`（并入跨租负例，不新建文件）。零 schema / 迁移 / 路由 / 权限码 / API 契约 / 前端变更；C.6.4 产物面 388 不变。
+- **修复**：`Where(user.IDIn(assigneeIDs...), user.TenantID(req.TenantID))`；查不到（他租/已删）自然留空 fail-closed，不回退裸主键查询；本租正控制姓名照常展示。
+- **回归用例**：`TestListUserTaskViews_AssigneeName_NoCrossTenantLeak`——他租姓名/用户名双断言 + 本租正控制，覆盖真实生产方法 `ListUserTaskViews`。
+- **验收证据**：修复前精确红（`Should not be: "Stranger-B-LEAK"` + `Should be empty`）；中和 `user.TenantID` 谓词后精确红（判别力真实）、Edit 逐字恢复后哨兵 0、diff 仅预期 5 行；修复后 `go test ./internal/services/ -run TestListUserTaskViews`、`go test ./internal/layering/`、`go vet ./internal/services/` 全 PASS。
+- **未闭合**：两租户 IDOR 全矩阵、真实 PG 并发、Playwright E2E 未执行；Gate 4 仅补本读面单点。建议把 `IDIn` 批量反查纳入富化守卫检测面（本轮不扩面，避免与在途 #360 冲突）。
