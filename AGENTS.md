@@ -1,12 +1,10 @@
 # AGENTS.md
 
-CloudMesh ITSM 仓库级**统一研发规范入口**。所有 AI 编码助手、自动化 Agent 与人工开发者
-都以此文件为唯一规范源；各工具只维护**必要适配层**（见 §13），不得复制本文件的规范正文。
+CloudMesh ITSM 仓库统一研发规范。**优先用模型自身能力完成任务。**
 
-本文件只承载**长期有效的硬约束**。实时研发状态（Open PR、当前 main SHA、在途任务、
-门禁红绿）属于运行时事实，一律现查现用，不得写入本文件。
-
----
+- 已有上下文足以完成的分析、评审、设计、解释和改写，直接作答。无需调用工具、加载技能或委派子任务。
+- 仅在缺少必要事实、需要执行操作或验证结果时调用工具。优先使用最小范围的本地证据，复用仍有效的结果。用户明确指定的方法按要求执行。
+- 区分代码推断与实际运行结果。不得凭推断声称测试通过、权限生效、已提交或已合并。
 
 ## 1. 项目定位与真实架构
 
@@ -51,75 +49,30 @@ CloudMesh ITSM 仓库级**统一研发规范入口**。所有 AI 编码助手、
 
 ---
 
-## 2. 统一研发启动协议（13 步）
+## 2. 按任务范围工作
 
-新会话**不得默认创建新任务或新 Worktree**。按序执行：
+- 开始仓库任务先检查现有工作树、所属任务和租约。同一任务优先续做，独立改动用专用分支。main 只接收已经审核合并的成果。
+- 只读咨询和审查无需登记、建分支、写日志或发起 PR。仅在相关时查阅 §6 中的规范。
+- 修改文件前确认目标文件的现有改动，保留用户和其他会话的工作。优先复用当前工作树。
+- 改动后按 §9 验证。仅在交付范围包含提交、PR 或合并时执行 §10 对应步骤。
 
-1. 读取本文件与目标领域细则（§6 索引）。
-2. **环境预检**：`git --version`、`gh auth status`、`go version`、`node -v`、
-   `docker info`、`df -h`。
-3. **取最新状态**：`git fetch origin --prune`；`git rev-parse origin/main`；
-   `gh pr list --state open`；`git worktree list`；
-   `git status --porcelain --untracked-files=all`。不得沿用任何旧报告里的 SHA / PR 列表。
-4. **恢复已有任务**：查 `.workbuddy/parallel/sessions/`，确认自己是否已有会话；
-   有则续做，不新建。
-5. **检查共享认领与租约**（§4）。
-6. **优先复用 Worktree**：能用现成树就不新建。
-7. 加载相关领域规范与 Skill（§6、§10）。
-8. 实施改动。
-9. 执行质量门禁（§9）。
-10. 提交并交付 PR（§10）。
-11. 保存任务状态与测试证据（§12 交接）。
-12. **释放租约**：`session-ledger.py release --id <id>`。
-13. **安全回收**已完成任务的 Worktree 与运行资源（§5）。
+## 3. 按需检查环境
 
----
+只检查当前操作依赖的环境。Go 版本以 `itsm-backend/go.mod` 为准。仅在需要容器时检查 Docker，需要远端状态时查询对应分支、PR 或 CI。不要把实时状态写入本文件。
 
-## 3. 环境预检
+## 4. 并行写入与认领
+
+并行修改同一文件须先协调归属。可使用 `scripts/parallel/agent-enter.sh` 包装命令，或直接使用下方账本。写入前复用本任务的有效认领，或在仓库根目录按实际路径登记。认领冲突时停止写入冲突路径。共享账本覆盖同一仓库的各工作树，独立克隆间需另行协调。
 
 ```bash
-git --version && gh auth status && go version && node -v && docker info >/dev/null && df -h /
+python3 scripts/parallel/session-ledger.py enter --id <id> --claim "path/a,path/b"
+python3 scripts/parallel/session-ledger.py heartbeat --id <id>  # 仅临近到期时
+python3 scripts/parallel/session-ledger.py release --id <id>    # 写入和验证结束后
 ```
-
-- Go 版本唯一真相源 = `itsm-backend/go.mod` 的 `go` 指令（引用点 3 处：两个 Dockerfile + README）。
-- 本机 `go build ./...` 需 `GOFLAGS=-p=1 GOMAXPROCS=2`，否则可能 exit 137。
-- macOS **没有** `timeout` 命令；需要超时用后台任务 + 读取其输出。
-- `gh` / `git` 外网优先直连：`env -u HTTPS_PROXY -u HTTP_PROXY -u https_proxy -u http_proxy -u ALL_PROXY`。
-
----
-
-## 4. 任务恢复与认领
-
-多 Agent 共用同一仓库时，认领状态必须是**跨 worktree 共享**的。
-
-```bash
-# 登记身份 + 认领文件（冲突即拒绝进入）
-python3 scripts/parallel/session-ledger.py enter --id <date-topic-n> --claim "path/a,path/b"
-
-# 统一入口（Codex/WorkBuddy 等无 Hook 工具共用；enter 失败即拒绝执行）
-scripts/parallel/agent-enter.sh --id <id> --claim <files> -- <command>
-
-# 续租 / 释放
-python3 scripts/parallel/session-ledger.py heartbeat --id <id>
-python3 scripts/parallel/session-ledger.py release --id <id>
-```
-
-- 账本与锁统一解析到**主工作树**（`git rev-parse --git-common-dir`），任何 worktree 里
-  读写同一份认领状态。**禁止手工复制 Ledger 文件**作为长期方案。
-- 认领互斥用 `fcntl.flock`（内核级，持有者崩溃自动释放）+ `O_EXCL`（首次创建标记）；
-  实现见 `scripts/parallel/claims.py`。
-- **边界**：同仓库的多个 worktree 共享认领；**跨机器或独立 clone 各有一套账本**，
-  无法互斥。跨机协作需靠 PR 状态而非本地账本。
-- 认领路径必须规范化；目录认领与其中的文件认领**互为冲突**。
-- 租约 4 小时，`heartbeat` 续租，过期可被他人 `--force-reclaim` 接管。
-- 强制入口：Claude Code 用 `.claude/settings.json` 的 `PreToolUse` hook
-  （`scripts/parallel/hooks/pretooluse_claim.py`；`ITSM_CLAIM_HOOK_STRICT=1` 时阻断
-  未认领文件的修改）；其他工具用 `agent-enter.sh`。
-- **不得声称**某工具已具备强制 Hook / 强制认领，除非实际验证过其执行入口。
-
----
 
 ## 5. Worktree 生命周期
+
+PR 合并后按以下条件回收工作树。自动清理遵循相同条件，无法确认安全时保留并记录阻断原因。
 
 - 一会话一 worktree。涉及生成文件（如 `middleware/rbac_precheck_gen.go`）时**必须**独立树。
 - 树命名：`/private/tmp/itsm-<topic>` 或仓库内 `.worktrees/<topic>`。
@@ -190,7 +143,9 @@ python3 scripts/parallel/session-ledger.py release --id <id>
 
 ## 9. 编译、测试与验收标准
 
-### 命令
+### 按改动选择验证
+
+纯文档修改检查内容、涉及的路径和差异即可。代码修改先跑相关回归测试，再按影响范围扩大。提交和合并仍须满足对应门禁。
 
 ```bash
 # 后端
@@ -261,14 +216,8 @@ node scripts/changelog/new.js --kind <Kind> --domain <domain> \
 
 - 必须经 PR 合并到 main。
 - **禁止 `--admin` 绕过门禁**；禁止自批自己的 PR（GitHub 硬性拒绝）。
-- 分支保护现状：`required_approving_review_count = 0`、`enforce_admins = true`、
-  禁 force-push、禁删除 main、required checks = `Lint` / `Build` / `Test` / `Frontend`。
-- 合并前必须确认 PR 的 `baseRefName` 是 `main`，且 required checks 在**当前 head SHA** 上全绿。
-- `mergeable=CONFLICTING` 时 CI 绿不算数（跑的是过期基线）。判定顺序：
-  mergeable → 解冲突 → 再看 CI。`mergeable=UNKNOWN` 先疑「已合并 / 后台重算」。
-- squash merge 后，用**逐文件内容比对**验证成果确已进入 main，不要只信 `mergeable`。
-- 判定 CI 结论一律回 `gh api runs/<id>` + `runs/<id>/jobs`；`gh pr checks --watch` 在弱网下
-  会假失败。
+- 合并前确认目标是 `main`、无冲突、当前 head SHA 的所有必需检查通过。检查项以仓库实时配置为准。状态不明确时查对应的运行记录和任务结果。
+- squash 合并后逐文件比对，确认改动已进入 main。
 
 ### 文档同步
 
@@ -295,34 +244,10 @@ node scripts/changelog/new.js --kind <Kind> --domain <domain> \
 
 ---
 
-## 12. 任务完成定义与交接
+## 12. 结果与交接
 
-一个任务**完成**需同时满足：
-
-1. 代码/文档已提交，PR 已创建；
-2. required checks 在当前 head 上全绿；
-3. 窄范围测试通过，并附真实执行命令与输出；
-4. 质量门禁（`gate-at-head.sh` / `docs-gate` / `static-gates`）通过，或已记录基线既有失败
-   及其隔离树证据；
-5. 认领已释放（`session-ledger.py release`）；
-6. 交接记录已写入，含：**目标 / 改动范围 / 变更文件 / 测试证据 / 未执行的测试 /
-   遗留问题 / 下一步具体操作**。
-
-**未执行的测试必须显式记为 NOT_RUN**，不得留白 —— 留白会让接手者误以为已覆盖。
-
-交接记录写入当日日志（`.workbuddy/memory/YYYY-MM-DD.md`，append-only）与 PR 描述，
-两者保持一致。
-
----
+按请求说明结果、验证范围和遗留风险。涉及交接时，在 PR 描述或用户指定的位置记录改动、测试证据、未执行的关键验证及下一步。无需重复抄写到多个位置。
 
 ## 13. 工具适配层
 
-| 工具 | 规范加载方式 | 强制认领入口 |
-|:--|:--|:--|
-| Codex | `AGENTS.md` | `scripts/parallel/agent-enter.sh` |
-| Claude Code | `CLAUDE.md` → 引用 `AGENTS.md` | `.claude/settings.json` 的 `PreToolUse` hook |
-| WorkBuddy | `AGENTS.md`（本 IDE 注入） | `scripts/parallel/agent-enter.sh` |
-| Cursor / OpenCode / Qoder / Trae | 各自配置引用 `AGENTS.md` | 启动时显式调用 `agent-enter.sh` |
-
-各工具**只维护必要适配层**，不复制完整规范正文。无法自动加载统一规范的工具，
-在启动指令中写明「先读 AGENTS.md，再执行 agent-enter.sh」。
+各工具配置只引用本文件，保留必要的加载配置。不得复制规范正文或假定本地钩子已生效。

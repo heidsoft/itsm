@@ -177,7 +177,7 @@ Use one orchestrator and up to five workers. Avoid more unless file ownership is
 
 | Agent | Focus | Typical Files |
 | --- | --- | --- |
-| Orchestrator | sequencing, merge policy, scorecard, release decision | `docs/delivery/**`, `.orchestration/**`, `.github/workflows/**` |
+| Orchestrator | sequencing, merge policy, scorecard, release decision | `docs/delivery/**`, `.github/workflows/**` |
 | Agent A | backend reliability | `itsm-backend/service/**`, `itsm-backend/handlers/**`, backend tests |
 | Agent B | frontend stability | `itsm-frontend/src/**`, frontend tests |
 | Agent C | release engineering | `.github/workflows/**`, `Makefile`, `scripts/**`, compose files |
@@ -187,7 +187,7 @@ Use one orchestrator and up to five workers. Avoid more unless file ownership is
 ## Coordination Rules
 
 1. Each worker owns one workstream at a time.
-2. Workers write status into `.orchestration/production-readiness/status/`.
+2. Workers record status in the PR description and the daily work log. (The `.orchestration/` control plane was retired in 2026-12: its launcher script no longer existed.)
 3. Workers do not modify the same file set without an orchestrator handoff.
 4. High-risk changes require verification commands in the handoff note.
 5. The orchestrator merges only after gate results are attached.
