@@ -600,7 +600,7 @@ func (s *SLAAlertService) checkAndCreateAlert(ctx context.Context, ticketEntity 
 						user.TenantIDEQ(tenantID), user.IDIn(ids...), user.ActiveEQ(true), user.EmailNEQ(""),
 					).Select(user.FieldEmail).Strings(ctx)
 					if lookupErr != nil {
-						s.logger.Errorw("failed to resolve SLA email recipients", "ticket_id", ticketID, "error", lookupErr)
+						s.logger.Errorw("failed to resolve SLA email recipients", "ticket_id", ticketEntity.ID, "error", lookupErr)
 						_ = rollback(lookupErr)
 						continue
 					}
