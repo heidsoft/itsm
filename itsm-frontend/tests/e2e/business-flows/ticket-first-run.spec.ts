@@ -8,13 +8,28 @@ test('空库初始化后，管理员可登录、建单、接单、解决并关�
   const password = process.env.E2E_ADMIN_PASSWORD;
   if (!password) throw new Error('缺少隔离栈 E2E_ADMIN_PASSWORD');
 
-  const post = (path: string) =>
-    page.waitForResponse(
-      res => res.request().method() === 'POST' && new URL(res.url()).pathname === '/api/v1' + path
-    ).then(async res => {
-      expect(res.status()).toBe(200);
-      expect((await res.json()).code).toBe(0);
+  const post = async (path: string) => {
+    // 观察 httpClient 自身的一次令牌刷新。测试不重发请求，权限拒绝和二次失败必须立即报错。
+    let original: string | null | undefined;
+    const response = await page.waitForResponse(async res => {
+      const request = res.request();
+      if (request.method() !== 'POST' || new URL(res.url()).pathname !== '/api/v1' + path) {
+        return false;
+      }
+      if (original !== undefined || !path.startsWith('/tickets/workflow/') || res.status() !== 403) {
+        return true;
+      }
+      const error = await res.json().catch(() => null);
+      if (error?.code !== 403 || error?.message !== 'CSRF token mismatch') return true;
+      original = request.postData();
+      return false;
     });
+    if (original !== undefined && response.request().postData() !== original) {
+      throw new Error(`${path} 刷新令牌后请求体发生变化`);
+    }
+    expect(response.status(), path).toBe(200);
+    expect((await response.json()).code, path).toBe(0);
+  };
 
   await page.goto('/login?redirect=/tickets/create');
   await page.locator('input.ant-input').first().fill('admin');
