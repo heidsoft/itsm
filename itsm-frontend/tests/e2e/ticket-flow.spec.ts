@@ -112,17 +112,24 @@ test.describe('Ticket Lifecycle - Agent Processes Ticket', () => {
     await expect(page).toHaveURL(new RegExp('/tickets/' + ticket.id + '([?#].*)?$'));
     await page.getByRole('button', { name: /^编\s*辑$|^Edit$/ }).click();
     const dialog = page.getByRole('dialog');
-    await dialog.locator('#status').click();
+    const status = dialog.locator('#status');
+    await status.click();
     await page.locator('.ant-select-dropdown:visible .ant-select-item-option-content')
       .filter({ hasText: /^(处理中|In Progress)$/i }).click();
+    // 键盘移出选择框，等浮层退出后再提交，避免动作被尚未关闭的选项拦截。
+    await status.press('Tab');
+    await expect(status).toHaveAttribute('aria-expanded', 'false');
+    await expect(page.locator('.ant-select-dropdown:visible')).toHaveCount(0);
     const path = '/api/v1/tickets/' + ticket.id;
     // 测试用 page.request 直接写接口会轮换 CSRF token，页面 httpClient 首次 PUT 可能
     // 携带旧 token 得到 403 后自动刷新重试；只等待最终成功的那次 PUT。
-    const updated = page.waitForResponse(res =>
-      new URL(res.url()).pathname === path && res.request().method() === 'PUT' && res.status() === 200
-    );
-    await dialog.locator('button[type="submit"]').click();
-    expect((await (await updated).json()).code).toBe(0);
+    const [updated] = await Promise.all([
+      page.waitForResponse(res =>
+        new URL(res.url()).pathname === path && res.request().method() === 'PUT' && res.status() === 200
+      ),
+      dialog.locator('button[type="submit"]').click(),
+    ]);
+    expect((await updated.json()).code).toBe(0);
     await expect(dialog).toBeHidden();
     const detail = await page.request.get(path);
     expect((await detail.json()).data.status).toBe('in_progress');
