@@ -1193,6 +1193,51 @@ v1.6.73 当时的 PR #213 commit body 已写明「缺的只是『发版时重新
 - **安全检查**：本轮未触碰凭据/secrets；`git diff --check` 净；敏感扫描 0。
 - 下一轮建议：①人工审批 #354 → 最新 main 复核 ga-gate 转绿（唯一交付瓶颈）；②审查/合并 #355/#356/#357 三个 v70 draft；③ QA-0341/0353 产品拍板；④ 场景 A–L E2E 需 prod 重建+部署授权。
 
+---
+
+## 37. 自动化规则 creator 读面跨租身份泄漏 + 交付级 P0 状态核验（V7.1 r138 · 自动化触发，基准 `origin/main@29eb9a34df`，2026-12-20）
+
+### 37.0 阶段零：真实基线核验（不读工作树主树）
+- `origin/main = 29eb9a34df40a9b6d4da450cbc1f64dcc3cb41f9`，较 §36 的 `df95c31ad` 推进 2 提交：`c82e7deaa`（#359 QA-0373 工单活动历史评论作者富化按租户收窄）、`29eb9a34df`（#358 = §36 审计文档）。本地主树停在 `1c23e2e56` + 他人 WIP，**全程只读未碰**；隔离树 `.worktrees/r138-automation-rule-tenant` 基于 `origin/main`。
+- **开放 PR 5 个**（#354/355/356/357 四个 v70 draft + #360 r139 读面富化棘轮守卫），全部 `MERGEABLE`，Issue 0。
+- **交付级 P0 状态纠正**：§36 记「main ga-gate run 50560910525 仍 2 failed、修复在 draft #354」。本轮实测：main HEAD `29eb9a34df` 的 ga-gate 在 `c82e7deaa` 的 run `50573777851` 仍 **2 failed**（happy-path 变更提交 409=创建人自审守卫、ticket-flow status locator 超时），与 §36 一致；但 **#354 已 rebase 到最新基线，head `f3b2b6ad2c7`，17 项 check 全 pass（含 `GA Gate · Approved` 14m0s pass），MERGEABLE**。其 diff 精确修复两处：①happy-path 动态建独立 `change_manager` 审批人（`approverId≠创建人`，避开反自审 409）、`approver_ids`→`approverIds` 对齐 DTO；②ticket-flow 用独立工单 + `#status` 精确弹窗定位 + `PUT` 响应与详情状态回读。均 E2E 测试契约问题，**非产品缺陷**；修复就绪、卡人工审批（仓库禁自批）。**本轮不重复修、不自批、不合并。**
+
+### 37.1 切片选择：为什么是自动化规则 creator 富化（诚实定级 P1）
+- 九方向回源码独立复核：工单 `applyUpdate` 同事务收敛、变更审批 CAS + 反自审守卫、AI `ExecuteTool` RBAC + 审批 CAS、裸 `User.Get` 富化家族、BPMN 发起人保护、初始化幂等、SLA 时区日历、通知重试上限、super_admin 主角色 + 菜单单一真源——**业务 P0=0、交付级 P0 修复在 #354 待审批**，无干净未认领 P0。
+- 本轮取唯一**代码仍在最新 main、无活跃 worktree/PR 认领**的真实 P1：`internal/services/ticket_automation_rule_service.go` 的 `ListAutomationRules`/`GetAutomationRule` creator 富化。r133 曾认领该文件但租约过期 8h+、0 提交、无修复分支（放弃）；r140 当前只认领 `defect-backlog.md`（feishu assignee）；r139 守卫 PR #360 只做 23 处裸调用基线、明确「本轮不批量改写」。故本切片与活跃认领无冲突。
+- 缺陷本质：`TicketAutomationRule.created_by` 是指向 User 主键的裸 FK（`ent/schema/ticket_automation_rule.go:43,62-66`，edge 无租户约束）。主查询带 `ticketautomationrule.TenantID(tenantID)` 正确，但展示富化另走无谓词 `WithCreator()` 与兜底 `User.Get(ctx, createdBy)`，两个权威源不一致；`dto.ToAutomationRuleResponse` 把 `UserResponse`（Username/Name/Email/Role）整包下发。历史跨租写入/主键复用留下「规则属 A 租、created_by 指 B 租用户」的脏引用，同租读者读列表/详情即 API 200 回显他租身份。与 QA-0346/0350/0351/0352/0368/0369/0370/0373 同族**第 11 例**。
+
+### 37.2 复现（红前置，真实执行）
+- 在既有 `ticket_automation_rule_service_test.go` 追加 `TestAutomationRuleCreatorTenantScope`：建 tenant A/B，B 下建用户 stranger（`Username=arule_stranger_b`/`Name=LEAK-Stranger-B`/`Email=arule-stranger-b@example.com`），A 下建 owner；以裸 FK 落两条 A 租规则（dirty 的 `created_by=stranger.ID`、clean 的 `created_by=owner.ID`）。
+- 红前置实测：List/Get 两子用例精确红——`Expected nil, but got &dto.UserResponse{ID:1, Username:"arule_stranger_b", Name:"LEAK-Stranger-B", Email:"arule-stranger-b@example.com", Role:"agent"}`；同租正控制（clean→Owner-A）绿。
+
+### 37.3 修复（最小可行，零 schema/迁移/路由/权限码/API 契约/前端）
+- 新增单一判据 `scopedCreator(ctx, creatorID, tenantID)`：`User.Query().Where(ID, TenantID).Only`，查不到（跨租/已删除）留空 + Warn，绝不回退裸主键查询。
+- 四处富化收敛：List/Get 的 `WithCreator()` → `WithCreator(func(q){ q.Where(user.TenantID(tenantID)) })`；List/Get 兜底 `User.Get` → `scopedCreator`；Create 的 `User.Get(userID)`、Update 的 `User.Get(updatedRule.CreatedBy)` → `scopedCreator`。
+- **不变式**：同一读面的每条富化路径（eager-load + 兜底），必须按请求租户过滤；同租身份保留、他租身份留空。`createdBy` 裸 ID 口径与响应字段集合不变。
+
+### 37.4 测试报告（PASS/FAIL/BLOCKED/NOT_RUN）
+| 项 | 执行方式 | 结论 | 证据 |
+|:---|:---|:---|:---|
+| 红前置：List/Get 两子用例 | 本地真实执行 | FAIL（精确红） | 逐字回显 `LEAK-Stranger-B` / `arule-stranger-b@example.com` / `arule_stranger_b`；同租正控制绿 |
+| 绿后置：两子用例 | 本地真实执行 | PASS | 0.06s，Warn 日志证实跨租富化被拒、同租正常 |
+| 反向验证 A：中和两处 `WithCreator` 租户谓词（MATCH=2） | 本地真实执行 | FAIL（精确红） | 两子用例重新回显他租身份，判别力独立 |
+| 反向验证 B：`scopedCreator` 中和回裸 `User.Get`（MATCH=1） | 本地真实执行 | FAIL（精确红） | 两子用例重新回显他租身份，与 A 独立 |
+| 恢复逐字性 | `cmp` + sha256 | PASS | 两路恢复均 BYTE_IDENTICAL，sha=`19bfba29ff3c…` |
+| 哨兵：目标文件裸 `User.Get(ctx` / `WithCreator()` | grep | PASS | 0 命中 |
+| `go test ./internal/services/ ./internal/layering/` | 本地真实执行 | PASS | 110.369s / 4.272s，整包绿 |
+| `go vet ./internal/services/` | 本地真实执行 | PASS | EXIT=0 |
+| gofumpt v0.7.0（CI 版）/ `git diff --check` | 本地真实执行 | PASS | 两文件零命中 / 净 |
+| 真实 PG / Playwright E2E / 部署 | 未执行 | NOT_RUN | 分支未部署、零前端改动；SQLite 内存库 HTTP 全栈夹具已覆盖判别路径 |
+| CI 实测 | 未执行 | NOT_RUN | 本轮代码改动待 PR 后由远端 CI 验证 |
+
+### 37.5 交付与未闭合
+- 改动 2 文件：`internal/services/ticket_automation_rule_service.go`、`internal/services/ticket_automation_rule_service_test.go`（追加 1 测试函数）。零生成物/路由/schema/迁移/权限码/前端变更，无需 authz-gen / swagger-gen。
+- QA-0377 对应 [PR #362](https://github.com/heidsoft/itsm/pull/362) 和回归测试 `TestAutomationRuleCreatorTenantScope`。飞书工单同步保留 QA-0375。发布说明分片为 `cl-20261220-a138a1f3.yaml`。
+- 创建 PR 供人工审查（不合并/不部署/不打 tag/不迁移）；回滚点 `29eb9a34df`。
+- **真正阻塞商业交付的仍是流程**：#354 全绿卡人工审批（唯一交付瓶颈，合并后须在最新 main 复核 ga-gate 转绿）；其余 4 PR 待审批。本轮未因任务书措辞虚构 P0。
+- 下一轮建议：①人工审批 #354 → 最新 main 复核 ga-gate → 其余 PR 按序审查；② r139 守卫 #360 合并后，本轮消除的 4 处裸调用会使基线 23→更低，守卫只允许下降故无需改基线；③ QA-0341/0353 产品拍板；④ 场景 A–L E2E 需 prod 重建+部署授权。
+
 ## 38. 全量现状审计 + 交付级 P0 闭环核验（V7.1 r141 · 自动化触发，基准 `origin/main@cd024335f`，2026-12-20）
 
 ### 38.1 阶段零：真实基线核验（先查远端事实，不读工作树主树下结论）
