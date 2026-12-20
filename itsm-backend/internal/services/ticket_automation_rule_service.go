@@ -35,6 +35,27 @@ func NewTicketAutomationRuleService(
 	}
 }
 
+// scopedCreator 在同一租户内反查创建人，单一判据收敛展示富化。
+// created_by 是指向 User 主键的裸 FK（schema 无租户约束），历史跨租脏引用或主键复用
+// 可让本租规则的 created_by 指向他租用户；展示富化必须限定请求租户，查不到即留空并告警，
+// 绝不回退到裸主键查询（避免以 API 200 回显他租 Username/Name/Email/Role）。
+func (s *TicketAutomationRuleService) scopedCreator(
+	ctx context.Context, creatorID, tenantID int,
+) *ent.User {
+	if creatorID <= 0 {
+		return nil
+	}
+	u, err := s.client.User.Query().
+		Where(user.ID(creatorID), user.TenantID(tenantID)).
+		Only(ctx)
+	if err != nil {
+		s.logger.Warnw("creator not found in tenant for read-face enrichment",
+			"creator_id", creatorID, "tenant_id", tenantID, "error", err)
+		return nil
+	}
+	return u
+}
+
 // SetTicketService 设置工单服务（用于依赖注入）
 func (s *TicketAutomationRuleService) SetTicketService(ticketService *TicketService) {
 	s.ticketService = ticketService
@@ -59,7 +80,7 @@ func (s *TicketAutomationRuleService) ListAutomationRules(
 		Where(ticketautomationrule.TenantID(tenantID)).
 		Order(ent.Desc(ticketautomationrule.FieldPriority)).
 		Order(ent.Desc(ticketautomationrule.FieldCreatedAt)).
-		WithCreator().
+		WithCreator(func(q *ent.UserQuery) { q.Where(user.TenantID(tenantID)) }).
 		All(ctx)
 	if err != nil {
 		s.logger.Errorw("Failed to list automation rules", "error", err, "tenant_id", tenantID)
@@ -72,7 +93,7 @@ func (s *TicketAutomationRuleService) ListAutomationRules(
 		if rule.Edges.Creator != nil {
 			creator = rule.Edges.Creator
 		} else {
-			creator, _ = s.client.User.Get(ctx, rule.CreatedBy)
+			creator = s.scopedCreator(ctx, rule.CreatedBy, tenantID)
 		}
 		responses = append(responses, dto.ToAutomationRuleResponse(rule, creator))
 	}
@@ -90,7 +111,7 @@ func (s *TicketAutomationRuleService) GetAutomationRule(
 			ticketautomationrule.ID(ruleID),
 			ticketautomationrule.TenantID(tenantID),
 		).
-		WithCreator().
+		WithCreator(func(q *ent.UserQuery) { q.Where(user.TenantID(tenantID)) }).
 		Only(ctx)
 	if err != nil {
 		return nil, fmt.Errorf("automation rule not found: %w", err)
@@ -100,7 +121,7 @@ func (s *TicketAutomationRuleService) GetAutomationRule(
 	if rule.Edges.Creator != nil {
 		creator = rule.Edges.Creator
 	} else {
-		creator, _ = s.client.User.Get(ctx, rule.CreatedBy)
+		creator = s.scopedCreator(ctx, rule.CreatedBy, tenantID)
 	}
 
 	return dto.ToAutomationRuleResponse(rule, creator), nil
@@ -129,7 +150,7 @@ func (s *TicketAutomationRuleService) CreateAutomationRule(
 		return nil, fmt.Errorf("failed to create automation rule: %w", err)
 	}
 
-	creator, _ := s.client.User.Get(ctx, userID)
+	creator := s.scopedCreator(ctx, userID, tenantID)
 	return dto.ToAutomationRuleResponse(rule, creator), nil
 }
 
@@ -172,7 +193,7 @@ func (s *TicketAutomationRuleService) UpdateAutomationRule(
 		return nil, fmt.Errorf("failed to update automation rule: %w", err)
 	}
 
-	creator, _ := s.client.User.Get(ctx, updatedRule.CreatedBy)
+	creator := s.scopedCreator(ctx, updatedRule.CreatedBy, tenantID)
 	return dto.ToAutomationRuleResponse(updatedRule, creator), nil
 }
 
