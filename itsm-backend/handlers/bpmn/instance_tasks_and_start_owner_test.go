@@ -3,6 +3,7 @@ package bpmn
 import (
 	"context"
 	"net/http"
+	"strconv"
 	"testing"
 
 	"itsm-backend/common"
@@ -150,6 +151,19 @@ func TestListInstanceTasks_ReturnsAllTasksRegardlessOfAssignee(t *testing.T) {
 	first := items[0].(map[string]interface{})
 	assert.Equal(t, "Task_Approve", first["taskDefinitionKey"])
 	assert.Equal(t, "42", first["assignee"], "受理人必须是任务真实归属人（发起人回落），不是调用者")
+	numeric := strconv.Itoa(client.ProcessInstance.Query().OnlyIDX(context.Background()))
+	for _, tenant := range []string{"1", "2"} {
+		status, env = doInstanceAction(t, r, http.MethodGet, "/api/v1/bpmn/process-instances/"+numeric+"/tasks?processInstanceKey=other", "", tenant)
+		require.Equal(t, http.StatusOK, status)
+		require.EqualValues(t, 0, env["code"])
+		got := env["data"].(map[string]interface{})["items"].([]interface{})
+		if tenant == "1" {
+			require.Equal(t, items, got)
+		} else {
+			require.Empty(t, got)
+		}
+	}
+
 }
 
 func TestStartProcess_RequiresAuthenticatedActor(t *testing.T) {

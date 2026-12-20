@@ -21,12 +21,11 @@ func NewAIGeneratorHandler(aiGeneratorService AIGeneratorCatalog) *AIGeneratorHa
 
 // GenerateBPMN 生成BPMN流程
 // @Summary 生成BPMN流程
-// @Description 根据用户输入的业务需求自动生成BPMN工作流定义
+// @Description 根据用户输入的业务需求自动生成BPMN工作流定义。仅产出流程草稿，不自动部署；携带 autoDeploy=true 会被拒绝（400）。
 // @Tags BPMN AI
 // @Accept json
 // @Produce json
 // @Param request body dto.GenerateBPMNRequest true "生成请求"
-// @Param auto_deploy query bool false "是否自动部署生成的流程"
 // @Success 200 {object} common.Response{data=dto.GenerateBPMNResponse}
 // @Failure 400 {object} common.Response
 // @Failure 500 {object} common.Response
@@ -44,9 +43,15 @@ func (c *AIGeneratorHandler) GenerateBPMN(ctx *gin.Context) {
 	}
 	req.TenantID = tenantID
 
-	autoDeploy := ctx.Query("autoDeploy") == "true"
+	// AI 生成只产出草稿：自动部署会绕过人工预览与发布评审，把未确认的流程直接
+	// 推进生产。路由层显式拒绝自动部署请求（兼容旧参数名 auto_deploy），
+	// 不再把该开关透传给 service。
+	if ctx.Query("autoDeploy") == "true" || ctx.Query("auto_deploy") == "true" {
+		common.ParamError(ctx, "AI 生成仅产出流程草稿，不支持自动部署；请预览确认后通过流程发布接口人工发布")
+		return
+	}
 
-	resp, err := c.aiGeneratorService.GenerateBPMN(ctx.Request.Context(), &req, autoDeploy)
+	resp, err := c.aiGeneratorService.GenerateBPMN(ctx.Request.Context(), &req, false)
 	if err != nil {
 		common.Fail(ctx, common.ServiceUnavailableCode, "AI工作流生成服务暂不可用")
 		return
