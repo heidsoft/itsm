@@ -293,3 +293,36 @@ func TestCheckAndTriggerAlerts_CriticalEmailStaysInTenant(t *testing.T) {
 	require.Len(t, recipients, 1)
 	require.Equal(t, localUser.Email, <-recipients)
 }
+
+func TestNotifySLABreached_EmailStaysInTenant(t *testing.T) {
+	ctx := context.Background()
+	f := newBreachedTicketFixture(t, "breach-notify-tenant")
+	localUser, err := f.client.User.Query().Where(user.TenantIDEQ(f.tenantID)).Only(ctx)
+	require.NoError(t, err)
+
+	foreignTenant, err := createSLATestTenant(ctx, f.client, "breach-notify-foreign")
+	require.NoError(t, err)
+	foreignUser, err := createSLATestUser(ctx, f.client, foreignTenant.ID, "breach-notify-foreign")
+	require.NoError(t, err)
+	_, err = f.client.Ticket.UpdateOneID(f.ticketID).
+		SetRequesterID(foreignUser.ID).
+		SetAssigneeID(localUser.ID).
+		Save(ctx)
+	require.NoError(t, err)
+
+	port, recipients := captureSMTPServer(t)
+	logger := zaptest.NewLogger(t).Sugar()
+	notif := NewTicketNotificationService(f.client, logger)
+	notif.SetEmailService(NewEmailService(EmailConfig{
+		Host: "127.0.0.1",
+		Port: port,
+		From: "itsm@example.com",
+	}, logger))
+
+	require.NoError(t, notif.NotifySLABreached(ctx, f.ticketID, "response_time", 30, f.tenantID))
+
+	require.Len(t, recipients, 1)
+	require.Equal(t, localUser.Email, <-recipients)
+	require.Error(t, notif.NotifySLABreached(ctx, f.ticketID, "response_time", 30, foreignTenant.ID))
+	require.Empty(t, recipients)
+}
