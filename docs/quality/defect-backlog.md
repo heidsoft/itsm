@@ -891,6 +891,18 @@ fix(incident): keep business recovery confirmation retryable)
 - **副作用契约**：夹具租户为 active 态（中间件对非 active 租户 JWT 全拒，租户须可用），使栈内活跃租户数 >1，自助注册按后端契约 fail-closed（`AuthService.Register` 多活跃租户返回 5003「暂未开放」）。register.spec 相应改为按注册响应分支断言两份真实契约：开放态走完整注册→登录旅程；fail-closed 态断言 503+文案+账号不创建，登录半程由 seed 管理员覆盖。两分支均为真实产品行为断言，无跳过。
 - **验收证据**：L1 门禁由 15 failed/56 passed 收敛至 0 failed（CI 复跑验证）；T074/T075 修复前精确红（CI run 50481112646 日志）、修复后绿（同门禁复跑）。
 
+## QA-0372 — SLA 出站邮件用裸主键解析收件人：历史跨租脏引用外发工单详情（P1，P0-04）
+
+- **严重程度**：P1（租户数据边界；出站通道泄漏，不改 DB 状态）。
+- **影响范围**：① `internal/services/sla_alert_service.go::checkAndCreateAlert` 的 critical 预警邮件；② `internal/services/ticket_notification_service.go::NotifySLABreached` 的违规通知邮件。两处都从工单的 `requester_id` / `assignee_id`（裸整数、无租户约束）取 ID，再用 `User.Get(ctx, id)` 全局主键反查邮箱，把「工单编号 + 标题 + 告警内容」发给该邮箱。
+- **复现步骤**：① 建租户 A/B；② 在 A 建工单（正控制处理人属 A）并把 `requester_id` 指向 B 的用户（历史跨租写入遗留的同形态脏引用）；③ 配置 critical SLA 预警规则并使工单超时；④ 触发 `CheckAndTriggerAlerts` → 修复前 SMTP 收件人同时包含 A 与 B 的用户；⑤ 直接触发 `NotifySLABreached` → 同一泄漏。
+- **根因**：主业务写入面早已为工单关联 ID 加租户校验，但出站通知的收件人解析仍沿用「按全局主键 Get」；与读面富化越权族（QA-0346/0350/0351/0352/0368/0369/0370/0371）同构，只是出口从 API 响应变成邮件。站内通知路径 `SendNotification` 已做同租户校验，唯独邮件旁路遗漏。
+- **涉及代码**：`internal/services/sla_alert_service.go`（事务内 `tx.User.Query()` 按 `tenant_id` + `IDIn` + `active` + 邮箱非空批量取收件人）、`internal/services/ticket_notification_service.go`（`NotifySLABreached` 校验 tenant/ticket 参数、工单按租户查询、收件人按租户+有效账号查询）；零 schema / 迁移 / 路由 / 权限码 / API 契约 / 前端变更；测试并入既有 `sla_alert_breach_test.go`。
+- **修复**：两处均不再回退裸主键查询；历史跨租引用、已停用账号与空邮箱不参与投递；本租有效收件人照常收到站内与邮件通知。
+- **回归用例**：`TestCheckAndTriggerAlerts_CriticalEmailStaysInTenant` 与 `TestNotifySLABreached_EmailStaysInTenant`——测试内最小 SMTP 接收端捕获 RCPT TO，他租邮箱不得出现 + 本租邮箱必须出现（正控制）。
+- **验收证据**：修复前两例均捕获 2 个收件人（含他租邮箱）；修复后仅本租户有效用户；反向注入分别摘除两处租户谓词后对应用例精确红、另一例保持绿，判别力独立。
+- **未闭合**：真实 SMTP/PG 环境出站审计、工作流/角色授权与完整升级链、两租户 IDOR 全矩阵、Playwright E2E 未执行；Gate 4 仅补 SLA 出站单点。
+
 ## QA-0373 — 工单活动历史评论作者富化跨租泄漏（P1，P0-04 租户隔离）
 
 - **严重程度**：P1（P0-04 租户数据边界；只外泄身份标签，不篡改数值）。

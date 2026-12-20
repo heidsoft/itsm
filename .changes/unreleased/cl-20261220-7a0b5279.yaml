@@ -6,5 +6,5 @@ custom:
     Domain: security
     ID: cl-20261220-7a0b5279
     PR: TBD
-    QA: N/A
+    QA: QA-0372
     Upgrade: ""
