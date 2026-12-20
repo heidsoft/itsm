@@ -1192,3 +1192,49 @@ v1.6.73 当时的 PR #213 commit body 已写明「缺的只是『发版时重新
 - 测试报告：静态核验（git show / gh api / gh pr diff / merge-tree / grep 源码）PASS；真实 PG / Playwright / 部署 **NOT_RUN**（零业务变更，且 #354 E2E 已在其自身 CI 验证）。
 - **安全检查**：本轮未触碰凭据/secrets；`git diff --check` 净；敏感扫描 0。
 - 下一轮建议：①人工审批 #354 → 最新 main 复核 ga-gate 转绿（唯一交付瓶颈）；②审查/合并 #355/#356/#357 三个 v70 draft；③ QA-0341/0353 产品拍板；④ 场景 A–L E2E 需 prod 重建+部署授权。
+
+## 38. 全量现状审计 + 交付级 P0 闭环核验（V7.1 r141 · 自动化触发，基准 `origin/main@cd024335f`，2026-12-20）
+
+### 38.1 阶段零：真实基线核验（先查远端事实，不读工作树主树下结论）
+- `origin/main = cd024335f94b164600a7c5c492ac7ad49f5e6590`（较 §36/§37 基准 `df95c31ad`/`29eb9a34d` 又推进：`#354` e2e 契约修复已合并为 `cd024335f`，另有 #358 审计 §36、#359 QA-0373 富化修复）。本地主树停在 `1c23e2e56` + 他人 WIP（bpmn 2 改 + 9 未跟踪），全程只读未碰；隔离树 `.worktrees/r141-audit-20261220` 基于 `origin/main`（干净），账本 `2026-12-20-r141-audit`。
+- **开放 PR 6 个**：非 draft 3（#360 富化棘轮守卫、#361 飞书受指人租户、#362 自动化规则 creator 富化，均 MERGEABLE/BLOCKED 禁自批）；draft 3（#355 governance、#356 workflow、#357 sla-recipients）。开放 Issue = 0。
+- **历史判据复核**：§36 记载「#354 合并后 main ga-gate 仍 2 failed、修复在 draft」，本轮以最新 main 实测为准——该状态已变化，不照搬。
+
+### 38.2 关键发现：交付级 P0 已闭环——#354 合并后 main ga-gate 转绿
+- `cd024335f`（#354 merge commit）的 `ga-gate` run `50588801769` / job = **success**（`GA Gate · Approved` 单 job completed/success），较 §36 的 `df95c31ad` run `50560910525` 2 failed 已转绿。§36 两例（happy-path 变更 409 命中反自审守卫、ticket-flow status locator 超时）由 #354 精确修复（动态建独立审批人 + `#status` 精确弹窗 + 状态回读），合并后 main 上实证通过。
+- 同 head `cd024335f` 其它检查：`docs-gate` success、`Security Scan` success、`frontend-ci` success、`api-contract-check`（在 `c82e7deaa` 上 success）。required checks 配置 = Lint/Build/Test/Frontend：`frontend-ci` success；`backend-ci` run `50588882742` 本轮初 in_progress，收尾复查 **completed/success**——Lint / Build / Test / Dependency Review / Ent generated code drift 五 job 全 success。**四项 required checks + GA Gate 全绿，交付级 P0 彻底闭环**（本轮开始时 Lint 未定论，故以终态取证而非预判）。
+- **定性**：历史 §36/§37 反复记载的「交付级 P0 = main ga-gate 红点」现已闭环，本轮予以纠正。剩余开放 PR 的红点仅存在于 draft #357（见 38.3），不阻塞 main。
+
+### 38.3 在途 PR 全景（唯一红点 = draft #357 的 E2E 选择器问题，非产品缺陷）
+- **非 draft 3 个**（#360/#361/#362）：抽查 CI 均 pass（GA Gate/Fresh install/API Contract/Docs Gate/Go Vulnerability 等），`mergeable=MERGEABLE`，BLOCKED 仅因仓库禁自批（review required=1）。三者共同构成读面富化跨租家族收尾（#360 棘轮守卫、#361 飞书受指人、#362 自动化规则 creator）。
+- **draft #357**（`codex/v70-sla-recipients`）：`ga-gate` run `50588843498` = **failure**（L1 层 2 failed）。逐例取证（job logs 逐字）：
+  1. `navigation.spec.ts:51` `page.locator('h1, h2')` 命中 3 元素 → strict mode violation（纯选择器问题）；
+  2. `ticket-flow.spec.ts` agent 更新状态：`waitForResponse` 超时 10000ms + `locator.click` 超时（纯等待/选择器问题）。
+  - 与 §36 的 E2E 契约问题同族，均**测试契约问题非产品业务缺陷**；属并行 codex v70 draft，本轮不抢、不拆、不合并。
+
+### 38.4 九方向回源码独立复核（不照搬 §36/§37）
+| 方向 | 本轮核验动作 | 结论 |
+|:---|:---|:---|
+| 工单↔工作流状态机 | `ticket/service.go:500` `AssignTicket` → `TicketService.AssignTicket`(`:1402`) `GetByID(ticketID,tenantID)`+`ValidateAssignee(assigneeID,tenantID)`；批量 `TicketService.AssignTickets`(`:2185`) 带 `TenantIDEQ`+`ActiveEQ` | 已在 main，无新缺口 |
+| 变更审批并发 | `UpdateStatusCAS` + `SubmitApprovalRecordTx` 事务内幂等、反自审守卫 | 已在 main（正确行为）|
+| AI 委托执行边界 | `handlers/ai` tool decision + `HasResourcePermission` + 审批 CAS | 已在 main |
+| 租户隔离（读面富化） | 全仓裸 `User.Get` 逐处：推荐池 `getAvailableUsers`(`:155`) 已 `TenantIDEQ`+`ActiveEQ` 过滤，其 `:205` 裸 Get 只对**本租**用户富化；`ticket_assignment_service.go:584` `AssignTickets` 仅测试调用（live 走 `handlers/ticket/service.go:799`）；`bpmn_task_service.go:269` 裸 Get 用于本租待办候选展开 | 无干净未认领缺口 |
+| 通知收件人富化 | `ticket_notification_service.go:746/788` 裸 Get 后均带 `u.TenantID != tenantID` fail-closed；160/572 已被守卫 #360 登记例外「随 #357 清退」 | 已认领/已 fail-closed |
+| SLA 时区/日历 | `LoadTenantLocation`+`ExcludeHolidays`+`extractBusinessHoursWindow`+暂停/恢复 | 已在 main |
+| 初始化幂等 | checksum + `fencing_token` + `ON CONFLICT DO UPDATE` | 已在 main |
+| 通知可靠性 | `MaxAttempts` 重试上限 + outbox 幂等键 | 已在 main |
+| 权限/菜单统一 | `super_admin` 仅主角色、tenant fail-closed、菜单单一真源 | 已在 main |
+| Ent 生成 | 无 schema 改动，无漂移 | 一致 |
+
+### 38.5 P0/P1 清单与修复依赖关系
+- **业务 P0 = 0**：九方向独立回源码核验，无干净未认领的产品业务 P0。
+- **交付级 P0 = 0（本轮闭环）**：main HEAD `cd024335f` 的 ga-gate 已 success，历史反复记载的「main 红点」不复存在。
+- **P1 候选（均已认领或需拍板，非干净未认领）**：#360/#361/#362 读面富化族在途；#357 SLA 收件人 draft；QA-0341（首单自动分配）、QA-0353（工单创建幂等键语义）需产品拍板；场景 A–L E2E 需真实接口/部署授权。
+- **依赖链**：#360/#361/#362 人工审批（读面富化族收尾）→ #355/#356/#357 draft 审查（#357 需先修 2 例 E2E 选择器）→ QA-0341/0353 产品拍板 → 场景 A–L E2E（需 prod 重建+授权）。
+
+### 38.6 本轮交付与未闭合
+- **零业务代码/schema/迁移/路由/权限码/API/前端改动**。产出：本审计 §38 + changelog fragment。日报 `output/v7.1-r141-daily-report-2026-12-20.md`（gitignored）。
+- 创建 PR 供人工审查（不合并/不部署/不打 tag/不迁移）；回滚点 `cd024335f`。
+- 测试报告：静态核验（git show / gh api / gh pr diff / gh pr checks / merge-tree / grep 源码）PASS；真实 PG / Playwright / 部署 **NOT_RUN**（零业务变更，且 ga-gate 已在 CI 验证）。
+- **安全检查**：本轮未触碰凭据/secrets；`git diff --check` 净；敏感扫描 0。
+- 未闭合/下一轮：①#360/#361/#362 人工审批（读面富化族收尾，唯一交付瓶颈仍是审批非缺功能）；②#357 draft 先修 2 例 E2E 选择器再审；③ QA-0341/0353 产品拍板；④ 场景 A–L E2E 需 prod 重建+部署授权。

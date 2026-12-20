@@ -12,6 +12,7 @@ import (
 	"itsm-backend/ent/sladefinition"
 	"itsm-backend/ent/slastate"
 	"itsm-backend/ent/ticket"
+	"itsm-backend/ent/user"
 
 	"go.uber.org/zap"
 )
@@ -593,19 +594,16 @@ func (s *SLAAlertService) checkAndCreateAlert(ctx context.Context, ticketEntity 
 
 				// 邮件与 critical 渠道暂保留同步发送；与事务无关，由 worker 后续可考虑接管。
 				if alertLevel == "critical" && s.notificationSvc.emailService != nil {
-					userIDs := []int{ticketEntity.RequesterID}
-					if ticketEntity.AssigneeID > 0 {
-						userIDs = append(userIDs, ticketEntity.AssigneeID)
+					// 历史工单可能残留跨租户引用。读取邮箱前按告警租户和账号状态过滤。
+					ids := uniquePositiveRecipients(ticketEntity.RequesterID, ticketEntity.AssigneeID)
+					emails, lookupErr := tx.User.Query().Where(
+						user.TenantIDEQ(tenantID), user.IDIn(ids...), user.ActiveEQ(true), user.EmailNEQ(""),
+					).Select(user.FieldEmail).Strings(ctx)
+					if lookupErr != nil {
+						s.logger.Errorw("failed to resolve SLA email recipients", "ticket_id", ticketEntity.ID, "error", lookupErr)
+						_ = rollback(lookupErr)
+						continue
 					}
-
-					var emails []string
-					for _, userID := range userIDs {
-						userEntity, _ := s.client.User.Get(ctx, userID)
-						if userEntity != nil && userEntity.Email != "" {
-							emails = append(emails, userEntity.Email)
-						}
-					}
-
 					if len(emails) > 0 {
 						content := fmt.Sprintf("【严重SLA预警】工单 #%s 剩余时间不足 %.1f%%，请立即处理！",
 							ticketEntity.TicketNumber, percentage)

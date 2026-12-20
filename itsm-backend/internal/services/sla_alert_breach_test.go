@@ -1,13 +1,17 @@
 package service
 
 import (
+	"bufio"
 	"context"
+	"net"
 	"strconv"
+	"strings"
 	"testing"
 	"time"
 
 	"itsm-backend/ent"
 	"itsm-backend/ent/slaalerthistory"
+	"itsm-backend/ent/user"
 
 	"github.com/stretchr/testify/require"
 	"go.uber.org/zap/zaptest"
@@ -165,4 +169,160 @@ func TestCheckAndTriggerAlerts_StillSilentWhenTimeRemains(t *testing.T) {
 		Count(ctx)
 	require.NoError(t, err)
 	require.Equal(t, 0, count)
+}
+
+// captureSMTPServer 是测试专用的最小 SMTP 接收端，只记录 RCPT TO。
+// 仅在本机模拟 AUTH PLAIN，匹配 EmailService 的同步发信流程。
+func captureSMTPServer(t *testing.T) (int, <-chan string) {
+	t.Helper()
+	ln, err := net.Listen("tcp", "127.0.0.1:0")
+	require.NoError(t, err)
+	t.Cleanup(func() { _ = ln.Close() })
+
+	recipients := make(chan string, 64)
+	go func() {
+		// EmailService.Send 最多重试 3 次：必须持续Accept，否则重试连接会
+		// 卡在等 220 问候语上（测试假死，不是产品缺陷）。
+		for {
+			conn, err := ln.Accept()
+			if err != nil {
+				return
+			}
+			func() {
+				defer conn.Close()
+				_ = conn.SetDeadline(time.Now().Add(5 * time.Second))
+				reader := bufio.NewReader(conn)
+				writeLine := func(line string) {
+					_, _ = conn.Write([]byte(line + "\r\n"))
+				}
+				writeLine("220 localhost test-smtp")
+				for {
+					line, err := reader.ReadString('\n')
+					if err != nil {
+						return
+					}
+					trimmed := strings.TrimRight(line, "\r\n")
+					upper := strings.ToUpper(trimmed)
+					switch {
+					case strings.HasPrefix(upper, "EHLO"):
+						writeLine("250-localhost")
+						writeLine("250 AUTH PLAIN")
+					case strings.HasPrefix(upper, "AUTH PLAIN"):
+						writeLine("235 Authentication successful")
+					case strings.HasPrefix(upper, "MAIL FROM"):
+						writeLine("250 OK")
+					case strings.HasPrefix(upper, "RCPT TO"):
+						idx := strings.Index(trimmed, ":")
+						if idx >= 0 {
+							select {
+							case recipients <- strings.TrimSpace(strings.Trim(trimmed[idx+1:], "<> ")):
+							default:
+							}
+						}
+						writeLine("250 OK")
+					case strings.HasPrefix(upper, "DATA"):
+						writeLine("354 End data with <CR><LF>.<CR><LF>")
+						for {
+							dataLine, err := reader.ReadString('\n')
+							if err != nil {
+								return
+							}
+							if strings.TrimRight(dataLine, "\r\n") == "." {
+								break
+							}
+						}
+						writeLine("250 OK")
+					case strings.HasPrefix(upper, "QUIT"):
+						writeLine("221 Bye")
+						return
+					default:
+						writeLine("250 OK")
+					}
+				}
+			}()
+		}
+	}()
+	return ln.Addr().(*net.TCPAddr).Port, recipients
+}
+
+// TestCheckAndTriggerAlerts_CriticalEmailStaysInTenant 锁住 QA-0372：
+// 严重 SLA 告警邮件用裸主键解析收件人时，工单上的历史跨租脏引用会把
+// 「工单编号 + 标题 + 告警内容」投递给另一个租户的用户。
+func TestCheckAndTriggerAlerts_CriticalEmailStaysInTenant(t *testing.T) {
+	ctx := context.Background()
+	f := newBreachedTicketFixture(t, "breach-email-tenant")
+
+	_, err := f.client.SLAAlertRule.Create().
+		SetName("严重告警-r136").
+		SetSLADefinitionID(f.definition.ID).
+		SetAlertLevel("critical").
+		SetThresholdPercentage(20).
+		SetEscalationEnabled(true).
+		SetIsActive(true).
+		SetTenantID(f.tenantID).
+		Save(ctx)
+	require.NoError(t, err)
+
+	localUser, err := f.client.User.Query().Where(user.TenantIDEQ(f.tenantID)).Only(ctx)
+	require.NoError(t, err)
+
+	// 历史脏数据形态：工单属于租户 A，但 requester_id 指向租户 B 的用户。
+	foreignTenant, err := createSLATestTenant(ctx, f.client, "breach-email-foreign")
+	require.NoError(t, err)
+	foreignUser, err := createSLATestUser(ctx, f.client, foreignTenant.ID, "breach-email-foreign")
+	require.NoError(t, err)
+	_, err = f.client.Ticket.UpdateOneID(f.ticketID).SetRequesterID(foreignUser.ID).SetAssigneeID(localUser.ID).Save(ctx)
+	require.NoError(t, err)
+
+	port, recipients := captureSMTPServer(t)
+	logger := zaptest.NewLogger(t).Sugar()
+	notif := NewTicketNotificationService(f.client, logger)
+	notif.EnableTxOutbox()
+	notif.SetEmailService(NewEmailService(EmailConfig{
+		Host: "127.0.0.1",
+		Port: port,
+		From: "itsm@example.com",
+	}, logger))
+	f.svc.SetNotificationService(notif)
+
+	triggered, err := f.svc.CheckAndTriggerAlerts(ctx, f.ticketID, f.tenantID)
+	require.NoError(t, err)
+	require.True(t, triggered, "超时工单必须触发严重告警，否则本用例无判别力")
+
+	// SendTicketNotification 同步完成后，所有 RCPT TO 均已入队。
+	require.Len(t, recipients, 1)
+	require.Equal(t, localUser.Email, <-recipients)
+}
+
+func TestNotifySLABreached_EmailStaysInTenant(t *testing.T) {
+	ctx := context.Background()
+	f := newBreachedTicketFixture(t, "breach-notify-tenant")
+	localUser, err := f.client.User.Query().Where(user.TenantIDEQ(f.tenantID)).Only(ctx)
+	require.NoError(t, err)
+
+	foreignTenant, err := createSLATestTenant(ctx, f.client, "breach-notify-foreign")
+	require.NoError(t, err)
+	foreignUser, err := createSLATestUser(ctx, f.client, foreignTenant.ID, "breach-notify-foreign")
+	require.NoError(t, err)
+	_, err = f.client.Ticket.UpdateOneID(f.ticketID).
+		SetRequesterID(foreignUser.ID).
+		SetAssigneeID(localUser.ID).
+		Save(ctx)
+	require.NoError(t, err)
+
+	port, recipients := captureSMTPServer(t)
+	logger := zaptest.NewLogger(t).Sugar()
+	notif := NewTicketNotificationService(f.client, logger)
+	notif.SetEmailService(NewEmailService(EmailConfig{
+		Host: "127.0.0.1",
+		Port: port,
+		From: "itsm@example.com",
+	}, logger))
+
+	require.NoError(t, notif.NotifySLABreached(ctx, f.ticketID, "response_time", 30, f.tenantID))
+
+	require.Len(t, recipients, 1)
+	require.Equal(t, localUser.Email, <-recipients)
+	require.Error(t, notif.NotifySLABreached(ctx, f.ticketID, "response_time", 30, foreignTenant.ID))
+	require.Empty(t, recipients)
 }

@@ -27,7 +27,6 @@
 | 整包测试 | `go test ./handlers/ticket_rating -count=1` | PASS（0.679s，EXIT=0，存量全绿） |
 | E2E / 真实 PG / 场景 A–G | 未执行 | NOT_RUN（本轮纯 Go 后端读面修复，未部署、无浏览器/PG 授权） |
 
-
 ## r140 执行记录（QA-0375 飞书出站被指派人跨租身份泄漏）
 
 > 隔离树 `/private/tmp/itsm-r140-feishu-assignee-tenant`，基线 `origin/main@29eb9a34d`（未合并、未部署）。
@@ -40,3 +39,29 @@
 | 逐字恢复 | `cp` + `cmp` vs FIXED 备份 | BYTE_IDENTICAL，SHA256 `7c41eba29856d9c54369d18109b7a19272da8dbe6d0fd19950e0eff682660449`；裸 `User.Get(ctx, ticket.AssigneeID)` 哨兵 0 |
 | 包级结果 | `go test ./handlers/feishu -count=1` | PASS（2.379s，EXIT=0，存量全绿） |
 | 判据口径 | 真实 ent + SQLite 内存库（`cache=shared&_fk=1`），两租户 + 他租/本租被指派人；测生产载荷构造器 `ticketToFeishuTask` | 未执行 Playwright / 真实 PG / 场景 A–G（无隔离栈授权） |
+## r141 执行记录（QA-0376 变更评审组成员写路径租户谓词）
+
+> 隔离树 `/private/tmp/itsm-r141-change-review-member-write`，基线 `origin/main@29eb9a34d`（未合并、未部署）。
+
+| 判据 | 命令/口径 | 结果 |
+|:---|:---|:---:|
+| 判别用例（修复前） | `go test ./handlers/change_review -run 'Test(RemoveMemberWriteCarriesTenantScope\|UpdateMemberWriteCarriesTenantScope\|WriteGuardSameTenantStillSucceeds)' -count=1 -v` | FAIL（2 负例精确红：`An error is expected but got nil` + 产品日志 `member removed/updated`；正控制 PASS） |
+| 判别用例（修复后） | 同命令 | PASS 3/3（0.08s ×3） |
+| 反向注入 A（摘掉 DELETE 的 `Where(TenantID)`，`MATCH_COUNT=1`，可编译） | 同命令 | FAIL（Remove 负例精确红；Update 负例与正控制仍绿，判别力独立） |
+| 反向注入 B（摘掉 UPDATE 的 `Where(TenantID)`，`MATCH_COUNT=1`，可编译） | 同命令 | FAIL（Update 负例精确红；Remove 负例与正控制仍绿，判别力独立） |
+| 逐字恢复 | `cp` + `cmp` vs FIXED 备份（两次） | BYTE_IDENTICAL，SHA256 `929cb1c32d25e19d1650249344866c271a0563e4af4da13c6923f3c48674cd47` |
+| 整包回归 | `go test ./handlers/change_review -count=1` | PASS（0.408s，EXIT=0，存量 2 个测试文件全绿） |
+| 判据口径 | 真实 ent + SQLite 内存库（`cache=shared&_fk=1`）；`baseent.Interceptor` 在首次 `ChangeReviewMemberQuery` 返回后把行迁到他租，精确模拟 TOCTOU，不复制业务逻辑、不改产品代码 | 未执行 Playwright / 真实 PG / 场景 A–G（无部署授权） |
+
+### Gate 4 两租户 IDOR 矩阵（本轮实跑，非本 PR 代码）
+
+- 命令：`EVIDENCE_DIR=/tmp/r141-idor-evidence IDOR_EXTRA_PKGS=1 bash scripts/acceptance/tenant-idor-matrix.sh`（main 工作树，只读测试）。
+- 结果：15 个包 `ok`、0 FAIL、**1 SKIP**（`TestBPMNBottleneckPG_TenantIsolation`：`ITSM_BPMN_BOTTLENECK_DSN not set`）→ 脚本 fail-closed 判 **FAIL**（`go_test_exit=0`）。
+- 定性：SKIP 属环境缺口（无真实 PG DSN），非产品缺陷；不把跳过当通过。Gate 4 仍未闭合。
+- 证据：`/tmp/r141-idor-evidence/summary.json`、`go-test.log`、`summary.md`。
+
+### Gate 5 升级预检（本轮实跑，只读）
+
+- 命令：`bash scripts/preflight.sh --json`（main 工作树，未写生产库）。
+- 结果：EXIT=2（0 BLOCKER / 5 WARN）：本机 5432/6379 端口提示、22 张 SERIAL 风格 id 表、仅 PK 索引 4 张、**`change_review_members` 有 `tenant_id` 但无租户前缀索引 1 张**。
+- 定性：升级可继续（带 WARN）；租户索引缺口与 QA-0376 同域，登记为后续性能/隔离证据项，不改本 PR 范围。

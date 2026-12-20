@@ -41,6 +41,11 @@ async function csrfHeaders(page: Page): Promise<Record<string, string>> {
  * 辅助函数：验证 API 响应结构
  */
 async function verifySuccessResponse(response: APIResponse, minDataFields: number = 1) {
+  if (response.status() === 403) {
+    const payload = await response.json();
+    const reason = payload.message === 'CSRF token mismatch' ? 'CSRF mismatch' : 'forbidden';
+    throw new Error(`${new URL(response.url()).pathname} HTTP 403 (${reason})`);
+  }
   expect(response.status()).toBe(200);
   const json = await response.json();
   expect(json.code).toBe(0);
@@ -67,6 +72,8 @@ test.describe('ITSM 核心模块 Happy Path E2E', () => {
 
   test.beforeEach(async ({ page }) => {
     await loginAsAdmin(page);
+    // 以下用例只走 API。离开仪表盘，避免后台请求在取令牌和写入之间轮换共享 Cookie。
+    await page.goto('about:blank');
   });
 
   // ===== 1. 工单 (Ticket) Happy Path =====
