@@ -890,3 +890,15 @@ fix(incident): keep business recovery confirmation retryable)
 - **修复（V5.2 r119，2026-12-19）**：新增真跨租户夹具 `provisionCrossTenantAdmin`——管理员 API 新建独立租户（`e2e_t2_` 前缀唯一 code），并在该租户内建 super_admin（走 `req.Role` 内置码主角色路径，Rank 同秩放行；新租户 roles 行由基线安装 outbox 命令异步生成且 roles API 按调用者租户收敛，普通角色用户夹具既拿不到 roleIds 也无法轮询就绪，super_admin 不依赖 user_roles 边，无需等待）。`tenant2admin` 并入 fixtures/auth.ts 角色夹具（缓存复用机制不变）。T074/T075 改用 `admin`/`tenant2admin` 真跨租户对重写，断言语义不变（跨租 GET/UPDATE/DELETE 仍必须 403/404、LIST 仍必须按租户过滤、响应体仍不得泄露他租标题），未放宽任何断言。
 - **副作用契约**：夹具租户为 active 态（中间件对非 active 租户 JWT 全拒，租户须可用），使栈内活跃租户数 >1，自助注册按后端契约 fail-closed（`AuthService.Register` 多活跃租户返回 5003「暂未开放」）。register.spec 相应改为按注册响应分支断言两份真实契约：开放态走完整注册→登录旅程；fail-closed 态断言 503+文案+账号不创建，登录半程由 seed 管理员覆盖。两分支均为真实产品行为断言，无跳过。
 - **验收证据**：L1 门禁由 15 failed/56 passed 收敛至 0 failed（CI 复跑验证）；T074/T075 修复前精确红（CI run 50481112646 日志）、修复后绿（同门禁复跑）。
+
+## QA-0373 — 工单活动历史评论作者富化跨租泄漏（P1，P0-04 租户隔离）
+
+- **严重程度**：P1（P0-04 租户数据边界；只外泄身份标签，不篡改数值）。
+- **影响范围**：`GET /api/v1/tickets/{id}/history`（`ticket:read`）。`internal/services/ticket_service.go::GetTicketActivity` 合成 commented 活动时，用裸 `WithUser()` 富化评论作者姓名/用户名。`ticket_comment.user_id` 是指向 User 主键的 FK edge（只保证用户存在、不保证同租），历史跨租脏引用使租户 A 的工单历史以 200 回显租户 B 用户姓名。与 QA-0350（评论/附件列表，同族已修）同构，但本路径此前遗漏。
+- **复现步骤**：① 建租户 A/B；② 在 B 下建用户「LEAK-Stranger-B」；③ 在 A 下建工单与一条评论，`comment.user_id` 指向 B 用户、`comment.tenant_id=A`（模拟历史脏引用 / 主键复用）；④ 以 A 用户调 `/tickets/{id}/history` → 修复前 commented 活动 `userName` 显示 `LEAK-Stranger-B`，API 200。正控制：本租作者的姓名正常显示。
+- **根因**：工单主查询经 `repo.GetByID(ctx, ticketID, tenantID)` 已按租户收窄，但评论作者富化回到「按全局主键 eager-load」的旧习惯，与主查询租户作用域脱节；`handlers/ticket_comment/service.go::ListTicketComments`（QA-0350）已修同类富化，唯独本方法遗漏。
+- **涉及代码**：仅 `itsm-backend/internal/services/ticket_service.go`（一处 `WithUser()` 改为带租户谓词的 eager-load）+ 既有 `ticket_service_ext_test.go`（并入回归，不新建文件）。零 schema / 迁移 / 路由 / 权限码 / API 契约 / 前端变更；C.6.4 产物面 388 不变。
+- **修复**：`WithUser(func(q *ent.UserQuery) { q.Where(user.TenantID(tenantID)) })`；查不到（他租 / 已删）时 `c.Edges.User` 为 nil，姓名留空；本租正控制姓名照常展示，不回退裸主键查询。
+- **回归用例**：`TestTicketService_GetTicketActivity_CommentAuthorTenant`——跨租作者姓名/用户名双断言 + 本租正控制，覆盖真实生产方法（handler → `handlers/ticket/service.go::GetTicketActivity` → `productionSvc.GetTicketActivity` 即本实现）。
+- **验收证据**：修复前精确红（`"LEAK-Stranger-B" should not contain "LEAK-Stranger-B"`，正控制绿）；反向注入恢复裸 `WithUser()`（`MATCH_COUNT=1`，可编译）再精确红；`cp` + 重建比对逐字恢复 BYTE_IDENTICAL（源 SHA256 `9b5686c6…` 基准 + 修复块，哨兵计数 0）；修复后定点用例与整包 `go test ./internal/services/ -count=1` EXIT=0（99.573s）绿。
+- **未闭合**：两租户 IDOR 全矩阵、真实 PG 并发、Playwright E2E 未执行；Gate 4 仅补工单活动历史读面单点。
