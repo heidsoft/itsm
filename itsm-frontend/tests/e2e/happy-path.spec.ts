@@ -8,7 +8,7 @@
  *   npx playwright test tests/e2e/happy-path.spec.ts
  */
 
-import type { Page } from '@playwright/test';
+import type { Page, APIResponse } from '@playwright/test';
 import { test, expect } from '@playwright/test';
 import { loginAsAdmin } from './test-utils';
 
@@ -40,7 +40,7 @@ async function csrfHeaders(page: Page): Promise<Record<string, string>> {
 /**
  * 辅助函数：验证 API 响应结构
  */
-async function verifySuccessResponse(response: Response, minDataFields: number = 1) {
+async function verifySuccessResponse(response: APIResponse, minDataFields: number = 1) {
   expect(response.status()).toBe(200);
   const json = await response.json();
   expect(json.code).toBe(0);
@@ -56,7 +56,7 @@ async function verifySuccessResponse(response: Response, minDataFields: number =
  * 用于 Success(c, nil) 且 Response.Data 带 omitempty 的端点
  * （实测 incidents acknowledge/resolve/close 返回体无 data 键）。
  */
-async function verifySuccessOnly(response: Response) {
+async function verifySuccessOnly(response: APIResponse) {
   expect(response.status()).toBe(200);
   const json = await response.json();
   expect(json.code).toBe(0);
@@ -228,7 +228,7 @@ test.describe('ITSM 核心模块 Happy Path E2E', () => {
   });
 
   // ===== 4. 变更 (Change) Happy Path =====
-  test('4. 变更：创建 → 提交 → 审批 → 实施 → 关闭', async ({ page }) => {
+  test('4. 变更：创建 → 提交 → 审批摘要与影响评估', async ({ page }) => {
     // 4.1 创建变更
     const createResp = await page.request.post(`${API}/api/v1/changes`, {
       headers: await csrfHeaders(page),
@@ -246,15 +246,39 @@ test.describe('ITSM 核心模块 Happy Path E2E', () => {
     const changeId = createJson.data.id;
     expect(createJson.data.status).toBe('draft');
 
-    // 4.2 提交变更
+    // 普通变更链需要技术负责人和变更经理。实践角色只能通过 roleIds 分配。
+    const rolesResp = await page.request.get(`${API}/api/v1/roles?page=1&pageSize=100`);
+    const rolesJson = await verifySuccessResponse(rolesResp);
+    const changeManager = ((rolesJson.data.items ?? []) as Array<{ id: number; code: string }>).find(
+      r => r.code === 'change_manager'
+    );
+    expect(changeManager, '内置角色 change_manager 不在 roles 表中').toBeTruthy();
+    const ts = Date.now();
+    const approverResp = await page.request.post(`${API}/api/v1/users`, {
+      headers: await csrfHeaders(page),
+      data: {
+        username: `hp_approver_${ts}`,
+        email: `hp_approver_${ts}@e2e.invalid`,
+        name: 'E2E 变更审批人',
+        password: `E2e!Chg${ts}x7`,
+        role: 'it_admin',
+        roleIds: [changeManager!.id],
+      },
+    });
+    const approverJson = await verifySuccessResponse(approverResp);
+    const approverId = approverJson.data.id as number;
+    expect(approverId).toBeTruthy();
+
+    // 4.2 提交变更（审批人必须 ≠ 创建人，否则被反自审守卫拒成 409）
     const submitResp = await page.request.post(`${API}/api/v1/changes/${changeId}/submit`, {
       headers: await csrfHeaders(page),
       data: {
         comment: '请审批',
-        approver_ids: [1],
+        approverIds: [approverId],
       },
     });
-    await verifySuccessResponse(submitResp);
+    const submitted = await verifySuccessResponse(submitResp);
+    expect(submitted.data.status).not.toBe('draft');
 
     // 4.3 获取审批摘要
     const summaryResp = await page.request.get(`${API}/api/v1/changes/${changeId}/approval-summary`);

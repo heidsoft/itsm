@@ -133,15 +133,13 @@ function readStackProof(baseURL: string): StackProof {
   return proof;
 }
 
-let proofCache: { baseURL: string; proof: StackProof } | undefined;
-
 /**
  * 一次性栈守卫：声明环境可丢弃 + 目标在环回白名单里 + 有 canary proof，
  * 否则拒绝发请求。与 `playwright.ticket-type.config.ts` 的
  * `ITSM_E2E_ISOLATED_STACK` 同一套契约，但那一套跑在 CI 的临时 runner 上，
  * 本机必须额外持有 proof。
  */
-export function isolatedBaseURL(): string {
+function validatedTarget(): string {
   if (process.env.ITSM_E2E_ISOLATED_STACK !== '1') {
     throw new Error(
       'e2e 会写业务数据，需要显式声明目标是一次性栈：ITSM_E2E_ISOLATED_STACK=1'
@@ -167,19 +165,18 @@ export function isolatedBaseURL(): string {
       `PLAYWRIGHT_BASE_URL=${normalized} 不在一次性栈白名单里（仅允许环回 :3000-:3999）：拒绝向未知目标写测试数据`
     );
   }
-  if (proofCache?.baseURL === normalized) return normalized;
-  const proof = readStackProof(normalized);
-  proofCache = { baseURL: normalized, proof };
   return normalized;
 }
 
-/** 当前 proof（调用前会先走一遍 isolatedBaseURL 的全部校验）。 */
+// 证明文件可能在同一 worker 中撤销、替换或过期，每次使用时重新校验。
+export function isolatedBaseURL(): string {
+  const target = validatedTarget();
+  readStackProof(target);
+  return target;
+}
+
 export function stackProof(): StackProof {
-  const baseURL = isolatedBaseURL();
-  if (!proofCache || proofCache.baseURL !== baseURL) {
-    throw new Error(`内部错误：${baseURL} 没有缓存的 proof`);
-  }
-  return proofCache.proof;
+  return readStackProof(validatedTarget());
 }
 
 /** 管理员口令只来自 proof 文件或环境，仓库里不得出现可用口令。 */
