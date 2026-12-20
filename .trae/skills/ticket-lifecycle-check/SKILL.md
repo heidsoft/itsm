@@ -37,7 +37,7 @@ retained and audited.
 
 Observe the expected API response for each mutation. If behavior fails, trace:
 
-`ticket page → ticket API client → router → controller → service → DTO/mapper → Ent`.
+`ticket page → ticket API client → router → handlers/<domain> → service → DTO/mapper → Ent`.
 
 Add or update a focused test for the broken visible outcome, then run:
 

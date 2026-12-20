@@ -9,7 +9,7 @@
 >
 > **Spec Kit 工件**：本方案的需求/验收/成功标准曾抽取为 `specs/001-role-based-testing/`（spec、GA 检查单、api-smoke 矩阵）。该特性已完成，工件目录随 2026-10 文档清理删除，原文可用 `git log --diff-filter=D -- specs/001-role-based-testing` 取回。
 >
-> 自本批起，本文件是该测试方案的唯一操作手册；如需重新启动 Spec Kit 流程，用 `/speckit-specify` 生成新的特性目录，不要恢复旧目录。
+> 自本批起，本文件是该测试方案的唯一操作手册；Spec Kit 流程已于 2026-12 退役（`.specify/`、`/speckit-*` 命令已删除），新特性直接在本文件迭代，不再生成特性目录。
 
 ---
 
