@@ -1142,3 +1142,53 @@ v1.6.73 当时的 PR #213 commit body 已写明「缺的只是『发版时重新
 - 测试报告：静态核验（git show / gh api / grep 源码）PASS；真实 PG / Playwright / 部署 **NOT_RUN**（零业务变更，且 #349 栈数据已长期运行不宜复现）。
 - **安全检查**：本轮未触碰凭据/secrets；`git diff --check` 净；敏感扫描 0。
 - 下一轮建议：①人工审批 #349（唯一交付瓶颈）→ 最新 main 复核 L1 ga-gate 全绿；② #349 作者收口 3 例 E2E 契约漂移（换审批人夹具 / CSRF 写前重取 / locator 收窄到 `.ant-table-row`）；③ QA-0341/0353 产品拍板；④ 场景 A–L E2E 需 prod 重建+部署授权。
+
+---
+
+## 36. 全量现状审计 + #349 合并后 main 红点追踪（V7.0 r137 · 自动化触发，基准 `origin/main@df95c31ad`，2026-12-20）
+
+### 36.1 阶段零：真实基线核验（先查事实，不读工作树主树）
+- `origin/main = df95c31ad7d30a6b37448128ff7904d313a5c354`（较 §35 基准 `158329ec4a` 又推进 5 个提交：#349 e2e-alignment、#350 审计 §35、#351 规范重构、#352 contributing 修正、#353 trae rules）。本地主树停在 `1c23e2e56` + 他人 WIP（bpmn 2 改 + 9 未跟踪），全程只读未碰；隔离树 `.worktrees/r137-audit-20261220` 基于 `origin/main`，账本 `2026-12-20-r137-audit`。
+- **开放 PR 由 §35 的 1 个变为 4 个，全为 draft**：#354（codex/v70-ga-smoke，e2e 契约）、#355（codex/v70-governance，规范）、#356（codex/v70-workflow，实例任务查询+模板授权）、#357（codex/v70-sla-recipients，告警收件人租户收敛）。开放 Issue = 0。
+- **历史判据复核**：业务 P0 连续多轮为 0；历史交付级 P0「main 双红」(#324) 与 §35 记载的「#349 GA Gate 3 例」状态均已变化，本轮以最新 main 实测为准，不照搬 §35 结论。
+
+### 36.2 关键发现：#349 合并后 main 上 ga-gate 仍红，但已从 3 例收敛到 2 例
+- 最新 main HEAD `df95c31ad` 的 `ga-gate` run `50560910525` / job `156011031671` = **failure**（L1 层 71 例：69 passed / 2 failed）。逐例取证（job logs 逐字）：
+  1. `happy-path.spec.ts:231` 变更「创建→提交审批」期望 200 实得 **409**：测试体硬编码 `approver_ids: [1]`，而创建人 admin id=1 → 命中 `SubmitChange` 反自审守卫（`handlers/change/service.go:615-620` 显式指定创建人拒绝 + `:675`）。**产品行为正确**（防自审 fail-closed），纯测试夹具问题。
+  2. `ticket-flow.spec.ts:89` agent 更新状态：`statusSelect` locator `'[class*="status"], select[name*="status"], [class*="select"]'.first()` 命中错误元素，`click()` 超时 10000ms。**纯选择器问题**。
+- **与 §35 的差异**：§35.2 记录的第 2 例 CMDB 403（CSRF 竞态）在最新 main run 中**已不再失败**——#349 合并后 L1 失败数 3→2，方向与 #349「修复 15 例」一致，属收敛而非回归。
+- **归因定性**：两例均为 E2E 测试契约/选择器问题，非产品业务缺陷。main required check 红 = 交付级 P0（阻塞在途 PR 合并），但修复已就绪。
+
+### 36.3 修复已认领：draft PR #354（并行会话，不抢）
+- #354（`codex/v70-ga-smoke`，head `f3b2b6ad2c`，base=main，MERGEABLE）精确覆盖两例：
+  - happy-path：动态创建带 `change_manager` 附加角色的独立审批人（≠创建人），`approverIds: [approverId]` + 断言 status 离开 draft；
+  - ticket-flow：改用 `provisionRoleUser('agent','l1_agent')` 建独立工单、精确到 `#status` 弹窗选择器的 option 点击、PUT 响应回读 + 详情状态回读 `in_progress`。
+- **CI 实证**：#354 head 22 项 check = 16 SUCCESS / 1 SKIPPED / **0 FAILURE**；`git merge-tree` 对 main 无冲突。即「#354 合流后 main ga-gate 可转绿」具备确定性证据。
+- **纪律**：#354 属并行 v70 会话的活跃 draft，本轮**不拆分、不抢认领、不合并**（仓库禁自批 + 未获人工审批）。
+
+### 36.4 九方向回源码独立复核（不照搬 §35）
+| 方向 | 本轮核验动作 | 结论 |
+|:---|:---|:---|
+| 工单↔工作流状态机 | `ticket/service.go` `applyUpdate` 同事务分派 closed/resolved/reopen、状态即版本号 CAS | 已在 main，无新缺口 |
+| 变更审批并发 | `change/repository_impl.go` `UpdateStatusCAS` + `SubmitApprovalRecordTx` 事务内幂等、approval chain 收口 | 已在 main |
+| 变更自审守卫 | `SubmitChange` 显式创建人→409 不静默替换 + `excludeChangeApprover` | 已在 main（正确行为，E2E 夹具需跟进）|
+| AI 委托执行边界 | `handlers/ai` tool decision + `HasResourcePermission` + 审批 CAS + dry_run 独立状态 | 已在 main |
+| 租户隔离 | 裸 `User.Get` 全仓仅 3 处（auth/common/feishu 均认证或通知路径）、跨租富化族已合入 | 已在 main |
+| SLA 时区/日历 | `LoadTenantLocation` + `ExcludeHolidays` + `extractBusinessHoursWindow` + 暂停/恢复 | 已在 main（历史路线图项已完成）|
+| 初始化幂等 | checksum + source_checksum + fencing_token + `ON CONFLICT DO UPDATE` | 已在 main |
+| 通知可靠性 | `MaxAttempts` 重试上限 + outbox 幂等键 | 已在 main |
+| 权限/菜单统一 | `super_admin` 仅主角色不可叠加、tenant fail-closed、菜单来自 `/api/v1/auth/menus` 单一真源 | 已在 main |
+| Ent 生成 | 无 schema 改动，无漂移 | 一致 |
+
+### 36.5 P0/P1 清单与修复依赖关系
+- **业务 P0 = 0**：九方向独立回源码核验，无干净未认领的产品业务 P0。
+- **交付级 P0 = 1（已被认领）**：main HEAD `df95c31ad` 的 `ga-gate` required check 红（2 例 E2E 契约问题），修复在 #354 draft（CI 全绿、无冲突），待人工审批合并后需在**最新 main 上复核转绿**（PR head 绿 ≠ main 绿纪律）。
+- **P1 候选**：QA-0341（首单自动分配）、QA-0353（工单创建幂等键语义）均需产品拍板，非代码可自决；场景二/其它 E2E 需真实接口与部署授权。
+- **依赖链**：#354 人工审批合并 → 最新 main 复核 ga-gate 转绿 → 其余 3 个 v70 draft 逐个审查/合并 → QA-0341/0353 产品拍板 → 场景 A–L E2E（需 prod 重建+授权）。
+
+### 36.6 本轮交付与未闭合
+- **零业务代码/schema/迁移/路由/权限码/API/前端改动**。产出：本审计 §36 + changelog fragment。日报 `output/v7-r137-daily-report-2026-12-20.md`（gitignored）。
+- 创建 PR 供人工审查（不合并/不部署/不打 tag/不迁移）；回滚点 `df95c31ad`。
+- 测试报告：静态核验（git show / gh api / gh pr diff / merge-tree / grep 源码）PASS；真实 PG / Playwright / 部署 **NOT_RUN**（零业务变更，且 #354 E2E 已在其自身 CI 验证）。
+- **安全检查**：本轮未触碰凭据/secrets；`git diff --check` 净；敏感扫描 0。
+- 下一轮建议：①人工审批 #354 → 最新 main 复核 ga-gate 转绿（唯一交付瓶颈）；②审查/合并 #355/#356/#357 三个 v70 draft；③ QA-0341/0353 产品拍板；④ 场景 A–L E2E 需 prod 重建+部署授权。
