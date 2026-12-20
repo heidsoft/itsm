@@ -5,6 +5,7 @@
 
 import { test, expect } from '@playwright/test';
 import { loginAndReturn } from './auth-utils';
+import { adminPassword, cachedSession, openSession, provisionRoleUser } from './harness';
 import { uiCredentials } from './utils/test-utils';
 
 // Increase timeout for ticket flow tests
@@ -87,58 +88,42 @@ test.describe('Ticket Lifecycle - End User Creates Ticket', () => {
 
 test.describe('Ticket Lifecycle - Agent Processes Ticket', () => {
   test('agent should be able to view and update ticket status', async ({ page }) => {
-    // Step 1: Login as agent
-    await test.step('Login as agent', async () => {
-      // 历史账号 security1 不存在于 seeder 栈；动态供给 security_admin 账号
-      const creds = await uiCredentials('security1');
-      await loginAndReturn(page, creds.username, creds.password);
+    // 每次使用独立工单，避免并发用例先关闭列表第一条工单。
+    const admin = await cachedSession('admin', () => openSession('admin', adminPassword()));
+    const agent = await provisionRoleUser(admin, 'agent', 'l1_agent');
+    await loginAndReturn(page, agent.username, agent.password);
+    const csrf = await page.request.get('/api/v1/csrf-token');
+    const token = (await csrf.json()).data.csrfToken;
+    expect(token).toBeTruthy();
+    const title = 'L1 ticket ' + Date.now();
+    const created = await page.request.post('/api/v1/tickets', {
+      headers: { 'X-CSRF-Token': token },
+      data: { title, description: 'Agent lifecycle test', priority: 'high', type: 'incident' },
     });
+    expect(created.status()).toBe(200);
+    const { data: ticket, code } = await created.json();
+    expect(code).toBe(0);
+    expect(ticket.id).toBeGreaterThan(0);
+    expect(['new', 'open', 'assigned']).toContain(ticket.status);
 
-    // Step 2: Navigate to tickets list
-    await test.step('Navigate to tickets list', async () => {
-      await page.goto('/tickets');
-      await page.waitForLoadState('networkidle');
-    });
-
-    // Step 3: View ticket details
-    await test.step('View ticket details', async () => {
-      // 只认表格行：`[class*="row"]` 会命中侧边栏 .ant-menu-submenu-arrow 等
-      // 无关元素（本地实测点进菜单箭头超时假红）。
-      const ticketRow = page.locator('.ant-table-row').first();
-      if (await ticketRow.isVisible({ timeout: 5000 })) {
-        await ticketRow.click();
-        await page.waitForLoadState('networkidle');
-
-        // Should show ticket details
-        const details = page.locator('[class*="detail"], [class*="info"], .ant-card');
-        await expect(details.first()).toBeVisible({ timeout: 5000 });
-      }
-    });
-
-    // Step 4: Update ticket status if controls available
-    await test.step('Update ticket status', async () => {
-      // 工单详情页有多个含 status/select 类名的元素（筛选器、时间线、状态徽标等），
-      // 裸定位器会触发 strict mode violation（CI 实测 21 个匹配）——取第一个
-      // 状态类控件，保持「控件存在则尝试更新」的原语义。
-      const statusSelect = page
-        .locator('[class*="status"], select[name*="status"], [class*="select"]')
-        .first();
-      if (await statusSelect.isVisible({ timeout: 3000 })) {
-        await statusSelect.click();
-        await page.waitForTimeout(500);
-
-        // Select "In Progress" option
-        await page.keyboard.press('ArrowDown');
-        await page.keyboard.press('Enter');
-
-        // Save button
-        const saveButton = page.locator('button:has-text("保存"), button:has-text("更新")');
-        if (await saveButton.isVisible()) {
-          await saveButton.click();
-          await page.waitForTimeout(1000);
-        }
-      }
-    });
+    await page.goto('/tickets');
+    const row = page.locator('.ant-table-row').filter({ hasText: title });
+    await row.locator('button.ant-btn-link').first().click();
+    await expect(page).toHaveURL(new RegExp('/tickets/' + ticket.id + '([?#].*)?$'));
+    await page.getByRole('button', { name: /^编\s*辑$|^Edit$/ }).click();
+    const dialog = page.getByRole('dialog');
+    await dialog.locator('#status').click();
+    await page.locator('.ant-select-dropdown:visible .ant-select-item-option-content')
+      .filter({ hasText: /^(处理中|In Progress)$/i }).click();
+    const path = '/api/v1/tickets/' + ticket.id;
+    const updated = page.waitForResponse(res =>
+      new URL(res.url()).pathname === path && res.request().method() === 'PUT'
+    );
+    await dialog.locator('button[type="submit"]').click();
+    expect((await (await updated).json()).code).toBe(0);
+    await expect(dialog).toBeHidden();
+    const detail = await page.request.get(path);
+    expect((await detail.json()).data.status).toBe('in_progress');
   });
 });
 
