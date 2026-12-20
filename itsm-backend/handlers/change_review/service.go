@@ -107,8 +107,17 @@ func (s *ChangeReviewService) RemoveMember(ctx context.Context, memberID int, te
 		return fmt.Errorf("failed to get member: %w", err)
 	}
 
-	err = s.client.ChangeReviewMember.DeleteOneID(memberID).Exec(ctx)
+	// 主键定位必须同时带租户谓词：上面的 Only 只是读校验，读与写之间
+	// 行归属可能变化（跨租重装 / 历史脏数据 / 并发写）。裸 DeleteOneID
+	// 会把已迁到他租的行删掉，形成「本租 200、他租数据被销毁」。
+	err = s.client.ChangeReviewMember.DeleteOneID(memberID).
+		Where(changereviewmember.TenantID(tenantID)).
+		Exec(ctx)
 	if err != nil {
+		if ent.IsNotFound(err) {
+			// 不存在或读写之间归属变化：与前面的 Only 同形 404，防存在性探测。
+			return common.NewBusinessError(common.NotFoundCode, "评审组成员不存在", "")
+		}
 		s.logger.Errorw("Failed to remove change review member", "error", err, "member_id", memberID)
 		return fmt.Errorf("failed to remove member: %w", err)
 	}
@@ -195,11 +204,17 @@ func (s *ChangeReviewService) UpdateMember(ctx context.Context, memberID, tenant
 		return nil, fmt.Errorf("failed to get member user: %w", err)
 	}
 
+	// 与 RemoveMember 同口径：写操作把租户谓词钉在 UPDATE 上，
+	// 防止读校验与写之间的归属变化让本租请求改写他租成员行。
 	member, err := s.client.ChangeReviewMember.UpdateOneID(memberID).
+		Where(changereviewmember.TenantID(tenantID)).
 		SetRole(role).
 		SetIsActive(isActive).
 		Save(ctx)
 	if err != nil {
+		if ent.IsNotFound(err) {
+			return nil, common.NewBusinessError(common.NotFoundCode, "评审组成员不存在", "")
+		}
 		s.logger.Errorw("Failed to update change review member", "error", err, "member_id", memberID)
 		return nil, fmt.Errorf("failed to update member: %w", err)
 	}
