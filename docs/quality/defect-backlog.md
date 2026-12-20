@@ -902,3 +902,15 @@ fix(incident): keep business recovery confirmation retryable)
 - **回归用例**：`TestTicketService_GetTicketActivity_CommentAuthorTenant`——跨租作者姓名/用户名双断言 + 本租正控制，覆盖真实生产方法（handler → `handlers/ticket/service.go::GetTicketActivity` → `productionSvc.GetTicketActivity` 即本实现）。
 - **验收证据**：修复前精确红（`"LEAK-Stranger-B" should not contain "LEAK-Stranger-B"`，正控制绿）；反向注入恢复裸 `WithUser()`（`MATCH_COUNT=1`，可编译）再精确红；`cp` + 重建比对逐字恢复 BYTE_IDENTICAL（源 SHA256 `9b5686c6…` 基准 + 修复块，哨兵计数 0）；修复后定点用例与整包 `go test ./internal/services/ -count=1` EXIT=0（99.573s）绿。
 - **未闭合**：两租户 IDOR 全矩阵、真实 PG 并发、Playwright E2E 未执行；Gate 4 仅补工单活动历史读面单点。
+
+## QA-0376 — 变更评审组成员写路径用裸主键增删/改，租户校验只是读侧（P1，P0-04 租户隔离）
+
+- **严重程度**：P1（P0-04 租户数据边界；HTTP 200 但可跨租销毁/改写成员行）。
+- **影响范围**：`PUT /api/v1/change-review/members/:id`、`DELETE /api/v1/change-review/members/:id`（`change:write`）。评审组成员决定「review:REVIEW / review:EREVIEW」审批链解析出的审批人，跨租改写会污染变更审批归属。
+- **复现步骤**：① 建租户 A/B 与 A 下成员行 #1；② 在 `ChangeReviewMemberQuery` 的租户校验读返回后、写操作前，把 #1 的 `tenant_id` 迁到 B（模拟历史脏数据 / 跨租重装 / 并发归属变化）；③ 以 A 用户调 `DELETE /members/1` → 修复前 API 200 且 B 的行被物理删除；`PUT /members/1` → API 200 且 B 行角色/激活状态被改写。
+- **根因**：`RemoveMember` / `UpdateMember` 先用 `Query().Where(ID, TenantID).Only(ctx)` 做租户校验，随后却用 `DeleteOneID(memberID)` / `UpdateOneID(memberID)` 按全局主键写——读校验是唯一防线。与 QA-0323 同族（r23 修的 CMDB 关联写回）。
+- **涉及代码**：仅 `itsm-backend/handlers/change_review/service.go`（两处写补 `Where(changereviewmember.TenantID(tenantID))`，并把写侧 NotFoundError 映射为既有 404/4004）+ 新回归 `write_path_tenant_guard_test.go`。零 schema / 迁移 / 路由 / 权限码 / API 契约 / 前端变更；C.6.4 产物面 388 不变（测试不在 `internal/services/` 下）。
+- **修复**：租户谓词钉在 UPDATE/DELETE 语句上；读与写之间归属变化时写命中 0 行 → NotFoundError → 404/4004，与前置读校验同形，防存在性探测；真不存在与跨租仍同码同文案。
+- **回归用例**：`TestRemoveMemberWriteCarriesTenantScope`、`TestUpdateMemberWriteCarriesTenantScope`（ent Query 拦截器在校验读后精确注入归属迁移，断言返回 error 且他租行仍在、字段未被改写）+ `TestWriteGuardSameTenantStillSucceeds`（本租正控制，防「一律拒绝」伪修复）。
+- **验收证据**：修复前两负例精确红（日志 `Change review member removed/updated` + `An error is expected but got nil`）、正控制绿；两路反向注入分别摘掉 DELETE/UPDATE 谓词（`MATCH_COUNT=1`，可编译）各精确红且另一例仍绿；`cp`+`cmp` 逐字恢复 BYTE_IDENTICAL，SHA256 `929cb1c32d25e19d1650249344866c271a0563e4af4da13c6923f3c48674cd47`；修复后定点 3/3、整包 `go test ./handlers/change_review -count=1` EXIT=0。详见 `test-coverage-matrix.md` §r141 与 `output/v613-r141-commercial-quality-report.md`。
+- **未闭合**：两租户 IDOR 全矩阵因 1 个真实 PG DSN 用例 SKIP 而 fail-closed 判 FAIL（非产品缺陷）；Playwright E2E / 场景 A–G 未执行。Gate 4 仅补本写面单点。
