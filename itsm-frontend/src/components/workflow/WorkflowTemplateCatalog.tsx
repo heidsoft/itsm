@@ -2,6 +2,7 @@
 
 import { useEffect, useState, useRef, useCallback } from 'react';
 import { usePermissions } from '@/lib/hooks/use-permissions';
+import { PERM } from '@/lib/permissions';
 import { Alert, App, Button, Card, Collapse, Descriptions, Form, Input, Modal, Select, Space, Switch, Table, Tag, Typography } from 'antd';
 import { Edit, Eye, History, Plus, Upload, Archive, Copy } from 'lucide-react';
 import BPMNDiagramPreview from '@/components/workflow/BPMNDiagramPreview';
@@ -37,8 +38,8 @@ const STATUS_LABELS: Record<string, { label: string; color: string }> = {
 export default function WorkflowTemplateCatalog() {
   const { message, modal } = App.useApp();
   const { hasPermission } = usePermissions();
-  const canRead = hasPermission('workflow:read');
-  const canWrite = hasPermission('workflow:write');
+  const canRead = hasPermission(PERM.workflow.read);
+  const canWrite = hasPermission(PERM.workflow.write);
   const [failed, setFailed] = useState(false);
   const request = useRef(0);
   const [items, setItems] = useState<WorkflowTemplate[]>([]);
