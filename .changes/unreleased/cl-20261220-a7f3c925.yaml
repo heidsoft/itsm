@@ -1,0 +1,10 @@
+kind: Fixed
+body: 飞书工单同步的被指派人反查限定在工单租户内，避免把其他租户用户的飞书 OpenID 写成任务负责人（QA-0375）。
+time: 2026-12-20T04:14:52.000000Z
+custom:
+    Breaking: "false"
+    Domain: connector
+    ID: cl-20261220-a7f3c925
+    PR: '#361'
+    QA: QA-0375
+    Upgrade: ""
