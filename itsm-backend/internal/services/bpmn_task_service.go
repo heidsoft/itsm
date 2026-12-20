@@ -378,8 +378,12 @@ func (s *bpmnTaskService) ListUserTaskViews(ctx context.Context, req *ListUserTa
 		}
 	}
 	if len(assigneeIDs) > 0 {
+		// assignee 存的是无租户约束的字符串用户 ID，历史跨租脏引用/主键复用会让
+		// 本租任务的 assignee 指向他租用户。身份富化必须在请求租户内解析：查不到
+		// 就留空（fail-closed），绝不回退到裸主键查询，避免以 API 200 回显他租
+		// 用户的姓名/用户名（QA-0379，读面富化跨租泄漏家族）。
 		users, err := s.client.User.Query().
-			Where(user.IDIn(assigneeIDs...)).
+			Where(user.IDIn(assigneeIDs...), user.TenantID(req.TenantID)).
 			Select(user.FieldID, user.FieldName, user.FieldUsername).
 			All(ctx)
 		if err != nil {

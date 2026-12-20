@@ -1,0 +1,10 @@
+kind: Fixed
+body: 严重 SLA 告警和违规邮件仅发给工单租户内的有效账号，避免历史跨租户引用导致误投。
+time: 2026-12-20T09:25:36.513046+08:00
+custom:
+    Breaking: "false"
+    Domain: security
+    ID: cl-20261220-7a0b5279
+    PR: TBD
+    QA: QA-0372
+    Upgrade: ""

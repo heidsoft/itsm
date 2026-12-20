@@ -98,7 +98,6 @@ const UNRESOLVED_CALL_BASELINE: ReadonlyArray<UnresolvedBaselineEntry> = [  // b
   { file: 'menu-api.ts', method: 'POST', arg: 'this.baseUrl', reason: '直接传实例字段 this.baseUrl' },
   // service-catalog-api.ts：三元表达式选择路径（1 处）
   { file: 'service-catalog-api.ts', method: 'GET', arg: 'endpoint', reason: '路径由三元表达式决定（pending / me 两个端点）' },
-  { file: 'bpmn-ai-api.ts', method: 'POST', arg: 'endpoint', reason: '`${this.baseUrl}/generate...` 前缀即实例字段，无可取字面前缀' },
   // auditlog-api.ts 的 endpoint 已由「收集模板串字面前缀」解析，不再进基线；
   // 它此前是审计日志唯一端点却从未被校验，属于解析器缺陷而非不可解析。
   // user-api.ts：实例字段拼接（2 处）

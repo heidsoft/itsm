@@ -1,7 +1,9 @@
 'use client';
 
-import { useEffect, useState } from 'react';
-import { App, Button, Card, Collapse, Descriptions, Form, Input, Modal, Select, Space, Switch, Table, Tag, Typography } from 'antd';
+import { useEffect, useState, useRef, useCallback } from 'react';
+import { usePermissions } from '@/lib/hooks/use-permissions';
+import { PERM } from '@/lib/permissions';
+import { Alert, App, Button, Card, Collapse, Descriptions, Form, Input, Modal, Select, Space, Switch, Table, Tag, Typography } from 'antd';
 import { Edit, Eye, History, Plus, Upload, Archive, Copy } from 'lucide-react';
 import BPMNDiagramPreview from '@/components/workflow/BPMNDiagramPreview';
 import {
@@ -35,6 +37,11 @@ const STATUS_LABELS: Record<string, { label: string; color: string }> = {
 
 export default function WorkflowTemplateCatalog() {
   const { message, modal } = App.useApp();
+  const { hasPermission } = usePermissions();
+  const canRead = hasPermission(PERM.workflow.read);
+  const canWrite = hasPermission(PERM.workflow.write);
+  const [failed, setFailed] = useState(false);
+  const request = useRef(0);
   const [items, setItems] = useState<WorkflowTemplate[]>([]);
   const [loading, setLoading] = useState(false);
   const [filters, setFilters] = useState({ keyword: '', domain: '', status: '' });
@@ -46,19 +53,26 @@ export default function WorkflowTemplateCatalog() {
   const [detailOpen, setDetailOpen] = useState(false);
   const [form] = Form.useForm<CreateWorkflowTemplateRequest>();
 
-  const load = async () => {
+  const load = useCallback(async () => {
+    if (!canRead) return;
+    const current = ++request.current;
     setLoading(true);
     try {
       const result = await BPMNWorkflowTemplateApi.list({ ...filters, page: 1, pageSize: BACKEND_MAX_PAGE_SIZE });
+      if (current !== request.current) return;
+      setFailed(false);
       setItems(result.items);
     } catch {
-      message.error('加载模板目录失败');
+      if (current === request.current) setFailed(true);
     } finally {
-      setLoading(false);
+      if (current === request.current) setLoading(false);
     }
-  };
+  }, [filters, canRead]);
 
-  useEffect(() => { void load(); }, [filters]);
+  useEffect(() => {
+    void load();
+    return () => { request.current++; };
+  }, [load]);
 
   const openCreate = () => {
     setEditing(null);
@@ -169,17 +183,21 @@ export default function WorkflowTemplateCatalog() {
     setModalOpen(true);
   };
 
+  if (!canRead) return null;
   return (
     <Card
       title="AI 工作流模板目录"
-      extra={<Button type="primary" icon={<Plus size={16} />} onClick={openCreate}>创建模板草稿</Button>}
+      extra={canWrite && <Button type="primary" icon={<Plus size={16} />} onClick={openCreate}>创建模板草稿</Button>}
     >
       <Space wrap className="mb-4">
         <Input.Search placeholder="搜索 key、名称或描述" allowClear value={filters.keyword} onChange={e => setFilters({ ...filters, keyword: e.target.value })} onSearch={value => setFilters({ ...filters, keyword: value })} />
         <Select allowClear placeholder="业务域" style={{ width: 150 }} options={DOMAIN_OPTIONS} value={filters.domain || undefined} onChange={domain => setFilters({ ...filters, domain: domain || '' })} />
         <Select allowClear placeholder="状态" style={{ width: 130 }} options={Object.entries(STATUS_LABELS).map(([value, data]) => ({ value, label: data.label }))} value={filters.status || undefined} onChange={status => setFilters({ ...filters, status: status || '' })} />
       </Space>
-      <Table
+      {failed ? (
+        <Alert type="error" title="模板目录加载失败"
+          action={<Button loading={loading} onClick={() => void load()}>重试</Button>} />
+      ) : <Table
         rowKey="id"
         loading={loading}
         dataSource={items}
@@ -192,15 +210,15 @@ export default function WorkflowTemplateCatalog() {
           { title: '更新时间', dataIndex: 'updatedAt', render: (value: string) => formatDateTime(value) },
           { title: '操作', key: 'actions', render: (_: unknown, item: WorkflowTemplate) => <Space>
             <Button type="text" icon={<Eye size={16} />} aria-label="查看详情" onClick={() => showDetail(item)} />
-            {item.status === 'draft' && <Button type="text" icon={<Edit size={16} />} aria-label="编辑草稿" onClick={() => openEdit(item)} />}
-            {item.status === 'draft' && <Button type="text" icon={<Upload size={16} />} aria-label="发布模板" onClick={() => publish(item)} />}
-            {item.status === 'published' && <Button type="text" icon={<Copy size={16} />} aria-label="创建新版本" onClick={() => createNewVersion(item)} />}
-            {item.status === 'published' && <Button type="text" danger icon={<Archive size={16} />} aria-label="停用模板" onClick={() => archive(item)} />}
+            {canWrite && item.status === 'draft' && <Button type="text" icon={<Edit size={16} />} aria-label="编辑草稿" onClick={() => openEdit(item)} />}
+            {canWrite && item.status === 'draft' && <Button type="text" icon={<Upload size={16} />} aria-label="发布模板" onClick={() => publish(item)} />}
+            {canWrite && item.status === 'published' && <Button type="text" icon={<Copy size={16} />} aria-label="创建新版本" onClick={() => createNewVersion(item)} />}
+            {canWrite && item.status === 'published' && <Button type="text" danger icon={<Archive size={16} />} aria-label="停用模板" onClick={() => archive(item)} />}
             <Button type="text" icon={<History size={16} />} aria-label="查看历史版本" onClick={() => void showVersions(item)} />
           </Space> },
         ]}
-      />
-      <Modal title={editing ? (editing.status === 'published' ? `基于 ${editing.name} ${editing.version} 创建新版本` : `编辑模板草稿 ${editing.version}`) : '创建模板草稿'} open={modalOpen} onOk={() => void save()} confirmLoading={loading} onCancel={() => setModalOpen(false)} width={820}>
+      />}
+      <Modal title={editing ? (editing.status === 'published' ? `基于 ${editing.name} ${editing.version} 创建新版本` : `编辑模板草稿 ${editing.version}`) : '创建模板草稿'} open={canWrite && modalOpen} onOk={() => void save()} confirmLoading={loading} onCancel={() => setModalOpen(false)} width={820}>
         <Form form={form} layout="vertical">
           <Form.Item name="key" label="模板 Key" rules={[{ required: true, min: 2, max: 120 }]}><Input disabled={!!editing} placeholder="例如 expense_approval" /></Form.Item>
           <Form.Item name="name" label="模板名称" rules={[{ required: true }]}><Input /></Form.Item>

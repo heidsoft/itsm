@@ -1,0 +1,10 @@
+kind: Fixed
+body: 流程实例支持数字标识查询任务，模板目录按权限显示并支持失败重试，AI 生成仅返回草稿。
+time: 2026-12-20T09:21:23.267007+08:00
+custom:
+    Breaking: "true"
+    Domain: workflow
+    ID: cl-20261220-70ae7124
+    PR: TBD
+    QA: N/A
+    Upgrade: 移除自动部署参数，人工确认草稿后单独部署。
