@@ -27,3 +27,18 @@
 | 整包测试 | `go test ./handlers/ticket_rating -count=1` | PASS（0.679s，EXIT=0，存量全绿） |
 | E2E / 真实 PG / 场景 A–G | 未执行 | NOT_RUN（本轮纯 Go 后端读面修复，未部署、无浏览器/PG 授权） |
 
+
+## r139 执行记录（QA-0374 读面富化裸主键反查静态棘轮守卫）
+
+> 隔离树 `/private/tmp/itsm-r139-enrichment-guard`，基线 `origin/main@29eb9a34d`（rebase 后；未合并、未部署）。
+
+| 判据 | 命令/口径 | 结果 |
+|:---|:---|:---:|
+| 守卫三例（修复后） | `go test ./internal/layering -run 'TestReadFaceEnrichment' -count=1 -v` | PASS（3/3，0.491s；全仓扫描 494 文件 / 14 命中文件 / 23 命中，基线 23） |
+| 反向注入 A | 中和 `User.Get` 正则为 `User\.Get\(NEVER`（可编译，`MATCH_COUNT=1`） | FAIL（`bare-call hits = 2, want 3`），`cp`+`cmp` 逐字恢复 BYTE_IDENTICAL |
+| 反向注入 B | 中和 `WithUser|WithUploader` 正则（可编译，`MATCH_COUNT=1`） | FAIL（`bare-call hits = 1, want 3`），`cp`+`cmp` 逐字恢复 BYTE_IDENTICAL |
+| 反向注入 C | 向 `internal/services/ticket_workflow_service.go` 追加一条真裸 `c.User.Get(ctx, id)` 调用 | FAIL（`unscoped read-face user enrichment grew to 24 (baseline 23)`），`cp`+`cmp` 逐字恢复 BYTE_IDENTICAL |
+| 反向注入 D | 跳过 `stripGoComments`（注释串重新计入，可编译，`MATCH_COUNT=1`） | FAIL（`scoped-call fixture hits = 2, want 0`），`cp`+`cmp` 逐字恢复 BYTE_IDENTICAL |
+| 恢复后复验 | 同守卫三例命令 | PASS（3/3，EXIT=0） |
+| 包级回归 | `go test ./internal/layering -count=1` | 见本轮质量报告 |
+| 判据口径 | 纯静态扫描 + 临时夹具自证，不依赖 PG / 浏览器；扫描数下限 400 文件 + 命中文件下限 10 防假绿 | 未执行 Playwright / 真实 PG / 场景 A–G（无隔离栈授权） |
