@@ -1,229 +1,359 @@
 package layering
 
 import (
+	"bytes"
+	"crypto/sha256"
 	"fmt"
-	"go/scanner"
+	"go/ast"
+	"go/format"
+	"go/parser"
 	"go/token"
+	"io/fs"
 	"os"
 	"path/filepath"
-	"regexp"
-	"sort"
+	"strconv"
 	"strings"
 	"testing"
 )
 
-// 读面用户富化「裸主键反查」棘轮守卫（V6.11 r139 / QA-0374）。
-//
-// 背景：读面富化越权已在 QA-0346/0350/0351/0352/0368/0369/0370/0371/0372/0373
-// 十次复发——主查询带 TenantID 谓词，但姓名/邮箱/头像等展示字段用裸
-// `User.Get(ctx, id)` 或无谓词 `WithUser()` 反查，历史跨租脏引用使租户 A 以
-// HTTP 200 看到租户 B 的身份信息。逐函数修复只能堵住已发现的那个点，
-// 下一个人写同样的富化代码时没有任何机制拦住。
-//
-// 判据（保守、零误放）：
-//   - 只扫生产 Go 文件（handlers/、internal/services/、service/ 下的 .go，
-//     排除 _test.go）；
-//   - 只认精确形态 `.User.Get(`（任意 receiver）与零参数 `WithUser()` /
-//     `WithUploader()`；带谓词的 `WithUser(func(q *ent.UserQuery){...})`
-//     与 `User.Query().Where(...)` 不计入；
-//   - 总数只允许下降，不允许上升（棘轮）。新增调用必须先把已有调用改成
-//     租户收窄并在同一 commit 降低 baseline，附带理由。
-//
-// 本文件先用已知阳性/阴性夹具自证扫描器有效，再扫全仓生产文件。
-// 注释先用 go/scanner 精确抹除（保留偏移），避免「修复后在注释里写
-// WithUser() 说明旧缺陷」被误计为新增违规；字符串字面量中的调用串仍计入。
-
-const (
-	readFaceBaselineHits     = 23  // origin/main@29eb9a34d（#359 合入）实测 23 处真实调用
-	readFaceBaselineScanned  = 494 // 同批实测生产文件数
-	readFaceMinScannedFiles  = 400 // 防假绿：目录缺失/过滤过宽时扫描器会失败
-	readFaceMinFilesWithHits = 10  // 防假绿：全仓零命中时扫描器亦不可用
-	readFaceGuardDir         = "read-face-enrichment-fixture"
-	readFaceGuardProdSubdir  = "handlers/fixture"
-)
-
-var (
-	readFaceBareUserGetRE = regexp.MustCompile(`\bUser\.Get\(`)
-	readFaceBareWithRE    = regexp.MustCompile(`\bWith(?:User|Uploader)\(\)`)
-)
-
-// stripGoComments 用 Go 词法扫描器把注释 token 覆盖为空格，保持字节偏移不变。
-// 不做字符串解析的土办法：注释里的 `//` / `/*` 会让简单状态机误伤字符串字面量。
-func stripGoComments(src string) string {
-	fset := token.NewFileSet()
-	file := fset.AddFile("", fset.Base(), len(src))
-	var s scanner.Scanner
-	s.Init(file, []byte(src), nil, scanner.ScanComments)
-	out := []byte(src)
-	for {
-		pos, tok, lit := s.Scan()
-		if tok == token.EOF {
-			break
+// Existing backend-ci runs internal/layering. Derive the user edges from Ent
+// so a newly generated relation cannot silently fall outside the guard.
+func userEdges(root string) (map[string]bool, error) {
+	paths, err := filepath.Glob(filepath.Join(root, "ent", "*_query.go"))
+	if err != nil {
+		return nil, err
+	}
+	edges := map[string]bool{}
+	for _, path := range paths {
+		file, err := parser.ParseFile(token.NewFileSet(), path, nil, parser.SkipObjectResolution)
+		if err != nil {
+			return nil, err
 		}
-		if tok != token.COMMENT {
-			continue
-		}
-		start := file.Offset(pos)
-		end := start + len(lit)
-		for i := start; i < end && i < len(out); i++ {
-			out[i] = ' '
+		for _, decl := range file.Decls {
+			fn, ok := decl.(*ast.FuncDecl)
+			if !ok || fn.Recv == nil || !strings.HasPrefix(fn.Name.Name, "With") {
+				continue
+			}
+			for _, p := range fn.Type.Params.List {
+				variadic, ok := p.Type.(*ast.Ellipsis)
+				if !ok {
+					continue
+				}
+				cb, ok := variadic.Elt.(*ast.FuncType)
+				if !ok || len(cb.Params.List) != 1 {
+					continue
+				}
+				ptr, ok := cb.Params.List[0].Type.(*ast.StarExpr)
+				if ok && ident(ptr.X) == "UserQuery" {
+					edges[fn.Name.Name] = true
+				}
+			}
 		}
 	}
-	return string(out)
+	for _, name := range []string{"WithUser", "WithCreator", "WithUploader", "WithAssignee", "WithRequester", "WithMembers"} {
+		if !edges[name] {
+			return nil, fmt.Errorf("missing Ent user edge %s", name)
+		}
+	}
+	return edges, nil
 }
 
-// readFaceEnrichmentHits 返回每个生产文件里裸富化调用的次数。
-// root 为仓库根（扫 handlers/、internal/services/、service/），
-// 测试中亦可直接指向临时夹具目录。
-func readFaceEnrichmentHits(root string) (map[string]int, int, error) {
-	hits := make(map[string]int)
-	scanned := 0
-	dirs := []string{
-		filepath.Join(root, "handlers"),
-		filepath.Join(root, "internal", "services"),
-		filepath.Join(root, "service"),
+func ident(x ast.Expr) string {
+	if id, ok := x.(*ast.Ident); ok {
+		return id.Name
 	}
-	for _, dir := range dirs {
-		if _, err := os.Stat(dir); os.IsNotExist(err) {
+	return ""
+}
+
+// Only accept a direct restriction on the actual callback parameter.
+// Helpers, conditionals, OR expressions and unrelated queries need review.
+func scopedEdge(call *ast.CallExpr, pkg string) bool {
+	if len(call.Args) != 1 || pkg == "" {
+		return false
+	}
+	fn, ok := call.Args[0].(*ast.FuncLit)
+	if !ok || len(fn.Type.Params.List) != 1 || len(fn.Type.Params.List[0].Names) != 1 || len(fn.Body.List) != 1 {
+		return false
+	}
+	param := fn.Type.Params.List[0].Names[0]
+	stmt, ok := fn.Body.List[0].(*ast.ExprStmt)
+	if !ok {
+		return false
+	}
+	where, ok := stmt.X.(*ast.CallExpr)
+	if !ok {
+		return false
+	}
+	sel, ok := where.Fun.(*ast.SelectorExpr)
+	if !ok || sel.Sel.Name != "Where" || ident(sel.X) != param.Name {
+		return false
+	}
+	for _, arg := range where.Args {
+		pred, ok := arg.(*ast.CallExpr)
+		if !ok || len(pred.Args) != 1 {
 			continue
-		} else if err != nil {
-			return nil, 0, err
 		}
-		err := filepath.Walk(dir, func(path string, info os.FileInfo, err error) error {
+		field, ok := pred.Fun.(*ast.SelectorExpr)
+		if !ok || ident(field.X) != pkg || (field.Sel.Name != "TenantID" && field.Sel.Name != "TenantIDEQ") {
+			continue
+		}
+		if id, ok := field.X.(*ast.Ident); !ok || id.Obj != nil {
+			continue
+		}
+		if ident(pred.Args[0]) == "tenantID" && param.Name != "tenantID" {
+			return true
+		}
+	}
+	return false
+}
+
+func userClient(x ast.Expr) bool {
+	switch v := ast.Unparen(x).(type) {
+	case *ast.SelectorExpr:
+		return v.Sel.Name == "User"
+	case *ast.Ident:
+		if v.Obj != nil {
+			if field, ok := v.Obj.Decl.(*ast.Field); ok {
+				if ptr, ok := field.Type.(*ast.StarExpr); ok {
+					typ, ok := ptr.X.(*ast.SelectorExpr)
+					return ok && typ.Sel.Name == "UserClient"
+				}
+			}
+			if assign, ok := v.Obj.Decl.(*ast.AssignStmt); ok && len(assign.Rhs) == 1 {
+				sel, ok := ast.Unparen(assign.Rhs[0]).(*ast.SelectorExpr)
+				return ok && sel.Sel.Name == "User"
+			}
+		}
+	}
+	return false
+}
+
+func enrichmentSites(path string, src []byte, edges map[string]bool) ([]string, error) {
+	fset := token.NewFileSet()
+	file, err := parser.ParseFile(fset, path, src, 0)
+	if err != nil {
+		return nil, err
+	}
+	pkg := ""
+	for _, imp := range file.Imports {
+		if imp.Path.Value == strconv.Quote("itsm-backend/ent/user") {
+			pkg = "user"
+			if imp.Name != nil {
+				pkg = imp.Name.Name
+			}
+		}
+	}
+	var sites []string
+	for _, decl := range file.Decls {
+		name := "<init>"
+		if fn, ok := decl.(*ast.FuncDecl); ok {
+			name = fn.Name.Name
+			if fn.Recv != nil {
+				var recv bytes.Buffer
+				if err := format.Node(&recv, fset, fn.Recv.List[0].Type); err != nil {
+					return nil, err
+				}
+				name = recv.String() + "." + name
+			}
+		}
+		// Track method values as well as calls, including get := c.User.Get.
+		calls := map[*ast.SelectorExpr]*ast.CallExpr{}
+		ast.Inspect(decl, func(n ast.Node) bool {
+			if call, ok := n.(*ast.CallExpr); ok {
+				if sel, ok := ast.Unparen(call.Fun).(*ast.SelectorExpr); ok {
+					calls[sel] = call
+				}
+			}
+			sel, ok := n.(*ast.SelectorExpr)
+			if !ok {
+				return true
+			}
+			call := calls[sel]
+			method := sel.Sel.Name
+			bare := (method == "Get" || method == "GetX") && userClient(sel.X)
+			if !bare && (!edges[method] || (call != nil && scopedEdge(call, pkg))) {
+				return true
+			}
+			var expr ast.Expr = sel
+			if call != nil {
+				expr = call
+			}
+			var buf bytes.Buffer
+			if err == nil {
+				err = format.Node(&buf, fset, expr)
+			}
+			pos := fset.PositionFor(sel.Sel.Pos(), false)
+			sum := sha256.Sum256(buf.Bytes())
+			sites = append(sites, fmt.Sprintf("%s:%d:%d %s %s %x", path, pos.Line, pos.Column, name, method, sum[:12]))
+			return true
+		})
+	}
+	return sites, err
+}
+
+func scanEnrichment(root string, edges map[string]bool) ([]string, error) {
+	var sites []string
+	for _, dir := range []string{"handlers", "internal", "service", "router", "middleware"} {
+		count := 0
+		err := filepath.WalkDir(filepath.Join(root, dir), func(path string, d fs.DirEntry, err error) error {
 			if err != nil {
 				return err
 			}
-			if info.IsDir() || !strings.HasSuffix(path, ".go") || strings.HasSuffix(path, "_test.go") {
+			if d.IsDir() || !strings.HasSuffix(path, ".go") || strings.HasSuffix(path, "_test.go") {
 				return nil
 			}
-			scanned++
 			data, err := os.ReadFile(path)
 			if err != nil {
 				return err
 			}
-			text := stripGoComments(string(data))
-			n := len(readFaceBareUserGetRE.FindAllStringIndex(text, -1)) +
-				len(readFaceBareWithRE.FindAllStringIndex(text, -1))
-			if n > 0 {
-				hits[path] = n
+			rel, err := filepath.Rel(root, path)
+			if err != nil {
+				return err
 			}
+			hits, err := enrichmentSites(filepath.ToSlash(rel), data, edges)
+			if err != nil {
+				return err
+			}
+			count++
+			sites = append(sites, hits...)
 			return nil
 		})
 		if err != nil {
-			return nil, 0, err
+			return nil, err
+		}
+		if count == 0 {
+			return nil, fmt.Errorf("no production Go files in %s", dir)
 		}
 	}
-	return hits, scanned, nil
+	return sites, nil
 }
 
-// writeReadFaceFixture 在 t.TempDir 内造一个生产形状的文件。
-func writeReadFaceFixture(t *testing.T, content string) (string, string) {
-	t.Helper()
-	root := t.TempDir()
-	fixtureRoot := filepath.Join(root, readFaceGuardDir)
-	dir := filepath.Join(fixtureRoot, readFaceGuardProdSubdir)
-	if err := os.MkdirAll(dir, 0o755); err != nil {
-		t.Fatalf("create fixture dir: %v", err)
+func verifySites(sites []string, manifest string) error {
+	pending := map[string]bool{}
+	for _, line := range strings.Split(manifest, "\n") {
+		if line == "" || strings.HasPrefix(line, "#") {
+			continue
+		}
+		fields := strings.Split(line, "\t")
+		if len(fields) != 3 || strings.TrimSpace(fields[1]) == "" || strings.TrimSpace(fields[2]) == "" || pending[fields[0]] {
+			return fmt.Errorf("invalid or duplicate exception: %s", line)
+		}
+		pending[fields[0]] = true
 	}
-	path := filepath.Join(dir, "sample.go")
-	if err := os.WriteFile(path, []byte(content), 0o644); err != nil {
-		t.Fatalf("write fixture: %v", err)
+	var invalid []string
+	for _, site := range sites {
+		if !pending[site] {
+			invalid = append(invalid, "unreviewed "+site)
+		}
+		delete(pending, site)
 	}
-	return fixtureRoot, path
-}
-
-func TestReadFaceEnrichmentScanner_DetectsBareCalls(t *testing.T) {
-	root, _ := writeReadFaceFixture(t, `package fixture
-import "context"
-func f(ctx context.Context, id int) {
-    _ = s.client.User.Get(ctx, id)
-    _ = q.WithUser()
-    _ = q.WithUploader()
-}
-`)
-	hits, scanned, err := readFaceEnrichmentHits(root)
-	if err != nil {
-		t.Fatalf("scan fixture: %v", err)
+	for site := range pending {
+		invalid = append(invalid, "retire "+site)
 	}
-	if scanned != 1 {
-		t.Fatalf("scanned files = %d, want 1", scanned)
+	if len(invalid) > 0 {
+		return fmt.Errorf("tenant enrichment review required:\n%s", strings.Join(invalid, "\n"))
 	}
-	if got := hits[hitsFileKey(root, "sample.go")]; got != 3 {
-		t.Fatalf("bare-call hits = %d, want 3 (%v)", got, hits)
-	}
-}
-
-func TestReadFaceEnrichmentScanner_IgnoresScopedCallsAndTests(t *testing.T) {
-	root, _ := writeReadFaceFixture(t, `package fixture
-import (
-    "context"
-    "itsm-backend/ent/user"
-)
-// 注释里也写 User.Get(ctx, id) 与 WithUser()：必须被词法扫描抹除。
-func f(ctx context.Context, id, tenantID int) {
-    _ = s.client.User.Query().Where(user.ID(id), user.TenantID(tenantID)).Only(ctx)
-    _ = q.WithUser(func(uq *ent.UserQuery) { uq.Where(user.TenantID(tenantID)) })
-}
-`)
-	// 带谓词调用与注释均不计入 → 期望 0。
-	hits, _, err := readFaceEnrichmentHits(root)
-	if err != nil {
-		t.Fatalf("scan fixture: %v", err)
-	}
-	if got := hits[hitsFileKey(root, "sample.go")]; got != 0 {
-		t.Fatalf("scoped-call fixture hits = %d, want 0 (comments + scoped calls ignored) (%v)", got, hits)
-	}
-
-	// _test.go 必须完全排除：再写一个测试文件，命中数不应变化。
-	testPath := filepath.Join(root, readFaceGuardProdSubdir, "sample_test.go")
-	if err := os.WriteFile(testPath, []byte("package fixture\nfunc g(){ _ = s.client.User.Get(ctx, id); _ = q.WithUser() }\n"), 0o644); err != nil {
-		t.Fatalf("write test fixture: %v", err)
-	}
-	hits2, scanned2, err := readFaceEnrichmentHits(root)
-	if err != nil {
-		t.Fatalf("rescan fixture: %v", err)
-	}
-	if scanned2 != 1 {
-		t.Fatalf("scanned files after adding _test.go = %d, want 1", scanned2)
-	}
-	if got := hits2[hitsFileKey(root, "sample.go")]; got != 0 {
-		t.Fatalf("hits after adding _test.go = %d, want 0", got)
-	}
-}
-
-func hitsFileKey(root, name string) string {
-	return filepath.Join(root, readFaceGuardProdSubdir, name)
+	return nil
 }
 
 func TestReadFaceEnrichmentScopeRatchet(t *testing.T) {
-	root, err := filepath.Abs(filepath.Join("..", ".."))
+	root := filepath.Join("..", "..")
+	edges, err := userEdges(root)
 	if err != nil {
-		t.Fatalf("resolve repo root: %v", err)
+		t.Fatal(err)
 	}
-	hits, scanned, err := readFaceEnrichmentHits(root)
+	sites, err := scanEnrichment(root, edges)
 	if err != nil {
-		t.Fatalf("scan production tree: %v", err)
+		t.Fatal(err)
 	}
-	if scanned < readFaceMinScannedFiles {
-		t.Fatalf("scanned %d production files < floor %d; guard would be vacuous", scanned, readFaceMinScannedFiles)
+	data, err := os.ReadFile("testdata/user_enrichment_exceptions.tsv")
+	if err != nil {
+		t.Fatal(err)
 	}
-	total := 0
-	files := make([]string, 0, len(hits))
-	for file, n := range hits {
-		total += n
-		files = append(files, fmt.Sprintf("%s(%d)", file, n))
+	if err := verifySites(sites, string(data)); err != nil {
+		t.Fatal(err)
 	}
-	if len(hits) < readFaceMinFilesWithHits {
-		t.Fatalf("only %d files with hits < floor %d; guard would be vacuous", len(hits), readFaceMinFilesWithHits)
+	t.Logf("%d reviewed legacy sites, %d user edge names", len(sites), len(edges))
+}
+
+func TestReadFaceEnrichmentScanner(t *testing.T) {
+	edges, err := userEdges("../..")
+	if err != nil {
+		t.Fatal(err)
 	}
-	sort.Strings(files)
-	if total > readFaceBaselineHits {
-		t.Fatalf("unscoped read-face user enrichment grew to %d (baseline %d); "+
-			"scope the new call to the tenant and lower the baseline in the same commit.\n%s",
-			total, readFaceBaselineHits, strings.Join(files, "\n"))
+	cases := []struct {
+		name, body string
+		want       int
+	}{
+		{"bare", "c.User.Get(ctx,id); q.WithUser(); q.WithUploader();q.WithCreator()", 4},
+		{"method value", "get:=c.User.Get; get(ctx,id)", 1},
+		{"typed client", "_ = func(u *ent.UserClient){u.Get(ctx,id)}", 1},
+		{"alias", "u := c.User; u.GetX(ctx,id)", 1},
+		{"multiline", "c.User.\nGet /* comment */ (ctx,id)", 1},
+		{"otherEdges", "q.WithMembers();q.WithRequester();q.WithUsers();q.WithMspUser()", 4},
+		{"projection", "q.WithCreator(func(u *ent.UserQuery){u.Select(user.FieldID)})", 1},
+		{"empty", "q.WithUser(func(u *ent.UserQuery){})", 1},
+		{"other query", "q.WithUser(func(u *ent.UserQuery){x.Where(user.TenantID(tenantID))})", 1},
+		{"conditional", "q.WithUploader(func(u *ent.UserQuery){if ok {u.Where(user.TenantID(tenantID))}})", 1},
+		{"disjunction", "q.WithUser(func(u *ent.UserQuery){u.Where(user.Or(user.TenantID(tenantID),user.Active(true)))})", 1},
+		{"literal tenant", "q.WithCreator(func(u *ent.UserQuery){u.Where(user.TenantID(1))})", 1},
+		{"request tenant", "q.WithCreator(func(u *ent.UserQuery){u.Where(user.TenantID(req.TenantID))})", 1},
+		{"shadow", "user := other; q.WithCreator(func(u *ent.UserQuery){u.Where(user.TenantID(tenantID))})", 1},
+		{"helper", "q.WithUser(filter())", 1},
+		{"scoped", "q.WithCreator(func(u *ent.UserQuery){u.Where(user.TenantIDEQ(tenantID),user.ActiveEQ(true))})", 0},
+		{"ordinary", "c.User.Query().Where(user.TenantID(tenantID)).Only(ctx); c.Ticket.Get(ctx,id)", 0},
+		{"data", `_ = "c.User.Get(ctx,id)" // q.WithUser()`, 0},
 	}
-	if total < readFaceBaselineHits {
-		t.Logf("ratchet improved: %d -> %d hits; tighten readFaceBaselineHits in a follow-up with rationale", readFaceBaselineHits, total)
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			src := "package fixture\nimport \"itsm-backend/ent/user\"\nfunc f(tenantID int){" + tc.body + "\n}"
+			sites, err := enrichmentSites("fixture.go", []byte(src), edges)
+			if err != nil || len(sites) != tc.want {
+				t.Fatalf("got %v %v, want %d", sites, err, tc.want)
+			}
+		})
 	}
-	t.Logf("scanned %d production files, %d hit files, %d total hits (baseline %d)", scanned, len(hits), total, readFaceBaselineHits)
+}
+
+func TestReadFaceEnrichmentExceptions(t *testing.T) {
+	scan := func(expr string) []string {
+		hits, err := enrichmentSites("same.go", []byte("package fixture; func f(){c.User.Get(ctx,"+expr+")}"), nil)
+		if err != nil || len(hits) != 1 {
+			t.Fatalf("invalid fixture: %v %v", hits, err)
+		}
+		return hits
+	}
+	old := scan("id")
+	entry := old[0] + "\tworkflow\tlegacy audit actor\n"
+	if verifySites(nil, "") != nil || verifySites(old, entry) != nil {
+		t.Fatal("valid or empty baseline rejected")
+	}
+	if verifySites(scan("otherID"), entry) == nil || verifySites(nil, entry) == nil || verifySites(old, entry+entry) == nil || verifySites(old, "") == nil {
+		t.Fatal("replaced, stale, duplicate or new site accepted")
+	}
+}
+
+func TestReadFaceEnrichmentScanBoundary(t *testing.T) {
+	root := t.TempDir()
+	if _, err := scanEnrichment(root, nil); err == nil {
+		t.Fatal("missing source tree accepted")
+	}
+	for _, dir := range []string{"handlers", "internal", "service", "router", "middleware"} {
+		dir = filepath.Join(root, dir)
+		if err := os.MkdirAll(dir, 0o755); err != nil {
+			t.Fatal(err)
+		}
+		for _, name := range []string{"real.go", "sample_test.go"} {
+			if err := os.WriteFile(filepath.Join(dir, name), []byte("package fixture; func f(){ c.User.Get(ctx,id) }"), 0o600); err != nil {
+				t.Fatal(err)
+			}
+		}
+	}
+	hits, err := scanEnrichment(root, nil)
+	if err != nil || len(hits) != 5 {
+		t.Fatalf("bad coverage: %v %v", hits, err)
+	}
+	if _, err := enrichmentSites("bad.go", []byte("package"), nil); err == nil {
+		t.Fatal("parse error ignored")
+	}
 }
