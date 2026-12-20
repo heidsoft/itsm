@@ -35,6 +35,24 @@
 - **验收证据**：11 夹具 + 全仓扫描 PASS；反向注入精确命中 `database/zzz_guard_probe_tmp.go:10`
   并 EXIT=1，删除后复绿。命令与结果见 `test-coverage-matrix.md`，PR body 记录注入过程。
 
+## QA-0374 — 读面用户富化裸主键反查缺静态防线（P1，防线缺失 / 预防）
+
+**更新（da23fc4a6）** 当前实现按 Go 语法树及 Ent 用户关联逐处核对例外。文件、调用位置、函数、方法与表达式摘要必须匹配，新增调用与失效例外均会失败。历史例外只表示待复核，不代表安全。
+
+### 初版历史记录（已被上述实现取代）
+
+
+- **严重程度**：P1（不直接产生新的泄漏点，但已有十次同族复发，缺守卫意味着第十一次必然发生）。
+- **影响范围**：`itsm-backend/handlers/`、`internal/services/`、`service/` 下全部生产 `.go` 文件（当前 494 个）。任何新增的 `.User.Get(ctx, id)` / 无谓词 `WithUser()` / `WithUploader()` 富化点都不会被 CI 拦截。
+- **复现步骤**：① 在任一生产文件新增一个函数，写 `_, _ = c.User.Get(ctx, id)`；② 运行 `go test ./internal/layering -run TestReadFaceEnrichmentScopeRatchet`；③ 修复前该目录无任何守卫，命令只跑既有测试、不会因新调用失败（缺陷=防线缺失）。历史证据：QA-0346/0350/0351/0352/0368/0369/0370/0371/0372/0373 十次逐函数修复，均无预防机制。
+- **根因**：逐点修复模式只覆盖已发现的函数；读面富化是「主查询带租户谓词、展示字段另走裸主键反查」的独立越权面，代码评审与运行时测试都无法保证下一个人不重复。
+- **涉及代码**：新增 `itsm-backend/internal/layering/read_face_enrichment_scope_guard_test.go`；零业务代码 / schema / 迁移 / 路由 / 权限码 / API 契约 / 前端变更。
+- **修复**：新增棘轮守卫——扫描上述三个目录的生产 `.go`（排除 `_test.go`），精确匹配 `.User.Get(` 与零参数 `WithUser()`/`WithUploader()`；命中总数从 `origin/main@29eb9a34d`（#359 合入后）实测基线 23 起只允许下降，上升即 FAIL 并列出文件与计数。`User.Query().Where(...TenantID...)` 与带回调的 `WithUser(func(q *ent.UserQuery){...})` 不计入；扫描文件数下限 400、命中文件数下限 10，防目录缺失/过滤过宽导致空守卫。
+- **回归用例**：`TestReadFaceEnrichmentScanner_DetectsBareCalls`（3 处裸调用精确命中）、`TestReadFaceEnrichmentScanner_IgnoresScopedCallsAndTests`（租户收窄形态不计入、`_test.go` 排除）、`TestReadFaceEnrichmentScopeRatchet`（全仓 23≤23 + 下限防假绿）。
+- **验收证据**：三例修复后全绿；反向注入 A（中和 `User.Get` 正则）精确红 2 vs 3、B（中和 `WithUser|WithUploader` 正则）精确红 1 vs 3、C（向生产文件注入一条真裸调用）棘轮精确红 24>23；四次均 `cp`+`cmp` 逐字恢复 BYTE_IDENTICAL。命令与结果见 `test-coverage-matrix.md` §r139。
+- **注释处理**：扫描器用 `go/scanner` 抹除注释 token（保留偏移），避免上游 #359 在注释里写旧调用串被误计；反向注入 D（跳过抹除）精确红 2 vs 0。
+- **未闭合**：现有 23 处中部分为认证路径/存在性校验/审计姓名富化，本轮不批量改写（避免无关重构）；两租户 IDOR 全矩阵、真实 PG、Playwright E2E 未执行，Gate 4 仅补静态防线。
+
 ## QA-0302 — 潜伏的 22 处池读未纳入事务感知（P2，潜伏）
 
 - **影响范围**：`internal/services/dashboard_repository.go`（3 处）、
@@ -902,21 +920,3 @@ fix(incident): keep business recovery confirmation retryable)
 - **回归用例**：`TestTicketService_GetTicketActivity_CommentAuthorTenant`——跨租作者姓名/用户名双断言 + 本租正控制，覆盖真实生产方法（handler → `handlers/ticket/service.go::GetTicketActivity` → `productionSvc.GetTicketActivity` 即本实现）。
 - **验收证据**：修复前精确红（`"LEAK-Stranger-B" should not contain "LEAK-Stranger-B"`，正控制绿）；反向注入恢复裸 `WithUser()`（`MATCH_COUNT=1`，可编译）再精确红；`cp` + 重建比对逐字恢复 BYTE_IDENTICAL（源 SHA256 `9b5686c6…` 基准 + 修复块，哨兵计数 0）；修复后定点用例与整包 `go test ./internal/services/ -count=1` EXIT=0（99.573s）绿。
 - **未闭合**：两租户 IDOR 全矩阵、真实 PG 并发、Playwright E2E 未执行；Gate 4 仅补工单活动历史读面单点。
-
-## QA-0374 — 读面用户富化裸主键反查缺静态防线（P1，防线缺失 / 预防）
-
-**更新（da23fc4a6）** 当前实现按 Go 语法树及 Ent 用户关联逐处核对例外。文件、调用位置、函数、方法与表达式摘要必须匹配，新增调用与失效例外均会失败。历史例外只表示待复核，不代表安全。
-
-### 初版历史记录（已被上述实现取代）
-
-
-- **严重程度**：P1（不直接产生新的泄漏点，但已有十次同族复发，缺守卫意味着第十一次必然发生）。
-- **影响范围**：`itsm-backend/handlers/`、`internal/services/`、`service/` 下全部生产 `.go` 文件（当前 494 个）。任何新增的 `.User.Get(ctx, id)` / 无谓词 `WithUser()` / `WithUploader()` 富化点都不会被 CI 拦截。
-- **复现步骤**：① 在任一生产文件新增一个函数，写 `_, _ = c.User.Get(ctx, id)`；② 运行 `go test ./internal/layering -run TestReadFaceEnrichmentScopeRatchet`；③ 修复前该目录无任何守卫，命令只跑既有测试、不会因新调用失败（缺陷=防线缺失）。历史证据：QA-0346/0350/0351/0352/0368/0369/0370/0371/0372/0373 十次逐函数修复，均无预防机制。
-- **根因**：逐点修复模式只覆盖已发现的函数；读面富化是「主查询带租户谓词、展示字段另走裸主键反查」的独立越权面，代码评审与运行时测试都无法保证下一个人不重复。
-- **涉及代码**：新增 `itsm-backend/internal/layering/read_face_enrichment_scope_guard_test.go`；零业务代码 / schema / 迁移 / 路由 / 权限码 / API 契约 / 前端变更。
-- **修复**：新增棘轮守卫——扫描上述三个目录的生产 `.go`（排除 `_test.go`），精确匹配 `.User.Get(` 与零参数 `WithUser()`/`WithUploader()`；命中总数从 `origin/main@29eb9a34d`（#359 合入后）实测基线 23 起只允许下降，上升即 FAIL 并列出文件与计数。`User.Query().Where(...TenantID...)` 与带回调的 `WithUser(func(q *ent.UserQuery){...})` 不计入；扫描文件数下限 400、命中文件数下限 10，防目录缺失/过滤过宽导致空守卫。
-- **回归用例**：`TestReadFaceEnrichmentScanner_DetectsBareCalls`（3 处裸调用精确命中）、`TestReadFaceEnrichmentScanner_IgnoresScopedCallsAndTests`（租户收窄形态不计入、`_test.go` 排除）、`TestReadFaceEnrichmentScopeRatchet`（全仓 23≤23 + 下限防假绿）。
-- **验收证据**：三例修复后全绿；反向注入 A（中和 `User.Get` 正则）精确红 2 vs 3、B（中和 `WithUser|WithUploader` 正则）精确红 1 vs 3、C（向生产文件注入一条真裸调用）棘轮精确红 24>23；四次均 `cp`+`cmp` 逐字恢复 BYTE_IDENTICAL。命令与结果见 `test-coverage-matrix.md` §r139。
-- **注释处理**：扫描器用 `go/scanner` 抹除注释 token（保留偏移），避免上游 #359 在注释里写旧调用串被误计；反向注入 D（跳过抹除）精确红 2 vs 0。
-- **未闭合**：现有 23 处中部分为认证路径/存在性校验/审计姓名富化，本轮不批量改写（避免无关重构）；两租户 IDOR 全矩阵、真实 PG、Playwright E2E 未执行，Gate 4 仅补静态防线。
