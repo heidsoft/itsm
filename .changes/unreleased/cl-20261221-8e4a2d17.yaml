@@ -6,6 +6,6 @@ custom:
     Breaking: "false"
     Domain: "security"
     ID: "cl-20261221-8e4a2d17"
-    PR: "TBD"
+    PR: "#371"
     QA: "QA-0382"
     Upgrade: ""
