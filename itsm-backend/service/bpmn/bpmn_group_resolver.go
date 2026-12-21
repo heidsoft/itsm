@@ -101,7 +101,10 @@ func (r *GroupResolver) ExpandGroupsToUsers(ctx context.Context, tenantID int, c
 			group.NameIn(groupNames...),
 			group.TenantID(tenantID),
 		).
-		WithMembers().
+		// group_members 是 M2M 关系，只保证用户存在、不保证与组同租。
+		// 候选审批人直接决定 userTask.candidate_users，必须把组租户谓词
+		// 下推到成员加载（QA-0381），否则历史跨租脏成员会被分派本租待办。
+		WithMembers(func(q *ent.UserQuery) { q.Where(user.TenantIDEQ(tenantID)) }).
 		All(ctx)
 	if err != nil {
 		return nil, nil, fmt.Errorf("查询审批组失败: %w", err)

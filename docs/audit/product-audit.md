@@ -1427,3 +1427,31 @@ v1.6.73 当时的 PR #213 commit body 已写明「缺的只是『发版时重新
 - **安全检查**：未触碰凭据/secrets；`git diff --check` 净；敏感扫描 0。
 - **数据库兼容性**：零 schema/迁移变更，无兼容性问题。
 - 未闭合/下一轮：①#367 人工审批（读面富化族收尾）；② QA-0341/0353 产品拍板；③ 场景 A–L E2E 需 prod 重建+部署授权；④ 读面富化家族已第 14 例，建议把 `IDIn`/eager-load 之外的 O2M 关联加载（`WithMembers`/`QueryMembers` 裸边）纳入守卫检测面（本轮仅修单点，不扩面以免与在途守卫改动冲突）。
+
+## 42. BPMN 候选审批组跨租成员泄漏（V7.6 r145 · 自动化触发，基准 `origin/main@cace9007c`，2026-12-21）
+
+### 42.1 事实基线与九方向复核
+
+- 基准：本轮开工 `git fetch` 后 `origin/main=cace9007c`（QA-0378/#367 合入），本地 main 落后 36 提交；开放 PR=0，隔离树 `.worktrees/r145-bpmn-group-tenant`。
+- CI 终态：`gh run list --branch main` 9 个工作流（docs / api-contract-check / test-coverage-guard / Security Scan / pg-integration-guard / fresh-install-gate / backend-ci / docs-gate / ga-gate）在同一 SHA `cace9007c` 上均 `completed/success` → **交付级 P0=0**，不写「全绿」以外的推断。
+- 九方向回源码复核：P0-01 工单生命周期、P0-02 空库首装、P0-03 菜单权限、SLA/CMDB/审计、AI 工具调用与高风险审批均无新干净未认领 P0。读面富化家族 QA-0377–0380 已合入；守卫例外清单仍登记 25 处待核验点，本轮取其中可证明工作流影响的 2 处。
+- 排除的伪候选：`ticket_assignment_service.go::AssignTickets` 仅有测试调用（live 走 `handlers/ticket/service.go:799`），`CanUserAccessTicket` 亦无生产调用者——不能把死代码缺陷冒充 P0 交付阻断。
+
+### 42.2 QA-0381 缺陷取证（P1，P0-01 待办归属 + P0-04 租户隔离）
+
+- **根因**：`service/bpmn/bpmn_group_resolver.go::ExpandGroupsToUsers` 按 `group.TenantID(tenantID)` 过滤组，但 `WithMembers()` 只加载 M2M 关联用户、不带租户谓词；`ActiveGroupMembers` 只校验 `Active`。group_members 不保证成员与组同租，历史脏边会让 A 租户 userTask 的 `candidate_users` 包含 B 租户用户。`internal/services/bpmn_process_definition_service.go::approversForGroupName` 同型，发布期把该组判为「有审批人」，与运行时不一致。
+- **消费面**：`bpmn_process_executor.go:1219`（任务实例化）、`approval_chain_evaluation.go:324`、`approval_service.go:661`、`ticket_workflow_service.go:1670` 四条真实路径，非孤立 helper。
+- **与 QA-0380 的边界**：QA-0380 修的是组成员**展示**泄漏（`GET /groups/:id/members`），本项修同一条边的**工作流候选解析与发布判定**，代码路径与业务后果均不同，非重复修复。
+
+### 42.3 修复与判别证据
+
+- 修复：两处 `WithMembers()` 下推 `user.TenantIDEQ(tenantID)`，使其与组主查询同租；守卫例外清单 retire 2 条旧指纹（不新增）。零 schema/迁移/路由/权限码/API 契约/前端；C.6.4 388 不变。
+- 红前置：`[]int{1,2} should not contain 2` + `"qa0381-LOCAL-A,qa0381-STRANGER-B" should not contain "STRANGER-B"`；发布判定 `Should be false` 且 reason 为空；正控制均绿。
+- 绿后置：两条判别用例 PASS；反向注入 A/B 各只中和一处谓词（`MATCH_COUNT=1` 可编译），对应负例各自精确红且另一例仍绿；两文件 `cp`+`cmp` 逐字恢复 BYTE_IDENTICAL。
+- 回归：`go test ./service/bpmn ./internal/services ./internal/layering ./handlers/group -count=1` 四包全 ok（5.871s / 99.196s / 3.245s / 1.793s）；`go build ./...` EXIT=0；富化守卫 18/18 Scanner + Ratchet 全绿。
+
+### 42.4 交付与未闭合
+
+- 业务 P0=0；交付级 P0=0（基线 main 九个工作流 success）。本轮 P1=1（QA-0381），PR 创建后不合并、不部署。
+- 未闭合：场景 A–G / Playwright E2E / 真实 PG 并发 / 两租户 IDOR 全矩阵 / 备份恢复演练 NOT_RUN；Gate 3/5/6 不变，Gate 4 仅补工作流候选解析与发布判定两处单点。
+- 下一轮候选：① 把 `WithMembers`/`QueryMembers` 裸边纳入富化守卫检测面（QA-0380/0381 已两次同源复发）；② 存量跨租成员只读扫描脚本；③ QA-0341 首单自动分配、QA-0353 幂等键语义仍需产品拍板。

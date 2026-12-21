@@ -296,3 +296,33 @@ func TestPublishApprovalReadiness_DisabledMembersDoNotFallBackToRole(t *testing.
 
 	requireReadinessConflict(t, err, "成员均被禁用", "approvers-disabled-nofallback")
 }
+
+// 13. QA-0381：发布期就绪判定与运行时候选展开必须同口径——他租成员不算本租审批人。
+// 修复前 WithMembers() 无租户谓词，混杂组成被判「可发布」，而运行时不该把
+// 他租用户写进 candidate_users；两侧不对称会让流程发布成功却无人可合法审批。
+func TestPublishApprovalReadiness_CrossTenantMemberNotApprover(t *testing.T) {
+	engine, ctx, tenantID, _ := setupReadinessDef(t, "cross-tenant-member")
+	foreignTenant, err := engine.client.Tenant.Create().
+		SetName("qa0381-foreign").SetCode("qa0381-foreign").
+		SetDomain("qa0381-foreign.example.com").SetStatus("active").Save(ctx)
+	require.NoError(t, err)
+	tenantB := foreignTenant.ID
+
+	local := readinessUser(t, ctx, engine.client, tenantID, "qa0381-local")
+	stranger := readinessUser(t, ctx, engine.client, tenantB, "qa0381-stranger")
+
+	readinessGroup(t, ctx, engine.client, tenantID, "approvers-qa0381-mixed", local.ID, stranger.ID)
+	ok, reason, err := approversForGroupName(ctx, engine.client, tenantID, "approvers-qa0381-mixed")
+	require.NoError(t, err)
+	assert.True(t, ok, "本租仍有活跃成员，组应可发布")
+	assert.NotContains(t, reason, "STRANGER")
+
+	// 只有他租成员时，不得被当作本租合格审批人。
+	// group_members 对 user 唯一，故另建一名他租用户避免与上一组共享成员。
+	strangerOnly := readinessUser(t, ctx, engine.client, tenantB, "qa0381-stranger-only")
+	readinessGroup(t, ctx, engine.client, tenantID, "approvers-qa0381-foreign-only", strangerOnly.ID)
+	ok, reason, err = approversForGroupName(ctx, engine.client, tenantID, "approvers-qa0381-foreign-only")
+	require.NoError(t, err)
+	assert.False(t, ok, "他租活跃成员不得使本租审批组通过就绪判定")
+	assert.Contains(t, reason, "组存在但无成员", "租户谓词下推后他租成员在本租视角不可见，诊断须如实说明无成员")
+}
