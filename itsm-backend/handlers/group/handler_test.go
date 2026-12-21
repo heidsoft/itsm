@@ -13,6 +13,7 @@ import (
 	"itsm-backend/common"
 	"itsm-backend/dto"
 	"itsm-backend/ent"
+	"itsm-backend/ent/group"
 	"itsm-backend/middleware"
 
 	entsql "entgo.io/ent/dialect/sql"
@@ -182,4 +183,154 @@ func TestListGroups_TenantBSeesOnlyOwnGroups(t *testing.T) {
 		assert.Equal(t, tenantB, g.TenantID)
 		assert.True(t, strings.HasPrefix(g.Name, "B-"), "只应返回 tenantB 的组: %s", g.Name)
 	}
+}
+
+// --- QA-0380: 组成员富化跨租身份泄漏回归（读面富化家族第 14 例）---
+
+// injectCrossTenantMember 模拟历史脏数据/迁移/并发留下的越租户组成员边：
+// 把 tenantB 的用户加入 tenantA 的组（members 是裸 M2M 边，无租户约束）。
+// 正常写路径 AddUserToGroup 会校验租户，但富化读面必须 fail-closed，
+// 不能因一次历史脏引用就把他租用户的身份字段回显给本租调用方。
+func injectCrossTenantMember(t *testing.T, client *ent.Client, groupID int, stranger *ent.User) {
+	t.Helper()
+	_, err := client.Group.UpdateOneID(groupID).AddMembers(stranger).Save(context.Background())
+	require.NoError(t, err)
+}
+
+// createStrangerUser 在 tenantB 下建一个带可识别身份字段的用户。
+// User 的 tenant edge 是 Required（FK→tenants），测试夹具必须先建租户行，
+// 否则 Save 阶段 SQLite FK 校验失败。
+func createStrangerUser(t *testing.T, client *ent.Client, tenantA, tenantB int) *ent.User {
+	t.Helper()
+	ctx := context.Background()
+	// 独立 DSN 自增从 1 开始：第一次建 tenantA→id=1，第二次建 tenantB→id=2，
+	// 与 setupGroupTest 的 tenantA/tenantB 常量一致。
+	for _, id := range []int{tenantA, tenantB} {
+		_ = client.Tenant.Create().
+			SetName(fmt.Sprintf("tenant-%d", id)).
+			SetCode(fmt.Sprintf("tenant-%d", id)).
+			Exec(ctx)
+	}
+	u, err := client.User.Create().
+		SetUsername("stranger_b_qa0380").
+		SetEmail("stranger-b-qa0380@example.com").
+		SetName("Stranger-B-LEAK-QA0380").
+		SetPasswordHash("not-a-real-hash").
+		SetTenantID(tenantB).
+		Save(ctx)
+	require.NoError(t, err)
+	return u
+}
+
+// createOwnUser 在本租建一个正常成员，用于正控制：验证修复不是「一律留空」的伪修复。
+func createOwnUser(t *testing.T, client *ent.Client, tenantA int) *ent.User {
+	t.Helper()
+	u, err := client.User.Create().
+		SetUsername("own_a_qa0380").
+		SetEmail("own-a-qa0380@example.com").
+		SetName("Own-A-Normal").
+		SetPasswordHash("not-a-real-hash").
+		SetTenantID(tenantA).
+		Save(context.Background())
+	require.NoError(t, err)
+	return u
+}
+
+// doGroupGet 走真实 gin 路由发起 GET /groups/:id。
+func doGroupGet(t *testing.T, h *Handler, tenantID, groupID int) (int, groupEnvelope) {
+	t.Helper()
+	router := gin.New()
+	router.Use(func(c *gin.Context) {
+		if tenantID > 0 {
+			c.Set(middleware.TenantContextKey, &middleware.TenantContext{TenantID: tenantID})
+		}
+		c.Next()
+	})
+	router.GET("/groups/:id", h.GetGroup)
+	w := httptest.NewRecorder()
+	router.ServeHTTP(w, httptest.NewRequest(http.MethodGet, fmt.Sprintf("/groups/%d", groupID), nil))
+	var env groupEnvelope
+	require.NoError(t, json.Unmarshal(w.Body.Bytes(), &env))
+	return w.Code, env
+}
+
+// doGroupMembers 走真实 gin 路由发起 GET /groups/:id/members。
+func doGroupMembers(t *testing.T, h *Handler, tenantID, groupID int) (int, groupEnvelope) {
+	t.Helper()
+	router := gin.New()
+	router.Use(func(c *gin.Context) {
+		if tenantID > 0 {
+			c.Set(middleware.TenantContextKey, &middleware.TenantContext{TenantID: tenantID})
+		}
+		c.Next()
+	})
+	router.GET("/groups/:id/members", h.GetGroupMembers)
+	w := httptest.NewRecorder()
+	router.ServeHTTP(w, httptest.NewRequest(http.MethodGet, fmt.Sprintf("/groups/%d/members", groupID), nil))
+	var env groupEnvelope
+	require.NoError(t, json.Unmarshal(w.Body.Bytes(), &env))
+	return w.Code, env
+}
+
+// assertMemberScoping 同时断言三点：①他租成员身份不回显；②本租成员身份正常显示
+// （防「一律留空」伪修复）；③他租成员如仍出现在结果中，其身份字段必须为空。
+func assertMemberScoping(t *testing.T, members []*dto.UserDTO, strangerID, ownID int) {
+	t.Helper()
+	ownSeen := false
+	for _, m := range members {
+		switch m.ID {
+		case strangerID:
+			assert.Empty(t, m.Username, "他租成员 username 不得回显")
+			assert.Empty(t, m.Name, "他租成员姓名不得回显")
+			assert.Empty(t, m.Email, "他租成员邮箱不得回显")
+			assert.Empty(t, m.Role, "他租成员角色不得回显")
+		case ownID:
+			ownSeen = true
+			assert.Equal(t, "own_a_qa0380", m.Username, "本租成员 username 应正常显示")
+			assert.Equal(t, "Own-A-Normal", m.Name, "本租成员姓名应正常显示")
+			assert.Equal(t, "own-a-qa0380@example.com", m.Email, "本租成员邮箱应正常显示")
+		default:
+			assert.NotEqual(t, "stranger_b_qa0380", m.Username, "他租成员 username 不得回显")
+			assert.NotEqual(t, "Stranger-B-LEAK-QA0380", m.Name, "他租成员姓名不得回显")
+		}
+	}
+	assert.True(t, ownSeen, "本租正控制成员必须出现在结果中")
+}
+
+// TestGetGroup_CrossTenantMemberNotLeaked 覆盖组详情读面：组按租户过滤正确，
+// 但成员 WithMembers() 无租户谓词，历史脏边会把 tenantB 用户身份以 200 回显。
+func TestGetGroup_CrossTenantMemberNotLeaked(t *testing.T) {
+	h, client, tenantA, tenantB := setupGroupTest(t)
+	stranger := createStrangerUser(t, client, tenantA, tenantB)
+	own := createOwnUser(t, client, tenantA)
+
+	groupA, err := client.Group.Query().Where(group.TenantIDEQ(tenantA)).First(context.Background())
+	require.NoError(t, err)
+	injectCrossTenantMember(t, client, groupA.ID, stranger)
+	injectCrossTenantMember(t, client, groupA.ID, own)
+
+	status, env := doGroupGet(t, h, tenantA, groupA.ID)
+	require.Equal(t, http.StatusOK, status)
+	var resp dto.GroupDetailResponse
+	require.NoError(t, json.Unmarshal(env.Data, &resp))
+	assertMemberScoping(t, resp.Members, stranger.ID, own.ID)
+}
+
+// TestGetGroupMembers_CrossTenantMemberNotLeaked 覆盖组成员列表读面：
+// QueryMembers() 无租户谓词，同样会回显他租成员身份。
+func TestGetGroupMembers_CrossTenantMemberNotLeaked(t *testing.T) {
+	h, client, tenantA, tenantB := setupGroupTest(t)
+	stranger := createStrangerUser(t, client, tenantA, tenantB)
+	own := createOwnUser(t, client, tenantA)
+
+	groupA, err := client.Group.Query().Where(group.TenantIDEQ(tenantA)).First(context.Background())
+	require.NoError(t, err)
+	injectCrossTenantMember(t, client, groupA.ID, stranger)
+	injectCrossTenantMember(t, client, groupA.ID, own)
+
+	status, env := doGroupMembers(t, h, tenantA, groupA.ID)
+	require.Equal(t, http.StatusOK, status)
+	var resp dto.GroupMembersResponse
+	require.NoError(t, json.Unmarshal(env.Data, &resp))
+	assertMemberScoping(t, resp.Items, stranger.ID, own.ID)
 }

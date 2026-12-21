@@ -40,7 +40,11 @@ func (s *GroupService) GetGroup(ctx context.Context, id, tenantID int) (*ent.Gro
 			group.IDEQ(id),
 			group.TenantIDEQ(tenantID),
 		).
-		WithMembers().
+		// members 是 users.group_members 裸 FK（无租户约束的历史边）。
+		// 富化必须在 SQL 层按当前租户收窄：历史脏数据/迁移/并发可能留下
+		// 「本租组指向他租用户」的边，裸加载会把其 username/name/email/role
+		// 以 API 200 回显（读面跨租身份泄漏，QA-0380）。查不到留空 fail-closed。
+		WithMembers(func(q *ent.UserQuery) { q.Where(user.TenantID(tenantID)) }).
 		Only(ctx)
 	if err != nil {
 		return nil, fmt.Errorf("组不存在或无权访问: %w", err)
@@ -66,8 +70,9 @@ func (s *GroupService) ListGroups(ctx context.Context, req *dto.ListGroupsReques
 	}
 
 	groups, err := query.
-		// 只取成员 ID，供列表响应填充 memberCount，避免把整份用户档案拉回内存。
-		WithMembers(func(q *ent.UserQuery) { q.Select(user.FieldID) }).
+		// 只取成员 ID，供列表响应填充 memberCount，避免把整份用户档案拉回内存；
+		// 同时按当前租户收窄，历史脏边指向他租用户时不计入 memberCount（QA-0380）。
+		WithMembers(func(q *ent.UserQuery) { q.Where(user.TenantID(req.TenantID)).Select(user.FieldID) }).
 		Limit(req.PageSize).
 		Offset((req.Page - 1) * req.PageSize).
 		Order(ent.Asc(group.FieldCreatedAt)).
@@ -264,7 +269,9 @@ func (s *GroupService) GetGroupMembers(ctx context.Context, groupID, tenantID in
 			group.IDEQ(groupID),
 			group.TenantIDEQ(tenantID),
 		).
-		QueryMembers()
+		// members 是裸 FK 边，QueryMembers 默认跨租户；按当前租户收窄，
+		// 历史脏边指向他租用户时不回显其身份（QA-0380，与 GetGroup 同口径）。
+		QueryMembers().Where(user.TenantID(tenantID))
 
 	total, err := query.Count(ctx)
 	if err != nil {
