@@ -548,6 +548,66 @@ func TestTeamProjectionCarriesManagerName(t *testing.T) {
 	require.NotEqual(t, foreign.Name, stale["managerName"])
 }
 
+// TestTeamMemberProjectionDoesNotLeakForeignTenantUsers 覆盖读面富化的租户边界：
+// members 是 users.team_users 单向外键（无租户约束），历史迁移/并发/直接 DB 写入
+// 可能留下「A 租团队挂 B 租用户」的脏边。团队详情与列表回显成员身份，必须在
+// SQL 层按团队租户收窄，查不到即留空（fail-closed），不得把 B 租用户的
+// username/name/email 回显给 A 租调用方（QA-0382，与 QA-0380 group members 同构）。
+func TestTeamMemberProjectionDoesNotLeakForeignTenantUsers(t *testing.T) {
+	env := newTeamTestEnv(t)
+	ctx := context.Background()
+
+	foreign, err := env.client.User.Get(ctx, env.userB1)
+	require.NoError(t, err)
+	local, err := env.client.User.Get(ctx, env.userA1)
+	require.NoError(t, err)
+
+	// 正常成员：本租用户必须照常回显（正控制，防止修成「一律留空」）。
+	require.Equal(t, http.StatusOK, env.addMember(t, env.teamA, env.tenantA, env.userA1).Code)
+
+	// 构造跨租脏边：绕过 service 的 assertActiveTenantUser，直接把 B 租用户挂到
+	// A 租团队，模拟历史残留/迁移/并发写入产生的脏外键。
+	_, err = env.client.Team.UpdateOneID(env.teamA).AddUserIDs(env.userB1).Save(ctx)
+	require.NoError(t, err)
+	require.ElementsMatch(t, []int{env.userA1, env.userB1}, env.memberIDsInDB(t, env.teamA),
+		"脏边构造失败，测试夹具不自洽")
+
+	assertNoForeignIdentity := func(t *testing.T, raw string, members []any) {
+		t.Helper()
+		for _, m := range members {
+			obj := m.(map[string]any)
+			require.NotEqualf(t, foreign.Username, obj["username"], "跨租用户名泄漏: %s", raw)
+			require.NotEqualf(t, foreign.Name, obj["name"], "跨租姓名泄漏: %s", raw)
+			require.NotEqualf(t, foreign.Email, obj["email"], "跨租邮箱泄漏: %s", raw)
+		}
+		// 本租成员不受影响。
+		found := false
+		for _, m := range members {
+			if int(m.(map[string]any)["id"].(float64)) == env.userA1 {
+				found = true
+				require.Equal(t, local.Username, m.(map[string]any)["username"])
+			}
+		}
+		require.True(t, found, "本租成员被误删: %s", raw)
+	}
+
+	// 详情接口：GET /teams/:id
+	detail := env.do(http.MethodGet, fmt.Sprintf("/api/v1/org/teams/%d", env.teamA), env.tenantA, "")
+	require.Equal(t, http.StatusOK, detail.Code, detail.Body.String())
+	var detailTeam map[string]any
+	require.NoError(t, json.Unmarshal(env.decode(t, detail).Data, &detailTeam))
+	detailMembers, ok := detailTeam["members"].([]any)
+	require.Truef(t, ok, "详情 members 必须是数组: %s", detail.Body.String())
+	assertNoForeignIdentity(t, detail.Body.String(), detailMembers)
+
+	// 列表接口：GET /teams
+	data, raw := env.list(t, env.tenantA, "pageSize=100")
+	require.Len(t, data.Items, 1)
+	listMembers, ok := data.Items[0]["members"].([]any)
+	require.Truef(t, ok, "列表 members 必须是数组: %s", raw)
+	assertNoForeignIdentity(t, raw, listMembers)
+}
+
 func countTeamsInTenant(t *testing.T, client *ent.Client, tenantID int) int {
 	t.Helper()
 	count, err := client.Team.Query().

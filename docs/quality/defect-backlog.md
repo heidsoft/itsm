@@ -998,3 +998,11 @@ fix(incident): keep business recovery confirmation retryable)
 - **回归用例**：`TestGetGroup_CrossTenantMemberNotLeaked`、`TestGetGroupMembers_CrossTenantMemberNotLeaked`——各含他租身份 4 字段不回显 + 本租成员身份正常显示（防「一律留空」伪修复）+ 脏边成员身份为空。
 - **验收证据**：红前置两例精确红（回显 `stranger_b_qa0380`/`Stranger-B-LEAK-QA0380`/邮箱/role）；绿后置 `go test ./handlers/group -count=1` PASS；两路反向验证（中和每处谓词，MATCH=1 可编译）各自精确红，`cp`+`cmp` 逐字恢复 BYTE_IDENTICAL；守卫 `go test ./internal/layering -run TestReadFaceEnrichment` PASS（例外清单 retire 2 旧指纹、登记 1 新指纹）；`gofmt`/`go vet` 净。
 - **未闭合**：两租户 IDOR 全矩阵、真实 PG 并发、Playwright E2E 未执行；Gate 4 仅补本读面单点。建议把 O2M 关联加载（`WithMembers`/`QueryMembers` 裸边）纳入富化守卫检测面（本轮不扩面）。
+
+## QA-0382 — 团队成员富化跨租身份泄漏（P1，P0-04 租户隔离，读面富化家族第 15 例）
+- **状态**：FIXED（待 PR 人工审查；V7.7 r146，基准 `origin/main@cace9007c`）。
+- **复现**：团队 members 是 `users.team_users` 单向 O2M 外键（无租户约束）。构造「A 租团队挂 B 租用户」脏边后，`GET /api/v1/org/teams/:id` 与 `GET /api/v1/org/teams` 以 HTTP 200 回显 B 租用户 username/name/email。红前置测试 `TestTeamMemberProjectionDoesNotLeakForeignTenantUsers` 精确复现。
+- **根因**：`withTeamMembers()` 的 `WithUsers` 回调无租户谓词；同文件 `attachManagerNames` 已带 `user.TenantID()`，两处对照是强遗漏证据。守卫例外清单已登记三条 WithUsers 为「需核对」。
+- **修复**：`withTeamMembers(tenantID)` 叠加 `user.TenantID(tenantID)`，GetTeam/ListTeams 传参；查不到留空 fail-closed。零 schema/迁移/路由/权限码/API/前端。
+- **验证**：红前置精确红 → 绿后置 PASS → 反向验证（中和谓词为 `user.IDGT(0)`）精确红、恢复后 PASS → common/layering 全套件 PASS → 守卫例外清单 3 行同步（指纹取自守卫实际输出）。
+- **影响**：只外泄身份标签，不篡改数据、不越权操作；与 QA-0380/0381 同族第 15 例。建议把 O2M 裸边纳入守卫检测面（后续独立切片）。
