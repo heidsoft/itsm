@@ -4,10 +4,12 @@ import (
 	"context"
 	"fmt"
 
+	"itsm-backend/common"
 	"itsm-backend/dto"
 	"itsm-backend/ent"
 	"itsm-backend/ent/department"
 	"itsm-backend/ent/domainconfig"
+	"itsm-backend/ent/team"
 
 	"go.uber.org/zap"
 )
@@ -140,7 +142,9 @@ func (s *ConfigInheritanceService) GetEffectiveConfig(
 	}, nil
 }
 
-// buildInheritanceChain builds the inheritance chain from global to specific
+// buildInheritanceChain builds the inheritance chain from global to specific.
+// 只有「属于当前租户且未软删」的部门/团队才会进入继承链：跨租户、不存在或
+// 已删除的组织 id 不得参与解析（历史脏配置因此不再生效，但不会被删除）。
 func (s *ConfigInheritanceService) buildInheritanceChain(
 	ctx context.Context,
 	tenantID, departmentID, teamID int,
@@ -150,12 +154,14 @@ func (s *ConfigInheritanceService) buildInheritanceChain(
 		{TenantID: tenantID, DepartmentID: 0, TeamID: 0, Source: "tenant"}, // Tenant level
 	}
 
+	departmentInTenant := true
 	if departmentID > 0 {
-		// Get department ancestors
+		// Get department ancestors (仅返回本租户内真实存在且未软删的部门)
 		deptAncestors, err := s.getDepartmentAncestors(ctx, tenantID, departmentID)
 		if err != nil {
 			return nil, err
 		}
+		departmentInTenant = len(deptAncestors) > 0
 		for _, deptID := range deptAncestors {
 			chain = append(chain, InheritanceLevel{
 				TenantID:     tenantID,
@@ -167,20 +173,43 @@ func (s *ConfigInheritanceService) buildInheritanceChain(
 	}
 
 	if teamID > 0 {
-		chain = append(chain, InheritanceLevel{
-			TenantID:     tenantID,
-			DepartmentID: departmentID,
-			TeamID:       teamID,
-			Source:       fmt.Sprintf("team:%d", teamID),
-		})
+		if !departmentInTenant {
+			// 指定的部门不在本租户（或不存在）：团队层级携带的部门作用域同样非法，
+			// 不能借团队层级让悬空/跨租部门参与继承。
+			s.logger.Warnw("Team level skipped: department is not in tenant",
+				"tenant_id", tenantID, "department_id", departmentID, "team_id", teamID)
+		} else {
+			teamExists, err := s.client.Team.Query().
+				Where(
+					team.IDEQ(teamID),
+					team.TenantIDEQ(tenantID),
+					team.DeletedAtIsNil(),
+				).
+				Exist(ctx)
+			if err != nil {
+				return nil, fmt.Errorf("failed to query team %d: %w", teamID, err)
+			}
+			if teamExists {
+				chain = append(chain, InheritanceLevel{
+					TenantID:     tenantID,
+					DepartmentID: departmentID,
+					TeamID:       teamID,
+					Source:       fmt.Sprintf("team:%d", teamID),
+				})
+			} else {
+				s.logger.Warnw("Team not found in tenant, team level skipped",
+					"tenant_id", tenantID, "team_id", teamID)
+			}
+		}
 	}
 
 	return chain, nil
 }
 
 // getDepartmentAncestors returns department IDs from root to specified department.
-// 只有「部门记录不存在」是合法的链终止（按 ID 存的域配置仍应可解析）；
-// 其余 DB 错误必须向上传播，不能吞掉后伪装成一条更短的继承链。
+// 只有本租户内真实存在且未软删的部门才进入继承链：不存在的部门 id（含跨租户
+// 或已软删）不会出现在结果中，链在此终止；其余 DB 错误必须向上传播，不能
+// 吞掉后伪装成一条更短的继承链。
 func (s *ConfigInheritanceService) getDepartmentAncestors(
 	ctx context.Context,
 	tenantID, departmentID int,
@@ -199,7 +228,6 @@ func (s *ConfigInheritanceService) getDepartmentAncestors(
 			break
 		}
 		visited[currentID] = struct{}{}
-		ancestors = append([]int{currentID}, ancestors...) // Prepend to get root-first order
 
 		dept, err := s.client.Department.Query().
 			Where(
@@ -215,6 +243,7 @@ func (s *ConfigInheritanceService) getDepartmentAncestors(
 			return nil, fmt.Errorf("failed to query department %d: %w", currentID, err)
 		}
 
+		ancestors = append([]int{currentID}, ancestors...) // Prepend to get root-first order
 		currentID = dept.ParentID
 	}
 
@@ -249,7 +278,60 @@ func cloneConfig(source map[string]interface{}) map[string]interface{} {
 	return cloned
 }
 
-// SetConfig sets a configuration at a specific level
+// configWriteMaxRetries 限定并发写冲突（版本 CAS 落空 / 并发创建撞唯一索引）的
+// 重试次数；用尽后返回 409 让调用方重试，而不是覆盖他人更新或吞掉冲突。
+const configWriteMaxRetries = 5
+
+// validateOrgScope 校验配置作用域里的部门/团队真实存在、属于当前租户且未软删。
+// 配置一旦绑定了跨租户或不存在的组织 id，就会进入继承链被解析，必须在写入口拒绝。
+// 不区分「不存在」与「属于他租」的文案，避免探测他租组织 id。
+func (s *ConfigInheritanceService) validateOrgScope(
+	ctx context.Context,
+	tenantID, departmentID, teamID int,
+) error {
+	if tenantID <= 0 {
+		return common.NewValidationError("缺少租户上下文，无法保存配置", nil)
+	}
+	if departmentID < 0 || teamID < 0 {
+		return common.NewValidationError("部门ID和团队ID不能为负数", nil)
+	}
+	if departmentID > 0 {
+		exists, err := s.client.Department.Query().
+			Where(
+				department.IDEQ(departmentID),
+				department.TenantIDEQ(tenantID),
+				department.DeletedAtIsNil(),
+			).
+			Exist(ctx)
+		if err != nil {
+			return fmt.Errorf("failed to validate department %d: %w", departmentID, err)
+		}
+		if !exists {
+			return common.NewValidationError("部门不存在或不属于当前租户", nil)
+		}
+	}
+	if teamID > 0 {
+		exists, err := s.client.Team.Query().
+			Where(
+				team.IDEQ(teamID),
+				team.TenantIDEQ(tenantID),
+				team.DeletedAtIsNil(),
+			).
+			Exist(ctx)
+		if err != nil {
+			return fmt.Errorf("failed to validate team %d: %w", teamID, err)
+		}
+		if !exists {
+			return common.NewValidationError("团队不存在或不属于当前租户", nil)
+		}
+	}
+	return nil
+}
+
+// SetConfig sets a configuration at a specific level.
+// 并发语义：版本号是乐观锁，更新时把期望版本钉在 UPDATE 的 WHERE 上；
+// 若期间有并发写者推进了版本则重读后重试，并发创建撞唯一索引时同样转为更新，
+// 保证每次成功保存都让版本恰好 +1，不发生「后写覆盖先写但版本不变」的丢更新。
 func (s *ConfigInheritanceService) SetConfig(
 	ctx context.Context,
 	tenantID, departmentID, teamID int,
@@ -258,33 +340,52 @@ func (s *ConfigInheritanceService) SetConfig(
 	inheritMode string,
 	description string,
 ) error {
-	// Check if config already exists
-	existing, err := s.client.DomainConfig.Query().
-		Where(
-			domainconfig.TenantIDEQ(tenantID),
-			domainconfig.DepartmentIDEQ(departmentID),
-			domainconfig.TeamIDEQ(teamID),
-			domainconfig.ConfigTypeEQ(configType),
-			domainconfig.ConfigKeyEQ(configKey),
-		).
-		Only(ctx)
-
-	if err != nil && !ent.IsNotFound(err) {
-		return fmt.Errorf("failed to query existing config: %w", err)
+	if !dto.IsValidInheritMode(inheritMode) {
+		return common.NewValidationError("inheritMode 必须为 inherit / override / extend", nil)
+	}
+	if err := s.validateOrgScope(ctx, tenantID, departmentID, teamID); err != nil {
+		return err
 	}
 
-	if existing != nil {
-		// Update existing config
-		_, err = s.client.DomainConfig.UpdateOneID(existing.ID).
-			SetConfigValue(configValue).
-			SetInheritMode(inheritMode).
-			SetDescription(description).
-			SetVersion(existing.Version + 1).
-			Save(ctx)
-		if err != nil {
-			return fmt.Errorf("failed to update config: %w", err)
+	for attempt := 0; attempt < configWriteMaxRetries; attempt++ {
+		// Check if config already exists
+		existing, err := s.client.DomainConfig.Query().
+			Where(
+				domainconfig.TenantIDEQ(tenantID),
+				domainconfig.DepartmentIDEQ(departmentID),
+				domainconfig.TeamIDEQ(teamID),
+				domainconfig.ConfigTypeEQ(configType),
+				domainconfig.ConfigKeyEQ(configKey),
+			).
+			Only(ctx)
+
+		if err != nil && !ent.IsNotFound(err) {
+			return fmt.Errorf("failed to query existing config: %w", err)
 		}
-	} else {
+
+		if existing != nil {
+			// 乐观锁更新：租户谓词 + 期望版本都钉在写语句上，读后归属变化或
+			// 版本被并发推进时影响 0 行，由重试循环重读最新状态。
+			affected, err := s.client.DomainConfig.Update().
+				Where(
+					domainconfig.IDEQ(existing.ID),
+					domainconfig.TenantIDEQ(tenantID),
+					domainconfig.VersionEQ(existing.Version),
+				).
+				SetConfigValue(configValue).
+				SetInheritMode(inheritMode).
+				SetDescription(description).
+				SetVersion(existing.Version + 1).
+				Save(ctx)
+			if err != nil {
+				return fmt.Errorf("failed to update config: %w", err)
+			}
+			if affected > 0 {
+				return nil
+			}
+			continue
+		}
+
 		// Create new config
 		_, err = s.client.DomainConfig.Create().
 			SetTenantID(tenantID).
@@ -296,12 +397,17 @@ func (s *ConfigInheritanceService) SetConfig(
 			SetInheritMode(inheritMode).
 			SetDescription(description).
 			Save(ctx)
-		if err != nil {
-			return fmt.Errorf("failed to create config: %w", err)
+		if err == nil {
+			return nil
 		}
+		if ent.IsConstraintError(err) {
+			// 并发创建命中唯一索引：已有同作用域记录，重试走更新路径。
+			continue
+		}
+		return fmt.Errorf("failed to create config: %w", err)
 	}
 
-	return nil
+	return common.NewStateConflictError("配置正在被并发更新，请稍后重试", "config version conflict retries exhausted")
 }
 
 // ListConfigs lists all configurations for a tenant

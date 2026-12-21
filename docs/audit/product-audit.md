@@ -1551,3 +1551,49 @@ v1.6.73 当时的 PR #213 commit body 已写明「缺的只是『发版时重新
 - **安全检查**：未触碰凭据/secrets；暂存区敏感扫描 0；`git diff --check` 净。
 - **数据库兼容性**：零 schema/迁移变更，无兼容性问题。
 - 未闭合/下一轮：①#371/#372 人工审批（唯一交付瓶颈仍是审批非缺功能）；② QA-0341/0353 产品拍板；③ 场景 A–L E2E 需 prod 重建+部署授权；④ 建议把 O2M 裸边（`WithUsers`/`WithMembers`/`QueryMembers`）与 `IDIn` 批量反查纳入富化守卫检测面（家族已 15 例同源复发，本轮不扩面避免与在途守卫改动冲突）。
+
+## 45. 域配置继承组织作用域与并发版本（V7.12 r152 · 自动化触发，基准 `origin/main@7df5c9312`，2026-12-21 23:1x）
+
+### 45.1 审计结论（任务书 P0-C 配置继承）
+
+| 级别 | 结论 |
+|:--|:--|
+| 业务 P0 | 0（无新增业务 P0；本轮为 P0-C 配置继承的确定性缺陷修复） |
+| 新发现 | **QA-0385（P1）**：`SetConfig` 不校验部门/团队归属，`buildInheritanceChain`/`getDepartmentAncestors` 把任意传入的组织 ID 纳入继承链；并发保存读后盲写版本号导致丢更新 |
+
+对 `itsm-backend/internal/services/config_inheritance_service.go` 逐函数核验（任务书 P0-C 重点检查项）：
+
+| 检查项 | 现状 | 结论 |
+|:--|:--|:--|
+| 组织归属校验 | 写入口对 `departmentId`/`teamId` 零校验；解析链对部门先入链后查存在、对团队无条件入链 | **缺陷 → 本轮修复** |
+| 配置版本 / 并发更新 | `UpdateOneID(id).SetVersion(existing.Version+1)` 无 CAS；并发创建撞唯一索引直接报错 | **缺陷 → 本轮修复** |
+| 继承模式语义 | `inherit` 跳过、`override` 整段替换、`extend` 嵌套递归合并；写入口校验闭合枚举（handler + 本轮补 service 层） | 既有实现正确 |
+| 跨租户隔离 | 配置行查询已带 `TenantIDEQ(tenantID)`，但作用域 ID 本身可为他租组织 | 随组织归属校验一并收口 |
+| 字段级来源解释（#5） | 仅返回命中层级 `source`，无字段级来源 | 未做（需新增 API 字段 + swagger/docs 同批，另立切片） |
+| 真实业务消费者（#6/#7） | 当前仅 `/domain-configs/effective` 预览接口消费；工单流程绑定/SLA/审批策略尚未读取域配置 | 未做（属产品能力接入，非本轮单点修复） |
+
+### 45.2 QA-0385 修复闭环
+
+- **写入口校验**：`SetConfig` 新增 `validateOrgScope`——`departmentId > 0` 必须命中 `department(id, tenant_id, deleted_at IS NULL)`，`teamId > 0` 必须命中 `team(id, tenant_id, deleted_at IS NULL)`；不存在/他租/已软删统一返回 `common.NewValidationError`（HTTP 400 / 业务码 4000，文案「部门/团队不存在或不属于当前租户」，不区分情形防探测）；负数 ID、非法 `inheritMode` 一并拒绝。
+- **解析链收窄**：`getDepartmentAncestors` 改为先查存在再入链（NotFound 不再把悬空 ID 留在链里）；`buildInheritanceChain` 仅在部门作用域合法且 `team(id, tenant_id, deleted_at IS NULL)` 命中时才追加团队层级。
+- **并发保存**：`SetConfig` 更新语句改为 `Update().Where(ID, TenantIDEQ, VersionEQ(existing.Version)).SetVersion(existing.Version+1)`；影响 0 行说明版本被并发推进 → 重读重试（上限 5 次）；`Create` 命中 `ent.IsConstraintError`（并发创建同作用域）→ 转为下一轮更新；用尽返回 409（`NewStateConflictError`），不覆盖他人更新。
+- **既有测试 fixture 同步**：`domain_config_contract_test.go` 中 4 个作用域用例原先直接以不存在的部门/团队 ID 播种配置；按新契约先建真实 Department/Team 行再播种，断言口径（命中层级、值、深合并）不变。
+- **零变更**：schema / 迁移 / 路由 / 权限码 / API 契约 / 前端；C.6.4 产物面 388 不变。
+
+### 45.3 验证矩阵（全部实跑）
+
+| 项 | 命令 | 结果 |
+|:--|:--|:--|
+| 红前置 | 新 4 用例 vs `git show HEAD` 原实现 | FAIL：5 子例 200/0、链测试命中他租/悬空组织、版本 2≠3、并发创建唯一约束错误；既有 4 作用域用例正控制 PASS |
+| 绿后置 | `go test ./handlers/bpmn -run 'Test(GetEffectiveDomainConfig\|SetDomainConfig\|SetConfig)' -count=1 -v` | PASS 12/12（0.740s） |
+| 反向注入 A/B1/B2/C/D | 各 `MATCH_COUNT=1` 可编译变异 | 各自仅红对应用例，判别力独立 |
+| 逐字恢复 | `cp` + `cmp` vs FIXED 备份 | BYTE_IDENTICAL（sha256 `e16313bbed0f…`） |
+| 包级回归 | `go test ./handlers/bpmn ./internal/layering ./internal/services -count=1` | PASS（3.286s / 3.432s / 100.436s） |
+| 静态门禁 | `bash scripts/static-gates/check-repo-go-quality.sh` | PASS（gofumpt v0.7.0 / vet / build 两模块） |
+| docs-gate | `CHANGELOG_BASE_REF=origin/main bash scripts/docs-gate/run-all.sh --strict` | PASS 9/9（amend 补 PR 号前后各一次） |
+| 真实 PG / Playwright / 部署 | — | NOT_RUN（零 schema/路由/前端变更） |
+
+### 45.4 交付与未闭合
+
+- 代码：`itsm-backend/internal/services/config_inheritance_service.go`；测试：`itsm-backend/handlers/bpmn/domain_config_contract_test.go`；文档：本 §45、`defect-backlog.md` QA-0385、`test-coverage-matrix.md` r152、`.changes/unreleased/cl-20261221-9b7e4d2c.yaml`。
+- 未闭合：① 字段级来源解释；② 域配置接入真实业务消费链路（工单流程绑定/SLA/审批策略）；③ 场景 A–L、Playwright E2E、真实 PG 并发需 prod 重建 + 部署授权；④ #373（QA-0383）/ #374（QA-0384）人工审批。
