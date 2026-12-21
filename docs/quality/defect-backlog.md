@@ -974,3 +974,15 @@ fix(incident): keep business recovery confirmation retryable)
 - **回归用例**：`TestListUserTaskViews_AssigneeName_NoCrossTenantLeak`——他租姓名/用户名双断言 + 本租正控制，覆盖真实生产方法 `ListUserTaskViews`。
 - **验收证据**：修复前精确红（`Should not be: "Stranger-B-LEAK"` + `Should be empty`）；中和 `user.TenantID` 谓词后精确红（判别力真实）、Edit 逐字恢复后哨兵 0、diff 仅预期 5 行；修复后 `go test ./internal/services/ -run TestListUserTaskViews`、`go test ./internal/layering/`、`go vet ./internal/services/` 全 PASS。
 - **未闭合**：两租户 IDOR 全矩阵、真实 PG 并发、Playwright E2E 未执行；Gate 4 仅补本读面单点。建议把 `IDIn` 批量反查纳入富化守卫检测面（本轮不扩面，避免与在途 #360 冲突）。
+
+## QA-0380 — 组成员富化跨租身份泄漏（P1，P0-04 租户隔离，读面富化家族第 14 例）
+
+- **严重程度**：P1（P0-04 租户数据边界；只外泄身份标签，不篡改数值、不越权操作）。
+- **影响范围**：`GET /api/v1/groups/:id`（详情）与 `GET /api/v1/groups/:id/members`（成员列表）两个读面，把成员富化为 `dto.UserDTO`（username/name/email/role）回显。`ListGroups` 的 memberCount 也计入他租脏成员。
+- **复现步骤**：① 建租户 A/B；② 在 B 下建用户「Stranger-B-LEAK-QA0380」；③ 在 A 下建组，`members` 是 `users.group_members` 裸 FK（无租户约束），注入「A 组指向 B 用户」脏边（模拟历史数据/迁移/并发）；④ 以 A 用户调两接口 → 修复前 API 200 回显 B 用户身份四字段。
+- **根因**：组按 `group.TenantID(tenantID)` 过滤正确，但成员加载 `WithMembers()`/`QueryMembers()` 无租户谓词，与主查询租户边界脱节；`ListGroups` 的 `WithMembers(Select(ID))` 亦未收窄。与 QA-0350/0352/0369/0373/0375/0378/0379 同族（第 14 例）。守卫例外清单（QA-0374）曾登记这两处为「待核验跨租脏边」，本轮真实化。
+- **涉及代码**：仅 `itsm-backend/handlers/group/service.go`（3 处富化叠加租户谓词）+ 回归并入 `handlers/group/handler_test.go`（不新建）+ 守卫例外清单 1 进 1 出。零 schema/迁移/路由/权限码/API/前端变更；C.6.4 产物面 388 不变。
+- **修复**：`GetGroup` 的 `WithMembers` 叠加 `user.TenantID(tenantID)`；`GetGroupMembers` 的 `QueryMembers().Where(user.TenantID(tenantID))`；`ListGroups` 的 `WithMembers` 叠加 `user.TenantID(req.TenantID)` 后仍只 Select(ID)。查不到留空 fail-closed，本租正控制照常显示。
+- **回归用例**：`TestGetGroup_CrossTenantMemberNotLeaked`、`TestGetGroupMembers_CrossTenantMemberNotLeaked`——各含他租身份 4 字段不回显 + 本租成员身份正常显示（防「一律留空」伪修复）+ 脏边成员身份为空。
+- **验收证据**：红前置两例精确红（回显 `stranger_b_qa0380`/`Stranger-B-LEAK-QA0380`/邮箱/role）；绿后置 `go test ./handlers/group -count=1` PASS；两路反向验证（中和每处谓词，MATCH=1 可编译）各自精确红，`cp`+`cmp` 逐字恢复 BYTE_IDENTICAL；守卫 `go test ./internal/layering -run TestReadFaceEnrichment` PASS（例外清单 retire 2 旧指纹、登记 1 新指纹）；`gofmt`/`go vet` 净。
+- **未闭合**：两租户 IDOR 全矩阵、真实 PG 并发、Playwright E2E 未执行；Gate 4 仅补本读面单点。建议把 O2M 关联加载（`WithMembers`/`QueryMembers` 裸边）纳入富化守卫检测面（本轮不扩面）。

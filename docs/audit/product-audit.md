@@ -1332,3 +1332,56 @@ v1.6.73 当时的 PR #213 commit body 已写明「缺的只是『发版时重新
 - 创建 PR 供人工审查（不合并/不部署/不打 tag/不迁移）；回滚点 `ca97f2577`。
 - **安全检查**：未触碰凭据/secrets；`git diff --check` 净；敏感扫描 0。
 - 未闭合/下一轮：①#360/#361/#362/#367 人工审批（读面富化族收尾，唯一交付瓶颈仍是审批非缺功能）；②#362/#360 CONFLICTING 需 rebase；③ QA-0341/0353 产品拍板；④ 场景 A–L E2E 需 prod 重建+部署授权；⑤ 读面富化跨租家族已第 13 例，建议把 `IDIn` 批量反查纳入守卫检测面（本轮不扩面，避免与 #360 冲突）。
+
+---
+
+## 41. 全量现状审计 + 组成员富化跨租泄漏第 14 例（V7.5 r144 · 自动化触发，基准 `origin/main@7a083940e`，2026-12-21）
+
+### 41.1 审计范围与事实基线
+- 基准 `origin/main=7a083940e891`，较 §40 的 `ca97f2577` 推进：历史在途安全修复族 #360（读面富化裸主键反查棘轮守卫 QA-0374）、#362（自动化规则创建人富化 QA-0377）、#368（我的待办 assignee 富化 QA-0379）、#361（飞书被指派人富化 QA-0375）均已合并。
+- 本地主树 `1c23e2e56` + 他人 WIP 全程只读；隔离树 `.worktrees/r144-audit-20261221`（分支 `fix/v7.5-r144-audit-20261221`）。账本 `2026-12-21-r144-group-tenant`。
+- 开放 PR 仅 #367（QA-0378 抄送富化，MERGEABLE/base=main/BLOCKED 禁自批）；Issue 0。main HEAD 的 required checks（Lint/Build/Test/Frontend）+ GA Gate + Docs Gate + Ent drift + Swagger + API Contract 全 success → **交付级 P0=0**。
+- 独立审计方法：回源码核验，不照搬历史文档；codex 独立审计本轮命中内容安全标记未产出报告，其回显线索（QA-0341b 自动分派卡单）经源码核验已在 `ticket_service.go:456` 修复在位，不采信未落报告的推断。
+
+### 41.2 九方向审计结论（P0/P1 清单与修复依赖）
+| 方向 | 核验点（源码证据） | 结论 |
+|:--|:--|:--|
+| 工单/工作流状态机 | `applyUpdate` 同事务 CAS（客户端 version）、SLA/BPMN 收口钩子；`AcceptTicket` version+status+tenant CAS + first_response_at 幂等 | 无 P0/P1 |
+| AI ExecuteTool / 委托权限 | 历史 RBAC+审批 CAS 修复在位（§37/§40 复核） | 无新缺口 |
+| 基础设施故障伪装 | Login `ErrAuthInfrastructure` 503（QA-0360）在 `common/service.go:104-125` 在位；注册/找回端点按分类码非折叠 | 无新缺口 |
+| 同一动作多写入口对称性 | 工单状态四条写入口均收敛 `applyUpdate`；变更 `UpdateStatusCAS`+`SubmitApprovalRecordTx` 事务幂等 | 无新缺口 |
+| 初始化/升级幂等 | seeder checksum/fencing_token/ON CONFLICT（§38 复核） | 无新缺口 |
+| 读面富化租户边界 | 第 1–13 例均已修；守卫例外清单 25 处待核验点中 `handlers/group/service.go` 两处为本轮新发现 | **P1：第 14 例（本轮修）** |
+| Ent 工程化 / 迁移 | Ent drift check success；迁移 SQL 手写，无 generate 漂移 | 无新缺口 |
+| 前端权限一致性 | 无本轮业务变更，沿用 §40 结论 | 无新缺口 |
+| 商业化场景 E2E | 场景 A–L 需 prod 重建+部署授权 | NOT_RUN（非缺陷） |
+
+**修复依赖关系**：唯一未认领 P0=0；唯一干净未认领 P1=QA-0380（组成员富化第 14 例），无前置依赖，可独立修复；其余候选均在途认领或产品决策（QA-0341/0353）。按 r101/r122/r128 判据，不因任务书措辞虚构 P0。
+
+### 41.3 QA-0380：组成员富化跨租身份泄漏（P1，读面富化家族第 14 例）
+- **严重程度**：P1（P0-04 租户数据边界；只外泄身份标签，不篡改数据、不越权操作）。
+- **影响范围**：`GET /api/v1/groups/:id`（组详情）与 `GET /api/v1/groups/:id/members`（成员列表）。两个 handler 都把成员富化成 `dto.UserDTO`（username/name/email/role）回显。
+- **复现步骤**：① 建租户 A/B；② 在 B 下建用户「Stranger-B-LEAK-QA0380」；③ 在 A 下建组，`members` 是 `users.group_members` 裸 FK（无租户约束），历史脏数据/迁移/并发留下「A 组指向 B 用户」的边；④ 以 A 用户调两个接口 → 修复前 API 200 回显 B 用户 username/name/email/role。
+- **根因**：组本身按 `group.TenantID(tenantID)` 过滤正确，但成员加载 `WithMembers()`/`QueryMembers()` 无租户谓词，回到「全局主键加载关联用户」旧习惯，与主查询租户边界脱节；`ListGroups` 的 `WithMembers(Select(ID))` 也把他租脏成员计入 memberCount。与 QA-0350/0352/0369/0373/0375/0378/0379 同族。**守卫例外清单（QA-0374）曾明确登记这两处为「历史组成员关联加载，待核验跨租脏边」——本轮将其真实化。**
+- **涉及代码**：仅 `itsm-backend/handlers/group/service.go`（3 处富化叠加租户谓词）+ `handlers/group/handler_test.go`（红前置回归并入既有文件，不新建）+ 守卫例外清单 1 进 1 出。零 schema/迁移/路由/权限码/API/前端变更。
+- **修复**：`GetGroup` 的 `WithMembers(func(q){q.Where(user.TenantID(tenantID))})`；`GetGroupMembers` 的 `QueryMembers().Where(user.TenantID(tenantID))`；`ListGroups` 的 `WithMembers` 叠加 `user.TenantID(req.TenantID)` 后仍只 Select(ID)。查不到（他租/已删）自然留空 fail-closed，不回退裸加载；本租正控制成员身份照常显示。
+- **回归用例**：`TestGetGroup_CrossTenantMemberNotLeaked` + `TestGetGroupMembers_CrossTenantMemberNotLeaked`，各含①他租身份 4 字段不回显 ②本租成员身份正常显示（防「一律留空」伪修复）③脏边成员如仍出现则身份为空。
+- **验收证据**：红前置两例精确红（回显 `stranger_b_qa0380` / `Stranger-B-LEAK-QA0380` / 邮箱 / role）；绿后置 `go test ./handlers/group -count=1` PASS；两路反向验证（分别中和 `GetGroup`/`GetGroupMembers` 谓词，MATCH=1，可编译）各自精确红、判别力独立；`cp`+`cmp` 逐字恢复 BYTE_IDENTICAL；守卫例外清单指纹漂移已同步（retire 2 处旧指纹，登记 1 处新指纹），`go test ./internal/layering -run TestReadFaceEnrichment` PASS。
+
+### 41.4 验证矩阵
+| 项 | 命令 | 结果 |
+|:--|:--|:--|
+| 红前置 | 两跨租负例 | FAIL（精确回显他租身份） |
+| 绿后置 | `go test ./handlers/group -count=1` | PASS |
+| 反向验证 ×2 | 中和每处谓词后重跑对应负例 | FAIL（精确红）；恢复后逐字 BYTE_IDENTICAL |
+| 守卫 | `go test ./internal/layering -run TestReadFaceEnrichment` | PASS（例外清单 1 进 1 出） |
+| 相关套件 | `go test ./handlers/group/ ./internal/layering/` | PASS |
+| 静态检查 | `gofmt -l`（空）/ `go vet ./handlers/group/` | PASS |
+| 真实 PG / Playwright / 部署 | — | NOT_RUN（零 schema/路由/前端变更，enttest SQLite 已覆盖跨租负例） |
+
+### 41.5 交付与未闭合
+- 业务代码仅 `handlers/group/service.go`（3 处谓词 + 注释）+ 回归测试并入既有 `handler_test.go`。产出：本审计 §41 + backlog QA-0380 + changelog fragment。
+- 创建 PR 供人工审查（不合并/不部署/不打 tag/不迁移）；回滚点 `7a083940e`。
+- **安全检查**：未触碰凭据/secrets；`git diff --check` 净；敏感扫描 0。
+- **数据库兼容性**：零 schema/迁移变更，无兼容性问题。
+- 未闭合/下一轮：①#367 人工审批（读面富化族收尾）；② QA-0341/0353 产品拍板；③ 场景 A–L E2E 需 prod 重建+部署授权；④ 读面富化家族已第 14 例，建议把 `IDIn`/eager-load 之外的 O2M 关联加载（`WithMembers`/`QueryMembers` 裸边）纳入守卫检测面（本轮仅修单点，不扩面以免与在途守卫改动冲突）。

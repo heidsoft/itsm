@@ -1,0 +1,11 @@
+kind: Security
+body: |-
+    修复组详情与组成员列表接口的跨租户身份泄漏：组的 M2M/members 关联是无租户约束的裸 FK，历史脏数据可能让本租户组指向他租户用户，接口以 HTTP 200 回显其用户名、姓名、邮箱与角色。现按组所属租户收窄成员富化查询，查不到即留空，本租户成员显示不受影响。
+time: 2026-12-21T09:36:53+08:00
+custom:
+    Breaking: "false"
+    Domain: "security"
+    ID: "cl-20261221-4a81349d"
+    PR: "TBD"
+    QA: "QA-0380"
+    Upgrade: ""
