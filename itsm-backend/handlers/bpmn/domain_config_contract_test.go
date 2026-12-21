@@ -460,3 +460,296 @@ func TestSetConfig_ConcurrentCreateRetriesAsUpdate(t *testing.T) {
 	assert.Equal(t, 2, row.Version, "并发创建后本次保存必须作为更新落到版本 2")
 	assert.Equal(t, float64(60), row.ConfigValue["targetMinutes"])
 }
+
+// ==================== QA-0386-A 字段级来源解释 ====================
+
+func seedDomainConfigRow(
+	t *testing.T,
+	client *ent.Client,
+	tenantID, departmentID, teamID int,
+	configType, configKey string,
+	value map[string]interface{},
+	mode string,
+	active bool,
+) *ent.DomainConfig {
+	t.Helper()
+	row, err := client.DomainConfig.Create().
+		SetConfigType(configType).
+		SetConfigKey(configKey).
+		SetConfigValue(value).
+		SetInheritMode(mode).
+		SetTenantID(tenantID).
+		SetDepartmentID(departmentID).
+		SetTeamID(teamID).
+		SetIsActive(active).
+		Save(context.Background())
+	require.NoError(t, err)
+	return row
+}
+
+func requireFieldSource(t *testing.T, sources map[string]dto.ConfigFieldSource, path string) dto.ConfigFieldSource {
+	t.Helper()
+	src, ok := sources[path]
+	require.True(t, ok, "missing field source for %q in %#v", path, sources)
+	return src
+}
+
+// 字段级来源必须能解释 global → tenant → department → team 每层提供的字段：
+// 值、作用域类型、配置 ID、配置版本、是否继承、是否覆盖、继承路径。
+func TestGetEffectiveDomainConfig_FieldSourcesExplainFullChain(t *testing.T) {
+	client := enttest.Open(t, "sqlite3", "file:dc_fields_chain?mode=memory&cache=shared&_fk=1")
+	defer client.Close()
+
+	dept := seedDepartment(t, client, 1, "研发部")
+	teamRow := seedTeam(t, client, 1, "平台组")
+
+	globalRow := seedDomainConfigRow(t, client, 0, 0, 0, "sla_rule", "response_time",
+		map[string]interface{}{
+			"approval_required": false,
+			"shared":            "global",
+			"nested":            map[string]interface{}{"a": float64(1), "b": float64(2)},
+		}, dto.InheritModeOverride, true)
+	tenantRow := seedDomainConfigRow(t, client, 1, 0, 0, "sla_rule", "response_time",
+		map[string]interface{}{"shared": "tenant", "tenantOnly": true}, dto.InheritModeExtend, true)
+	deptRow := seedDomainConfigRow(t, client, 1, dept.ID, 0, "sla_rule", "response_time",
+		map[string]interface{}{"approval_required": true, "nested": map[string]interface{}{"a": float64(10)}}, dto.InheritModeExtend, true)
+	teamConfigRow := seedDomainConfigRow(t, client, 1, dept.ID, teamRow.ID, "sla_rule", "response_time",
+		map[string]interface{}{"teamOnly": "team"}, dto.InheritModeExtend, true)
+
+	r := newDomainConfigTestRouter(t, client, 1)
+
+	// 1) 租户级查询：global 字段 inherited=true，tenant 字段 inherited=false。
+	status, env := getEffective(t, r, "configType=sla_rule&configKey=response_time")
+	require.Equal(t, http.StatusOK, status)
+	require.NotNil(t, env.Data)
+	require.NotNil(t, env.Data.FieldSources)
+
+	shared := requireFieldSource(t, env.Data.FieldSources, "shared")
+	assert.Equal(t, "tenant", shared.Value)
+	assert.Equal(t, "tenant", shared.SourceScope)
+	assert.Equal(t, tenantRow.ID, shared.SourceConfigID)
+	assert.Equal(t, tenantRow.Version, shared.SourceVersion)
+	assert.False(t, shared.Inherited)
+	assert.True(t, shared.Overridden)
+	assert.Equal(t, []string{"global", "tenant"}, shared.InheritancePath)
+
+	nestedB := requireFieldSource(t, env.Data.FieldSources, "nested.b")
+	assert.Equal(t, float64(2), nestedB.Value)
+	assert.Equal(t, "global", nestedB.SourceScope)
+	assert.Equal(t, globalRow.ID, nestedB.SourceConfigID)
+	assert.Equal(t, globalRow.Version, nestedB.SourceVersion)
+	assert.True(t, nestedB.Inherited)
+	assert.False(t, nestedB.Overridden)
+	assert.Equal(t, []string{"global"}, nestedB.InheritancePath)
+
+	// 2) 部门级查询：部门字段 inherited=false，继承路径包含部门标签。
+	status, env = getEffective(t, r, fmt.Sprintf(
+		"configType=sla_rule&configKey=response_time&departmentId=%d", dept.ID))
+	require.Equal(t, http.StatusOK, status)
+	require.NotNil(t, env.Data)
+
+	approval := requireFieldSource(t, env.Data.FieldSources, "approval_required")
+	assert.Equal(t, true, approval.Value)
+	assert.Equal(t, "department", approval.SourceScope)
+	assert.Equal(t, deptRow.ID, approval.SourceConfigID)
+	assert.Equal(t, deptRow.Version, approval.SourceVersion)
+	assert.False(t, approval.Inherited)
+	assert.True(t, approval.Overridden)
+	assert.Equal(t, []string{"global", "tenant", fmt.Sprintf("department:%d", dept.ID)}, approval.InheritancePath)
+
+	nestedA := requireFieldSource(t, env.Data.FieldSources, "nested.a")
+	assert.Equal(t, float64(10), nestedA.Value)
+	assert.Equal(t, "department", nestedA.SourceScope)
+	assert.Equal(t, deptRow.ID, nestedA.SourceConfigID)
+	assert.False(t, nestedA.Inherited)
+	assert.True(t, nestedA.Overridden)
+
+	// 部门未覆盖的字段仍归属各自父级来源。
+	assert.Equal(t, "global", requireFieldSource(t, env.Data.FieldSources, "nested.b").SourceScope)
+	assert.Equal(t, "tenant", requireFieldSource(t, env.Data.FieldSources, "tenantOnly").SourceScope)
+
+	// 3) 团队级查询：团队字段 inherited=false，部门字段变为 inherited=true。
+	status, env = getEffective(t, r, fmt.Sprintf(
+		"configType=sla_rule&configKey=response_time&departmentId=%d&teamId=%d", dept.ID, teamRow.ID))
+	require.Equal(t, http.StatusOK, status)
+	require.NotNil(t, env.Data)
+
+	teamOnly := requireFieldSource(t, env.Data.FieldSources, "teamOnly")
+	assert.Equal(t, "team", teamOnly.Value)
+	assert.Equal(t, "team", teamOnly.SourceScope)
+	assert.Equal(t, teamConfigRow.ID, teamOnly.SourceConfigID)
+	assert.Equal(t, teamConfigRow.Version, teamOnly.SourceVersion)
+	assert.False(t, teamOnly.Inherited)
+	assert.False(t, teamOnly.Overridden)
+	assert.Equal(t, []string{"global", "tenant", fmt.Sprintf("department:%d", dept.ID), fmt.Sprintf("team:%d", teamRow.ID)}, teamOnly.InheritancePath)
+
+	approval = requireFieldSource(t, env.Data.FieldSources, "approval_required")
+	assert.Equal(t, "department", approval.SourceScope)
+	assert.True(t, approval.Inherited, "团队查询时部门提供的字段属于继承")
+	assert.True(t, approval.Overridden)
+}
+
+// override 是整段替换：被替换掉的父级字段不得残留在最终值或 fieldSources 中。
+func TestGetEffectiveDomainConfig_FieldSourcesOverrideReplacesWholeObject(t *testing.T) {
+	client := enttest.Open(t, "sqlite3", "file:dc_fields_override?mode=memory&cache=shared&_fk=1")
+	defer client.Close()
+
+	dept := seedDepartment(t, client, 1, "研发部")
+	globalRow := seedDomainConfigRow(t, client, 0, 0, 0, "sla_rule", "response_time",
+		map[string]interface{}{"a": float64(1), "b": float64(2)}, dto.InheritModeOverride, true)
+	deptRow := seedDomainConfigRow(t, client, 1, dept.ID, 0, "sla_rule", "response_time",
+		map[string]interface{}{"a": float64(3), "c": float64(4)}, dto.InheritModeOverride, true)
+
+	r := newDomainConfigTestRouter(t, client, 1)
+	status, env := getEffective(t, r, fmt.Sprintf(
+		"configType=sla_rule&configKey=response_time&departmentId=%d", dept.ID))
+	require.Equal(t, http.StatusOK, status)
+	require.NotNil(t, env.Data)
+
+	assert.Equal(t, float64(3), env.Data.Value["a"])
+	assert.Equal(t, float64(4), env.Data.Value["c"])
+	_, hasB := env.Data.Value["b"]
+	assert.False(t, hasB, "override 后父级独有字段必须消失")
+	_, hasBSource := env.Data.FieldSources["b"]
+	assert.False(t, hasBSource, "已消失字段不得残留来源解释")
+
+	a := requireFieldSource(t, env.Data.FieldSources, "a")
+	assert.Equal(t, deptRow.ID, a.SourceConfigID)
+	assert.Equal(t, "department", a.SourceScope)
+	assert.True(t, a.Overridden, "override 覆盖了 global 的同名字段")
+
+	c := requireFieldSource(t, env.Data.FieldSources, "c")
+	assert.Equal(t, deptRow.ID, c.SourceConfigID)
+	assert.False(t, c.Overridden, "父级未定义该字段时不应标记为覆盖")
+
+	global := requireFieldSource(t, env.Data.FieldSources, "a")
+	assert.NotEqual(t, globalRow.ID, global.SourceConfigID)
+}
+
+// 恢复继承：部门记录仍存在但 inheritMode=inherit，最终字段与来源必须回落到上级，
+// 不能因为部门存在一条配置记录就把来源算到部门头上。
+func TestGetEffectiveDomainConfig_FieldSourcesRestoreInherit(t *testing.T) {
+	client := enttest.Open(t, "sqlite3", "file:dc_fields_restore?mode=memory&cache=shared&_fk=1")
+	defer client.Close()
+	ctx := context.Background()
+
+	dept := seedDepartment(t, client, 1, "研发部")
+	globalRow := seedDomainConfigRow(t, client, 0, 0, 0, "sla_rule", "response_time",
+		map[string]interface{}{"a": float64(1)}, dto.InheritModeOverride, true)
+	deptRow := seedDomainConfigRow(t, client, 1, dept.ID, 0, "sla_rule", "response_time",
+		map[string]interface{}{"a": float64(2)}, dto.InheritModeOverride, true)
+
+	svc := service.NewConfigInheritanceService(client, zaptest.NewLogger(t).Sugar())
+	// 恢复继承：把部门配置改回 inherit（记录保留，版本 +1）。
+	require.NoError(t, svc.SetConfig(ctx, 1, dept.ID, 0, "sla_rule", "response_time",
+		map[string]interface{}{"a": float64(2)}, dto.InheritModeInherit, "恢复继承"))
+	deptRow = client.DomainConfig.GetX(ctx, deptRow.ID)
+	require.Equal(t, dto.InheritModeInherit, deptRow.InheritMode)
+
+	r := newDomainConfigTestRouter(t, client, 1)
+	status, env := getEffective(t, r, fmt.Sprintf(
+		"configType=sla_rule&configKey=response_time&departmentId=%d", dept.ID))
+	require.Equal(t, http.StatusOK, status)
+	require.NotNil(t, env.Data)
+
+	assert.Equal(t, float64(1), env.Data.Value["a"])
+	a := requireFieldSource(t, env.Data.FieldSources, "a")
+	assert.Equal(t, globalRow.ID, a.SourceConfigID, "inherit 记录不得被当作来源")
+	assert.Equal(t, globalRow.Version, a.SourceVersion)
+	assert.Equal(t, "global", a.SourceScope)
+	assert.True(t, a.Inherited)
+	assert.False(t, a.Overridden)
+}
+
+// 历史脏配置（非法 inheritMode / is_active=false）与未提供值的 inherit 记录
+// 不得进入来源解释；最终值必须来自真实提供值的层级。
+func TestGetEffectiveDomainConfig_FieldSourcesExcludeDirtyConfigs(t *testing.T) {
+	client := enttest.Open(t, "sqlite3", "file:dc_fields_dirty?mode=memory&cache=shared&_fk=1")
+	defer client.Close()
+
+	dept := seedDepartment(t, client, 1, "研发部")
+	teamRow := seedTeam(t, client, 1, "平台组")
+
+	globalRow := seedDomainConfigRow(t, client, 0, 0, 0, "sla_rule", "response_time",
+		map[string]interface{}{"a": float64(1)}, dto.InheritModeOverride, true)
+	// 脏数据：未知模式、停用记录、inherit 模式记录。
+	dirtyTeam := seedDomainConfigRow(t, client, 1, dept.ID, teamRow.ID, "sla_rule", "response_time",
+		map[string]interface{}{"a": float64(77)}, "merge", true)
+	inactiveTenant := seedDomainConfigRow(t, client, 1, 0, 0, "sla_rule", "response_time",
+		map[string]interface{}{"a": float64(88)}, dto.InheritModeOverride, false)
+	inheritDept := seedDomainConfigRow(t, client, 1, dept.ID, 0, "sla_rule", "response_time",
+		map[string]interface{}{"a": float64(99)}, dto.InheritModeInherit, true)
+
+	r := newDomainConfigTestRouter(t, client, 1)
+	status, env := getEffective(t, r, fmt.Sprintf(
+		"configType=sla_rule&configKey=response_time&departmentId=%d&teamId=%d", dept.ID, teamRow.ID))
+	require.Equal(t, http.StatusOK, status)
+	require.NotNil(t, env.Data)
+
+	assert.Equal(t, float64(1), env.Data.Value["a"])
+	a := requireFieldSource(t, env.Data.FieldSources, "a")
+	assert.Equal(t, globalRow.ID, a.SourceConfigID)
+	assert.Equal(t, globalRow.Version, a.SourceVersion)
+	assert.Equal(t, "global", a.SourceScope)
+	for _, dirtyID := range []int{dirtyTeam.ID, inactiveTenant.ID, inheritDept.ID} {
+		assert.NotEqual(t, dirtyID, a.SourceConfigID, "脏/停用/inherit 记录不得成为字段来源")
+	}
+	assert.Len(t, env.Data.FieldSources, 1, "来源解释只应包含真实提供最终值的字段")
+}
+
+// 跨租户来源不可见：他租组织配置与绑定他租组织的脏配置既不能进入值，
+// 也不能出现在 fieldSources 的配置 ID/作用域中。
+func TestGetEffectiveDomainConfig_FieldSourcesDoNotLeakForeignTenant(t *testing.T) {
+	client := enttest.Open(t, "sqlite3", "file:dc_fields_cross?mode=memory&cache=shared&_fk=1")
+	defer client.Close()
+
+	deptB := seedDepartment(t, client, 2, "租户B部门")
+	foreignConfig := seedDomainConfigRow(t, client, 2, deptB.ID, 0, "sla_rule", "response_time",
+		map[string]interface{}{"secret": "tenant-b-only"}, dto.InheritModeOverride, true)
+	// 租户 1 自己绑定他租部门的脏配置（历史遗留）同样不得参与解析。
+	dirtyConfig := seedDomainConfigRow(t, client, 1, deptB.ID, 0, "sla_rule", "response_time",
+		map[string]interface{}{"leak": "dirty"}, dto.InheritModeOverride, true)
+	ownRow := seedDomainConfigRow(t, client, 1, 0, 0, "sla_rule", "response_time",
+		map[string]interface{}{"own": "ok"}, dto.InheritModeOverride, true)
+
+	r := newDomainConfigTestRouter(t, client, 1)
+	status, env := getEffective(t, r, fmt.Sprintf(
+		"configType=sla_rule&configKey=response_time&departmentId=%d", deptB.ID))
+	require.Equal(t, http.StatusOK, status)
+	require.NotNil(t, env.Data, "跨租部门不得命中他租配置，应回落到本租户配置")
+
+	assert.Equal(t, "ok", env.Data.Value["own"])
+	_, hasSecret := env.Data.Value["secret"]
+	assert.False(t, hasSecret)
+	_, hasLeak := env.Data.Value["leak"]
+	assert.False(t, hasLeak)
+
+	own := requireFieldSource(t, env.Data.FieldSources, "own")
+	assert.Equal(t, ownRow.ID, own.SourceConfigID)
+	assert.Equal(t, "tenant", own.SourceScope)
+	for _, src := range env.Data.FieldSources {
+		assert.NotEqual(t, foreignConfig.ID, src.SourceConfigID, "不得暴露他租配置 ID")
+		assert.NotEqual(t, dirtyConfig.ID, src.SourceConfigID, "绑定他租组织的脏配置不得成为来源")
+		assert.NotEqual(t, deptB.ID, src.SourceConfigID)
+	}
+}
+
+// 配置全链路未命中时响应体保持 data=null 兼容契约，但必须通过响应头明确
+// 默认值来源（调用方内置默认值），不能含糊地什么都不说明。
+func TestGetEffectiveDomainConfig_MissingConfigDeclaresDefaultSource(t *testing.T) {
+	client := enttest.Open(t, "sqlite3", "file:dc_fields_default?mode=memory&cache=shared&_fk=1")
+	defer client.Close()
+
+	r := newDomainConfigTestRouter(t, client, 1)
+	w := httptest.NewRecorder()
+	r.ServeHTTP(w, httptest.NewRequest(http.MethodGet,
+		"/api/v1/domain-configs/effective?configType=sla_rule&configKey=absent", nil))
+
+	require.Equal(t, http.StatusOK, w.Code)
+	var env effectiveEnvelope
+	require.NoError(t, json.Unmarshal(w.Body.Bytes(), &env), w.Body.String())
+	assert.Equal(t, 0, env.Code)
+	assert.Nil(t, env.Data)
+	assert.Equal(t, "default", w.Header().Get("X-Config-Source-Scope"))
+	assert.Equal(t, "builtin", w.Header().Get("X-Config-Default-Source"))
+}

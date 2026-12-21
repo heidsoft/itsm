@@ -1585,7 +1585,7 @@ v1.6.73 当时的 PR #213 commit body 已写明「缺的只是『发版时重新
 | 项 | 命令 | 结果 |
 |:--|:--|:--|
 | 红前置 | 新 4 用例 vs `git show HEAD` 原实现 | FAIL：5 子例 200/0、链测试命中他租/悬空组织、版本 2≠3、并发创建唯一约束错误；既有 4 作用域用例正控制 PASS |
-| 绿后置 | `go test ./handlers/bpmn -run 'Test(GetEffectiveDomainConfig\|SetDomainConfig\|SetConfig)' -count=1 -v` | PASS 12/12（0.740s） |
+| 绿后置 | `go test ./handlers/bpmn -run 'Test(GetEffectiveDomainConfig\|SetDomainConfig\|SetConfig)' -count=1 -v` | PASS 9/9（含表驱动 4 子例）（0.740s） |
 | 反向注入 A/B1/B2/C/D | 各 `MATCH_COUNT=1` 可编译变异 | 各自仅红对应用例，判别力独立 |
 | 逐字恢复 | `cp` + `cmp` vs FIXED 备份 | BYTE_IDENTICAL（sha256 `e16313bbed0f…`） |
 | 包级回归 | `go test ./handlers/bpmn ./internal/layering ./internal/services -count=1` | PASS（3.286s / 3.432s / 100.436s） |
@@ -1597,3 +1597,35 @@ v1.6.73 当时的 PR #213 commit body 已写明「缺的只是『发版时重新
 
 - 代码：`itsm-backend/internal/services/config_inheritance_service.go`；测试：`itsm-backend/handlers/bpmn/domain_config_contract_test.go`；文档：本 §45、`defect-backlog.md` QA-0385、`test-coverage-matrix.md` r152、`.changes/unreleased/cl-20261221-9b7e4d2c.yaml`。
 - 未闭合：① 字段级来源解释；② 域配置接入真实业务消费链路（工单流程绑定/SLA/审批策略）；③ 场景 A–L、Playwright E2E、真实 PG 并发需 prod 重建 + 部署授权；④ #373（QA-0383）/ #374（QA-0384）人工审批。
+
+## 46. 配置继承字段级来源与审批策略消费闭环（V7.12 r153 · 自动化触发，基准 `origin/main@7df5c9312` + QA-0385 `4abe8fda1`，2026-12-22 07:2x）
+
+### 46.1 审计结论（任务书 P0-C 配置继承闭环）
+
+| 级别 | 结论 |
+|:--|:--|
+| 业务 P0 | 0（无新增业务 P0；本轮补齐 P0-C 字段级可解释性与真实业务消费链路） |
+| 新发现 | **QA-0386**：`/domain-configs/effective` 仅返回命中层级 `source`，无字段级来源/版本解释；域配置无任何真实业务消费者（仅预览接口），配置继承无法证明实际生效 |
+
+### 46.2 QA-0386 落地闭环
+
+- **QA-0386-A 字段级来源解释**：`ResolvedConfig` 新增 `fieldSources`，保留 `key/value/source/inheritMode/version`。按 `global → tenant → department 祖先链 → team` 解析时逐层跟踪每个叶子字段（嵌套对象展开为 `a.b` 路径）的来源：`value`、`sourceScope`（global/tenant/department/team）、`sourceConfigId`、`sourceVersion`、`inherited`（是否来自查询目标更上层）、`overridden`（是否覆盖父级已有值）、`inheritancePath`（global 到提供层的标签链）。`override` 整段替换并清理被替换字段来源；`extend` 递归合并、仅改写其声明字段来源；`inherit`/停用/未知模式脏记录不提供字段也不成为来源；跨租户或不存在组织在继承链构建阶段已排除，来源解释不含他租 ID/内容。全链路未命中保持 `data=null` 兼容，新增响应头 `X-Config-Source-Scope: default` / `X-Config-Default-Source: builtin` 声明默认值来源。
+- **QA-0386-B 真实业务消费**：选择审批策略（既有 `approval_workflow` 配置类型 + `TicketService.CreateTicket` → `ApprovalService.TriggerApproval`）。`ApprovalService` 通过 `SetConfigResolver` 注入统一 `ConfigInheritanceService`（`internal/bootstrap/app.go` 生产装配），读取 `approval_workflow/<工单类型>` 的 `approval_required`：`false` 跳过审批；`true` 要求审批且无流程时返回错误；读取失败/字段非法时不跳过审批、回退既有租户内流程解析（不读跨租配置）并审计原因。作用域仅取认证租户与工单/申请人在库内归属，忽略调用方传入的部门/团队参数。每次评估写 `audit_logs`（`approval_config_evaluated`），记录决策与配置来源/版本/继承路径。
+- **兼容与边界**：零 Ent Schema/迁移/路由/权限码变更；零新增 `internal/services` 文件（C.6.4=388 / L.1 不变）；Swagger 补端点与 DTO 定义并同步 API 文档；前端配置继承页展示字段来源表（旧字段兼容）。未新建平行规则引擎，审批人/流程解析仍沿用既有 ProcessBinding/ApprovalWorkflow。
+
+### 46.3 验证矩阵
+
+| 项 | 命令 | 结果 |
+|:--|:--|:--|
+| 字段来源契约 | `go test ./handlers/bpmn -run 'Test(GetEffectiveDomainConfig\|SetDomainConfig\|SetConfig)' -count=1 -v` | PASS 18/18 |
+| 审批策略/创建闭环 | `go test ./internal/services -run 'TestApprovalPolicy\|TestTicketCreation_ConsumesApprovalPolicyEffectiveConfig\|TestApprovalService_TriggerApproval\|TestTriggerApproval' -count=1 -v` | PASS 9/9（含表驱动 4 子例） |
+| 包级回归 | `go test ./handlers/bpmn ./internal/layering ./internal/services -count=1` | 见 test-coverage-matrix r153 |
+| 前端 | `npx jest src/lib/api/__tests__/domain-config-api.test.ts --runInBand` + `npx tsc --noEmit` | PASS 11/11 / 干净 |
+| 静态门禁 | `bash scripts/static-gates/check-repo-go-quality.sh --with-swagger` | 见 PR 检查项 |
+| docs-gate | `CHANGELOG_BASE_REF=origin/main bash scripts/docs-gate/run-all.sh --strict` | 见 PR 检查项 |
+| 真实 PG / Playwright / 部署 | — | NOT_RUN（无 PG DSN 与部署授权；未伪造 E2E） |
+
+### 46.4 交付与未闭合
+
+- 代码：`dto/bpmn_config_inheritance_dto.go`、`internal/services/config_inheritance_service.go`、`handlers/bpmn/process_trigger.go`、`internal/services/approval_service.go`、`internal/bootstrap/app.go`；测试：`handlers/bpmn/domain_config_contract_test.go`、`internal/services/approval_service_test.go`；前端：`lib/api/domain-config-api.ts`、`app/(main)/admin/config-inheritance/page.tsx`；文档：本 §46、`defect-backlog.md` QA-0386、`test-coverage-matrix.md` r153、`docs/api-reference.md`、Swagger 三件、Changie 分片。
+- 未闭合：真实 PG 并发、Playwright E2E、场景 A–L；SLA/工单流程绑定尚未消费域配置；`approval_workflow` 仅消费 `approval_required` 字段；未合并、未部署。

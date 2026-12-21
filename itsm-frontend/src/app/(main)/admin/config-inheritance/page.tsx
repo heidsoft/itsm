@@ -24,7 +24,7 @@ import {
 import type { ColumnsType } from 'antd/es/table';
 import dayjs from 'dayjs';
 import { GitBranch, Pencil, Plus, RefreshCw, Search } from 'lucide-react';
-import type { DomainConfig, EffectiveConfig } from '@/lib/api/domain-config-api';
+import type { DomainConfig, EffectiveConfig, EffectiveFieldSource } from '@/lib/api/domain-config-api';
 import { DomainConfigApi } from '@/lib/api/domain-config-api';
 import { httpClient } from '@/lib/api/http-client';
 import { BACKEND_MAX_PAGE_SIZE } from '@/lib/api/pagination';
@@ -37,6 +37,10 @@ const { Title, Text } = Typography;
 interface ScopeOption {
   id: number;
   name: string;
+}
+
+interface FieldSourceRow extends EffectiveFieldSource {
+  field: string;
 }
 
 /** 后端部门/团队目录按页返回；100 是后端单页上限，避免只取到默认第一页 10 条。 */
@@ -63,6 +67,10 @@ export default function ConfigInheritancePage() {
 
   const [configs, setConfigs] = useState<DomainConfig[]>([]);
   const [effectiveConfig, setEffectiveConfig] = useState<EffectiveConfig | null>(null);
+  const fieldSourceRows = useMemo<FieldSourceRow[]>(() => {
+    if (!effectiveConfig?.fieldSources) return [];
+    return Object.entries(effectiveConfig.fieldSources).map(([field, source]) => ({ field, ...source }));
+  }, [effectiveConfig]);
   // 列表初值必须为 true：mount 必定发起首次拉取，初值 false 会让首帧先渲染
   // 空表格，再被真实数据覆盖。
   const [listLoading, setListLoading] = useState(true);
@@ -315,6 +323,40 @@ export default function ConfigInheritancePage() {
     </Row>
   );
 
+  const fieldSourceColumns: ColumnsType<FieldSourceRow> = [
+    { title: '字段', dataIndex: 'field', key: 'field', width: 140 },
+    {
+      title: '生效值',
+      key: 'value',
+      width: 120,
+      render: (_, record) => (
+        <Text code>{typeof record.value === 'string' ? record.value : JSON.stringify(record.value)}</Text>
+      ),
+    },
+    {
+      title: '来源',
+      key: 'source',
+      width: 190,
+      render: (_, record) => `${record.sourceScope} · 配置#${record.sourceConfigId} · v${record.sourceVersion}`,
+    },
+    {
+      title: '继承/覆盖',
+      key: 'flags',
+      width: 150,
+      render: (_, record) => (
+        <Space size={4}>
+          <Tag color={record.inherited ? 'default' : 'blue'}>{record.inherited ? '继承' : '本层提供'}</Tag>
+          {record.overridden && <Tag color="red">已覆盖上级</Tag>}
+        </Space>
+      ),
+    },
+    {
+      title: '继承路径',
+      key: 'inheritancePath',
+      render: (_, record) => record.inheritancePath.join(' → '),
+    },
+  ];
+
   const columns: ColumnsType<DomainConfig> = [
     {
       title: '配置类型',
@@ -541,6 +583,20 @@ export default function ConfigInheritancePage() {
                 title={`来源：${effectiveConfig.source} / 模式：${effectiveConfig.inheritMode} / 版本：${effectiveConfig.version}`}
                 description={<pre style={{ margin: 0, maxHeight: 320, overflow: 'auto' }}>{JSON.stringify(effectiveConfig.value, null, 2)}</pre>}
               />
+            )}
+            {effectiveConfig && fieldSourceRows.length > 0 && (
+              <div style={{ marginTop: 12 }}>
+                <Text strong>字段来源</Text>
+                <Table<FieldSourceRow>
+                  style={{ marginTop: 8 }}
+                  size="small"
+                  rowKey="field"
+                  pagination={false}
+                  dataSource={fieldSourceRows}
+                  columns={fieldSourceColumns}
+                  scroll={{ x: 620 }}
+                />
+              </div>
             )}
             {previewed && !effectiveConfig && !previewLoading && (
               <Alert

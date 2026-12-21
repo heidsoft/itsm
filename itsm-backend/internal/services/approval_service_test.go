@@ -2,6 +2,9 @@ package service
 
 import (
 	"context"
+	"encoding/json"
+	"errors"
+	"fmt"
 	"strings"
 	"testing"
 	"time"
@@ -11,9 +14,11 @@ import (
 	"itsm-backend/dto"
 	"itsm-backend/ent"
 	"itsm-backend/ent/approvalrecord"
+	"itsm-backend/ent/auditlog"
 	"itsm-backend/ent/enttest"
 	"itsm-backend/ent/operationalcommand"
 	"itsm-backend/internal/commandbus"
+	ticketrepo "itsm-backend/repository/ticket"
 	"itsm-backend/service/bpmn"
 
 	"github.com/stretchr/testify/assert"
@@ -854,4 +859,373 @@ func TestApprovalService_SubmitApproval_RetiredWithMissingDelegate(t *testing.T)
 	assert.Equal(t, "pending", unchanged.Status)
 	assert.Empty(t, unchanged.Action)
 	assert.True(t, unchanged.ProcessedAt.IsZero())
+}
+
+// ==================== QA-0386-B 审批策略消费域配置继承 ====================
+
+func setupQA0386ApprovalPolicyService(t *testing.T) (*ent.Client, *ApprovalService, *ConfigInheritanceService, context.Context) {
+	t.Helper()
+	client := enttest.Open(t, "sqlite3", testDSN())
+	logger := zaptest.NewLogger(t).Sugar()
+	approvalSvc := NewApprovalService(client, logger)
+	configSvc := NewConfigInheritanceService(client, logger)
+	approvalSvc.SetConfigResolver(configSvc)
+	return client, approvalSvc, configSvc, context.Background()
+}
+
+func createQA0386PolicyTenant(t *testing.T, client *ent.Client, ctx context.Context, suffix string) *ent.Tenant {
+	t.Helper()
+	tenant, err := createApprovalTestTenant(ctx, client, suffix)
+	require.NoError(t, err)
+	return tenant
+}
+
+func createQA0386PolicyDepartment(t *testing.T, client *ent.Client, ctx context.Context, tenantID int, name string) *ent.Department {
+	t.Helper()
+	dept, err := client.Department.Create().
+		SetName(name).
+		SetCode(name + "-code").
+		SetTenantID(tenantID).
+		Save(ctx)
+	require.NoError(t, err)
+	return dept
+}
+
+func createQA0386PolicyUser(t *testing.T, client *ent.Client, ctx context.Context, tenantID, departmentID int, suffix string) *ent.User {
+	t.Helper()
+	u, err := client.User.Create().
+		SetUsername("policy_user_" + suffix).
+		SetEmail("policy_" + suffix + "@example.com").
+		SetName("Policy User " + suffix).
+		SetPasswordHash("hashedpassword").
+		SetRole("end_user").
+		SetActive(true).
+		SetTenantID(tenantID).
+		SetDepartmentID(departmentID).
+		Save(ctx)
+	require.NoError(t, err)
+	return u
+}
+
+func createQA0386PolicyWorkflow(t *testing.T, client *ent.Client, ctx context.Context, tenantID int, ticketType string) *ent.ApprovalWorkflow {
+	t.Helper()
+	wf, err := client.ApprovalWorkflow.Create().
+		SetName("Policy Workflow " + ticketType).
+		SetTicketType(ticketType).
+		SetPriority("medium").
+		SetIsActive(true).
+		SetTenantID(tenantID).
+		SetNodes([]map[string]interface{}{{
+			"level":        1,
+			"name":         "L1",
+			"approverType": "role",
+			"approverIds":  []int{1},
+			"approvalMode": "any",
+		}}).
+		Save(ctx)
+	require.NoError(t, err)
+	return wf
+}
+
+func createQA0386PolicyTicket(t *testing.T, client *ent.Client, ctx context.Context, tenantID, departmentID, requesterID int, ticketType, number string) *ent.Ticket {
+	t.Helper()
+	tkt, err := client.Ticket.Create().
+		SetTitle("Policy ticket " + number).
+		SetDescription("desc").
+		SetPriority("medium").
+		SetType(ticketType).
+		SetStatus("open").
+		SetTicketNumber(number).
+		SetTenantID(tenantID).
+		SetRequesterID(requesterID).
+		SetDepartmentID(departmentID).
+		Save(ctx)
+	require.NoError(t, err)
+	return tkt
+}
+
+func createQA0386PolicyConfigRow(t *testing.T, client *ent.Client, ctx context.Context, tenantID, departmentID, teamID int, ticketType string, required bool, mode string) *ent.DomainConfig {
+	t.Helper()
+	row, err := client.DomainConfig.Create().
+		SetConfigType(ApprovalPolicyConfigType).
+		SetConfigKey(ticketType).
+		SetConfigValue(map[string]interface{}{approvalPolicyRequiredField: required}).
+		SetInheritMode(mode).
+		SetTenantID(tenantID).
+		SetDepartmentID(departmentID).
+		SetTeamID(teamID).
+		SetIsActive(true).
+		Save(ctx)
+	require.NoError(t, err)
+	return row
+}
+
+func latestQA0386ApprovalPolicyAudit(t *testing.T, client *ent.Client, ctx context.Context, tenantID, ticketID int) map[string]interface{} {
+	t.Helper()
+	row, err := client.AuditLog.Query().
+		Where(
+			auditlog.TenantIDEQ(tenantID),
+			auditlog.ActionEQ("approval_config_evaluated"),
+			auditlog.ResourceEQ(fmt.Sprintf("ticket:%d", ticketID)),
+		).
+		Order(ent.Desc(auditlog.FieldID)).
+		First(ctx)
+	require.NoError(t, err, "必须写入审批配置策略审计")
+	var body map[string]interface{}
+	require.NotNil(t, row.RequestBody)
+	require.NoError(t, json.Unmarshal([]byte(*row.RequestBody), &body))
+	return body
+}
+
+// 部门覆盖 approval_required=false 只影响本部门；其他部门仍继承租户/全局的 true。
+func TestApprovalPolicy_DepartmentOverrideSkipsOnlyOwnDepartment(t *testing.T) {
+	client, approvalSvc, _, ctx := setupQA0386ApprovalPolicyService(t)
+	defer client.Close()
+
+	tenant := createQA0386PolicyTenant(t, client, ctx, "policy_dept")
+	deptA := createQA0386PolicyDepartment(t, client, ctx, tenant.ID, "deptA")
+	deptB := createQA0386PolicyDepartment(t, client, ctx, tenant.ID, "deptB")
+	userA := createQA0386PolicyUser(t, client, ctx, tenant.ID, deptA.ID, "a")
+	userB := createQA0386PolicyUser(t, client, ctx, tenant.ID, deptB.ID, "b")
+	createQA0386PolicyWorkflow(t, client, ctx, tenant.ID, "incident")
+
+	createQA0386PolicyConfigRow(t, client, ctx, 0, 0, 0, "incident", true, dto.InheritModeOverride)
+	tenantRow := createQA0386PolicyConfigRow(t, client, ctx, tenant.ID, 0, 0, "incident", true, dto.InheritModeOverride)
+	deptRow := createQA0386PolicyConfigRow(t, client, ctx, tenant.ID, deptA.ID, 0, "incident", false, dto.InheritModeOverride)
+
+	ticketA := createQA0386PolicyTicket(t, client, ctx, tenant.ID, deptA.ID, userA.ID, "incident", "POL-DEPT-A")
+	records, err := approvalSvc.TriggerApproval(ctx, &ApprovalTriggerRequest{
+		TicketID: ticketA.ID, TicketNumber: ticketA.TicketNumber, TicketTitle: ticketA.Title,
+		TicketType: "incident", Priority: "medium", RequesterID: userA.ID, TenantID: tenant.ID,
+	})
+	require.NoError(t, err)
+	assert.Empty(t, records)
+	auditA := latestQA0386ApprovalPolicyAudit(t, client, ctx, tenant.ID, ticketA.ID)
+	assert.Equal(t, "skip_by_config", auditA["decision"])
+	assert.Equal(t, "department", auditA["sourceScope"])
+	assert.Equal(t, float64(deptRow.ID), auditA["sourceConfigId"])
+	assert.Equal(t, float64(deptRow.Version), auditA["sourceVersion"])
+	assert.Equal(t, false, auditA["approvalRequired"])
+	assert.Equal(t, false, auditA["inherited"])
+	assert.Equal(t, true, auditA["overridden"])
+
+	ticketB := createQA0386PolicyTicket(t, client, ctx, tenant.ID, deptB.ID, userB.ID, "incident", "POL-DEPT-B")
+	_, err = approvalSvc.TriggerApproval(ctx, &ApprovalTriggerRequest{
+		TicketID: ticketB.ID, TicketNumber: ticketB.TicketNumber, TicketTitle: ticketB.Title,
+		TicketType: "incident", Priority: "medium", RequesterID: userB.ID, TenantID: tenant.ID,
+	})
+	require.NoError(t, err)
+	auditB := latestQA0386ApprovalPolicyAudit(t, client, ctx, tenant.ID, ticketB.ID)
+	assert.Equal(t, "require_by_config", auditB["decision"], "其他部门不得被部门 A 的覆盖影响")
+	assert.Equal(t, "tenant", auditB["sourceScope"])
+	assert.Equal(t, float64(tenantRow.ID), auditB["sourceConfigId"])
+	assert.Equal(t, true, auditB["approvalRequired"])
+}
+
+// 全局配置变化经 inherit 链传播；恢复继承后重新读取上级配置与版本。
+func TestApprovalPolicy_GlobalChangePropagatesAndRestoreInherit(t *testing.T) {
+	client, approvalSvc, configSvc, ctx := setupQA0386ApprovalPolicyService(t)
+	defer client.Close()
+
+	tenant := createQA0386PolicyTenant(t, client, ctx, "policy_global")
+	dept := createQA0386PolicyDepartment(t, client, ctx, tenant.ID, "deptG")
+	user := createQA0386PolicyUser(t, client, ctx, tenant.ID, dept.ID, "g")
+	createQA0386PolicyWorkflow(t, client, ctx, tenant.ID, "incident")
+
+	globalRow := createQA0386PolicyConfigRow(t, client, ctx, 0, 0, 0, "incident", false, dto.InheritModeOverride)
+	// 租户层存在配置记录但 inheritMode=inherit：不得被当作来源。
+	createQA0386PolicyConfigRow(t, client, ctx, tenant.ID, 0, 0, "incident", false, dto.InheritModeInherit)
+
+	ticket1 := createQA0386PolicyTicket(t, client, ctx, tenant.ID, dept.ID, user.ID, "incident", "POL-GLOBAL-1")
+	_, err := approvalSvc.TriggerApproval(ctx, &ApprovalTriggerRequest{
+		TicketID: ticket1.ID, TicketNumber: ticket1.TicketNumber, TicketTitle: ticket1.Title,
+		TicketType: "incident", Priority: "medium", RequesterID: user.ID, TenantID: tenant.ID,
+	})
+	require.NoError(t, err)
+	audit1 := latestQA0386ApprovalPolicyAudit(t, client, ctx, tenant.ID, ticket1.ID)
+	assert.Equal(t, "skip_by_config", audit1["decision"])
+	assert.Equal(t, "global", audit1["sourceScope"])
+	assert.Equal(t, float64(globalRow.ID), audit1["sourceConfigId"])
+	assert.Equal(t, float64(1), audit1["sourceVersion"])
+	assert.Equal(t, true, audit1["inherited"])
+
+	// 修改全局配置：版本 +1，下级继承配置随之变为 require。
+	require.NoError(t, client.DomainConfig.UpdateOneID(globalRow.ID).
+		SetConfigValue(map[string]interface{}{approvalPolicyRequiredField: true}).
+		SetVersion(2).
+		Exec(ctx))
+
+	ticket2 := createQA0386PolicyTicket(t, client, ctx, tenant.ID, dept.ID, user.ID, "incident", "POL-GLOBAL-2")
+	_, err = approvalSvc.TriggerApproval(ctx, &ApprovalTriggerRequest{
+		TicketID: ticket2.ID, TicketNumber: ticket2.TicketNumber, TicketTitle: ticket2.Title,
+		TicketType: "incident", Priority: "medium", RequesterID: user.ID, TenantID: tenant.ID,
+	})
+	require.NoError(t, err)
+	audit2 := latestQA0386ApprovalPolicyAudit(t, client, ctx, tenant.ID, ticket2.ID)
+	assert.Equal(t, "require_by_config", audit2["decision"])
+	assert.Equal(t, "global", audit2["sourceScope"])
+	assert.Equal(t, float64(2), audit2["sourceVersion"])
+	assert.Equal(t, true, audit2["inherited"])
+
+	// 部门覆盖 false 后生效；恢复 inherit 后重新读取全局配置。
+	require.NoError(t, configSvc.SetConfig(ctx, tenant.ID, dept.ID, 0, ApprovalPolicyConfigType, "incident",
+		map[string]interface{}{approvalPolicyRequiredField: false}, dto.InheritModeOverride, "部门豁免"))
+	ticket3 := createQA0386PolicyTicket(t, client, ctx, tenant.ID, dept.ID, user.ID, "incident", "POL-GLOBAL-3")
+	_, err = approvalSvc.TriggerApproval(ctx, &ApprovalTriggerRequest{
+		TicketID: ticket3.ID, TicketNumber: ticket3.TicketNumber, TicketTitle: ticket3.Title,
+		TicketType: "incident", Priority: "medium", RequesterID: user.ID, TenantID: tenant.ID,
+	})
+	require.NoError(t, err)
+	audit3 := latestQA0386ApprovalPolicyAudit(t, client, ctx, tenant.ID, ticket3.ID)
+	assert.Equal(t, "skip_by_config", audit3["decision"])
+	assert.Equal(t, "department", audit3["sourceScope"])
+	assert.Equal(t, false, audit3["inherited"])
+
+	require.NoError(t, configSvc.SetConfig(ctx, tenant.ID, dept.ID, 0, ApprovalPolicyConfigType, "incident",
+		map[string]interface{}{approvalPolicyRequiredField: false}, dto.InheritModeInherit, "恢复继承"))
+	ticket4 := createQA0386PolicyTicket(t, client, ctx, tenant.ID, dept.ID, user.ID, "incident", "POL-GLOBAL-4")
+	_, err = approvalSvc.TriggerApproval(ctx, &ApprovalTriggerRequest{
+		TicketID: ticket4.ID, TicketNumber: ticket4.TicketNumber, TicketTitle: ticket4.Title,
+		TicketType: "incident", Priority: "medium", RequesterID: user.ID, TenantID: tenant.ID,
+	})
+	require.NoError(t, err)
+	audit4 := latestQA0386ApprovalPolicyAudit(t, client, ctx, tenant.ID, ticket4.ID)
+	assert.Equal(t, "require_by_config", audit4["decision"])
+	assert.Equal(t, "global", audit4["sourceScope"], "恢复继承后应重新读取全局配置")
+	assert.Equal(t, float64(2), audit4["sourceVersion"])
+}
+
+// 作用域只取认证租户与业务对象在库内的可信归属：调用方传入他租部门 ID
+// 不得让他租配置参与审批决策，也不得在审计中暴露他租配置 ID。
+func TestApprovalPolicy_IgnoresUntrustedScopeParamsAndForeignConfig(t *testing.T) {
+	client, approvalSvc, _, ctx := setupQA0386ApprovalPolicyService(t)
+	defer client.Close()
+
+	tenantA := createQA0386PolicyTenant(t, client, ctx, "policy_a")
+	tenantB := createQA0386PolicyTenant(t, client, ctx, "policy_b")
+	deptA := createQA0386PolicyDepartment(t, client, ctx, tenantA.ID, "deptA")
+	deptB := createQA0386PolicyDepartment(t, client, ctx, tenantB.ID, "deptB")
+	userA := createQA0386PolicyUser(t, client, ctx, tenantA.ID, deptA.ID, "a2")
+	createQA0386PolicyWorkflow(t, client, ctx, tenantA.ID, "incident")
+
+	createQA0386PolicyConfigRow(t, client, ctx, tenantA.ID, 0, 0, "incident", true, dto.InheritModeOverride)
+	foreignRow := createQA0386PolicyConfigRow(t, client, ctx, tenantB.ID, deptB.ID, 0, "incident", false, dto.InheritModeOverride)
+
+	ticketA := createQA0386PolicyTicket(t, client, ctx, tenantA.ID, deptA.ID, userA.ID, "incident", "POL-CROSS-A")
+	_, err := approvalSvc.TriggerApproval(ctx, &ApprovalTriggerRequest{
+		TicketID: ticketA.ID, TicketNumber: ticketA.TicketNumber, TicketTitle: ticketA.Title,
+		TicketType: "incident", Priority: "medium", RequesterID: userA.ID, TenantID: tenantA.ID,
+		// 模拟被篡改/不可信的调用参数：指向他租部门。
+		DepartmentID: deptB.ID,
+		TeamID:       99999,
+	})
+	require.NoError(t, err)
+	audit := latestQA0386ApprovalPolicyAudit(t, client, ctx, tenantA.ID, ticketA.ID)
+	assert.Equal(t, "require_by_config", audit["decision"], "他租部门配置不得让本租工单跳过审批")
+	assert.Equal(t, "tenant", audit["sourceScope"])
+	assert.NotEqual(t, float64(foreignRow.ID), audit["sourceConfigId"])
+	assert.NotEqual(t, "department", audit["sourceScope"])
+}
+
+type failingConfigResolver struct{ err error }
+
+func (f failingConfigResolver) GetEffectiveConfig(context.Context, int, int, int, string, string) (*dto.ResolvedConfig, error) {
+	return nil, f.err
+}
+
+// 配置读取失败的安全策略：不跳过审批，回退到既有租户内流程解析，并审计失败原因。
+func TestApprovalPolicy_ConfigReadErrorDoesNotSkipApproval(t *testing.T) {
+	client, approvalSvc, _, ctx := setupQA0386ApprovalPolicyService(t)
+	defer client.Close()
+	approvalSvc.SetConfigResolver(failingConfigResolver{err: errors.New("config db unavailable")})
+
+	tenant := createQA0386PolicyTenant(t, client, ctx, "policy_err")
+	dept := createQA0386PolicyDepartment(t, client, ctx, tenant.ID, "deptE")
+	user := createQA0386PolicyUser(t, client, ctx, tenant.ID, dept.ID, "e")
+	createQA0386PolicyWorkflow(t, client, ctx, tenant.ID, "incident")
+
+	ticket := createQA0386PolicyTicket(t, client, ctx, tenant.ID, dept.ID, user.ID, "incident", "POL-ERR-1")
+	records, err := approvalSvc.TriggerApproval(ctx, &ApprovalTriggerRequest{
+		TicketID: ticket.ID, TicketNumber: ticket.TicketNumber, TicketTitle: ticket.Title,
+		TicketType: "incident", Priority: "medium", RequesterID: user.ID, TenantID: tenant.ID,
+	})
+	require.NoError(t, err, "读取失败不得中断既有审批流程解析")
+	assert.Empty(t, records)
+	audit := latestQA0386ApprovalPolicyAudit(t, client, ctx, tenant.ID, ticket.ID)
+	assert.Equal(t, "config_read_error_fallback", audit["decision"])
+	assert.Equal(t, "config_read_error", audit["reason"])
+	assert.NotEmpty(t, audit["error"])
+}
+
+// 配置明确要求审批但无可用流程时必须报错，不得静默跳过。
+func TestApprovalPolicy_RequireWithoutWorkflowFailsLoudly(t *testing.T) {
+	client, approvalSvc, _, ctx := setupQA0386ApprovalPolicyService(t)
+	defer client.Close()
+
+	tenant := createQA0386PolicyTenant(t, client, ctx, "policy_nowf")
+	dept := createQA0386PolicyDepartment(t, client, ctx, tenant.ID, "deptN")
+	user := createQA0386PolicyUser(t, client, ctx, tenant.ID, dept.ID, "n")
+	createQA0386PolicyConfigRow(t, client, ctx, tenant.ID, 0, 0, "incident", true, dto.InheritModeOverride)
+
+	ticket := createQA0386PolicyTicket(t, client, ctx, tenant.ID, dept.ID, user.ID, "incident", "POL-NOWF-1")
+	records, err := approvalSvc.TriggerApproval(ctx, &ApprovalTriggerRequest{
+		TicketID: ticket.ID, TicketNumber: ticket.TicketNumber, TicketTitle: ticket.Title,
+		TicketType: "incident", Priority: "medium", RequesterID: user.ID, TenantID: tenant.ID,
+	})
+	require.Error(t, err)
+	assert.Contains(t, err.Error(), "必须审批")
+	assert.Empty(t, records)
+	audit := latestQA0386ApprovalPolicyAudit(t, client, ctx, tenant.ID, ticket.ID)
+	assert.Equal(t, "require_without_workflow", audit["decision"])
+}
+
+// 真实业务入口闭环：TicketService.CreateTicket 创建工单 → 触发审批策略解析 →
+// 作用域从工单/申请人可信归属解析（部门覆盖）→ 审计记录实际使用的配置来源与版本。
+func TestTicketCreation_ConsumesApprovalPolicyEffectiveConfig(t *testing.T) {
+	client, approvalSvc, configSvc, ctx := setupQA0386ApprovalPolicyService(t)
+	defer client.Close()
+
+	tenant := createQA0386PolicyTenant(t, client, ctx, "policy_create")
+	dept := createQA0386PolicyDepartment(t, client, ctx, tenant.ID, "deptC")
+	user := createQA0386PolicyUser(t, client, ctx, tenant.ID, dept.ID, "c")
+	createQA0386PolicyWorkflow(t, client, ctx, tenant.ID, "incident")
+
+	createQA0386PolicyConfigRow(t, client, ctx, 0, 0, 0, "incident", true, dto.InheritModeOverride)
+	createQA0386PolicyConfigRow(t, client, ctx, tenant.ID, 0, 0, "incident", true, dto.InheritModeOverride)
+	deptRow := createQA0386PolicyConfigRow(t, client, ctx, tenant.ID, dept.ID, 0, "incident", false, dto.InheritModeOverride)
+
+	logger := zaptest.NewLogger(t).Sugar()
+	ticketService := NewTicketService(&TicketServiceConfig{
+		Repository:      ticketrepo.NewEntRepository(client, logger),
+		Client:          client,
+		Logger:          logger,
+		ApprovalService: approvalSvc,
+	})
+	created, err := ticketService.CreateTicket(ctx, &dto.CreateTicketRequest{
+		Title:       "需要部门审批策略的工单",
+		Description: "验证创建工单链路消费域配置",
+		Priority:    "medium",
+		Type:        "incident",
+		RequesterID: user.ID,
+	}, tenant.ID)
+	require.NoError(t, err)
+	require.NotNil(t, created)
+
+	audit := latestQA0386ApprovalPolicyAudit(t, client, ctx, tenant.ID, created.ID)
+	assert.Equal(t, "skip_by_config", audit["decision"])
+	assert.Equal(t, "department", audit["sourceScope"])
+	assert.Equal(t, float64(deptRow.ID), audit["sourceConfigId"])
+	assert.Equal(t, float64(deptRow.Version), audit["sourceVersion"])
+	assert.Equal(t, "approval_workflow", audit["configType"])
+	assert.Equal(t, "incident", audit["configKey"])
+
+	// 业务运行时使用的值与最终有效配置及其字段来源完全一致。
+	effective, err := configSvc.GetEffectiveConfig(ctx, tenant.ID, dept.ID, 0, ApprovalPolicyConfigType, "incident")
+	require.NoError(t, err)
+	field, ok := effective.FieldSources[approvalPolicyRequiredField]
+	require.True(t, ok)
+	assert.Equal(t, field.Value, audit["approvalRequired"])
+	assert.Equal(t, float64(field.SourceConfigID), audit["sourceConfigId"])
+	assert.Equal(t, float64(field.SourceVersion), audit["sourceVersion"])
+	assert.Equal(t, field.SourceScope, audit["sourceScope"])
 }

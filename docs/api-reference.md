@@ -2121,7 +2121,57 @@ POST /knowledge/articles/{id}/unpublish          # 不设门槛：撤下内容�
   撤掉旧索引，防止检索返回过期内容。评审与发布本身不受影响，配置补齐后重新发布或修改即恢复索引。
   关键词检索后端不需要向量，不受该判定影响。
 
-### 版本历史与恢复
+### 域配置继承与字段级来源解释
+
+`GET /api/v1/domain-configs/effective` 按 `global → tenant → department(祖先链) → team` 解析有效配置，权限为 `bpmn:read`，租户取自认证上下文；`departmentId` / `teamId` 必须是当前租户内真实存在且未软删的组织，跨租户或不存在组织不进入继承链。既有响应字段 `key` / `value` / `source` / `inheritMode` / `version` 保持不变，新增 `fieldSources` 字段级来源解释：
+
+```json
+{
+  "key": "incident",
+  "value": { "approval_required": true, "sla": { "resolution": 60 } },
+  "source": "department:12",
+  "inheritMode": "extend",
+  "version": 4,
+  "fieldSources": {
+    "approval_required": {
+      "value": true,
+      "sourceScope": "department",
+      "sourceConfigId": 123,
+      "sourceVersion": 4,
+      "inherited": false,
+      "overridden": true,
+      "inheritancePath": ["global", "tenant", "department:12"]
+    },
+    "sla.resolution": {
+      "value": 60,
+      "sourceScope": "tenant",
+      "sourceConfigId": 98,
+      "sourceVersion": 2,
+      "inherited": true,
+      "overridden": false,
+      "inheritancePath": ["global", "tenant"]
+    }
+  }
+}
+```
+
+- 字段路径用 `.` 连接嵌套对象（如 `sla.resolution`）；数组与标量视为叶子字段。
+- `sourceScope` 只取真实提供了最终字段值的层级（`global` / `tenant` / `department` / `team`）；`inheritMode=inherit` 的记录、`is_active=false` 记录、未知 `inheritMode` 的脏记录以及未包含该字段的 `extend` 记录都不会被记作来源。
+- `override` 是整段替换：被替换掉的父级字段不会残留于 `value` 或 `fieldSources`；`extend` 递归合并，只改写其声明的字段来源。
+- `inherited` 表示字段来自比本次查询目标作用域更上层；`overridden` 表示该字段覆盖了父级已有值；`inheritancePath` 为从 `global` 到提供字段层级的标签链。
+- 各层级均未命中时保持 HTTP 200、`code=0`、`data=null` 兼容契约，同时返回响应头 `X-Config-Source-Scope: default` 与 `X-Config-Default-Source: builtin`，明确运行时使用调用方内置默认值。
+- 响应不包含其他租户的配置 ID、组织 ID 或字段内容；来源解释中的组织标签均来自当前租户已校验的继承链。
+
+### 审批策略消费域配置
+
+工单创建触发的 `ApprovalService.TriggerApproval` 通过 `ConfigInheritanceService` 读取 `configType=approval_workflow`、`configKey=<工单类型>` 的有效配置，消费布尔字段 `approval_required`：
+
+- 作用域只从认证租户与业务对象（工单/申请人）在库内的可信归属解析，不信任调用方传入的 `departmentId` / `teamId`。
+- `approval_required=false` 跳过审批；`true` 继续按既有租户内流程解析，若找不到可用审批流程则返回错误而不是静默跳过。
+- 配置读取失败或字段类型非法时执行安全策略：不跳过审批，回退到既有租户内审批流程解析（不读取跨租配置），并记录失败原因。
+- 每次评估写入审计日志（`resource=ticket:<id>`、`action=approval_config_evaluated`、`method=DOMAIN`），正文包含 `decision`、`sourceScope`、`sourceConfigId`、`sourceVersion`、`inherited`、`overridden`、`inheritancePath` 与实际使用的值，可追溯到具体配置版本。
+
+## 版本历史与恢复
 
 ```http
 GET  /knowledge/articles/{id}/versions                       # 版本快照列表（版本号倒序）

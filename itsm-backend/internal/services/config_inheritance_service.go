@@ -3,6 +3,7 @@ package service
 import (
 	"context"
 	"fmt"
+	"strings"
 
 	"itsm-backend/common"
 	"itsm-backend/dto"
@@ -67,12 +68,19 @@ func (s *ConfigInheritanceService) GetEffectiveConfig(
 	}
 
 	var baseConfig map[string]interface{}
+	var fieldSources map[string]dto.ConfigFieldSource
 	var resolvedMode string
 	var resolvedSource string
 	var resolvedVersion int
 
+	// targetScope 是本次查询的目标作用域（链上最具体且合法的层级）：
+	// 来自更上层作用域的字段标记 inherited=true，来自目标作用域自身为 false。
+	targetScope := chain[len(chain)-1].Source
+	walkedPath := make([]string, 0, len(chain))
+
 	// Walk chain from global to specific
 	for _, level := range chain {
+		walkedPath = append(walkedPath, level.Source)
 		config, err := s.client.DomainConfig.Query().
 			Where(
 				domainconfig.TenantIDEQ(level.TenantID),
@@ -98,7 +106,24 @@ func (s *ConfigInheritanceService) GetEffectiveConfig(
 				"source", level.Source,
 				"key", configKey,
 			)
-			baseConfig = cloneConfig(config.ConfigValue)
+			oldLeaves := flattenConfigLeaves(baseConfig)
+			newValues := cloneConfig(config.ConfigValue)
+			newLeaves := flattenConfigLeaves(newValues)
+			nextSources := make(map[string]dto.ConfigFieldSource, len(newLeaves))
+			for fieldPath, fieldValue := range newLeaves {
+				_, hadParentValue := oldLeaves[fieldPath]
+				nextSources[fieldPath] = dto.ConfigFieldSource{
+					Value:           fieldValue,
+					SourceScope:     scopeKind(level.Source),
+					SourceConfigID:  config.ID,
+					SourceVersion:   config.Version,
+					Inherited:       level.Source != targetScope,
+					Overridden:      hadParentValue,
+					InheritancePath: append([]string(nil), walkedPath...),
+				}
+			}
+			baseConfig = newValues
+			fieldSources = nextSources
 			resolvedMode = "override"
 			resolvedSource = level.Source
 			resolvedVersion = config.Version
@@ -108,7 +133,25 @@ func (s *ConfigInheritanceService) GetEffectiveConfig(
 			if baseConfig == nil {
 				baseConfig = make(map[string]interface{})
 			}
-			s.mergeConfigs(baseConfig, config.ConfigValue)
+			if fieldSources == nil {
+				fieldSources = make(map[string]dto.ConfigFieldSource)
+			}
+			oldLeaves := flattenConfigLeaves(baseConfig)
+			sourceLeaves := flattenConfigLeaves(config.ConfigValue)
+			for fieldPath, fieldValue := range sourceLeaves {
+				overridden := configFieldConflicts(oldLeaves, fieldPath)
+				setNestedConfigValue(baseConfig, fieldPath, fieldValue)
+				pruneConfigFieldSources(fieldSources, fieldPath)
+				fieldSources[fieldPath] = dto.ConfigFieldSource{
+					Value:           fieldValue,
+					SourceScope:     scopeKind(level.Source),
+					SourceConfigID:  config.ID,
+					SourceVersion:   config.Version,
+					Inherited:       level.Source != targetScope,
+					Overridden:      overridden,
+					InheritancePath: append([]string(nil), walkedPath...),
+				}
+			}
 			resolvedMode = "extend"
 			resolvedSource = level.Source
 			resolvedVersion = config.Version
@@ -134,12 +177,84 @@ func (s *ConfigInheritanceService) GetEffectiveConfig(
 	}
 
 	return &ResolvedConfig{
-		Key:         configKey,
-		Value:       baseConfig,
-		Source:      resolvedSource,
-		InheritMode: resolvedMode,
-		Version:     resolvedVersion,
+		Key:          configKey,
+		Value:        baseConfig,
+		Source:       resolvedSource,
+		InheritMode:  resolvedMode,
+		Version:      resolvedVersion,
+		FieldSources: fieldSources,
 	}, nil
+}
+
+// scopeKind 从层级标签提取作用域类型（global / tenant / department / team）。
+func scopeKind(source string) string {
+	if idx := strings.IndexByte(source, ':'); idx >= 0 {
+		return source[:idx]
+	}
+	return source
+}
+
+// flattenConfigLeaves 把嵌套配置对象展开为「点分字段路径 -> 叶子值」。
+// 非空 map 递归展开；标量、数组与空 map 视为叶子。
+func flattenConfigLeaves(values map[string]interface{}) map[string]interface{} {
+	leaves := make(map[string]interface{})
+	for key, value := range values {
+		collectConfigLeaves(key, value, leaves)
+	}
+	return leaves
+}
+
+func collectConfigLeaves(prefix string, value interface{}, out map[string]interface{}) {
+	if nested, ok := value.(map[string]interface{}); ok && len(nested) > 0 {
+		for key, child := range nested {
+			collectConfigLeaves(prefix+"."+key, child, out)
+		}
+		return
+	}
+	out[prefix] = value
+}
+
+// configFieldConflicts 报告字段路径是否替换了已有值（精确命中、替换父级对象，
+// 或父级标量被本次对象覆盖）。
+func configFieldConflicts(existing map[string]interface{}, fieldPath string) bool {
+	if _, ok := existing[fieldPath]; ok {
+		return true
+	}
+	for oldPath := range existing {
+		if strings.HasPrefix(oldPath, fieldPath+".") || strings.HasPrefix(fieldPath, oldPath+".") {
+			return true
+		}
+	}
+	return false
+}
+
+// setNestedConfigValue 把点分字段路径写回嵌套 map，按需创建中间对象。
+func setNestedConfigValue(target map[string]interface{}, fieldPath string, value interface{}) {
+	parts := strings.Split(fieldPath, ".")
+	current := target
+	for i, part := range parts {
+		if i == len(parts)-1 {
+			current[part] = value
+			return
+		}
+		next, ok := current[part].(map[string]interface{})
+		if !ok {
+			next = make(map[string]interface{})
+			current[part] = next
+		}
+		current = next
+	}
+}
+
+// pruneConfigFieldSources 移除被新字段值替换/遮蔽的旧来源条目。
+func pruneConfigFieldSources(sources map[string]dto.ConfigFieldSource, fieldPath string) {
+	for existing := range sources {
+		if existing == fieldPath ||
+			strings.HasPrefix(existing, fieldPath+".") ||
+			strings.HasPrefix(fieldPath, existing+".") {
+			delete(sources, existing)
+		}
+	}
 }
 
 // buildInheritanceChain builds the inheritance chain from global to specific.
@@ -248,21 +363,6 @@ func (s *ConfigInheritanceService) getDepartmentAncestors(
 	}
 
 	return ancestors, nil
-}
-
-// mergeConfigs merges source into target (source overrides target).
-// extend 的语义是「在父级配置上叠加」，嵌套对象必须递归合并，否则子级只改
-// 一个字段就会把父级的整个嵌套对象替换掉。
-func (s *ConfigInheritanceService) mergeConfigs(target, source map[string]interface{}) {
-	for k, v := range source {
-		if srcMap, ok := v.(map[string]interface{}); ok {
-			if dstMap, ok := target[k].(map[string]interface{}); ok {
-				s.mergeConfigs(dstMap, srcMap)
-				continue
-			}
-		}
-		target[k] = v
-	}
 }
 
 // cloneConfig 深拷贝，避免 override 后的 extend 写回父级共享的嵌套 map。
