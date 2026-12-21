@@ -10,7 +10,6 @@ handlers/msp/allocation_service_impl.go:335:3 *MSPAllocationService.ListHistory 
 handlers/msp/allocation_service_impl.go:386:3 *MSPAllocationService.GetActiveAllocations WithMspUser 20916601356bb61d5451c395	msp	委派关系展示 MSP 主体，须核对授权范围
 internal/services/bpmn_compensation.go:187:30 *CustomProcessEngine.compensateOne Get 258a8adc0585e64937c54cb0	bpmn	历史流程执行人审计与候选组展开，待验证实例租户边界
 internal/services/bpmn_compensation.go:471:33 *CustomProcessEngine.TriggerCompensation Get b2572e0e156e6f0c4c3bf768	bpmn	历史流程执行人审计与候选组展开，待验证实例租户边界
-internal/services/bpmn_process_definition_service.go:647:3 approversForGroupName WithMembers e4ba0df7866ff4901ed1efe3	bpmn	历史流程执行人审计与候选组展开，待验证实例租户边界
 internal/services/bpmn_process_executor.go:150:29 *CustomProcessEngine.StartProcessWithVersion Get 5ecd0233a797e7ce5bad2d0f	bpmn	历史流程执行人审计与候选组展开，待验证实例租户边界
 internal/services/bpmn_process_executor.go:450:32 *CustomProcessEngine.recordTaskCompletedAudit Get 2e193d06cbb07c039a3182a9	bpmn	历史流程执行人审计与候选组展开，待验证实例租户边界
 internal/services/bpmn_process_executor.go:548:29 *CustomProcessEngine.recordApprovalDecision Get 258a8adc0585e64937c54cb0	bpmn	历史流程执行人审计与候选组展开，待验证实例租户边界
@@ -23,4 +22,3 @@ internal/services/ticket_notification_service.go:160:37 *TicketNotificationServi
 internal/services/ticket_notification_service.go:752:23 *TicketNotificationService.NotifyChangeApprovalRequiredTx Get 63ba4da434733b1c1f0e529d	ticket	历史通知收件人解析，需按事件租户限制；违规邮件随 #357 清退
 internal/services/ticket_notification_service.go:794:23 *TicketNotificationService.NotifyChangeApprovalDecidedTx Get e827ffb3675989f71fc95b6f	ticket	历史通知收件人解析，需按事件租户限制；违规邮件随 #357 清退
 internal/services/ticket_workflow_service.go:1472:29 *TicketWorkflowService.CanUserAccessTicket Get c69f27777bf491f8fe44dcf3	ticket	存量工单权限与分派校验，待核对工单和主体同租
-service/bpmn/bpmn_group_resolver.go:104:3 *GroupResolver.ExpandGroupsToUsers WithMembers aa681e7e8e957797559e218c	bpmn	历史流程执行人审计与候选组展开，待验证实例租户边界

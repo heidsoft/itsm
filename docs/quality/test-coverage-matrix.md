@@ -90,3 +90,17 @@
 - 命令：`bash scripts/preflight.sh --json`（main 工作树，未写生产库）。
 - 结果：EXIT=2（0 BLOCKER / 5 WARN）：本机 5432/6379 端口提示、22 张 SERIAL 风格 id 表、仅 PK 索引 4 张、**`change_review_members` 有 `tenant_id` 但无租户前缀索引 1 张**。
 - 定性：升级可继续（带 WARN）；租户索引缺口与 QA-0376 同域，登记为后续性能/隔离证据项，不改本 PR 范围。
+
+## r145 执行记录（QA-0381 BPMN 候选审批组跨租成员泄漏）
+
+> 隔离树 `.worktrees/r145-bpmn-group-tenant`，基线 `origin/main@cace9007c`（未合并、未部署）。
+
+| 判据 | 命令/口径 | 结果 |
+|:---|:---|:---:|
+| 判别用例（修复前） | `go test ./service/bpmn -run TestExpandGroupsToUsersTenantScope -count=1 -v`；`go test ./internal/services -run TestPublishApprovalReadiness_CrossTenantMemberNotApprover -count=1 -v` | FAIL：`[]int{1, 2} should not contain 2` + `"qa0381-LOCAL-A,qa0381-STRANGER-B" should not contain "STRANGER-B"`；`Should be false` + reason 为空。本租正控制均绿 |
+| 判别用例（修复后） | 同命令 | PASS 2/2（`service/bpmn` 0.106s；`internal/services` 0.126s） |
+| 反向注入 A（只摘运行时 `WithMembers` 租户谓词，`MATCH_COUNT=1`，可编译） | 两条判别用例各跑一次 | 运行时 FAIL / 发布判定 PASS → 两处判别力独立 |
+| 反向注入 B（只摘发布判定 `WithMembers` 租户谓词，`MATCH_COUNT=1`，可编译） | 两条判别用例各跑一次 | 发布判定 FAIL / 运行时 PASS → 两处判别力独立 |
+| 逐字恢复 | `cp` + `cmp` vs FIXED 备份（两文件各一次） | BYTE_IDENTICAL，`RESTORE_CMP=0` |
+| 静态棘轮 | `go test ./internal/layering -run TestReadFaceEnrichment -count=1 -v` | PASS：Scanner 18/18、Exceptions、ScanBoundary、Ratchet 全绿；例外清单 retire 2 条旧指纹后仍绿 |
+| 判据口径 | 真实 ent + SQLite 内存库，`enttest.Open(...&_fk=1)`；先落 tenants A/B 行再建用户（user.tenant_id 是必填 FK）；不复制业务逻辑、不改产品代码 | 未执行 Playwright / 真实 PG / 场景 A–G（无部署授权） |
