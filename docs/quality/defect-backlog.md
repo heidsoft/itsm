@@ -1010,3 +1010,15 @@ fix(incident): keep business recovery confirmation retryable)
 - **回归用例**：`TestGetGroup_CrossTenantMemberNotLeaked`、`TestGetGroupMembers_CrossTenantMemberNotLeaked`——各含他租身份 4 字段不回显 + 本租成员身份正常显示（防「一律留空」伪修复）+ 脏边成员身份为空。
 - **验收证据**：红前置两例精确红（回显 `stranger_b_qa0380`/`Stranger-B-LEAK-QA0380`/邮箱/role）；绿后置 `go test ./handlers/group -count=1` PASS；两路反向验证（中和每处谓词，MATCH=1 可编译）各自精确红，`cp`+`cmp` 逐字恢复 BYTE_IDENTICAL；守卫 `go test ./internal/layering -run TestReadFaceEnrichment` PASS（例外清单 retire 2 旧指纹、登记 1 新指纹）；`gofmt`/`go vet` 净。
 - **未闭合**：两租户 IDOR 全矩阵、真实 PG 并发、Playwright E2E 未执行；Gate 4 仅补本读面单点。建议把 O2M 关联加载（`WithMembers`/`QueryMembers` 裸边）纳入富化守卫检测面（本轮不扩面）。
+
+## QA-0383 — 角色列表「权限数量」列把超管通配授权显示为 0（P1，P0-A 权限/租户/菜单）
+
+- **严重程度**：P1（P0-A 展示层缺陷：管理员误判超管无权限，进而在角色页给 super_admin 手工加码「补救」，制造与全局旁路并存的第二套口径；不涉及越权本身）。
+- **影响范围**：`itsm-frontend/src/app/(main)/admin/roles/page.tsx` 角色列表「权限数量」列。`GetRole`/`ListRoles` 后端行为正确（按 DB `role_permissions` 计数返回空数组），缺陷纯在展示口径。
+- **复现步骤**：① 以租户管理员登录打开「管理 → 角色管理」；② 观察 `super_admin` 行「权限数量」列 → 修复前显示 `0`；③ 同一账号实际持有全量权限（登录会话返回 `["*"]`）——展示与生效语义背离。
+- **根因**：`super_admin` 在后端是全局旁路：登录/SSO 签发返回 `["*"]`（`auth/service.go userPermissions`），DB `role_permissions` 从不为其播种权限码行（`pkg/seeder/role_permission_guard_test.go` 契约豁免）。前端 render 直接 `permissions?.length || 0`，把「DB 无权限码行」误读为「无权限」。
+- **涉及代码**：仅前端 `roles/page.tsx`（新增 `permissionCountDisplay` 纯函数 + 列 render 改造）+ `role-permission-display.test.ts`（3 个新断言并入既有文件）+ `translations.ts`（zh/en 各 1 键 `roles.wildcardPermission`）。零后端/schema/迁移/路由/权限码变更。
+- **修复**：权限数量单元格按角色 code 分流——`super_admin` 展示通配语义文案「全部权限（通配授权）」（如实展示全局旁路，不伪造计数）；其余角色展示真实 `role_permissions` 计数。函数为导出纯函数（单一事实源，详情弹窗/未来消费方复用）。
+- **回归用例**：`permissionCountDisplay` describe 块 3 例——超管不显示 0 且命中 i18n 键、英文字典不暴露 key、其余角色/缺 code 角色按真实计数。
+- **验收证据**：修复前现象=render 恒 0（无断言锁）；本 PR 前置红（中和 `if (false && roleCode === 'super_admin')` 后 2 例精确红，判别力来自本修复）；绿后置 jest 11/11 PASS（含既有 8 例无回归）；`cp`+`cmp` 逐字恢复 BYTE_IDENTICAL；`npm run type-check` 净；`npm run lint:antd` 净（存量基线内 0 新增）。
+- **未闭合**：真实浏览器多租户验收（NOT_RUN，本轮未部署）；后端 `GetRole` 详情接口若未来新增「有效权限」语义需同步该口径（当前后端口径一致，无需变更）。

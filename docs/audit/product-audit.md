@@ -1455,3 +1455,41 @@ v1.6.73 当时的 PR #213 commit body 已写明「缺的只是『发版时重新
 - 业务 P0=0；交付级 P0=0（基线 main 九个工作流 success）。本轮 P1=1（QA-0381），PR 创建后不合并、不部署。
 - 未闭合：场景 A–G / Playwright E2E / 真实 PG 并发 / 两租户 IDOR 全矩阵 / 备份恢复演练 NOT_RUN；Gate 3/5/6 不变，Gate 4 仅补工作流候选解析与发布判定两处单点。
 - 下一轮候选：① 把 `WithMembers`/`QueryMembers` 裸边纳入富化守卫检测面（QA-0380/0381 已两次同源复发）；② 存量跨租成员只读扫描脚本；③ QA-0341 首单自动分配、QA-0353 幂等键语义仍需产品拍板。
+
+## 45. V7.2 收敛专项 r149：P0-A 超管权限数量列显示 0（基准 `origin/main@a4c5d570c`，2026-12-21）
+
+### 45.1 专项背景与审计基准
+- 任务书来自资料库《CloudMesh ITSM V7.2 产品功能收敛与核心能力正式化专项》（V7.1 协议继承，P0-A/B/C/D 优先，验收=真实业务闭环非报告篇幅）。
+- 基准 `origin/main@a4c5d570c`；开放 PR 2（#371 MERGEABLE 待审批、#372 CONFLICTING 审计文档）；Issue 0；账本无同日冲突认领。
+- 主树 HEAD `1c23e2e56` 落后 36 提交且含他人 WIP，全程只读；操作树 `.worktrees/r149-superadmin-perm`（新分支 `fix/v7.9-r149-superadmin-perm`）。
+
+### 45.2 P0 四方向真实现状（不虚构缺口）
+| 方向 | 现状 | 依据 |
+|:--|:--|:--|
+| P0-A 超管权限显示 0 | **真实存在，本轮修复** | 前端 render `permissions?.length \|\| 0` vs 后端 super_admin 全局旁路（Login `["*"]`，DB 永不播种）——展示与生效语义背离 |
+| P0-B 配置继承 | 已有 `internal/services/config_inheritance_service.go` 实现与专项 | 源码在位，无本轮新证据的缺口；不重复审计 |
+| P0-C BPMN 正式化 | 大量在位（设计器/发布/绑定/会签/补偿/退回）且 15 轮富化家族已收口 | `handlers/bpmn/` 40+ 文件含各异常路径测试；近期 QA-0381 修复覆盖候选组解析 |
+| P0-D 服务目录人工履约 | `service_catalog` + `provisioning` 域在位（人工履约与自动交付成熟度分离已在注释中体现） | 源码结构；无用户可见失败报告 |
+
+按任务书「不虚构」与 r101/r122/r128/r134 判据，P0-A 是唯一「任务书点名 + 源码可复现 + 无在途修复」的干净 P1 级切片，选定为本轮纵向闭环。
+
+### 45.3 根因链（复现 → 根因 → 修复 → 回归）
+- **复现**：角色列表 super_admin 行「权限数量」= 0，而该账号实际持全量权限。
+- **根因**：后端 `userPermissions`（`auth/service.go`）对 super_admin 返回 `["*"]` 全局旁路；`role_permission_guard_test.go` 契约明确豁免其 DB 播种；`getRolePermissionsByIDs` 按 DB 查询正确返回空。缺陷纯在前端 render 把「DB 无行」渲染成「0 权限」。
+- **修复**：新增导出纯函数 `permissionCountDisplay(permissions, roleCode, t)`——super_admin 展示 i18n 键 `roles.wildcardPermission`（「全部权限（通配授权）/All Permissions (Wildcard Grant)」），其余角色真实计数。零后端变更（后端口径本就正确）。
+- **回归**：`role-permission-display.test.ts` 并入 3 断言（超管非 0 且命中 i18n / 英文不暴露 key / 其余角色真实计数）；**反向验证**：中和 `if (false && roleCode === 'super_admin')` → 2 例精确红（判别力确认）；恢复后 11/11 绿。
+
+### 45.4 验证矩阵（全部实跑）
+| 项 | 命令 | 结果 |
+|:--|:--|:--|
+| 专项回归 | `npx jest role-permission-display --testTimeout=30000` | PASS 11/11 |
+| 反向验证 | 中和 super_admin 分支 | 2 例精确红 → 恢复 BYTE_IDENTICAL |
+| 类型 | `npm run type-check` | PASS（0 error） |
+| 组件规范 | `npm run lint:antd` | PASS（存量基线内 0 新增） |
+| 真实浏览器/多租户/部署 | — | NOT_RUN（纯前端展示层修复，验收见 §45.5 浏览器步骤） |
+
+### 45.5 交付与未闭合
+- 变更：前端 3 文件（page.tsx / 测试 / translations.ts）+ backlog QA-0383 + changie 分片 `cl-20261221-7a00941f.yaml` + 本审计节。零后端/schema/迁移/路由/权限码/API 变更。
+- 浏览器验收步骤（可操作）：以任意租户管理员登录 → 管理 → 角色管理 → super_admin 行权限数量列应显示「全部权限（通配授权）」而其他角色显示数字。
+- 未闭合：#371/#372 人工审批（交付瓶颈仍是审批非缺功能）；QA-0341/0353 产品拍板；P0-B/C/D 深度专项验收（本轮只核实在位性）。
+- 下一轮优先（≤3）：① P0-C BPMN「界面新建流程→发布→绑定→工单→待办→归档」全旅程 Playwright 实测（任务书 §7）；② P0-B 配置继承回归测试补齐（继承/恢复继承/非法覆盖/安全策略不可降级四象限）；③ #371/#372 审批跟进。
