@@ -1284,6 +1284,48 @@ v1.6.73 当时的 PR #213 commit body 已写明「缺的只是『发版时重新
 - **安全检查**：本轮未触碰凭据/secrets；`git diff --check` 净；敏感扫描 0。
 - 未闭合/下一轮：①#360/#361/#362 人工审批（读面富化族收尾，唯一交付瓶颈仍是审批非缺功能）；②#357 draft 先修 2 例 E2E 选择器再审；③ QA-0341/0353 产品拍板；④ 场景 A–L E2E 需 prod 重建+部署授权。
 
+---
+
+## 39. 抄送列表读面富化跨租身份泄漏（V7.2 r142 · 自动化触发，基准 `origin/main@a68173e24`，2026-12-20）
+
+### 39.1 现状核验（回源码，不照搬历史）
+- 基准 `origin/main = a68173e24`（较 §38 的 `cd024335f` 又进 4 提交：#364 QA-0376 变更评审组成员写路径收口、#366 E2E CSRF 隔离、#365 §38 审计、#363 E2E 状态选择）。开放 PR **3**（#360/#361/#362 全 MERGEABLE/BLOCKED 禁自批，均为读面富化家族/守卫），Issue 0。
+- **交付级 P0 = 0**：main HEAD `a68173e24` 的 check-runs 失败项 0（Lint/Build/Test/Swagger/GA Gate 在稳定终态均 success；中途 cancelled 为 #356/#357 合并触发的并发抢占，非真红）。历史 §22/23/34/36/37 反复记载的 main 双红/ga-gate 红点均已闭环。
+- **业务 P0 = 0**：九方向独立回源码核验，无新的产品业务 P0。本轮取唯一干净未认领的 P1 作为纵向切片。
+
+### 39.2 缺陷取证（QA-0378，P1，租户隔离 P0-04 家族第 12 例）
+- **具体位置**：`itsm-backend/internal/services/ticket_workflow_service.go` 的 `buildCCListResponse`（约 `:2083`）。
+- **问题**：`buildCCListResponse` 用 `s.client.Ticket.Query().Where(ticket.IDIn(...))` 与 `s.client.User.Query().Where(user.IDIn(...))` 批量富化抄送记录，两条查询**均无租户谓词**。而 `TicketCC.user_id`/`added_by`/`ticket_id` 是指向主键的裸 FK（`ent/schema/ticket_cc.go` 仅 `ticket_id` 有 required edge，`user_id`/`added_by` 无 edge、无租户约束）。
+- **复现**：构造「tenant A 的 CC 记录，`added_by` 指向 tenant B 的陌生人用户」，tenant A 用户读 `ListMyCCRecords` → 响应 `addedBy` 回显 tenant B 的 `username`/`email`/`name`/`role`/`department`。红前置测试实测 5 个身份字段全部泄漏（见 §39.4）。
+- **根因**：读面富化只按主键批量查，未叠加租户边界；与同文件 `:1842` 处已带 `user.TenantID(tenantID)` 的同类富化不一致，属遗漏。写入路径 `CCTicket`（`:467`）虽有 `user.TenantID(tenantID), user.Active(true)` 校验，但 DB 层无约束，脏数据/迁移/MSP 场景可绕过——读面必须 fail-closed 独立防御。
+- **影响范围**：两个抄送列表端点（`GET /tickets/cc/my`、`GET /tickets/:id/cc`）的 `user` 与 `addedBy` 富化字段；工单标题/编号/状态/优先级（来自 `ticket.IDIn`）同样可跨租回显。
+- **严重程度**：P1（身份与工单信息跨租泄漏；非越权写入，故非 P0）。
+- **认领核验**：#360/#361/#362 三个在途分支 diff 均未触及 `ticket_workflow_service.go`/`ticket_cc`；r139 守卫只检测 `User.Get` 与 eager-load，不检测 `User.IDIn` 批量反查 → 完全干净的未认领点。
+
+### 39.3 修复方案（最小修复）
+- `buildCCListResponse` 增加 `tenantID` 参数，两处批量富化查询叠加 `ticket.TenantID(tenantID)` / `user.TenantID(tenantID)`。
+- 异租户 FK 查不到 → `userByID`/`ticketByID` 无对应项 → `workflowUserInfoFromEnt(nil)` 返回空结构、工单字段留空（fail-closed）。
+- 零 schema/迁移/路由/权限码/API/前端改动；`createdBy`/`addedBy` 裸 ID 口径与响应字段集合不变。
+
+### 39.4 回归测试与验证
+- **红前置**：新增 `TestListMyCCRecords_CreatorEnrichmentScopedToTenant`，修复前 5 个身份字段全部精确泄漏 → FAIL。
+- **绿后置**：修复后 PASS；既有 `TestListMyCCRecords*`/`TestListTicketCCRecords*`/`TestTicketCC*` 全绿无回归。
+- **反向验证**：中和两处租户谓词 → 测试重新精确红（5 字段全泄漏），判别力来自本修复；`cp` + `cmp` 逐字恢复 BYTE_IDENTICAL（sha `f0d327500be2…`）。
+- `go vet ./internal/services/` EXIT=0；gofumpt v0.7.0 两文件 0 输出；`go test ./internal/layering/` 绿（守卫未误伤）。
+
+### 39.5 P0/P1 清单与修复依赖关系
+- **业务 P0 = 0；交付级 P0 = 0**（main HEAD 稳定终态无失败项）。
+- **本轮修复 P1 = 1**：QA-0378 抄送列表富化跨租泄漏（本 PR）。
+- **P1 候选（均已认领或需拍板，非干净未认领）**：#360/#361/#362 读面富化族收尾；QA-0341 首单自动分配、QA-0353 工单创建幂等键语义需产品拍板；场景 A–L E2E 需真实接口/部署授权。
+- **依赖链**：#360/#361/#362 人工审批（唯一交付瓶颈仍是审批非缺功能）→ QA-0341/0353 产品拍板 → 场景 A–L E2E（需 prod 重建+授权）。
+
+### 39.6 本轮交付与未闭合
+- 代码：2 文件（`ticket_workflow_service.go` 修复 + `ticket_cc_scope_test.go` 测试）；文档：本节 + QA-0378 台账 + changelog fragment。
+- 创建 PR 供人工审查（不合并/不部署/不打 tag/不迁移）；回滚点 `a68173e24`。
+- 测试报告：红前置/绿后置/反向验证/相关套件/vet/gofumpt/layering 全 PASS；真实 PG / Playwright **NOT_RUN**（零 schema/迁移，单测用 enttest SQLite 已覆盖富化边界，部署需授权）。
+- 安全检查：未触碰凭据/secrets；`git diff --check` 净；敏感扫描 0。
+- 未闭合/下一轮：①本 PR 人工审查；②#360/#361/#362 人工审批；③ QA-0341/0353 产品拍板；④ 场景 A–L E2E 需 prod 重建+授权。
+
 ## 40. 审批中心「我的待办」assignee 富化跨租泄漏（V7.4 r143 · 自动化触发，基准 `origin/main@ca97f2577`，2026-12-20）
 
 ### 40.1 阶段零：真实基线核验（先查远端事实，不读工作树主树下结论）

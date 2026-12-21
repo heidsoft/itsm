@@ -119,3 +119,66 @@ func TestListTicketCCRecords_ParticipantBypassesRoleCheck(t *testing.T) {
 	require.ErrorAs(t, err, &bizErr)
 	assert.Equal(t, common.ForbiddenCode, bizErr.Code)
 }
+
+// TestListMyCCRecords_CreatorEnrichmentScopedToTenant 锁定 P1 读面富化跨租身份泄漏：
+// TicketCC 的 user_id/added_by 是指向 User 主键的裸 FK（schema 无 edge、无租户约束）。
+// 历史脏数据 / 数据迁移 / MSP 场景可能留下「tenant A 的 CC 记录，user_id 指向 tenant B 用户」。
+// buildCCListResponse 若用裸 User.IDIn 富化，就会把 tenant B 用户的
+// username/fullName/email/role/department 回显给 tenant A 的读请求，构成跨租身份泄漏。
+// 修复后富化查询必须带 user.TenantID(tenantID)，异租户用户查不到 → 留空 fail-closed。
+func TestListMyCCRecords_CreatorEnrichmentScopedToTenant(t *testing.T) {
+	service, client, ctx := setupTicketWorkflowTest(t)
+	defer client.Close()
+
+	tenantA, err := createTicketWorkflowTestTenant(ctx, client, "ccA")
+	require.NoError(t, err)
+	tenantB, err := createTicketWorkflowTestTenant(ctx, client, "ccB")
+	require.NoError(t, err)
+
+	// 租户 B 的「陌生人」用户，身份字段刻意与租户 A 可区分。
+	strangerB := client.User.Create().
+		SetUsername("cc-leak-stranger-b").
+		SetEmail("cc-leak-stranger-b@example.com").
+		SetName("姓名-CC-STRAY-B").
+		SetPasswordHash("hash").
+		SetRole("super_admin").
+		SetDepartment("B-SECRET-DEPT").
+		SetActive(true).
+		SetTenantID(tenantB.ID).
+		SaveX(ctx)
+
+	// 发起读取的租户 A 用户（列表查询按 user_id=自己、tenant_id=A 过滤）。
+	readerA := client.User.Create().
+		SetUsername("cc-reader-a").
+		SetEmail("cc-reader-a@example.com").
+		SetName("Reader A").
+		SetPasswordHash("hash").
+		SetRole("end_user").
+		SetActive(true).
+		SetTenantID(tenantA.ID).
+		SaveX(ctx)
+
+	// 真实的 tenant A 工单（TicketCC 有 required edge 到 Ticket）。
+	tkA, err := createTicketWorkflowTestTicket(ctx, client, tenantA.ID, readerA.ID, "open")
+	require.NoError(t, err)
+
+	// 构造脏数据：tenant A 的 CC 记录，user_id 与 added_by 都指向 tenant B 的陌生人。
+	client.TicketCC.Create().
+		SetTicketID(tkA.ID).
+		SetUserID(readerA.ID).    // 让 ListMyCCRecords 能查到此记录（按 user_id=readerA）
+		SetAddedBy(strangerB.ID). // 添加人是异租户用户 → 富化不得泄漏其身份
+		SetTenantID(tenantA.ID).
+		SetIsActive(true).
+		SaveX(ctx)
+
+	resp, err := service.ListMyCCRecords(ctx, readerA.ID, tenantA.ID)
+	require.NoError(t, err)
+	require.Len(t, resp.Items, 1)
+
+	addedBy := resp.Items[0].AddedBy
+	assert.NotContains(t, addedBy.Username, "cc-leak-stranger-b", "不得泄漏异租户用户名")
+	assert.NotContains(t, addedBy.Email, "cc-leak-stranger-b@example.com", "不得泄漏异租户邮箱")
+	assert.NotContains(t, addedBy.FullName, "CC-STRAY-B", "不得泄漏异租户姓名")
+	assert.NotContains(t, addedBy.Role, "super_admin", "不得泄漏异租户角色")
+	assert.NotContains(t, addedBy.Department, "B-SECRET-DEPT", "不得泄漏异租户部门")
+}
