@@ -1456,6 +1456,101 @@ v1.6.73 当时的 PR #213 commit body 已写明「缺的只是『发版时重新
 - 未闭合：场景 A–G / Playwright E2E / 真实 PG 并发 / 两租户 IDOR 全矩阵 / 备份恢复演练 NOT_RUN；Gate 3/5/6 不变，Gate 4 仅补工作流候选解析与发布判定两处单点。
 - 下一轮候选：① 把 `WithMembers`/`QueryMembers` 裸边纳入富化守卫检测面（QA-0380/0381 已两次同源复发）；② 存量跨租成员只读扫描脚本；③ QA-0341 首单自动分配、QA-0353 幂等键语义仍需产品拍板。
 
+## 43. 全量现状审计 + 团队成员富化跨租泄漏第 15 例（V7.7 r146 · 自动化触发，基准 `origin/main@cace9007c`，2026-12-21）
+
+### 43.1 审计范围与事实基线
+- 基准 `origin/main=cace9007c007`，较 §41 的 `7a083940e` 推进：#367（QA-0378 抄送富化）、#369（QA-0380 组成员富化）、#360/#362/#368/#361 历史安全族、#355/356/357/364 全部合并。开放 PR 仅 #370（QA-0381 BPMN 候选审批组跨租，MERGEABLE/base=main/BLOCKED 禁自批），Issue 0。
+- 本地主树 `1c23e2e56` + 他人 WIP 全程只读；隔离树 `.worktrees/r146-team-tenant`（分支 `fix/v7.7-r146-team-tenant`）。账本 `2026-12-21-r146-team-tenant`；开工前回收 r145 孪生实例的僵死认领（PR #370 已开、commits=2、无活跃进程，租约未过期但交付已完成）。
+- main HEAD `cace9007c` 的 required checks（Lint/Build/Test/Frontend）+ GA Gate + Docs Gate（C.6 hard）+ Ent drift + Swagger + API Contract + Secret Detection + Version Truth 全 success（唯一 skipped 的 Go Security Scan 属正常）→ **交付级 P0=0**。
+- 审计方法：回源码独立核验，不照搬历史文档；核验一律 `git show origin/main:<path>`（工作树落后于 main，禁止据此判断 main 状态）。
+
+### 43.2 九方向审计结论（P0/P1 清单与修复依赖）
+| 方向 | 核验点（源码证据） | 结论 |
+|:--|:--|:--|
+| 工单/工作流状态机 | `applyUpdate` 同事务 CAS；状态四条写入口收敛；BPMN 发起人不被改写 | 无 P0/P1 |
+| AI ExecuteTool / 委托权限 | RBAC+审批 CAS + 策略指纹复核在位（§37/§40 复核） | 无新缺口 |
+| 基础设施故障伪装 | Login `ErrAuthInfrastructure` 503（QA-0360）在 `common/service.go` 在位 | 无新缺口 |
+| 同一动作多写入口对称性 | 工单 applyUpdate / 变更 UpdateStatusCAS+SubmitApprovalRecordTx 事务幂等 | 无新缺口 |
+| 初始化/升级幂等 | seeder checksum/fencing_token/ON CONFLICT（§38 复核） | 无新缺口 |
+| 读面富化租户边界 | 第 1–14 例均已修；守卫例外清单 `handlers/common/repository_impl.go` 三条标注「团队成员投影，需核对成员表与主体授权」 | **P1：第 15 例（本轮修）** |
+| Ent 工程化 / 迁移 | Ent drift check success；迁移 SQL 手写，无 generate 漂移 | 无新缺口 |
+| 前端权限一致性 | 无本轮业务变更，沿用 §41 结论 | 无新缺口 |
+| 商业化场景 E2E | 场景 A–L 需 prod 重建+部署授权 | NOT_RUN（非缺陷） |
+
+**修复依赖关系**：唯一未认领 P0=0；唯一干净未认领 P1=QA-0382（团队成员富化第 15 例），无前置依赖，可独立修复；QA-0381 已被 #370 认领、不重复。按 r101/r122/r128 判据，不因任务书措辞虚构 P0；按 r145 判据，开工前查账本避免孪生实例冲突。
+
+### 43.3 QA-0382：团队成员富化跨租身份泄漏（P1，读面富化家族第 15 例）
+- **严重程度**：P1（P0-04 租户数据边界；只外泄身份标签 username/name/email，不篡改数据、不越权操作）。
+- **影响范围**：`GET /api/v1/org/teams/:id`（团队详情）与 `GET /api/v1/org/teams`（团队列表）。两个 handler 经 `toTeamDomain → toTeamMembers` 把成员富化成 `TeamMember`（username/name/email）回显。
+- **复现步骤**：① 建租户 A/B；② 在 B 下建用户 `b1-*`；③ 团队 members 是 `users.team_users` 单向外键（O2M，无租户约束），绕过 service 校验直接 `AddUserIDs` 构造「A 团队挂 B 用户」的历史脏边；④ 以 A 租户调详情/列表 → 修复前 API 200 回显 B 用户 username/name/email。
+- **根因**：团队主查询按 `team.TenantID(tenantID)` 过滤正确，但成员加载 `WithUsers(withTeamMembers())` 的回调无租户谓词，回到「全局主键加载关联用户」旧习惯；**同文件 `attachManagerNames` 已显式带 `user.TenantID(tenantID)`**（负责人富化已修），两处对照是强遗漏证据。与 QA-0350/0352/0369/0373/0375/0378/0379/0380/0381 同族。**守卫例外清单（QA-0374）把三条 `repository_impl.go` WithUsers 标注为「团队成员投影，需核对成员表与主体授权」——本轮真实化。**
+- **涉及代码**：仅 `itsm-backend/handlers/common/repository_impl.go`（`withTeamMembers` 加 tenantID 参数 + 两处调用点传参 + 注释）+ `handlers/common/team_member_test.go`（红前置回归并入既有文件，不新建）+ 守卫例外清单 3 行（2 指纹更新 + 1 行号更新）。零 schema/迁移/路由/权限码/API/前端变更。
+- **修复**：`withTeamMembers(tenantID int)` 回调叠加 `q.Where(user.TenantID(tenantID))`，GetTeam/ListTeams 两处调用点传入 tenantID。查不到（他租/已删）自然留空 fail-closed，不回退裸加载；本租正控制成员身份照常显示。`teamOfUser` 的 `WithUsers(Select(ID))` 只取 ID 做归属判定、不回显身份，保持不动（避免扩大改动面）。
+- **回归用例**：`TestTeamMemberProjectionDoesNotLeakForeignTenantUsers`，覆盖①详情接口②列表接口两条路径，各含他租身份 3 字段不回显 + 本租成员身份正常显示（防「一律留空」伪修复）。
+
+### 43.4 验证矩阵
+| 项 | 命令 | 结果 |
+|:--|:--|:--|
+| 红前置 | `go test ./handlers/common -run TestTeamMemberProjectionDoesNotLeakForeignTenantUsers` | FAIL（精确回显 `b1-*` 的 username/name/email） |
+| 绿后置 | 同上 | PASS（0.132s） |
+| 反向验证 | 中和谓词为恒真 `user.IDGT(0)` 后重跑负例 | FAIL（精确红，判别力真实）；恢复后复跑 PASS |
+| 守卫 | `go test ./internal/layering -count=1` | PASS（例外清单 3 行同步：2 指纹更新 + 1 行号更新，指纹取自守卫实际输出非猜测） |
+| 相关套件 | `go test ./handlers/common/ ./internal/layering/ -count=1` | PASS（common 1.515s / layering 3.534s） |
+| 真实 PG / Playwright / 部署 | — | NOT_RUN（零 schema/路由/前端变更，enttest SQLite 已覆盖跨租负例） |
+
+### 43.5 交付与未闭合
+- 业务代码仅 `handlers/common/repository_impl.go` + 回归测试并入既有 `team_member_test.go`。产出：本审计 §43 + backlog QA-0382 + changelog fragment `cl-20261221-8e4a2d17.yaml`。
+- 创建 PR 供人工审查（不合并/不部署/不打 tag/不迁移）；回滚点 `cace9007c`。
+- **安全检查**：未触碰凭据/secrets；`git diff --check` 净；敏感扫描 0。
+- **数据库兼容性**：零 schema/迁移变更，无兼容性问题。
+- 未闭合/下一轮：①#370 人工审批（读面富化族 BPMN 分支收尾）；② QA-0341/0353 产品拍板；③ 场景 A–L E2E 需 prod 重建+部署授权；④ 读面富化家族已第 15 例，建议把 `IDIn` 批量反查与 O2M 关联加载（`WithUsers`/`WithMembers` 裸边）纳入守卫检测面（本轮仅修单点，不扩面以免与在途守卫改动冲突）。
+
+## 44. 全量现状审计 + 解除 #371 安全修复合并冲突（V7.9 r148 · 自动化触发，基准 `origin/main@a4c5d570c`，2026-12-21 16:0x）
+
+### 44.1 事实基线与九方向复核
+- 基准：`git fetch` 后 `origin/main=a4c5d570c`（较 §42/§43 的 `cace9007c` 推进 1 提交：#370 QA-0381 合入）。开放 PR 仅 #371（QA-0382 安全修复）、#372（r147 审计文档），均因 #370 合入后的段末同锚点冲突转为 `CONFLICTING`；Issue 0。
+- 交付级 P0=0：main HEAD 的 check-runs 逐项实读——Lint/Build/Test/Frontend/GA Gate/Docs Gate(C.6 hard)/Ent drift/Swagger/API Contract/Secret Detection/Version Truth 全 success；Go Security Scan skipped（正常）、Test 在查询瞬间 in_progress（CI 负载，非失败信号）。历史 §22/23/34/36/37 双红早已闭环。
+- 审计方法：回源码独立核验（`git show origin/main:<path>`），不照搬历史文档；工作树 `1c23e2e56` 落后 36 提交，全程只读。
+- 九方向结论（真实 P0/P1 清单与依赖）：
+
+| 方向 | 源码证据 | 结论 |
+|:--|:--|:--|
+| 工单/工作流状态机 | `applyUpdate` 同事务 CAS + `TxTicketLifecycleUpdater`；`AcceptTicket` version+status+tenant CAS；BPMN `VersionEQ` 乐观锁 + 幂等键（:896）；变更 `UpdateStatusCAS`+`SubmitApprovalRecordTx` 事务幂等 | 无 P0/P1 |
+| AI ExecuteTool / 委托权限 | `handlers/ai/handler.go:60` 写工具走审批流；ExecuteTool RBAC+审批 CAS + 策略指纹复核在位 | 无新缺口 |
+| 基础设施故障伪装 | Login `ErrAuthInfrastructure` 503（`common/service.go`）在 `service.go:104-125` 在位 | 无新缺口 |
+| 同一动作多写入口对称性 | 工单四条写入口收敛 `applyUpdate`；变更动词式流转 + CAS | 无新缺口 |
+| 初始化/升级幂等 | seeder `checksum`/`fencing_token`/`ON CONFLICT`（`pkg/seeder/industrial_template.go`）在位 | 无新缺口 |
+| 读面富化租户边界 | 富化家族第 1–15 例均已修/在途；守卫例外清单剩余 `User.Get` 均为认证身份上下文（auth `SwitchTenant`/`GetUserTenants`/`LoadUserTenant`）或写审计留痕（BPMN actor 全取 `BPMNUserIDContextKey`）；全仓 `IDIn` 用户反查逐条核对均带 `TenantID`/`TenantIDEQ`；BPMN compensation `ActorUserID` 写审计不回显 API | 无干净未认领 P0/P1 |
+| Ent 工程化 / 迁移 | Ent drift check success；迁移 SQL 手写，无 generate 漂移 | 无新缺口 |
+| 前端权限一致性 | 无本轮业务变更，沿用 §42/§43 结论 | 无新缺口 |
+| 商业化场景 E2E | 场景 A–L 需 prod 重建+部署授权 | NOT_RUN（非缺陷） |
+
+- **结论**：业务 P0=0、交付级 P0=0，无干净未认领 P0/P1。读面富化家族（第 1–15 例）已覆盖全部历史裸主键反查路径，剩余例外均为认证/审计上下文或已收窄。按 r101/r122/r128/r134/r147 判据，不因任务书措辞虚构 P0。
+
+### 44.2 本轮选择：解除 #371（QA-0382 P1 安全修复）的合并冲突
+- **为何是最高商业交付价值**：#371 是真实 P1 安全修复（团队成员富化跨租身份泄漏，第 15 例），代码完整、28 项 CI 全绿、base=main，但因 #370 合入后 docs/TSV 段末同锚点冲突转为 `CONFLICTING`——人工审批也无法合并。交付瓶颈是流程不是缺功能，解除冲突让一个已验证的安全修复恢复 `MERGEABLE` 是本轮唯一可落地的交付增量。
+- **冲突性质（纯机械，无语义冲突）**：
+  - `docs/audit/product-audit.md`：#370 与 #371 各自追加 §42（BPMN / 团队），同号段末冲突 → 保留双方，main §42 在前、PR 顺延 §43。
+  - `docs/quality/defect-backlog.md`：main QA-0381 + PR QA-0382，自动合并保留双方。
+  - `user_enrichment_exceptions.tsv`：main（#370）retire 2 条 BPMN 指纹，#371 更新 3 条团队指纹（2 指纹 + 1 行号），自动合并双方生效。
+  - `docs/quality/test-coverage-matrix.md`、BPMN 代码/测试、新 fragment：`origin/main` 快进合入，无冲突。
+- **操作**：在 r146 干净 worktree 上 `git merge origin/main`（生成 merge commit，非 force-push、非历史改写）；按「保留双方 + 顺延编号」解 §42/§43；`git diff --cached --check` 净后提交 merge commit `274d72df2`。
+
+### 44.3 验证矩阵
+| 项 | 命令 | 结果 |
+|:--|:--|:--|
+| 富化守卫 | `go test ./internal/layering -run TestReadFaceEnrichment -count=1` | PASS（TSV 双方指纹生效后守卫一致） |
+| QA-0382 回归 | `go test ./handlers/common -run TestTeamMemberProjectionDoesNotLeakForeignTenantUsers -count=1` | PASS |
+| 受影响全套件 | `go test ./handlers/common ./internal/layering ./service/bpmn ./internal/services -count=1` | 见日报（后台运行） |
+| 冲突残留 | `git diff --cached --check` + grep 冲突标记 | 0 |
+| 真实 PG / Playwright / 部署 | — | NOT_RUN（零业务代码变更、未部署） |
+
+### 44.4 交付与未闭合
+- 本轮零业务代码/schema/迁移/路由/权限码/API/前端变更；仅解除 #371 合并冲突（audit §42/§43 + backlog + TSV + 既有 merge 内容）+ 本审计 §44。未合并 PR、未部署、未打 tag、未迁移。
+- 回滚点 `a4c5d570c`；#371 合入 merge commit 后应恢复 `MERGEABLE`（BLOCKED 仅因禁自批）。
+- **安全检查**：未触碰凭据/secrets；暂存区敏感扫描 0；`git diff --check` 净。
+- **数据库兼容性**：零 schema/迁移变更，无兼容性问题。
+- 未闭合/下一轮：①#371/#372 人工审批（唯一交付瓶颈仍是审批非缺功能）；② QA-0341/0353 产品拍板；③ 场景 A–L E2E 需 prod 重建+部署授权；④ 建议把 O2M 裸边（`WithUsers`/`WithMembers`/`QueryMembers`）与 `IDIn` 批量反查纳入富化守卫检测面（家族已 15 例同源复发，本轮不扩面避免与在途守卫改动冲突）。
 ## 45. V7.2 收敛专项 r149：P0-A 超管权限数量列显示 0（基准 `origin/main@a4c5d570c`，2026-12-21）
 
 ### 45.1 专项背景与审计基准

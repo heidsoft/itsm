@@ -1,9 +1,9 @@
 # QA-0374: historical review debt only. Remove each row with its fix.
 # location function method fingerprint	owner	reason
 handlers/auth/service.go:70:35 *Service.SwitchTenant Get c69f27777bf491f8fe44dcf3	auth	切租前解析登录主体，需保留独立成员校验
-handlers/common/repository_impl.go:435:3 *EntRepository.teamOfUser WithUsers ac16979ec7c092bf861920a6	common	团队成员投影及租户成员发现，需核对成员表与主体授权
-handlers/common/repository_impl.go:529:3 *EntRepository.GetTeam WithUsers 1cd3ca72d341903688458322	common	团队成员投影及租户成员发现，需核对成员表与主体授权
-handlers/common/repository_impl.go:561:3 *EntRepository.ListTeams WithUsers e0ee89f4f68e70742682b759	common	团队成员投影及租户成员发现，需核对成员表与主体授权
+handlers/common/repository_impl.go:438:3 *EntRepository.teamOfUser WithUsers ac16979ec7c092bf861920a6	common	团队成员投影及租户成员发现，需核对成员表与主体授权
+handlers/common/repository_impl.go:532:3 *EntRepository.GetTeam WithUsers 581496e9f074a16667dcf78e	common	QA-0382: withTeamMembers(tenantID) 已叠加 user.TenantID 收窄、查不到留空；守卫不识别 helper 函数传参形式故仍登记
+handlers/common/repository_impl.go:564:3 *EntRepository.ListTeams WithUsers 05de9fff6e7aec6c62b4bd77	common	QA-0382: withTeamMembers(tenantID) 已叠加 user.TenantID 收窄、查不到留空；守卫不识别 helper 函数传参形式故仍登记
 handlers/common/service.go:356:29 *Service.GetUserTenants Get c69f27777bf491f8fe44dcf3	common	团队成员投影及租户成员发现，需核对成员表与主体授权
 handlers/group/service.go:75:3 *GroupService.ListGroups WithMembers 863f2f7e7cccaa2d37000d67	group	QA-0380: Select(ID) 投影仅计数用，已叠加 user.TenantID(req.TenantID) 收窄，不回显身份；守卫不识别 Select+Where 双语句组合
 handlers/msp/allocation_service_impl.go:335:3 *MSPAllocationService.ListHistory WithMspUser 732e9f33876b0f6701fe6d76	msp	委派关系展示 MSP 主体，须核对授权范围
