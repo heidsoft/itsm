@@ -391,9 +391,12 @@ func (r *EntRepository) DeleteDepartment(ctx context.Context, id int, tenantID i
 
 // withTeamMembers 让团队查询一次性带回成员投影。列清单必须显式：整行加载会把
 // password_hash 之类的字段带进进程，而接口只需要 id/username/name/email。
-func withTeamMembers() func(*ent.UserQuery) {
+// members 是 users.team_users 单向外键（无租户约束），历史脏数据可能让本租团队
+// 指向他租用户；富化查询必须按团队所属租户收窄，查不到即留空（QA-0382）。
+func withTeamMembers(tenantID int) func(*ent.UserQuery) {
 	return func(q *ent.UserQuery) {
-		q.Select(user.FieldID, user.FieldUsername, user.FieldName, user.FieldEmail).
+		q.Where(user.TenantID(tenantID)).
+			Select(user.FieldID, user.FieldUsername, user.FieldName, user.FieldEmail).
 			Order(ent.Asc(user.FieldUsername))
 	}
 }
@@ -526,7 +529,7 @@ func (r *EntRepository) CreateTeam(ctx context.Context, t *Team) (*Team, error) 
 func (r *EntRepository) GetTeam(ctx context.Context, id int, tenantID int) (*Team, error) {
 	e, err := r.client.Team.Query().
 		Where(team.ID(id), team.TenantID(tenantID), team.DeletedAtIsNil()).
-		WithUsers(withTeamMembers()).
+		WithUsers(withTeamMembers(tenantID)).
 		Only(ctx)
 	if err != nil {
 		if ent.IsNotFound(err) {
@@ -558,7 +561,7 @@ func (r *EntRepository) ListTeams(ctx context.Context, tenantID int, page int, p
 	}
 	es, err := query.
 		Order(ent.Asc(team.FieldID)).
-		WithUsers(withTeamMembers()).
+		WithUsers(withTeamMembers(tenantID)).
 		Offset((page - 1) * pageSize).
 		Limit(pageSize).
 		All(ctx)
