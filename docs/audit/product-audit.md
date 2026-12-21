@@ -1918,3 +1918,72 @@ r162 §52 将 r161 遗留候选①「知识文章发布」判为**排除**，理
 
 - 代码：`itsm-backend/handlers/knowledge/repository_impl.go`（+1 谓词行 +5 注释）；测试：`published_version_pointer_test.go`（+1 拦截器 +2 用例）；文档：本 §53、`defect-backlog.md` QA-0394、Changie 分片 `cl-20261222-27606466.yaml`。
 - 未闭合：另 4 组 r161 遗留候选（资产 / CMDB 保存视图 / 变更 PIR / OnCall）按「一轮一切片」留待后续，且**须按本轮判据回源码逐条核验 r162 的排除理由**（r162 对知识文章的排除即因只查了一条路径）；在途 5 PR 人工审批（瓶颈仍是审批非缺功能）；真实 PG 并发复验与 Playwright E2E 需部署授权。
+---
+
+## 54. 全量现状审计 + P0/P1 清单与依赖关系核验（V7.8 r147 · 自动化触发，基准 `origin/main@cace9007c`，2026-12-21 14:0x）
+
+### 54.1 审计范围与方法
+本轮为自动化触发的全量现状审计，遵循 Inspect → Reproduce → Design → Implement → Test → Review → Report 循环。基准 `origin/main = cace9007c007601f663119a2bedbec8c5fa78560`（本地主树 `1c23e2e56` 落后 36 提交，含他人 WIP，全程只读未碰；所有核验一律 `git show origin/main:<path>` 或 `git grep ... origin/main`，不读工作树）。隔离树 `.worktrees/r147-audit-20261221`，账本 `2026-12-21-r147-audit`。开工开放 PR 2（#370 QA-0381、#371 QA-0382，均 OPEN/MERGEABLE/BLOCKED 禁自批）、Issue 0。
+
+方法：九方向回源码独立核验（不照搬历史结论、不凭命名推断功能），并对守卫例外清单（QA-0374）中每一处「待验证」候选逐条判定是否为可复现的真实越权。用户任务书措辞要求「选一个 P0 修复」，但按 r101/r122/r128/r134 判据——**不得为满足任务虚构 P0**；无干净未认领缺陷时不制造代码改动。
+
+### 54.2 交付级 P0 核验（main CI 终态）
+对 `cace9007c` 的 check-runs 逐项取证（GitHub API 实读，非 PR 标题/head）：
+
+| 结论 | 检查项 |
+|:--|:--|
+| success（27 项） | Lint / Build / Test / Frontend / API Contract Check / API Field Naming Check / Backend Route Registration Check / Build documentation / Dependency Review / Deploy GitHub Pages / Docs Gate (C.6 hard) / Script Guard Tests / Engineering Contract Guard / Ent generated code drift / Fresh install · empty volume / GA Gate · Approved / Go Vulnerability Check / NPM Security Audit / pnpm Lockfile Guard / Real PostgreSQL integration guards / Secret Detection / Source/Test Coverage Guard / Swagger Docs Freshness / Trivy Gate (High and Critical) / Trivy Vulnerability Report / Version Truth 等 |
+| skipped（1 项，正常） | Go Security Scan（非 required，配置性跳过） |
+
+**FAIL = 0 → 交付级 P0 = 0。** 历史 §22/§23/§34/§36/§37 反复记载的「main 双红 / ga-gate 红点」已在 #324/#354 合并后闭环（§38 取证）。「PR head 绿 ≠ main 绿」判据继续成立，本轮以 main 终态为准。
+
+### 54.3 业务 P0 核验（九方向源码回读）
+| 方向 | 真实代码事实（origin/main） | 结论 |
+|:--|:--|:--|
+| 前后端目录与模块边界 | 新逻辑落 `handlers/<domain>/`，`internal/layering/` 棘轮守卫在（C.6.4 产物面 388） | 无 P0 |
+| Ent/Schema/Migration/Seed 职责 | 迁移 SQL 手写；seeder checksum/fencing_token/ON CONFLICT 幂等（§38 复核） | 无新缺口 |
+| Next.js 路由/API Client/权限 | 无本轮业务变更，沿用 §40 结论 | 无新缺口 |
+| 工单与工作流状态机 | `Update → applyUpdate → TxTicketLifecycleUpdater` 同事务收敛；`PUT /tickets/:id/status` 终态与 `CloseTicket` 同路径；`AcceptTicket` version+status+tenant CAS + first_response_at 幂等 | 无 P0 |
+| 租户/组织/用户/角色/菜单 | 主角色 ctx + 权限码 handler 层判定；菜单单一真源 | 无新缺口 |
+| CMDB 统一配置模型 | `business_service`/`application_environment`/`deployment`/`runtime_instance`/`industrial_equipment` 类型 + 属性模板已在 `pkg/seeder/manifest_definitions.go` 落地；CI 走 `dto.CreateCIRequest`（ciTypeId 动态） | 无 P0（增强项另列） |
+| 系统初始化/升级 | 空库 Fresh install check success；基线数据幂等（§38） | 无新缺口 |
+| 自动化测试/CI/部署 | 见 §54.2，全绿 | 无 P0 |
+| AI Agent/LLM/工具/审计 | `bpmnAI.POST(/generate)` 带 `RequirePermission("workflow","write")`；ExecuteTool RBAC+审批 CAS（§37/§40 复核在位） | 无新缺口 |
+
+### 54.4 守卫例外清单候选逐条排除（本轮核心增量）
+QA-0374 读面富化守卫例外清单（`internal/layering/testdata/user_enrichment_exceptions.tsv`）中标注「待验证/待核对」的条目，是本族历史缺陷的金矿（第 11–15 例均由此发现）。本轮对剩余候选逐条独立判定：
+
+| 候选（清单位置） | 源码判定 | 结论 |
+|:--|:--|:--|
+| MSP `WithMspUser`（allocation_service_impl.go:335/386） | 委派关系展示 MSP 主体；MSP operator/customer tenant 是设计内的跨租户语义，且 `allocationDTOFromEdges` 只取 Name 与 customerTenantID，属授权范围内的委派展示 | 设计内，非泄漏 |
+| BPMN 审计留痕 `User.Get`（compensation.go:187/471、executor.go:150/450/548、lifecycle.go:385） | actorID 一律取 `ctx.Value(bpmn.BPMNUserIDContextKey)`（认证操作人本人）或 `req.ActorUserID`（本人），反查 Name 仅填审计 UserName 字段；无跨主体输入 | 非泄漏 |
+| `GetAssignRecommendations` 裸 `User.Get`（ticket_assignment_smart_service.go:205） | `availableUsers` 来自 `getAvailableUsers`，其查询已 `user.TenantIDEQ(req.TenantID)` + `ActiveEQ(true)`；req.TenantID 经 getTicket 同租户校验。裸 Get 是本租富化 | 非泄漏 |
+| `CanUserAccessTicket` 裸 `User.Get`（ticket_workflow_service.go:1472） | 仅测试调用（`git grep` 全仓仅 `_test.go`），无生产入口；工单侧 `getTicket(ticketID, tenantID)` 已收窄 | 死代码，非 live |
+| `TicketCoreService.validateAssignee` 缺 ActiveEQ（ticket_core_service.go:521） | `TicketCoreService` 全仓仅自身文件定义/调用，无 router/handler 装配；change/problem 域同名函数带在职校验 | 死代码，非 live |
+| `TicketAssignmentService.AssignTickets`（:584） | 仅测试调用，live 走 `handlers/ticket/service.go:799` | 死代码，非 live |
+| 通知三处 `User.Get`（ticket_notification_service.go:160/752/794） | 历史已随 #357 清退；清单标注「违规邮件随 #357 清退」 | 已处置 |
+| group/common/bpmn-resolver 三族 | 已由 #369（r144）/#371（r146）/#370（r145）修复或在途 | 已修/在途 |
+
+**本轮无干净未认领的可复现越权。** 守卫盲区（O2M 裸边 `WithMembers`/`QueryMembers`、`IDIn` 批量反查）已在 §41/§42 建议纳入检测面，本轮不扩面以免与在途守卫改动冲突。
+
+### 54.5 P0/P1 清单与修复依赖关系
+- **P0（业务）= 0；P0（交付级）= 0。** 无干净未认领 P0。
+- **P1（干净未认领、可复现）= 0。** 富化泄漏家族第 1–15 例（QA-0352/0366/0368/0370/0373/0375/0377/0378/0379/0380/0381/0382 等）已全部修复或在途 PR。
+- **P2 增强方向（路线图，非缺陷，不虚构为 P1）**：①排班独立建模（DutyRoster/OnCallSchedule/EscalationPolicy 无独立 ent schema）；②AI Pipeline 完整 Execution Trace / Tool Allowlist / HITL 编排；③商业化场景二/三 E2E 需真实 WMS/MES 接口或模拟适配器。均需产品拍板或部署授权，非本轮可做切片。
+- **依赖关系**：唯一交付瓶颈是**人工审批**——#370/#371 待审（BLOCKED 仅因禁自批），合并后 main 需复核 CI 终态；QA-0341（首单自动分配）/QA-0353（幂等键语义）待产品决策；场景 A–L E2E 需 prod 重建+授权。
+
+### 54.6 证据链与验证矩阵
+| 项 | 命令/证据 | 结果 |
+|:--|:--|:--|
+| 交付级 P0 | `gh api repos/heidsoft/itsm/commits/cace9007c/check-runs` | 27 success / 1 skipped / 0 FAIL |
+| 基线真实性 | `git fetch origin` + `git rev-parse origin/main` + `git rev-list --count HEAD..origin/main` | origin/main=cace9007c；主树落后 36 |
+| 状态机/AI 权限 | `git show origin/main:handlers/ticket/service.go`（applyUpdate 收敛）、`handlers/bpmn/ai_generator.go`（RequirePermission） | 在位 |
+| 守卫候选排除 | `git grep ... origin/main`（CanUserAccessTicket/TicketCoreService/AssignTickets 调用点）、`git show origin/main:...`（各富化点） | 全部排除 |
+| CMDB/SLA 落地 | `git show origin/main:pkg/seeder/manifest_definitions.go`、`git grep LoadTenantLocation/ExcludeHolidays` | 在位 |
+| 真实 PG / Playwright | 本轮零业务变更、未部署 | NOT_RUN（非缺陷） |
+
+### 54.7 未解决问题与下一轮建议
+1. **#370/#371 人工审批**（唯一交付瓶颈，瓶颈是审批不是缺功能）；合并后最新 main 复核 required checks + GA Gate 终态。
+2. QA-0341/0353 产品拍板；场景 A–L E2E 需 prod 重建+部署授权。
+3. 建议把 O2M 裸边（`WithMembers`/`QueryMembers`/`WithUsers`）与 `IDIn` 批量反查纳入 `TestReadFaceEnrichment` 守卫检测面（本轮不扩面；由在途守卫改动收口后评估）。
+4. 本轮零业务代码/schema/路由/权限码/API/前端变更；产物仅本审计 §54 + fragment。回滚点 `cace9007c`。
