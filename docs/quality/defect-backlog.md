@@ -19,6 +19,18 @@
 > §r130 与 PR #344 的 §r131，以及 main 的 r126 节。三个 PR 的共有节逐字相同
 > （交叉验证：共有节内容差异为 0），恢复内容不引入任何新结论。
 
+## QA-0381 — BPMN 候选审批组跨租成员泄漏（P1，P0-01 工作流待办归属 + P0-04 租户隔离）
+
+- **严重程度**：P1（流程可发布、任务可创建，但候选审批人可落到他租账号；不直接篡改工单状态，故非 P0）。
+- **影响范围**：`GroupResolver.ExpandGroupsToUsers` 的全部消费方——BPMN 任务实例化写入 `candidate_users`（`bpmn_process_executor.go:1219`）、审批链求值（`approval_chain_evaluation.go:324`）、审批服务（`approval_service.go:661`）、工单工作流（`ticket_workflow_service.go:1670`）；发布期就绪判定 `approversForGroupName` 同口径。
+- **复现步骤**：① 建租户 A/B 及各自用户；② 在 A 下建审批组，把 B 的活跃用户挂进该组 M2M（模拟历史脏边/误配）；③ 用 A 租户调用 `ExpandGroupsToUsers(ctx, tenantA, "approvers-qa0381")` → 修复前 `userIDs=[A,B]`、用户名 CSV 回显 `STRANGER-B`；④ 同一组在发布期被判「可发布」，与运行时不应分派他租用户的事实不对称。
+- **根因**：`Group.Query().Where(group.TenantID(tenantID))` 正确，但 `WithMembers()` 只加载 M2M 关联用户，不带租户谓词；`ActiveGroupMembers` 只过滤 `Active`，不校验 `TenantID`。守卫例外清单（QA-0374）曾把这两处登记为「待验证实例租户边界」。与 QA-0380（组成员读面泄漏）是同一条边的**不同消费点**：QA-0380 修展示，本项修工作流候选解析。
+- **涉及代码**：`itsm-backend/service/bpmn/bpmn_group_resolver.go`、`itsm-backend/internal/services/bpmn_process_definition_service.go`；回归在 `service/bpmn/group_resolver_tenant_test.go`（新增）与既有 `internal/services/bpmn_publish_approval_readiness_test.go`（并入，C.6.4 388 不变）；守卫例外清单 2 进 0 出。零 schema/迁移/路由/权限码/API 契约/前端变更。
+- **修复**：两处 `WithMembers()` 改为 `WithMembers(func(q *ent.UserQuery){ q.Where(user.TenantIDEQ(tenantID)) })`，谓词随 request 租户下推到 SQL；查不到即视为本租无成员，保留 fail-closed 诊断，不回退裸主键。
+- **回归用例**：`TestExpandGroupsToUsersTenantScope`（他租 ID/用户名不出现在候选 + 本租成员正控制）、`TestPublishApprovalReadiness_CrossTenantMemberNotApprover`（混杂组可发布且只有他租成员时不可发布 + 诊断文案）。
+- **验收证据**：红前置两例精确红（`[]int{1,2} should not contain 2`；`Should be false` / reason 空）；两路反向注入（分别中和一处谓词，`MATCH_COUNT=1` 可编译）各自精确红且另一例仍绿；`cp`+`cmp` 两次逐字恢复 BYTE_IDENTICAL；守卫 `go test ./internal/layering -run TestReadFaceEnrichment` PASS（retire 2 条旧指纹后棘轮仍绿）。命令与结果见测试矩阵 r145 节。
+- **未闭合**：两租户 IDOR 全矩阵、真实 PG 并发、Playwright E2E 未执行；Gate 4 仅补工作流候选解析与发布判定两处单点。存量脏成员只读检查尚未对生产环境执行。
+
 ## QA-0377 — 自动化规则创建人跨租户引用（P1）
 
 - 复现与根因：租户 A 的规则引用租户 B 的用户。单列外键不保证租户一致，旧查询可返回 B 的身份，创建也未验证归属。

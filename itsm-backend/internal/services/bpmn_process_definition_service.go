@@ -644,7 +644,8 @@ func splitApprovalCSVTokens(s string) []string {
 func approversForGroupName(ctx context.Context, client *ent.Client, tenantID int, name string) (bool, string, error) {
 	groups, err := client.Group.Query().
 		Where(group.TenantID(tenantID), group.Name(name)).
-		WithMembers().
+		// 与运行时 ExpandGroupsToUsers 同口径：成员必须同租（QA-0381）。
+		WithMembers(func(q *ent.UserQuery) { q.Where(user.TenantIDEQ(tenantID)) }).
 		All(ctx)
 	if err != nil {
 		return false, "", fmt.Errorf("查询审批组 %s 失败: %w", name, err)

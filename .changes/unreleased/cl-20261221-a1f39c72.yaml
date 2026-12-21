@@ -1,0 +1,11 @@
+kind: Security
+body: |-
+    修复 BPMN 候选审批组跨租户成员泄漏：审批组按租户过滤，但成员关系是无租户约束的 M2M，历史跨租脏成员会被展开为工作流候选审批人，写入 userTask 的 candidate_users，并与发布期审批就绪判定口径不一致。现将组租户谓词下推到成员加载，两处均只解析本租活跃成员；他租成员不再成为候选审批人，发布期如实提示无可用成员。
+time: 2026-12-21T10:25:00+08:00
+custom:
+    Breaking: "false"
+    Domain: "security"
+    ID: "cl-20261221-a1f39c72"
+    PR: "#370"
+    QA: "QA-0381"
+    Upgrade: ""
