@@ -1,0 +1,11 @@
+kind: Security
+body: |-
+    修复 user_roles M2M 关联加载未做租户收窄的两处越权：用户列表的 WithRoles 会把历史脏边指向的他租角色 ID 与名称回显到编辑表单；BPMN 引擎 userRolesInTenant 会把他租角色码并入「租户内角色集合」，命中 auto_approve_roles 时以系统身份自动通过审批。两处均叠加当前租户谓词（查不到留空），不动后端授权模型与数据模型。
+time: 2026-12-22T07:55:00+08:00
+custom:
+    Breaking: "false"
+    Domain: "security"
+    ID: "cl-20261222-a154c8e1"
+    PR: "#387"
+    QA: "QA-0387"
+    Upgrade: ""
