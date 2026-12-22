@@ -3,13 +3,17 @@ package bpmn
 import (
 	"context"
 	"encoding/json"
+	"fmt"
 	"net/http"
 	"net/http/httptest"
 	"strings"
+	"sync/atomic"
 	"testing"
+	"time"
 
 	"itsm-backend/dto"
 	"itsm-backend/ent"
+	"itsm-backend/ent/domainconfig"
 	"itsm-backend/ent/enttest"
 	"itsm-backend/internal/services"
 	"itsm-backend/middleware"
@@ -70,6 +74,29 @@ func seedDomainConfig(t *testing.T, client *ent.Client, tenantID, departmentID, 
 	require.NoError(t, err)
 }
 
+// 组织必须真实存在才会进入继承链：以下 helper 建真实 Department / Team 行。
+func seedDepartment(t *testing.T, client *ent.Client, tenantID int, name string) *ent.Department {
+	t.Helper()
+	dept, err := client.Department.Create().
+		SetName(name).
+		SetCode(name + "-code").
+		SetTenantID(tenantID).
+		Save(context.Background())
+	require.NoError(t, err)
+	return dept
+}
+
+func seedTeam(t *testing.T, client *ent.Client, tenantID int, name string) *ent.Team {
+	t.Helper()
+	teamRow, err := client.Team.Create().
+		SetName(name).
+		SetCode(name + "-code").
+		SetTenantID(tenantID).
+		Save(context.Background())
+	require.NoError(t, err)
+	return teamRow
+}
+
 // data 使用指针：响应在「未命中」时省略 data 字段（Response.Data 带 omitempty），
 // 指针形态能同时表达 absent 与 null 两种空结果。
 type effectiveEnvelope struct {
@@ -104,18 +131,19 @@ func TestGetEffectiveDomainConfig_HonorsCamelCaseDepartmentScope(t *testing.T) {
 	client := enttest.Open(t, "sqlite3", "file:dc_effective_dept?mode=memory&cache=shared&_fk=1")
 	defer client.Close()
 
+	dept := seedDepartment(t, client, 1, "研发部")
 	// 租户级基线 + 部门级覆盖：只有 departmentId 真正参与解析，
 	// 结果才会命中 department 层。
 	seedDomainConfig(t, client, 1, 0, 0, map[string]interface{}{"targetMinutes": float64(60)}, "override")
-	seedDomainConfig(t, client, 1, 5, 0, map[string]interface{}{"targetMinutes": float64(15)}, "override")
+	seedDomainConfig(t, client, 1, dept.ID, 0, map[string]interface{}{"targetMinutes": float64(15)}, "override")
 
 	r := newDomainConfigTestRouter(t, client, 1)
-	status, env := getEffective(t, r, "configType=sla_rule&configKey=response_time&departmentId=5")
+	status, env := getEffective(t, r, fmt.Sprintf("configType=sla_rule&configKey=response_time&departmentId=%d", dept.ID))
 
 	require.Equal(t, http.StatusOK, status)
 	assert.Equal(t, 0, env.Code)
 	require.NotNil(t, env.Data)
-	assert.Equal(t, "department:5", env.Data.Source)
+	assert.Equal(t, fmt.Sprintf("department:%d", dept.ID), env.Data.Source)
 	assert.Equal(t, float64(15), env.Data.Value["targetMinutes"])
 }
 
@@ -123,16 +151,18 @@ func TestGetEffectiveDomainConfig_HonorsCamelCaseTeamScope(t *testing.T) {
 	client := enttest.Open(t, "sqlite3", "file:dc_effective_team?mode=memory&cache=shared&_fk=1")
 	defer client.Close()
 
+	dept := seedDepartment(t, client, 1, "运维部")
+	teamRow := seedTeam(t, client, 1, "平台组")
 	seedDomainConfig(t, client, 1, 0, 0, map[string]interface{}{"targetMinutes": float64(60)}, "override")
-	seedDomainConfig(t, client, 1, 7, 3, map[string]interface{}{"targetMinutes": float64(5)}, "override")
+	seedDomainConfig(t, client, 1, dept.ID, teamRow.ID, map[string]interface{}{"targetMinutes": float64(5)}, "override")
 
 	r := newDomainConfigTestRouter(t, client, 1)
-	status, env := getEffective(t, r, "configType=sla_rule&configKey=response_time&departmentId=7&teamId=3")
+	status, env := getEffective(t, r, fmt.Sprintf("configType=sla_rule&configKey=response_time&departmentId=%d&teamId=%d", dept.ID, teamRow.ID))
 
 	require.Equal(t, http.StatusOK, status)
 	assert.Equal(t, 0, env.Code)
 	require.NotNil(t, env.Data)
-	assert.Equal(t, "team:3", env.Data.Source)
+	assert.Equal(t, fmt.Sprintf("team:%d", teamRow.ID), env.Data.Source)
 	assert.Equal(t, float64(5), env.Data.Value["targetMinutes"])
 }
 
@@ -163,11 +193,12 @@ func TestGetEffectiveDomainConfig_CrossTenantScopeFailsClosed(t *testing.T) {
 	client := enttest.Open(t, "sqlite3", "file:dc_effective_tenant?mode=memory&cache=shared&_fk=1")
 	defer client.Close()
 
-	// 仅租户 2 存在部门 5 的配置；租户 1 使用相同 departmentId 不得读到。
-	seedDomainConfig(t, client, 2, 5, 0, map[string]interface{}{"targetMinutes": float64(15)}, "override")
+	// 仅租户 2 存在该部门的配置；租户 1 传入同一个 departmentId 不得读到。
+	deptB := seedDepartment(t, client, 2, "他租部门")
+	seedDomainConfig(t, client, 2, deptB.ID, 0, map[string]interface{}{"targetMinutes": float64(15)}, "override")
 
 	r := newDomainConfigTestRouter(t, client, 1)
-	status, env := getEffective(t, r, "configType=sla_rule&configKey=response_time&departmentId=5")
+	status, env := getEffective(t, r, fmt.Sprintf("configType=sla_rule&configKey=response_time&departmentId=%d", deptB.ID))
 
 	require.Equal(t, http.StatusOK, status)
 	assert.Equal(t, 0, env.Code)
@@ -209,15 +240,16 @@ func TestGetEffectiveDomainConfig_ExtendDeepMergesNestedObjects(t *testing.T) {
 	client := enttest.Open(t, "sqlite3", "file:dc_extend_nested?mode=memory&cache=shared&_fk=1")
 	defer client.Close()
 
+	dept := seedDepartment(t, client, 1, "研发部")
 	seedDomainConfig(t, client, 1, 0, 0,
 		map[string]interface{}{"sla": map[string]interface{}{"firstResponse": float64(30), "resolution": float64(240)}},
 		dto.InheritModeOverride)
-	seedDomainConfig(t, client, 1, 5, 0,
+	seedDomainConfig(t, client, 1, dept.ID, 0,
 		map[string]interface{}{"sla": map[string]interface{}{"resolution": float64(60)}},
 		dto.InheritModeExtend)
 
 	r := newDomainConfigTestRouter(t, client, 1)
-	status, env := getEffective(t, r, "configType=sla_rule&configKey=response_time&departmentId=5")
+	status, env := getEffective(t, r, fmt.Sprintf("configType=sla_rule&configKey=response_time&departmentId=%d", dept.ID))
 
 	require.Equal(t, http.StatusOK, status)
 	require.NotNil(t, env.Data)
@@ -225,4 +257,206 @@ func TestGetEffectiveDomainConfig_ExtendDeepMergesNestedObjects(t *testing.T) {
 	require.True(t, ok, "nested sla object must survive the merge: %#v", env.Data.Value)
 	assert.Equal(t, float64(30), merged["firstResponse"])
 	assert.Equal(t, float64(60), merged["resolution"])
+}
+
+// 写入口必须校验组织归属：跨租户 / 不存在 / 已软删的部门与团队不得写入配置，
+// 否则这些组织 id 会进入继承链被后续解析命中。
+func TestSetDomainConfig_RejectsForeignOrMissingOrgScope(t *testing.T) {
+	client := enttest.Open(t, "sqlite3", "file:dc_write_org_scope?mode=memory&cache=shared&_fk=1")
+	defer client.Close()
+
+	deptA := seedDepartment(t, client, 1, "租户A部门")
+	teamA := seedTeam(t, client, 1, "租户A团队")
+	deptB := seedDepartment(t, client, 2, "租户B部门")
+	teamB := seedTeam(t, client, 2, "租户B团队")
+	deletedDept := seedDepartment(t, client, 1, "已删除部门")
+	require.NoError(t, client.Department.UpdateOneID(deletedDept.ID).SetDeletedAt(time.Now()).Exec(context.Background()))
+
+	r := newDomainConfigTestRouter(t, client, 1)
+
+	cases := []struct {
+		name    string
+		body    string
+		wantMsg string
+	}{
+		{
+			name:    "跨租户部门",
+			body:    fmt.Sprintf(`{"configType":"sla_rule","configKey":"k_cross_dept","configValue":{"x":1},"departmentId":%d}`, deptB.ID),
+			wantMsg: "部门不存在或不属于当前租户",
+		},
+		{
+			name:    "跨租户团队",
+			body:    fmt.Sprintf(`{"configType":"sla_rule","configKey":"k_cross_team","configValue":{"x":1},"teamId":%d}`, teamB.ID),
+			wantMsg: "团队不存在或不属于当前租户",
+		},
+		{
+			name:    "不存在部门",
+			body:    `{"configType":"sla_rule","configKey":"k_missing_dept","configValue":{"x":1},"departmentId":99999}`,
+			wantMsg: "部门不存在或不属于当前租户",
+		},
+		{
+			name:    "不存在团队",
+			body:    `{"configType":"sla_rule","configKey":"k_missing_team","configValue":{"x":1},"teamId":99999}`,
+			wantMsg: "团队不存在或不属于当前租户",
+		},
+		{
+			name:    "已软删部门",
+			body:    fmt.Sprintf(`{"configType":"sla_rule","configKey":"k_deleted_dept","configValue":{"x":1},"departmentId":%d}`, deletedDept.ID),
+			wantMsg: "部门不存在或不属于当前租户",
+		},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			status, env := postDomainConfig(t, r, tc.body)
+			assert.Equal(t, http.StatusBadRequest, status)
+			assert.Equal(t, float64(4000), env["code"])
+			assert.Contains(t, env["message"], tc.wantMsg)
+		})
+	}
+
+	count, err := client.DomainConfig.Query().Count(context.Background())
+	require.NoError(t, err)
+	assert.Equal(t, 0, count, "被拒绝的配置不得落库")
+
+	// 正控制：本租户真实组织可以保存并解析到团队层级。
+	status, env := postDomainConfig(t, r, fmt.Sprintf(
+		`{"configType":"sla_rule","configKey":"response_time","configValue":{"targetMinutes":5},"departmentId":%d,"teamId":%d}`,
+		deptA.ID, teamA.ID))
+	require.Equal(t, http.StatusOK, status, "%v", env)
+
+	code, resolved := getEffective(t, r, fmt.Sprintf(
+		"configType=sla_rule&configKey=response_time&departmentId=%d&teamId=%d", deptA.ID, teamA.ID))
+	require.Equal(t, http.StatusOK, code)
+	require.NotNil(t, resolved.Data)
+	assert.Equal(t, fmt.Sprintf("team:%d", teamA.ID), resolved.Data.Source)
+}
+
+// 历史脏配置（绕过写入口或跨租遗留）引用了跨租/不存在的组织时，
+// 这些组织不得进入继承链，其配置也不得被解析命中。
+func TestGetEffectiveDomainConfig_ExcludesForeignOrMissingOrgFromChain(t *testing.T) {
+	client := enttest.Open(t, "sqlite3", "file:dc_chain_org_scope?mode=memory&cache=shared&_fk=1")
+	defer client.Close()
+
+	deptB := seedDepartment(t, client, 2, "租户B部门")
+	teamB := seedTeam(t, client, 2, "租户B团队")
+	// 租户 1 的配置分别绑定租户 2 的部门、租户 2 的团队、不存在的部门。
+	seedDomainConfig(t, client, 1, deptB.ID, 0, map[string]interface{}{"targetMinutes": float64(15)}, dto.InheritModeOverride)
+	seedDomainConfig(t, client, 1, 0, teamB.ID, map[string]interface{}{"targetMinutes": float64(5)}, dto.InheritModeOverride)
+	seedDomainConfig(t, client, 1, 99999, 0, map[string]interface{}{"targetMinutes": float64(7)}, dto.InheritModeOverride)
+
+	r := newDomainConfigTestRouter(t, client, 1)
+	for _, query := range []string{
+		fmt.Sprintf("configType=sla_rule&configKey=response_time&departmentId=%d", deptB.ID),
+		fmt.Sprintf("configType=sla_rule&configKey=response_time&teamId=%d", teamB.ID),
+		"configType=sla_rule&configKey=response_time&departmentId=99999",
+	} {
+		status, env := getEffective(t, r, query)
+		require.Equal(t, http.StatusOK, status)
+		assert.Nil(t, env.Data, "跨租户/不存在组织不得参与继承: %s", query)
+	}
+
+	// 正控制：本租户真实组织配置仍可解析。
+	deptA := seedDepartment(t, client, 1, "租户A部门")
+	teamA := seedTeam(t, client, 1, "租户A团队")
+	seedDomainConfig(t, client, 1, deptA.ID, teamA.ID, map[string]interface{}{"targetMinutes": float64(5)}, dto.InheritModeOverride)
+	status, env := getEffective(t, r, fmt.Sprintf(
+		"configType=sla_rule&configKey=response_time&departmentId=%d&teamId=%d", deptA.ID, teamA.ID))
+	require.Equal(t, http.StatusOK, status)
+	require.NotNil(t, env.Data)
+	assert.Equal(t, fmt.Sprintf("team:%d", teamA.ID), env.Data.Source)
+}
+
+// 并发写者在本事务读取版本之后推进了版本：SetConfig 必须基于最新版本重试，
+// 不能把旧快照的 version+1 写回（那会覆盖他人更新且版本不递增）。
+func TestSetConfig_ConcurrentVersionAdvanceRetriesInsteadOfOverwriting(t *testing.T) {
+	client := enttest.Open(t, "sqlite3", "file:dc_concurrent_version?mode=memory&cache=shared&_fk=1")
+	defer client.Close()
+	ctx := context.Background()
+
+	_, err := client.DomainConfig.Create().
+		SetConfigType("sla_rule").
+		SetConfigKey("response_time").
+		SetConfigValue(map[string]interface{}{"targetMinutes": float64(30)}).
+		SetInheritMode(dto.InheritModeOverride).
+		SetTenantID(1).
+		SetDepartmentID(0).
+		SetTeamID(0).
+		SetIsActive(true).
+		Save(ctx)
+	require.NoError(t, err)
+
+	var injected atomic.Bool
+	client.Intercept(ent.InterceptFunc(func(next ent.Querier) ent.Querier {
+		return ent.QuerierFunc(func(ctx context.Context, q ent.Query) (ent.Value, error) {
+			val, err := next.Query(ctx, q)
+			if _, ok := q.(*ent.DomainConfigQuery); ok && err == nil && injected.CompareAndSwap(false, true) {
+				// 在本次读取返回后、写回前，另一个并发写者提交了版本 2。
+				_, uerr := client.DomainConfig.Update().
+					Where(domainconfig.TenantIDEQ(1), domainconfig.ConfigKeyEQ("response_time")).
+					SetConfigValue(map[string]interface{}{"targetMinutes": float64(45)}).
+					SetVersion(2).
+					Save(ctx)
+				if uerr != nil {
+					t.Errorf("注入并发写失败: %v", uerr)
+				}
+			}
+			return val, err
+		})
+	}))
+
+	svc := service.NewConfigInheritanceService(client, zaptest.NewLogger(t).Sugar())
+	err = svc.SetConfig(ctx, 1, 0, 0, "sla_rule", "response_time",
+		map[string]interface{}{"targetMinutes": float64(60)}, dto.InheritModeOverride, "并发写")
+	require.NoError(t, err)
+
+	row, err := client.DomainConfig.Query().
+		Where(domainconfig.TenantIDEQ(1), domainconfig.ConfigKeyEQ("response_time")).
+		Only(ctx)
+	require.NoError(t, err)
+	assert.Equal(t, 3, row.Version, "并发写后版本必须递增到 3，不能丢更新")
+	assert.Equal(t, float64(60), row.ConfigValue["targetMinutes"])
+}
+
+// 两个并发请求同时走新增分支：唯一索引冲突后必须转为更新并成功，
+// 而不是把约束错误当成 500 抛给调用方。
+func TestSetConfig_ConcurrentCreateRetriesAsUpdate(t *testing.T) {
+	client := enttest.Open(t, "sqlite3", "file:dc_concurrent_create?mode=memory&cache=shared&_fk=1")
+	defer client.Close()
+	ctx := context.Background()
+
+	var injected atomic.Bool
+	client.Intercept(ent.InterceptFunc(func(next ent.Querier) ent.Querier {
+		return ent.QuerierFunc(func(ctx context.Context, q ent.Query) (ent.Value, error) {
+			val, err := next.Query(ctx, q)
+			if _, ok := q.(*ent.DomainConfigQuery); ok && injected.CompareAndSwap(false, true) {
+				// 读取返回 NotFound 之后、Create 之前，另一个并发写者创建了同作用域配置。
+				_, cerr := client.DomainConfig.Create().
+					SetConfigType("sla_rule").
+					SetConfigKey("response_time").
+					SetConfigValue(map[string]interface{}{"targetMinutes": float64(45)}).
+					SetInheritMode(dto.InheritModeOverride).
+					SetTenantID(1).
+					SetDepartmentID(0).
+					SetTeamID(0).
+					SetIsActive(true).
+					Save(ctx)
+				if cerr != nil {
+					t.Errorf("注入并发创建失败: %v", cerr)
+				}
+			}
+			return val, err
+		})
+	}))
+
+	svc := service.NewConfigInheritanceService(client, zaptest.NewLogger(t).Sugar())
+	err := svc.SetConfig(ctx, 1, 0, 0, "sla_rule", "response_time",
+		map[string]interface{}{"targetMinutes": float64(60)}, dto.InheritModeOverride, "并发创建")
+	require.NoError(t, err)
+
+	row, err := client.DomainConfig.Query().
+		Where(domainconfig.TenantIDEQ(1), domainconfig.ConfigKeyEQ("response_time")).
+		Only(ctx)
+	require.NoError(t, err)
+	assert.Equal(t, 2, row.Version, "并发创建后本次保存必须作为更新落到版本 2")
+	assert.Equal(t, float64(60), row.ConfigValue["targetMinutes"])
 }

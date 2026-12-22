@@ -104,3 +104,22 @@
 | 逐字恢复 | `cp` + `cmp` vs FIXED 备份（两文件各一次） | BYTE_IDENTICAL，`RESTORE_CMP=0` |
 | 静态棘轮 | `go test ./internal/layering -run TestReadFaceEnrichment -count=1 -v` | PASS：Scanner 18/18、Exceptions、ScanBoundary、Ratchet 全绿；例外清单 retire 2 条旧指纹后仍绿 |
 | 判据口径 | 真实 ent + SQLite 内存库，`enttest.Open(...&_fk=1)`；先落 tenants A/B 行再建用户（user.tenant_id 是必填 FK）；不复制业务逻辑、不改产品代码 | 未执行 Playwright / 真实 PG / 场景 A–G（无部署授权） |
+
+## r152 执行记录（QA-0385 配置继承组织作用域与并发版本 CAS）
+
+> 隔离树 `.worktrees/r152-config-inherit-scope`，基线 `origin/main@7df5c9312`（未合并、未部署）。
+
+| 判据 | 命令/口径 | 结果 |
+|:---|:---|:---:|
+| 判别用例（修复前） | `go test ./handlers/bpmn -run 'Test(SetDomainConfig_RejectsForeignOrMissingOrgScope\|GetEffectiveDomainConfig_ExcludesForeignOrMissingOrgFromChain\|SetConfig_ConcurrentVersionAdvanceRetriesInsteadOfOverwriting\|SetConfig_ConcurrentCreateRetriesAsUpdate)' -count=1 -v` | FAIL：5 子例 HTTP 200/0（应为 400/4000）；链测试命中他租/悬空组织（`department:<B>`/`team:<B>`/`department:99999`）；版本 `expected 3 actual 2`；并发创建返回唯一约束错误。4 个既有作用域用例正控制 PASS |
+| 判别用例（修复后） | 同命令 + 既有 8 例 | PASS 12/12（0.740s） |
+| 反向注入 A（中和写入口组织校验） | `validateOrgScope` 调用改为 `error(nil)`，`MATCH_COUNT=1` 可编译 | 仅 5 子例 FAIL，判别力独立 |
+| 反向注入 B1（中和团队存在校验） | `if teamExists` → `if teamExists \|\| true` | 仅团队跨租断言 FAIL（`source=team:<B>`） |
+| 反向注入 B2（部门恢复先入链后查存在） | 把 `append` 移回查询前 | 仅部门断言 FAIL（`department:<B>` / `department:99999`） |
+| 反向注入 C（去掉版本 CAS） | 移除 `VersionEQ(existing.Version)` | 仅并发版本用例 FAIL（版本 2），并发创建仍 PASS |
+| 反向注入 D（去掉唯一索引重试） | 删除 `ent.IsConstraintError` 分支 | 仅并发创建用例 FAIL，并发版本仍 PASS |
+| 逐字恢复 | `cp` + `cmp` vs FIXED 备份 | BYTE_IDENTICAL，sha256 `e16313bbed0f088ebface423017cdee6e859a0aeecb0c54211b9a09e5be6d55f` |
+| 包级回归 | `go test ./handlers/bpmn ./internal/layering ./internal/services -count=1` | PASS（3.286s / 3.432s / 100.436s） |
+| 静态门禁 | `bash scripts/static-gates/check-repo-go-quality.sh` | PASS（gofumpt v0.7.0 / vet / build 两模块） |
+| docs-gate | `CHANGELOG_BASE_REF=origin/main bash scripts/docs-gate/run-all.sh --strict` | PASS 9/9（amend 补 PR 号前后各一次） |
+| 真实 PG 并发 / Playwright / 部署 | — | NOT_RUN（零 schema/路由/前端变更；enttest SQLite + 确定性拦截器覆盖并发与 TOCTOU） |

@@ -1018,3 +1018,16 @@ fix(incident): keep business recovery confirmation retryable)
 - **修复**：`withTeamMembers(tenantID)` 叠加 `user.TenantID(tenantID)`，GetTeam/ListTeams 传参；查不到留空 fail-closed。零 schema/迁移/路由/权限码/API/前端。
 - **验证**：红前置精确红 → 绿后置 PASS → 反向验证（中和谓词为 `user.IDGT(0)`）精确红、恢复后 PASS → common/layering 全套件 PASS → 守卫例外清单 3 行同步（指纹取自守卫实际输出）。
 - **影响**：只外泄身份标签，不篡改数据、不越权操作；与 QA-0380/0381 同族第 15 例。建议把 O2M 裸边纳入守卫检测面（后续独立切片）。
+
+## QA-0385 — 配置继承未校验组织归属且并发保存覆盖版本（P1，P0-C 配置继承）
+
+- **状态**：FIXED（待 PR 人工审查；V7.12 r152，基准 `origin/main@7df5c9312`）。
+- **严重程度**：P1（P0-C「配置继承」：跨租户/不存在组织可进入继承链并让绑定其上的配置真实生效；并发保存丢更新且版本停滞）。
+- **影响范围**：`POST /api/v1/domain-configs`（`SetDomainConfig` → `ConfigInheritanceService.SetConfig`）与 `GET /api/v1/domain-configs/effective`（`GetEffectiveConfig`）。涉及 `itsm-backend/internal/services/config_inheritance_service.go` 的 `SetConfig` / `buildInheritanceChain` / `getDepartmentAncestors`。
+- **复现步骤**：① 建租户 A/B 的真实部门与团队（B 的部门/团队归 B）；② 以 A 身份 `POST /api/v1/domain-configs` 携带 B 的 `departmentId` 或 `teamId`（或 99999、或已软删部门 ID）→ 修复前返回 200「配置已保存」并落库；③ 以 A 身份 `GET /api/v1/domain-configs/effective?departmentId=<B 部门>` / `?teamId=<B 团队>` / `?departmentId=99999` → 修复前返回该配置，`source=department:<B 部门>` / `team:<B 团队>` / `department:99999`；④ 历史脏数据下同样命中。并发场景：两个写者读到同一版本 N 后先后保存 → 修复前后写者把版本写回 N+1 并覆盖前者值，版本不递增。
+- **根因**：`SetConfig` 对 `departmentId`/`teamId` 零校验直接落库；`buildInheritanceChain` 对 `teamId` 无条件入链，`getDepartmentAncestors` 先入链再查存在性（NotFound 仅 break，悬空 ID 留在链里），导致任何传入的部门/团队 ID 都能成为配置作用域；更新路径用 `UpdateOneID(existing.ID).SetVersion(existing.Version+1)` 的读后盲写，没有版本 CAS，也没有并发创建撞唯一索引后的重试。
+- **涉及代码**：仅 `itsm-backend/internal/services/config_inheritance_service.go`（新增 `validateOrgScope`、`configWriteMaxRetries`、`SetConfig` 乐观锁重试、继承链组织存在性校验）+ `itsm-backend/handlers/bpmn/domain_config_contract_test.go`（既有 fixture 改为真实部门/团队行 + 新增 4 个用例）。零 schema / 迁移 / 路由 / 权限码 / API 契约 / 前端变更；C.6.4 产物面 388 不变（测试并入既有文件）。
+- **修复**：写入口先校验 `departmentId`/`teamId` 归属当前租户且未软删（不存在/他租/已软删统一 400/4000 文案，防探测），非法 `inheritMode` 同样拒绝；解析链只纳入本租户真实存在且未软删的部门/团队（指定部门非法时团队层级一并跳过）；更新改为 `WHERE id AND tenant_id AND version` 的 CAS，影响 0 行则重读重试，创建撞唯一索引转更新，重试上限用尽返回 409 而非覆盖。
+- **回归用例**：`TestSetDomainConfig_RejectsForeignOrMissingOrgScope`（5 子例：跨租部门/跨租团队/不存在部门/不存在团队/已软删部门 → 400/4000 且 0 行落库；本租正控制保存并解析到团队层级）、`TestGetEffectiveDomainConfig_ExcludesForeignOrMissingOrgFromChain`（脏配置绑定他租部门/他租团队/不存在部门均返回 `data=null`；本租正控制命中）、`TestSetConfig_ConcurrentVersionAdvanceRetriesInsteadOfOverwriting`（ent Querier 拦截器在读后注入并发版本 2 → 最终版本 3 且值为本次写入）、`TestSetConfig_ConcurrentCreateRetriesAsUpdate`（注入并发创建 → 本次保存转为更新落到版本 2）。
+- **验收证据**：修复前精确红（5 子例 HTTP 200/0；链测试命中 `department:<B>`/`team:<B>`/`department:99999`；并发版本 `expected 3 actual 2`；并发创建返回唯一约束错误）；修复后定点 12/12 PASS；5 路反向注入（中和组织校验 / 中和团队存在校验 / 部门恢复先入链后查存在 / 去掉版本 CAS / 去掉唯一索引重试，均 `MATCH_COUNT=1` 可编译）各自只红对应用例；`cp`+`cmp` 逐字恢复 `BYTE_IDENTICAL`（sha256 `e16313bbed0f...`）；`go test ./handlers/bpmn ./internal/layering ./internal/services -count=1` 全 PASS；repo-go-gate（gofumpt v0.7.0/vet/build）PASS；docs-gate `--strict` 9/9。
+- **未闭合**：字段级来源解释（任务书 P0-C #5）、配置与真实业务消费者的绑定（工单流程/SLA/审批策略消费域配置）未在本切片；真实 PG 并发、Playwright E2E、场景 A–G 未执行。
