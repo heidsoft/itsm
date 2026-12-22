@@ -5,6 +5,6 @@ custom:
     Breaking: "false"
     Domain: security
     ID: cl-20261222-cbd57b35
-    PR: TBD
+    PR: "#393"
     QA: QA-0393
     Upgrade: ""
