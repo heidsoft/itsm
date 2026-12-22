@@ -1069,3 +1069,15 @@ fix(incident): keep business recovery confirmation retryable)
 - **修复**：`UpdateOneID(id)` / `DeleteOneID(id)` 均叠加 `Where(approvalchain.TenantIDEQ(tenantID))`；`ent.IsNotFound` 与读校验同口径返回「审批链不存在」（不泄漏存在性）。零 schema / 迁移 / 路由 / 权限码 / API 契约 / 前端变更；零新增 `internal/services` 文件（C.6.4 棘轮不变）。
 - **验收证据**：红前置 2/2 FAIL → 绿后置 2/2 PASS；两路反向验证（中和写谓词为恒真 `approvalchain.IDGT(0)` 保持可编译）各自精确红、另一条仍绿（判别力独立），`cp`+`cmp` 逐字恢复 BYTE_IDENTICAL、哨兵 0；`go test ./internal/services -run ApprovalChain` PASS、`./internal/layering` PASS、vet/gofmt 净、`gate-at-head` 0 FAIL/0 WARN（388/71/173 基线一致）。
 - **未闭合**：真实 PostgreSQL 并发复验与 Playwright E2E 未执行（无 DSN / 部署授权，明确 NOT_RUN）；QA-0384/#374 仍待人工审批合并（唯一交付瓶颈为审批非缺功能）。
+
+## QA-0392 — SSO 提供方写路径 TOCTOU 跨租越权 / OIDC 登录劫持（P1 安全红线，V8.1 r161 · 自动化触发）
+
+- **状态**：FIXED（待 PR 人工审查；基准 `origin/main@1a5931c9e`；未合并、未部署）。
+- **来源**：本轮九方向审计 + 独立审计代理交叉复核。按「同一业务动作的多条路径必须对称」横切 handlers 域写路径时发现；与 QA-0384(group)/QA-0389(approval_chain)/QA-0390(approval_workflow)/QA-0391(CI 边) 同根因模式、不同文件，`sso_provider_admin.go` 未被任何在途 PR 或活跃会话认领，为干净未认领缺陷。
+- **严重程度**：P1 安全红线（跨租户写越权 + 身份系统接管面，危害等同 P0）。
+- **影响范围**：`itsm-backend/handlers/auth/sso_provider_admin.go` 的 `UpdateProvider` / `DeleteProvider`；真实入口 `router/sso_routes.go:51-52`（`RequirePermission("sso","write")`）→ `handlers/auth/sso_handler.go:286-298/318-330`。
+- **复现**：用 `baseent.Interceptor` 拦截 `SSOProviderQuery`，在 `Only` 命中目标行后把该 provider 搬到他租，模拟读校验与主键写之间的 TOCTOU 窗口；修复前 `UpdateProvider`/`DeleteProvider` 均返回 nil（越权成功），`TestSSOUpdateProviderWriteCarriesTenantScope` / `TestSSODeleteProviderWriteCarriesTenantScope` 精确红（「error expected but got nil」，拦截器真实 fired）。
+- **根因**：`Query().Where(TenantIDEQ).Only` 读校验通过，但后续 `UpdateOneID(provider.ID)` / `DeleteOneID(provider.ID)` 及 `SSOIdentity.Delete(ProviderID)` 无租户谓词；两步之间行归属可变（跨租重装 / 历史脏数据 / 并发写），使本租请求改写/删除他租 SSO 提供方且 API 返回 200。issuer / client_secret 被改写等于劫持他租 OIDC 登录实现账号接管。
+- **修复**：`UpdateOneID` 叠加 `Where(ssoprovider.TenantIDEQ(tenantID))`；`DeleteProvider` 事务内 `SSOIdentity.Delete()` 与 `SSOProvider.DeleteOneID()` 均叠加租户谓词；`ent.IsNotFound` 与读校验同口径返回「提供方不存在」（不泄漏存在性）。零 schema / 迁移 / 路由 / 权限码 / API 契约 / 前端变更；零新增 `internal/services` 文件（C.6.4 棘轮不变）。
+- **验收证据**：红前置 2/2 FAIL → 绿后置 4/4 PASS；两路反向验证（中和写谓词为恒真 `IDGT(0)` 保持可编译）各自精确红、另一条仍绿（判别力独立），`cp`+`cmp` 逐字恢复 BYTE_IDENTICAL、哨兵 0；`go test ./handlers/auth -count=1` PASS（4.075s）、`./internal/layering` PASS（3.585s）、vet/gofmt/diff-check 净。
+- **未闭合**：真实 PostgreSQL 并发复验与 Playwright E2E 未执行（无 DSN / 部署授权，明确 NOT_RUN）；另 5 组同族 P1（知识文章 / 资产 / CMDB 保存视图 / 变更 PIR / OnCall）留待后续切片；#390/#391/#374/#373/#372 待人工审批合并（唯一交付瓶颈为审批非缺功能）。
