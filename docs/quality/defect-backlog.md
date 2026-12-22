@@ -1069,3 +1069,16 @@ fix(incident): keep business recovery confirmation retryable)
 - **修复**：`UpdateOneID(id)` / `DeleteOneID(id)` 均叠加 `Where(approvalchain.TenantIDEQ(tenantID))`；`ent.IsNotFound` 与读校验同口径返回「审批链不存在」（不泄漏存在性）。零 schema / 迁移 / 路由 / 权限码 / API 契约 / 前端变更；零新增 `internal/services` 文件（C.6.4 棘轮不变）。
 - **验收证据**：红前置 2/2 FAIL → 绿后置 2/2 PASS；两路反向验证（中和写谓词为恒真 `approvalchain.IDGT(0)` 保持可编译）各自精确红、另一条仍绿（判别力独立），`cp`+`cmp` 逐字恢复 BYTE_IDENTICAL、哨兵 0；`go test ./internal/services -run ApprovalChain` PASS、`./internal/layering` PASS、vet/gofmt 净、`gate-at-head` 0 FAIL/0 WARN（388/71/173 基线一致）。
 - **未闭合**：真实 PostgreSQL 并发复验与 Playwright E2E 未执行（无 DSN / 部署授权，明确 NOT_RUN）；QA-0384/#374 仍待人工审批合并（唯一交付瓶颈为审批非缺功能）。
+
+## QA-0390 — 审批工作流删除写路径 TOCTOU 跨租越权（P1，V7.17 r158 · 自动化触发）
+
+- **状态**：FIXED（待 PR 人工审查；基准 `origin/main@1a5931c9e`；未合并、未部署）。
+- **来源**：本轮九方向审计，按「同一业务动作的多条路径必须对称」横切写路径时发现；与 QA-0384（group）/ QA-0389（approval_chain）**同根因模式、不同文件**，`approval_service.go` 未被任何在途 PR 或会话认领，为干净未认领缺陷。
+- **严重程度**：P1（跨租户写越权，租户隔离红线；审批工作流控制工单审批流转，删除可致审批流程被破坏/绕过）。
+- **影响范围**：`itsm-backend/internal/services/approval_service.go` 的 `DeleteWorkflow`；真实入口 `handlers/approval/routes.go:109`（`DELETE /api/v1/approval-workflows/:id`），经 `router/ticket_routes.go:218/228` 装配并带 `RequirePermission("approval","write")`。
+- **复现**：用 `baseent.Interceptor` 拦截 `ApprovalWorkflowQuery`，在 `Only` 命中目标行后把该工作流搬到他租，模拟租户读校验与主键删除之间的 TOCTOU 窗口；修复前 `DeleteWorkflow` 返回 nil（他租工作流被本租请求删除），`TestDeleteApprovalWorkflowWriteCarriesTenantScope` 精确红（「error expected but got nil」，拦截器真实 fired）。
+- **根因**：`Query().Where(IDEQ, TenantIDEQ).Only(ctx)` 读校验通过，但后续 `DeleteOneID(id)` 无租户谓词；两步之间行归属可变（跨租重装 / 历史脏数据 / 并发写），使本租请求删除他租审批工作流且 API 返回 200。同文件的 `UpdateWorkflow` 已用 `Update().Where(IDEQ, TenantIDEQ)` 收窄，唯独 Delete 遗漏（同类操作不对称）。
+- **修复**：`DeleteOneID(id)` 叠加 `Where(approvalworkflow.TenantIDEQ(tenantID))`；`ent.IsNotFound` 与读校验同口径返回「workflow not found」（不泄漏存在性）。零 schema / 迁移 / 路由 / 权限码 / API 契约 / 前端变更；零新增 `internal/services` 文件（C.6.4 棘轮不变）。
+- **回归用例**：`internal/services/approval_service_test.go` 并入既有文件（不新建 `_test.go`）：`TestDeleteApprovalWorkflowWriteCarriesTenantScope`（TOCTOU 越权）、`TestDeleteApprovalWorkflowSameTenantStillDeletes`（正向不误伤）、`TestDeleteApprovalWorkflowCrossTenantDenied`（跨租直删拒绝）。
+- **验收证据**：红前置 1/1 FAIL（精确红）+ 对照 2/2 PASS → 绿后置 3/3 PASS；反向验证（中和写谓词为恒真 `approvalworkflow.IDGT(0)` 保持可编译）TOCTOU 用例精确红、对照仍绿，`cp`+`cmp` 逐字恢复 BYTE_IDENTICAL、哨兵 0；域回归、vet/gofmt、门禁、C.9、敏感扫描见本轮审计 §49。
+- **未闭合**：真实 PostgreSQL 并发复验与 Playwright E2E 未执行（无 DSN / 部署授权，明确 NOT_RUN）；QA-0384/#374 等历史安全修复仍待人工审批合并（唯一交付瓶颈为审批非缺功能）。
