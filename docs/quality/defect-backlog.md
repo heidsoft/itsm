@@ -1057,3 +1057,15 @@ fix(incident): keep business recovery confirmation retryable)
 - **回归用例**：`handlers/bpmn/domain_config_contract_test.go` 新增 `_OverrideScalarReplacesObjectMarksOverridden`、`_OverrideObjectReplacesScalarMarksOverridden`；`internal/services/approval_service_test.go` 新增 `TestTicketCreation_RequireWithoutWorkflowFailsBeforePersisting`（含「预检失败库内 0 工单」事务边界断言）、`TestApprovalPolicy_RequireWithoutWorkflowErrorIsSentinel`。
 - **验收证据**：修复前 4/4 精确红；修复后 4/4 绿；反向验证（中和 override 判定 / `if false &&` 中和预检 / 去掉哨兵包装，均保持可编译）4/4 精确红，`cp`+`cmp` 逐字恢复后二次正向 `go test ./handlers/bpmn ./internal/services -count=1` 全 PASS；vet/build/gofumpt 净。
 - **未闭合**：真实 PostgreSQL 集成、Playwright E2E、场景 A–L 未执行（无 PG DSN / 部署授权，明确 NOT_RUN，不以 enttest SQLite 冒充）；`approval_workflow` 仍只消费 `approval_required`。
+
+## QA-0389 — 审批链写路径 TOCTOU 跨租越权（P1，V7.16 r157 · 自动化触发）
+
+- **状态**：FIXED（待 PR 人工审查；基准 `origin/main@f8a0a40b7`；未合并、未部署）。
+- **来源**：本轮九方向审计，按「同一业务动作的多条路径必须对称」横切写路径时发现；与 QA-0384（group 域写路径 TOCTOU，在途 #374）**同根因模式、不同文件**，`approval_chain_service.go` 未被 #374 或任何会话认领，为干净未认领缺陷。
+- **严重程度**：P1（跨租户写越权，租户隔离红线；审批链控制审批流转，篡改可致审批绕过或被挟持）。
+- **影响范围**：`itsm-backend/internal/services/approval_chain_service.go` 的 `UpdateApprovalChain` / `DeleteApprovalChain`；真实入口 `handlers/approval_chain/handler.go:150`（PUT）、`:172`（DELETE）。
+- **复现**：用 `baseent.Interceptor` 拦截 `ApprovalChainQuery`，在 `Only`/`Exist` 命中目标行后把该审批链搬到他租，模拟读校验与主键写之间的 TOCTOU 窗口；修复前 `UpdateApprovalChain`/`DeleteApprovalChain` 均返回 nil（越权成功），`TestUpdateApprovalChainWriteCarriesTenantScope` / `TestDeleteApprovalChainWriteCarriesTenantScope` 精确红（「error expected but got nil」，拦截器真实 fired）。
+- **根因**：`Only`/`Exist` 带 `TenantIDEQ(tenantID)` 读校验通过，但后续 `UpdateOneID(id)` / `DeleteOneID(id)` 无租户谓词；两步之间行归属可变（跨租重装 / 历史脏数据 / 并发写），使本租请求改写/删除他租审批链且 API 返回 200。
+- **修复**：`UpdateOneID(id)` / `DeleteOneID(id)` 均叠加 `Where(approvalchain.TenantIDEQ(tenantID))`；`ent.IsNotFound` 与读校验同口径返回「审批链不存在」（不泄漏存在性）。零 schema / 迁移 / 路由 / 权限码 / API 契约 / 前端变更；零新增 `internal/services` 文件（C.6.4 棘轮不变）。
+- **验收证据**：红前置 2/2 FAIL → 绿后置 2/2 PASS；两路反向验证（中和写谓词为恒真 `approvalchain.IDGT(0)` 保持可编译）各自精确红、另一条仍绿（判别力独立），`cp`+`cmp` 逐字恢复 BYTE_IDENTICAL、哨兵 0；`go test ./internal/services -run ApprovalChain` PASS、`./internal/layering` PASS、vet/gofmt 净、`gate-at-head` 0 FAIL/0 WARN（388/71/173 基线一致）。
+- **未闭合**：真实 PostgreSQL 并发复验与 Playwright E2E 未执行（无 DSN / 部署授权，明确 NOT_RUN）；QA-0384/#374 仍待人工审批合并（唯一交付瓶颈为审批非缺功能）。

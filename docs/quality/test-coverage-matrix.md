@@ -155,3 +155,21 @@
 | 真实 PG 并发 / Playwright / 部署 | — | NOT_RUN（无 PG DSN 与部署授权；enttest SQLite + 真实生产 Service 入口覆盖业务闭环，不冒充 PG/E2E） |
 
 - 业务闭环载体：`TestTicketCreation_RequireWithoutWorkflowFailsBeforePersisting` 走真实 `TicketService.CreateTicket`（含事务与通知入箱），断言事务边界无半完成工单，非 mock service / 未接线 helper。
+
+## r157 执行记录（QA-0389 审批链写路径 TOCTOU 跨租越权）
+
+- 基准：`origin/main@f8a0a40b7`；隔离树 `fix/v7.16-r157-audit-20261222`；零 schema / 迁移 / 路由 / 权限码 / API 契约 / 前端变更，零新增 `internal/services` 文件。
+- 判别性测试：`internal/services/approval_chain_service_test.go` 的 `TestUpdateApprovalChainWriteCarriesTenantScope` / `TestDeleteApprovalChainWriteCarriesTenantScope`，用 `baseent.Interceptor` 拦截 `ApprovalChainQuery` 的 `Only`/`Exist`，命中后把行搬到他租模拟 TOCTOU 窗口；断言 `require.True(t, takeover.fired)`（用例判别力）+ 写被拒 + 他租行未被改写/删除。
+
+| 判据 | 命令/口径 | 结果 |
+|:---|:---|:---:|
+| 判别性用例（修复前） | `go test ./internal/services -run 'TestUpdateApprovalChainWriteCarriesTenantScope\|TestDeleteApprovalChainWriteCarriesTenantScope' -count=1` | FAIL 2/2（精确红：`error expected but got nil`，拦截器真实 fired） |
+| 判别性用例（修复后） | 同上 | PASS 2/2 |
+| 反向验证 | 分别中和 Update/Delete 写谓词为恒真 `approvalchain.IDGT(0)`（保持可编译） | 各自精确红、另一条仍绿（判别力独立）；`cp`+`cmp` 逐字恢复 BYTE_IDENTICAL、哨兵 0 |
+| 域回归 | `go test ./internal/services -run ApprovalChain -count=1` | PASS（5.674s） |
+| 守卫 | `go test ./internal/layering -count=1` | PASS（3.487s） |
+| 静态门禁 | `gofmt -l`（改动文件）/ `go vet ./internal/services/` | 净 |
+| 产品门禁 | `gate-at-head.sh` | 0 FAIL / 0 WARN；棘轮基线不变（shared_services=388 / handlers_dirs=71 / frontend_pages=173） |
+| 真实 PG 并发 / Playwright / 部署 | — | NOT_RUN（无 DSN 与部署授权；enttest SQLite + 真实 Service 方法入口覆盖业务闭环，不冒充 PG/E2E） |
+
+- 业务闭环载体：两条回归测试走真实 `ApprovalChainService.UpdateApprovalChain` / `DeleteApprovalChain`（生产装配使用的方法），断言的是「他租行不被本租请求改写/删除」这一安全不变量，非 mock service / 未接线 helper。
