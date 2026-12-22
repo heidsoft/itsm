@@ -276,6 +276,7 @@ P2-2 双实现退役  ←── 独立，零调用点即可构造性保证安全
 | 跨租户 | `TestEscalateTicket_RejectsCrossTenantTicket` | PASS（修复前后均绿，属行为钉，非区分性用例） |
 | 全量后端套件 | `go test ./...` | NOT_RUN（改动仅及 `handlers/ticket`，先跑最窄相关集） |
 | P0-1 引擎回归 | 见 §1「回归测试方法」 | BLOCKED（同一函数有未合并的 PR #396，见 §2.1） |
+| P0-1 基线（改动前跑绿） | `go test ./internal/services/ -run 'TestResolveTaskAssignment\|...' -count=1` | **NOT_RUN**：`internal/services` 冷缓存编译超过 15 分钟仍未跑完（与既有「全树 Go 构建冷缓存超时」同源）。首轮误报「已完成」是 `cmd \| tail` 吞掉了超时退出码，已按无管道口径复核为未完成。**接手前必须先拿到该基线的真实结果**。 |
 | P1-2 审计链路 | `audit_logs` 查询确认 HTTP 审计含真实 `user_id` 与 reason | 已完成取证，未改代码 |
 | 前端 | — | NOT_RUN（无前端改动） |
 | 产品漂移门禁 | `bash scripts/parallel/gate-at-head.sh` | PASS（C.6 汇总 0 FAIL / 0 WARN；结论行确认既有红均可在 HEAD 基线复现） |
