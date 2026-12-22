@@ -850,6 +850,9 @@ func NewApplication() *Application {
 
 	// BPMN Process Trigger Handler (processBindingService/processTriggerService 已于 119-122 行预创建并注入 V2)
 	configInheritanceService := service.NewConfigInheritanceService(client, sugar)
+	// 审批策略在工单创建触发的 TriggerApproval 中消费统一域配置服务
+	// （configType=approval_workflow / configKey=工单类型 / approval_required）。
+	approvalService.SetConfigResolver(configInheritanceService)
 	bpmnProcessTriggerHandler := bpmnHandler.NewProcessTriggerHandler(processTriggerService, processBindingService, configInheritanceService)
 
 	// BPMN Dashboard Handler (监控仪表盘)

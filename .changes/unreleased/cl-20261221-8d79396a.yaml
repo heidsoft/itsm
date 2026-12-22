@@ -1,0 +1,10 @@
+kind: Added
+body: 域配置继承新增字段级来源解释（/domain-configs/effective 响应新增 fieldSources，逐字段给出生效值、来源作用域、配置 ID/版本、是否继承/覆盖与继承路径；全链路未命中时以响应头声明使用内置默认值），并接入真实审批策略消费链路：工单创建触发审批时按认证租户与工单/申请人可信归属解析 approval_workflow 配置的 approval_required 字段，跳过/要求审批并写入可追溯配置版本的审计日志，读取失败时不跳过审批且不读取跨租配置。
+time: 2026-12-22T07:20:48.15632+08:00
+custom:
+    Breaking: "false"
+    Domain: workflow
+    ID: cl-20261221-8d79396a
+    PR: "#386"
+    QA: QA-0386
+    Upgrade: ""

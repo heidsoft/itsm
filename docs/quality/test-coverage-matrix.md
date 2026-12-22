@@ -112,7 +112,7 @@
 | 判据 | 命令/口径 | 结果 |
 |:---|:---|:---:|
 | 判别用例（修复前） | `go test ./handlers/bpmn -run 'Test(SetDomainConfig_RejectsForeignOrMissingOrgScope\|GetEffectiveDomainConfig_ExcludesForeignOrMissingOrgFromChain\|SetConfig_ConcurrentVersionAdvanceRetriesInsteadOfOverwriting\|SetConfig_ConcurrentCreateRetriesAsUpdate)' -count=1 -v` | FAIL：5 子例 HTTP 200/0（应为 400/4000）；链测试命中他租/悬空组织（`department:<B>`/`team:<B>`/`department:99999`）；版本 `expected 3 actual 2`；并发创建返回唯一约束错误。4 个既有作用域用例正控制 PASS |
-| 判别用例（修复后） | 同命令 + 既有 8 例 | PASS 12/12（0.740s） |
+| 判别用例（修复后） | 同命令 + 既有 8 例 | PASS 9/9（含表驱动 4 子例）（0.740s） |
 | 反向注入 A（中和写入口组织校验） | `validateOrgScope` 调用改为 `error(nil)`，`MATCH_COUNT=1` 可编译 | 仅 5 子例 FAIL，判别力独立 |
 | 反向注入 B1（中和团队存在校验） | `if teamExists` → `if teamExists \|\| true` | 仅团队跨租断言 FAIL（`source=team:<B>`） |
 | 反向注入 B2（部门恢复先入链后查存在） | 把 `append` 移回查询前 | 仅部门断言 FAIL（`department:<B>` / `department:99999`） |
@@ -123,3 +123,19 @@
 | 静态门禁 | `bash scripts/static-gates/check-repo-go-quality.sh` | PASS（gofumpt v0.7.0 / vet / build 两模块） |
 | docs-gate | `CHANGELOG_BASE_REF=origin/main bash scripts/docs-gate/run-all.sh --strict` | PASS 9/9（amend 补 PR 号前后各一次） |
 | 真实 PG 并发 / Playwright / 部署 | — | NOT_RUN（零 schema/路由/前端变更；enttest SQLite + 确定性拦截器覆盖并发与 TOCTOU） |
+
+## r153 执行记录（QA-0386 字段级来源解释 + 审批策略真实消费链路）
+
+> 隔离树 `.worktrees/r153-config-inherit-closure`，基线 `origin/main@7df5c9312` + QA-0385 分支 `4abe8fda1`（未合并、未部署）。
+
+| 判据 | 命令/口径 | 结果 |
+|:---|:---|:---:|
+| 字段来源契约（绿后置） | `go test ./handlers/bpmn -run 'Test(GetEffectiveDomainConfig\|SetDomainConfig\|SetConfig)' -count=1 -v` | PASS 18/18（含新增 6 个字段来源用例） |
+| 审批策略/创建链路（绿后置） | `go test ./internal/services -run 'TestApprovalPolicy\|TestTicketCreation_ConsumesApprovalPolicyEffectiveConfig\|TestApprovalService_TriggerApproval\|TestTriggerApproval' -count=1 -v` | PASS 9/9（含新增 6 个业务消费用例与表驱动 4 子例） |
+| 包级回归 | `go test ./handlers/bpmn ./internal/layering ./internal/services -count=1` | 见执行结果 |
+| 前端 API client 契约 | `npx jest src/lib/api/__tests__/domain-config-api.test.ts --runInBand` | PASS 11/11（新增 fieldSources 保留用例） |
+| 前端类型检查 | `npx tsc --noEmit` | PASS |
+| Swagger 契约 | `go run github.com/swaggo/swag/cmd/swag init -d . -g main.go -o docs --parseDependency --parseInternal` | docs 三件新增 endpoint 与 `dto.ConfigFieldSource`/`dto.ResolvedConfig` 定义（341 行纯新增） |
+| 静态门禁 | `bash scripts/static-gates/check-repo-go-quality.sh --with-swagger` | 见执行结果 |
+| docs-gate | `CHANGELOG_BASE_REF=origin/main bash scripts/docs-gate/run-all.sh --strict` | 见执行结果 |
+| 真实 PG 并发 / Playwright / 部署 | — | NOT_RUN（无可用 PG DSN 与部署授权；enttest SQLite + 真实生产 Service 入口覆盖业务闭环） |

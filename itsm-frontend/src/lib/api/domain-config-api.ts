@@ -26,12 +26,24 @@ export interface DomainConfigPayload {
   description?: string;
 }
 
+export interface EffectiveFieldSource {
+  value: unknown;
+  sourceScope: string;
+  sourceConfigId: number;
+  sourceVersion: number;
+  inherited: boolean;
+  overridden: boolean;
+  inheritancePath: string[];
+}
+
 export interface EffectiveConfig {
   key: string;
   value: Record<string, unknown>;
   source: string;
   inheritMode: string;
   version: number;
+  /** 字段级来源解释（键为点分字段路径，例如 sla.resolution） */
+  fieldSources?: Record<string, EffectiveFieldSource>;
 }
 
 export interface EffectiveConfigQuery {
@@ -84,6 +96,7 @@ function normalizeEffectiveConfig(config: RawEffectiveConfig | null | undefined)
     source: config.source || '',
     inheritMode: config.inheritMode || '',
     version: config.version ?? 0,
+    ...(config.fieldSources ? { fieldSources: config.fieldSources } : {}),
   };
 }
 

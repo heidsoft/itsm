@@ -8145,6 +8145,78 @@ const docTemplate = `{
                 }
             }
         },
+        "/api/v1/domain-configs/effective": {
+            "get": {
+                "description": "按 global → tenant → department → team 继承链解析有效配置。既有字段 key/value/source/inheritMode/version 保持不变，新增 fieldSources 字段级来源解释（value/sourceScope/sourceConfigId/sourceVersion/inherited/overridden/inheritancePath）。全链路未命中时 data=null，并通过响应头 X-Config-Source-Scope: default、X-Config-Default-Source: builtin 声明使用调用方内置默认值。",
+                "produces": [
+                    "application/json"
+                ],
+                "tags": [
+                    "BPMN-ProcessTrigger"
+                ],
+                "summary": "获取继承解析后的有效配置（含字段级来源解释）",
+                "parameters": [
+                    {
+                        "type": "string",
+                        "description": "配置类型",
+                        "name": "configType",
+                        "in": "query",
+                        "required": true
+                    },
+                    {
+                        "type": "string",
+                        "description": "配置键",
+                        "name": "configKey",
+                        "in": "query",
+                        "required": true
+                    },
+                    {
+                        "type": "integer",
+                        "description": "部门ID（仅本租户有效部门参与继承）",
+                        "name": "departmentId",
+                        "in": "query"
+                    },
+                    {
+                        "type": "integer",
+                        "description": "团队ID（仅本租户有效团队参与继承）",
+                        "name": "teamId",
+                        "in": "query"
+                    }
+                ],
+                "responses": {
+                    "200": {
+                        "description": "OK",
+                        "schema": {
+                            "allOf": [
+                                {
+                                    "$ref": "#/definitions/common.Response"
+                                },
+                                {
+                                    "type": "object",
+                                    "properties": {
+                                        "data": {
+                                            "$ref": "#/definitions/dto.ResolvedConfig"
+                                        }
+                                    }
+                                }
+                            ]
+                        }
+                    },
+                    "400": {
+                        "description": "Bad Request",
+                        "schema": {
+                            "$ref": "#/definitions/common.Response"
+                        }
+                    },
+                    "401": {
+                        "description": "Unauthorized",
+                        "schema": {
+                            "$ref": "#/definitions/common.Response"
+                        }
+                    }
+                }
+            }
+        },
         "/api/v1/global-search": {
             "get": {
                 "description": "在工单、事件、问题、变更、知识库中搜索",
@@ -26068,6 +26140,33 @@ const docTemplate = `{
                 }
             }
         },
+        "dto.ConfigFieldSource": {
+            "type": "object",
+            "properties": {
+                "inheritancePath": {
+                    "type": "array",
+                    "items": {
+                        "type": "string"
+                    }
+                },
+                "inherited": {
+                    "type": "boolean"
+                },
+                "overridden": {
+                    "type": "boolean"
+                },
+                "sourceConfigId": {
+                    "type": "integer"
+                },
+                "sourceScope": {
+                    "type": "string"
+                },
+                "sourceVersion": {
+                    "type": "integer"
+                },
+                "value": {}
+            }
+        },
         "dto.ConvertIncidentToProblemRequest": {
             "type": "object",
             "properties": {
@@ -31071,6 +31170,34 @@ const docTemplate = `{
                 },
                 "workNotes": {
                     "type": "string"
+                }
+            }
+        },
+        "dto.ResolvedConfig": {
+            "type": "object",
+            "properties": {
+                "fieldSources": {
+                    "description": "FieldSources 是字段级来源解释（键为字段路径）。仅在确实解析到配置时返回；\n既有字段全部保留，旧调用方无需改动。",
+                    "type": "object",
+                    "additionalProperties": {
+                        "$ref": "#/definitions/dto.ConfigFieldSource"
+                    }
+                },
+                "inheritMode": {
+                    "type": "string"
+                },
+                "key": {
+                    "type": "string"
+                },
+                "source": {
+                    "type": "string"
+                },
+                "value": {
+                    "type": "object",
+                    "additionalProperties": true
+                },
+                "version": {
+                    "type": "integer"
                 }
             }
         },
