@@ -1,0 +1,10 @@
+kind: Fixed
+body: 修复通知偏好写路径 TOCTOU 跨租越权——租户读校验与主键更新之间行归属变化时，裸 UpdateOneID 会改写他租用户的通知开关；写路径叠加租户与用户谓词，归属变化时按 NotFound 拒绝。
+time: 2026-12-22T16:12:00.000000+08:00
+custom:
+    Breaking: "false"
+    Domain: security
+    ID: cl-20261222-cbd57b35
+    PR: TBD
+    QA: QA-0393
+    Upgrade: ""
