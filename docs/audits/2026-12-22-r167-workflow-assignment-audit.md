@@ -110,10 +110,43 @@ if candidate := e.getDefaultAssignee(ctx, instance, task); candidate != "" { ...
 ## 2. 为什么本 PR 不含 P0-1
 
 并行会话 `r167-workflow-ticket-closure` 于 2026-12-22T22:20:02+08:00 认领了
-`itsm-backend/internal/services/bpmn_process_executor.go` 与其测试文件（租约 14400s，未释放），
+`itsm-backend/internal/services/bpmn_process_executor.go` 与其测试文件（租约 14400s），
 改动主题同为 assignee/事务收敛。按 AGENTS.md §4「认领冲突时停止写入冲突路径」，
 本轮不写该文件，改为交付同域内可独立验证的 P1-1，并把 P0-1 的根因、复现与补丁设计完整留档于此。
-**下一轮须在对方释放租约后接手 P0-1，或先与对方约定分工**；不得用 `--force-reclaim` 覆盖在途工作。
+不得用 `--force-reclaim` 覆盖在途工作。
+
+### 2.1 租约已释放，但同一函数仍有未合并改动（接手前必读）
+
+`2026-12-22T23:01:20+08:00` 该会话释放租约（`claims: []`），本轮随后已认领
+`bpmn_process_executor.go` 与 `bpmn_process_executor_assignment_test.go` 并建立隔离树
+`/private/tmp/itsm-r167-p01`（分支 `fix/v8.5-r167-bpmn-requester-sod`）。
+但对方已把同一处改动开成 **未合并的 PR #396**（`fix/v8.7-r167-workflow-ticket-closure`，QA-0388）：
+
+- 它把 `getDefaultAssignee` 的签名改为 `(ctx, txc, instance, task)`，并改了
+  `resolveTaskAssignment` 内 1314-1345 行的两处调用 —— 正是 §1 补丁要重写的区域；
+- 它**没有**改 §1 指出的取值顺序（1337 行 `requester_id / triggered_by / assignee_id` 原样保留），
+  所以 P0-1 依然成立、未被 #396 顺带修掉。
+
+结论：**P0-1 必须排在 #396 之后**（等其合并再 rebase，或与之约定同批改写），
+不得在 main 上另起一份同函数实现制造双实现与冲突。
+
+### 2.2 §1 补丁设计的一处安全约束（本轮新发现，须在实现前先验证）
+
+`authorizeTaskActorWithClient`（`bpmn_process_executor.go:628-639`）只对
+`assignmentSource == "triggered_by"` 的「回落认领态」放行受控信任：变更审批链 / 发布非创建人 /
+服务请求 `canApprove` 走业务侧资格校验后，靠这条放行才能完成由创建人独占回落的待办
+（回归锁见 `handlers/change/approval_deadlock_fix_test.go`、`internal/services/bpmn_approval_fix_test.go:72-110`）。
+
+因此 §1 第 2 条「未声明 `taskPurpose` 的节点一律留待指派」不能按 XML 声明一刀切：
+`release_approval_flow.bpmn` 等未声明用途的审批节点一旦变成
+`assignee == "" && candidateUsers == ""`，业务审批桥接路径会落到
+`:660` 的 403 分支，把已经可用的审批动作堵死。可用的准入判据需要复用
+`inferredTaskPurpose`（`bpmn_approval_bridge_service.go:87-110`）的语义，
+把「按名称/节点 ID 推断出的 `approval`」与「推断为空的未知用途」分开处理，
+并在改动前先用 `handlers/change` 与 `internal/services` 两组既有回归确认不误伤。
+工单侧不受此约束影响：`ticket_workflow_service.go:2353-2363` 已经为
+「无受理人且无候选池」的待办走 `WithBPMNSystemAdvance`。
+
 
 ---
 
@@ -221,7 +254,8 @@ HTTP 层审计本身是对的（同一次请求 id 30 `escalate` 记 `user_id=1`
 ## 5. 修复依赖关系
 
 ```
-P0-1 引擎取值顺序  ←── 必须先释放 bpmn_process_executor.go 认领（r167-workflow-ticket-closure）
+P0-1 引擎取值顺序  ←── 排序依赖：未合并的 PR #396 正在改同一函数（§2.1），须等其合并后 rebase
+   │                 实现前置校验：§2.2 的 triggered_by 受控信任放行，禁做一刀切用途门禁
    │
    ├── P2-3 模板声明 taskPurpose（迁移策略：存量 process_definitions 不会随模板更新）
    └── P1-2 活动日志操作者  ──→ 需要新增持久列（受本地 Ent codegen 不可用约束）
@@ -241,10 +275,21 @@ P2-2 双实现退役  ←── 独立，零调用点即可构造性保证安全
 | 真实 Router 实测 | 重编译后端 → `POST /tickets/5/escalate` → `tickets` 行 | PASS：`priority high→urgent`，`version 1→2` |
 | 跨租户 | `TestEscalateTicket_RejectsCrossTenantTicket` | PASS（修复前后均绿，属行为钉，非区分性用例） |
 | 全量后端套件 | `go test ./...` | NOT_RUN（改动仅及 `handlers/ticket`，先跑最窄相关集） |
-| P0-1 引擎回归 | 见 §1「回归测试方法」 | BLOCKED（目标文件被并行会话认领） |
+| P0-1 引擎回归 | 见 §1「回归测试方法」 | BLOCKED（同一函数有未合并的 PR #396，见 §2.1） |
 | P1-2 审计链路 | `audit_logs` 查询确认 HTTP 审计含真实 `user_id` 与 reason | 已完成取证，未改代码 |
 | 前端 | — | NOT_RUN（无前端改动） |
 | 产品漂移门禁 | `bash scripts/parallel/gate-at-head.sh` | PASS（C.6 汇总 0 FAIL / 0 WARN；结论行确认既有红均可在 HEAD 基线复现） |
+
+## 6.1 PR #397 的 CI 实测结果
+
+| 检查 | 结果 | 归因 |
+|:--|:--|:--|
+| Backend 构建 / Lint / 单测、Docs Gate (C.6 hard)、Script Guard、API Contract / Field Naming / Route Registration、Engineering Contract Guard、Swagger Freshness、Version Truth、Secret Detection、Dependency Review、Fresh install · empty volume、Trivy Vulnerability Report | PASS | — |
+| Trivy Gate (High and Critical) | **FAIL** | **存量红，与本 PR 无关**：`itsm-cli/package-lock.json` 的 `http-cache-semantics 4.2.0`（CVE-2026-93750，修复版 4.3.0）。同一条红在 `main` 的 push 运行 `51066750581` 以及 `fix/v8.6-r166-sla-config-closure`、`fix/v8.3-r163-knowledge-publish-tenant` 等无关分支上同样出现；本 PR 只改 `itsm-backend/handlers/ticket/` 与文档，未触碰任何 lockfile。 |
+| Frontend / Test | 取证时仍 PENDING | 无前端改动，等 CI 自然收敛 |
+| Deploy GitHub Pages / Go Security Scan | SKIPPING | 触发条件不匹配（非 main push） |
+
+合并仍需人工审批；本轮未做任何部署或 Tag 动作。
 
 ## 7. 台账登记待办
 
