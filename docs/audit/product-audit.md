@@ -1732,3 +1732,71 @@ v1.6.73 当时的 PR #213 commit body 已写明「缺的只是『发版时重新
 
 - 代码：`internal/services/approval_chain_service.go`；测试：`internal/services/approval_chain_service_test.go`；文档：本 §48、`defect-backlog.md` QA-0389、`test-coverage-matrix.md` r157、Changie 分片 `cl-20261222-68d9ca32.yaml`。
 - 未闭合：QA-0384/#374 人工审批合并（唯一交付瓶颈仍为审批非缺功能）；真实 PG 跨租并发复验、Playwright 场景 A–L 需部署授权；合并时注意 §47/§48 与在途 PR 审计段的段末同锚点冲突（保留双方即可）。
+
+## 51. 全量现状审计 + QA-0392 SSO 提供方写路径 TOCTOU 跨租越权（V8.1 r161 · 自动化触发，基准 `origin/main@1a5931c9e`，2026-12-22 14:0x）
+
+### 51.1 开场真实状态（动手前必查，不读旧工作树）
+
+- 基准 `origin/main=1a5931c9e`（本地主树 1c23e2e56 落后 53 提交，全程只读）；隔离树 `.worktrees/r161-audit-20261222`（分支 `fix/v8.1-r161-audit-20261222`），账本 `2026-12-22-r161-audit-20261222`。开工前释放僵死会话 `r160-tenant-guard`（13:47 enter、claim 仅 `pending-audit` 占位、0 提交、无进程、无远端分支）。
+- 开放 PR 5（非 dependabot）：#391/#390（在途安全修复，MERGEABLE）、#374/#373/#372（CONFLICTING 段末文档冲突）、Issue 0。
+- **交付级 P0=0**：main HEAD check-runs 逐项实读，required = Frontend success、backend-ci 最近 main run（f4bdaeee3）success；GA Gate · Approved / Docs Gate(C.6) / Version Truth / Secret Detection / Go Vulnerability Check / pnpm Lockfile Guard / NPM Security Audit 全 success；唯一 failure = Trivy Gate (High and Critical)，非 required、依赖漏洞库时间驱动（历史已知）。
+
+### 51.2 九方向源码审计结论（区分推断与实证）
+
+| 方向 | 核验点 | 结论 |
+|:--|:--|:--|
+| 工单/工作流状态机 | `handlers/ticket/service.go:297` `applyUpdate` 收敛；closed 同事务终止 BPMN、resolved 收口 SLA、reopen 重激活；保全完整字段集 + 客户端 version CAS；重复解决/关闭有 ConflictCode 拒绝 | 在位 |
+| IAM/RBAC/多租户 | router 敏感写路径带 `RequirePermission`；tenant 取认证上下文；菜单单一真源；super_admin 通配按语义展示（QA-0383） | 在位 |
+| 初始化/基线 | seeder checksum / fencing / ON CONFLICT 幂等；迁移走 SQL | 在位 |
+| CMDB/SLA/通知 | 统一 CI 类型 + 属性模板；SLA business hours + exclude holidays + 时区；通知 MaxAttempts + 幂等键（notification_outbox） | 在位 |
+| AI Pipeline | `email_intake/extractor.go` prompt injection 防护 + 合同可信校验；`handlers/ai/service.go` 工具执行三道 Gate + RevalidateApprovedTool 策略指纹 + principal 从 ctx | 在位 |
+| 富化读面家族 | 15 例 + user_roles M2M（QA-0387）全覆盖；eager-load/裸 `WithXxx()`/IDIn 逐条复核 | 在位 |
+| 写路径 TOCTOU 家族 | 已修 group(#374)/approval_chain(#389)/approval_workflow(#390)/CI 标签边(#391)/ticket_view/change_review/problem/email_intake/project | 在位，但 **SSO 域遗漏**（见 51.3） |
+| Ent 工程化 | 增量 schema 手写 DSL、迁移 SQL；chi 生成守卫在位 | 在位 |
+| 前后端/测试/CI | required checks + GA Gate + Docs Gate 全绿；E2E 需部署授权（NOT_RUN，不伪造） | 在位 |
+
+**九方向除 SSO 写路径外无新的业务 P0。** 独立审计代理交叉复核确认业务 P0=0，并定位 6 组同族未认领 P1（SSO / 知识文章 / 资产 / CMDB 保存视图 / 变更 PIR / OnCall），本轮取危害最大的 SSO（账号接管面）。
+
+### 51.3 真实 P0/P1 清单与修复依赖
+
+| 编号 | 级别 | 状态 | 依赖/归属 |
+|:--|:--|:--|:--|
+| 业务 P0 | — | 0 | 九方向回源码无干净未认领 P0；按 r101/r122/r128/r134/r147 判据不虚构 |
+| 交付级 P0 | — | 0 | main CI 0 required FAIL；瓶颈是 PR 人工审批（#390/#391/#374/#373/#372），非缺功能 |
+| **QA-0392** | **P1（安全红线，等同 P0 危害）** | **本轮新增并修复** | SSO 提供方写路径 TOCTOU；跨租改写 issuer/client_secret = OIDC 登录劫持/账号接管；`sso_provider_admin.go` 未被任何在途 PR 或活跃会话认领，干净 |
+
+依赖关系：QA-0392 与 QA-0384(group)/QA-0389(approval_chain)/QA-0390(approval_workflow)/QA-0391(CI 边) 是同一根因模式（"先读校验租户 → 裸主键写"）在不同域的出现，互不阻塞；与在途 3 个安全修复 PR 零文件交集，merge-tree 不冲突。
+
+### 51.4 QA-0392 问题复现 / 根因 / 影响范围
+
+- **复现（红前置，真实执行）**：新增 `TestSSOUpdateProviderWriteCarriesTenantScope` 与 `TestSSODeleteProviderWriteCarriesTenantScope`，用 `baseent.Interceptor` 拦截 `SSOProviderQuery`，在其 `Only` 命中目标行后把该 provider 搬到他租，精确模拟 TOCTOU 窗口。未修复代码两条均 `An error is expected but got nil`（越权成功）。
+- **具体位置**：`handlers/auth/sso_provider_admin.go` `UpdateProvider`（原 :197 `UpdateOneID`）与 `DeleteProvider`（原 :302 `DeleteOneID` + :301 `SSOIdentity.Delete(ProviderID)`）；真实入口 `router/sso_routes.go:51-52`（`RequirePermission("sso","write")`）→ `handlers/auth/sso_handler.go:286-298/318-330`（tenant 取 ctx）。
+- **根因**：`Query().Where(TenantIDEQ).Only` 读校验通过，但后续 `UpdateOneID(provider.ID)` / `DeleteOneID(provider.ID)` 及其身份绑定删除无租户谓词。读校验通过后、写之前若行归属变化（跨租重装、历史脏数据、并发写），本租请求即改写/删除他租 SSO 提供方且 API 200。
+- **影响范围**：全部持 `sso:write` 的租户主体。issuer / client_secret / 端点被改写可劫持他租 OIDC 登录实现账号接管；删除可导致他租 SSO 登录中断、用户被锁在"能登录但解绑不了"状态。API 返回 200，无错误信号。
+- **严重程度**：P1 安全红线（跨租户写越权 + 身份系统接管面，危害等同 P0）。
+- **排除项**：`handlers/auth/service.go:196/230` 为令牌绑定/改密按设计非租户作用域；`GetProvider`/`ListProviders` 读路径已带租户谓词。
+
+### 51.5 修复方案与依赖关系（最小可行）
+
+零 Ent Schema / Migration / 路由 / 权限码 / API 契约 / 前端变更：
+1. `UpdateProvider` 的 `UpdateOneID(provider.ID)` 叠加 `Where(ssoprovider.TenantIDEQ(tenantID))`；`ent.IsNotFound` 与读校验同口径返回「提供方不存在」（不泄漏存在性）。
+2. `DeleteProvider` 事务内 `SSOIdentity.Delete()` 与 `SSOProvider.DeleteOneID()` 均叠加 `Where(TenantIDEQ(tenantID))`；`ent.IsNotFound` 同口径处理。
+
+测试并入既有 `handlers/auth/sso_service_test.go`（不新建 `_test.go`，遵守 C.6.4 棘轮）。与在途 3 个安全修复 PR 不同文件、不同域，merge-tree 0 冲突。
+
+### 51.6 测试报告（PASS / FAIL / BLOCKED / NOT_RUN）
+
+| 项 | 命令 | 结果 |
+|:--|:--|:--|
+| 红前置 | 两条回归测试（未修复代码） | FAIL 2/2（精确红在「期望 error 但 got nil」，拦截器真实 fired） |
+| 绿后置 | 四条测试（含两条存量租户隔离） | PASS 4/4 |
+| 反向验证 | 分别中和 Update / Delete 写谓词为恒真 `IDGT(0)`（保持可编译） | 各自精确红、另一条仍绿（判别力独立）；`cp`/`cmp` 逐字恢复 BYTE_IDENTICAL，哨兵 0 |
+| 域回归 | `go test ./handlers/auth/ -count=1` | PASS（4.075s） |
+| 守卫 | `go test ./internal/layering/ -count=1` | PASS（3.585s） |
+| 静态 | `gofmt` / `go vet ./handlers/auth/` / `git diff --check` | 净 |
+| 真实 PG / Playwright / 部署 | — | NOT_RUN（无 PG DSN 与部署授权，不伪造 E2E） |
+
+### 51.7 代码变更与未闭合
+
+- 代码：`handlers/auth/sso_provider_admin.go`；测试：`handlers/auth/sso_service_test.go`；文档：本 §51、`defect-backlog.md` QA-0392、Changie 分片 `cl-20261222-2fb5549b.yaml`。
+- 未闭合：另 5 组同族 P1（知识文章发布 / 资产写 / CMDB 保存视图 / 变更 PIR / OnCall 班次）按「一轮一切片」纪律留待后续；#390/#391/#374/#373/#372 人工审批合并（唯一交付瓶颈为审批非缺功能）；真实 PG 并发复验与 Playwright E2E 需部署授权；合并时注意 §49/§50/§51 与在途 PR 审计段的段末同锚点冲突（保留双方即可）。
