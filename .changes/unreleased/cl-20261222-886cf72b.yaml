@@ -1,0 +1,10 @@
+kind: Added
+body: SLA 策略接入统一域配置服务：工单创建与事件/问题/服务请求计算按 global→tenant→department→team 继承读取 sla_policy 的响应/解决时限与工作日历，记录配置来源/版本/继承路径审计，读取失败或字段非法时落到有限安全默认，已在工单/SLA 落库快照中隔离配置变更影响。
+time: 2026-12-22T21:45:07.146669+08:00
+custom:
+    Breaking: "false"
+    Domain: ticket
+    ID: cl-20261222-886cf72b
+    PR: TBD
+    QA: QA-0387
+    Upgrade: ""
