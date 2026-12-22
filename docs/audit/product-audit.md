@@ -1874,3 +1874,47 @@ v1.6.73 当时的 PR #213 commit body 已写明「缺的只是『发版时重新
 
 - 代码：`handlers/notification/preference_service.go`；测试：`handlers/notification/preference_bulk_atomicity_test.go`；文档：本 §52、`defect-backlog.md` QA-0393、Changie 分片。
 - 未闭合：#391/#390/#374/#373/#372 及本轮新 PR 人工审批（唯一交付瓶颈为审批非缺功能）；真实 PG 并发复验与 Playwright E2E 需部署授权；合并时注意 §52 与在途 PR 审计段的段末同锚点冲突（保留双方即可）。
+
+## 53. 知识文章发布写路径 TOCTOU 跨租越权（V8.3 r163 · 自动化触发，基准 `origin/main@695f81061`，2026-12-22 19:1x）
+
+### 53.1 开场真实状态
+
+- 基准 `origin/main=695f81061`（r161 #392 SSO 与 r162 #393 通知偏好均已合并）；主树 1c23e2e56 落后 54+ 只读；隔离树 `.worktrees/r163-knowledge-publish-tenant`（分支 `fix/v8.3-r163-knowledge-publish-tenant`），账本 `2026-12-22-r163-knowledge-publish-tenant`。
+- 开工释放 r162-audit 的 docs 认领（其 PR #393 已合并进 main、两 commit 均为 main 祖先、无运行进程）。在途 PR #391/#390/#374/#373/#372 均不触及 `handlers/knowledge/`。
+- 交付级 P0=0、业务 P0=0（九方向判据延续 r161/r162 结论）。
+
+### 53.2 r162 §52 排除理由的核验与纠正
+
+r162 §52 将 r161 遗留候选①「知识文章发布」判为**排除**，理由是「`service.go:363 s.repo.Update(ctx, a)` 基于已读实体，非裸主键写」。该理由**只核验了在线更新（PUT）路径，遗漏了真正的发布指针路径**：
+
+- 真实靶子在 `handlers/knowledge/repository_impl.go` 的 `publishWithPointerTx`（:738 起）：读校验 `Query().Where(ID(id), TenantID(tenantID), DeletedAtIsNil).Only` 通过后，写用裸 `UpdateOneID(id)`（原 :753）**无租户谓词**——与 QA-0392 SSO `UpdateProvider` 完全同构。
+- 对照：同文件 `unpublishWithPointerTx`（撤回）**已带** `Where(TenantID, DeletedAtIsNil)`；`updateTx`/`TransitionReview`/`MarkReviewed`/`Delete` 亦均带谓词。**同文件一处钉谓词一处裸写 = 最强遗漏信号**（与 r157/r158/r159 判据一致）。
+
+### 53.3 QA-0394 真实调用链与攻击成立条件
+
+- **调用链**：`POST /api/v1/knowledge/articles/:id/publish`（`router/knowledge_routes.go:23`，`RequirePermission("knowledge","write")`）→ `handlers/knowledge/handler.go PublishArticle` → `service.SetArticlePublished`（`ensureArticleReadable` 读校验 + review_status=approved 门禁）→ `setPublishedWithVectorOutbox`（outbox 开启，默认路径）或 `repo.PublishWithPointer` → **`publishWithPointerTx`**（读校验带租户 → 裸 `UpdateOneID(id)` 写）。
+- **攻击成立条件**：持 `knowledge:write` 的本租主体对某 articleID 发起 publish；读校验通过后、写之前该行归属变化（跨租重装 / 历史脏数据 / 并发写）。此时裸写改写**他租**文章的 `is_published=true` 与 `published_version` 指针，API 返回 200。危害：他租知识被本租发布进 RAG 可见面（内容注入）；`published_version` 指针被改写 = 线上版本身份被劫持，审计「线上是哪一版」失真。
+- **严重程度**：P1 安全红线（跨租写越权 + RAG 可见面污染 + 版本身份劫持）。与 QA-0392/0393 同根因模式、不同文件，`repository_impl.go` 未被任何在途 PR 或活跃会话认领，干净。
+
+### 53.4 修复（最小可行）
+
+零 Schema / Migration / 路由 / 权限码 / API 契约 / 前端变更：`publishWithPointerTx` 的 `UpdateOneID(id)` 叠加 `Where(knowledgearticle.TenantID(tenantID), knowledgearticle.DeletedAtIsNil())`（与读校验完全同口径）；`ent.IsNotFound` 与读校验 `Only` 的 `NotFoundError` 同类型同口径返回，调用方 404 语义一致、不泄漏存在性。零新增测试文件（并入既有 `published_version_pointer_test.go`，C.6.4 棘轮不变）。
+
+### 53.5 测试报告
+
+| 项 | 命令/方式 | 结果 |
+|:--|:--|:--|
+| 红前置 | `TestPublishWriteCarriesTenantScope`（未修复代码，`baseent.Interceptor` 在读校验命中后把文章搬到他租） | FAIL（精确红「An error is expected but got nil」，`takeover.fired` 真实命中；同租对照 PASS） |
+| 绿后置 | 同两条 + `TestPublishSameTenantStillWorks` | PASS 2/2 |
+| 反向验证 | 中和写谓词为恒真 `IDGT(0)`（保持可编译） | TOCTOU 用例精确红、同租对照仍绿；`cp`+`cmp` 逐字恢复 BYTE_IDENTICAL、哨兵 0、二次正向 PASS |
+| 域回归 | `go test ./handlers/knowledge/ -count=1` | PASS（2.642s） |
+| 守卫 | `go test ./internal/layering/ -count=1` | PASS |
+| 静态 | `gofumpt -l` / `go vet ./handlers/knowledge/` / `check-repo-go-quality.sh --format-only` / `git diff --check` | 净 |
+| 真实 PG / Playwright / 部署 | — | NOT_RUN（无 DSN 与部署授权，不伪造 E2E） |
+
+**测试方法说明（可复用判据）**：`repo.PublishWithPointer` 与 `setPublishedWithVectorOutbox` 均在事务内，interceptor 的搬运 Save 用根 client 会撞 SQLite 事务锁（首轮红前置因此假红在「拦截器自身失败」而非「越权成功」）。改直调非事务核心 `publishWithPointerTx(ctx, client, …)`（与 interceptor 同用根 client）后得到有效红。TOCTOU 靶子是「读校验→裸写」窗口，与是否开事务无关；正常事务路径由 `TestPublishSameTenantStillWorks` 覆盖。
+
+### 53.6 代码变更与未闭合
+
+- 代码：`itsm-backend/handlers/knowledge/repository_impl.go`（+1 谓词行 +5 注释）；测试：`published_version_pointer_test.go`（+1 拦截器 +2 用例）；文档：本 §53、`defect-backlog.md` QA-0394、Changie 分片 `cl-20261222-27606466.yaml`。
+- 未闭合：另 4 组 r161 遗留候选（资产 / CMDB 保存视图 / 变更 PIR / OnCall）按「一轮一切片」留待后续，且**须按本轮判据回源码逐条核验 r162 的排除理由**（r162 对知识文章的排除即因只查了一条路径）；在途 5 PR 人工审批（瓶颈仍是审批非缺功能）；真实 PG 并发复验与 Playwright E2E 需部署授权。
