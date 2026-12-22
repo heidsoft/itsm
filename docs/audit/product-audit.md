@@ -1629,3 +1629,31 @@ v1.6.73 当时的 PR #213 commit body 已写明「缺的只是『发版时重新
 
 - 代码：`dto/bpmn_config_inheritance_dto.go`、`internal/services/config_inheritance_service.go`、`handlers/bpmn/process_trigger.go`、`internal/services/approval_service.go`、`internal/bootstrap/app.go`；测试：`handlers/bpmn/domain_config_contract_test.go`、`internal/services/approval_service_test.go`；前端：`lib/api/domain-config-api.ts`、`app/(main)/admin/config-inheritance/page.tsx`；文档：本 §46、`defect-backlog.md` QA-0386、`test-coverage-matrix.md` r153、`docs/api-reference.md`、Swagger 三件、Changie 分片。
 - 未闭合：真实 PG 并发、Playwright E2E、场景 A–L；SLA/工单流程绑定尚未消费域配置；`approval_workflow` 仅消费 `approval_required` 字段；未合并、未部署。
+
+### 47.1 审计结论（V7.13 r156，PR 合并推进 + #386 合并前复核 findings）
+
+| 级别 | 结论 |
+|:--|:--|
+| PR 队列 | #375（QA-0385）、#386（QA-0386）按依赖顺序合入 main：#375→`3b995f5bd`（merge commit，4abe8fda1 成为真实祖先），随后 #386 base 由 #375 分支改为 main 并复核 diff 仅剩 18 文件 +1664/−29，合并为 `95cdbdf3a` |
+| 新发现 | **QA-0388**：codex 在 #386 的两个未解决 findings 经独立复核成立（P1 审批硬失败被吞成半完成工单；P2 override 形状变化时 `overridden` 漏报） |
+
+### 47.2 QA-0388 落地闭环
+
+- **P1**：`TriggerApproval` 的 `require_without_workflow` 错误改以 `%w` 包装 `ErrApprovalRequiredWithoutWorkflow`；新增只读 `PreflightApprovalRequirement`（复用既有策略评估与流程解析、作用域仍只取认证租户与库内业务对象），在 `CreateTicket` 事务前 fail-closed；`TriggerApproval` 调用处对哨兵做竞态兜底，其余瞬时失败仍告警。避免「工单已落库、审批静默缺失」，且预检不写审计以免伪造决策记录。
+- **P2**：override 分支 `overridden` 改用 `configFieldConflicts` 前缀冲突判定，与 extend 分支一致；标量替换对象、对象替换标量两种形状变化均正确标记覆盖。
+- **兼容与边界**：零 Ent Schema / Migration / 路由 / 权限码 / API 契约 / 前端 / Swagger 变更；零新增 `internal/services` 文件（C.6.4 / L.1 不变）；未新建平行规则引擎，未放宽任何校验或守卫。
+
+### 47.3 验证矩阵
+
+| 项 | 命令 | 结果 |
+|:--|:--|:--|
+| 判别性用例 | 4 个新用例（P1 事务边界 + 哨兵；P2 两种形状冲突） | 修复前 FAIL 4/4 → 修复后 PASS 4/4 |
+| 反向验证 | 三处中和（保持可编译）+ `cp`/`cmp` 逐字恢复 | FAIL 4/4 → 二次正向 PASS |
+| 包级回归 | `go test ./handlers/bpmn ./internal/services -count=1` | PASS |
+| 静态门禁 | `go vet` / `go build ./...` / `gofumpt -l` | PASS |
+| 真实 PG / Playwright / 部署 | — | NOT_RUN（无 PG DSN 与部署授权，未伪造 E2E） |
+
+### 47.4 交付与未闭合
+
+- 代码：`internal/services/ticket_service.go`、`internal/services/approval_service.go`、`internal/services/config_inheritance_service.go`；测试：`handlers/bpmn/domain_config_contract_test.go`、`internal/services/approval_service_test.go`；文档：本 §47、`defect-backlog.md` QA-0388、`test-coverage-matrix.md` r156、Changie 分片。
+- 未闭合：真实 PG 并发集成、Playwright 场景 A–E、部署验证；#373/#374/#387 与 dependabot 队列待独立审查；SLA/工单流程绑定仍未消费域配置。

@@ -111,7 +111,10 @@ func (s *ConfigInheritanceService) GetEffectiveConfig(
 			newLeaves := flattenConfigLeaves(newValues)
 			nextSources := make(map[string]dto.ConfigFieldSource, len(newLeaves))
 			for fieldPath, fieldValue := range newLeaves {
-				_, hadParentValue := oldLeaves[fieldPath]
+				// override 是整段替换：标量替换父级对象（或对象替换父级标量）
+				// 同样构成覆盖，必须按前缀冲突判定，与 extend 分支保持一致。
+				// 只做 leaf 路径精确键匹配会把这类形状变化误报为 overridden=false。
+				hadParentValue := configFieldConflicts(oldLeaves, fieldPath)
 				nextSources[fieldPath] = dto.ConfigFieldSource{
 					Value:           fieldValue,
 					SourceScope:     scopeKind(level.Source),

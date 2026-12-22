@@ -1229,3 +1229,62 @@ func TestTicketCreation_ConsumesApprovalPolicyEffectiveConfig(t *testing.T) {
 	assert.Equal(t, float64(field.SourceVersion), audit["sourceVersion"])
 	assert.Equal(t, field.SourceScope, audit["sourceScope"])
 }
+
+// QA-0388-P1：配置要求必须审批但解析不到流程时，CreateTicket 必须在工单持久化前
+// fail-closed。历史实现把 TriggerApproval 的错误降级为 Warnw，工单已落库却只留一条
+// 告警日志，审批链路静默缺失（半完成状态）。
+func TestTicketCreation_RequireWithoutWorkflowFailsBeforePersisting(t *testing.T) {
+	client, approvalSvc, _, ctx := setupQA0386ApprovalPolicyService(t)
+	defer client.Close()
+
+	tenant := createQA0386PolicyTenant(t, client, ctx, "policy_preflight")
+	dept := createQA0386PolicyDepartment(t, client, ctx, tenant.ID, "deptP")
+	user := createQA0386PolicyUser(t, client, ctx, tenant.ID, dept.ID, "p")
+	// 故意不创建任何审批流程；全局与租户级配置均明确要求 approval_required=true。
+	createQA0386PolicyConfigRow(t, client, ctx, 0, 0, 0, "incident", true, dto.InheritModeOverride)
+	createQA0386PolicyConfigRow(t, client, ctx, tenant.ID, 0, 0, "incident", true, dto.InheritModeOverride)
+
+	logger := zaptest.NewLogger(t).Sugar()
+	ticketService := NewTicketService(&TicketServiceConfig{
+		Repository:      ticketrepo.NewEntRepository(client, logger),
+		Client:          client,
+		Logger:          logger,
+		ApprovalService: approvalSvc,
+	})
+	created, err := ticketService.CreateTicket(ctx, &dto.CreateTicketRequest{
+		Title:       "策略要求审批但无流程的工单",
+		Description: "验证事务前 fail-closed",
+		Priority:    "medium",
+		Type:        "incident",
+		RequesterID: user.ID,
+	}, tenant.ID)
+	require.Error(t, err)
+	assert.Nil(t, created)
+	assert.Contains(t, err.Error(), "必须审批")
+
+	// 事务边界：预检失败不得留下任何半完成工单/通知入箱副作用。
+	count, countErr := client.Ticket.Query().Count(ctx)
+	require.NoError(t, countErr)
+	assert.Equal(t, 0, count, "预检失败不得产生工单")
+}
+
+// QA-0388-P1：TriggerApproval 的 require_without_workflow 错误必须可被 errors.Is
+// 识别，供调用方在竞态/兜底路径做明确区分，而不是靠字符串匹配。
+func TestApprovalPolicy_RequireWithoutWorkflowErrorIsSentinel(t *testing.T) {
+	client, approvalSvc, _, ctx := setupQA0386ApprovalPolicyService(t)
+	defer client.Close()
+
+	tenant := createQA0386PolicyTenant(t, client, ctx, "policy_sentinel")
+	dept := createQA0386PolicyDepartment(t, client, ctx, tenant.ID, "deptS")
+	user := createQA0386PolicyUser(t, client, ctx, tenant.ID, dept.ID, "s")
+	createQA0386PolicyConfigRow(t, client, ctx, tenant.ID, 0, 0, "incident", true, dto.InheritModeOverride)
+
+	ticket := createQA0386PolicyTicket(t, client, ctx, tenant.ID, dept.ID, user.ID, "incident", "POL-SENT-1")
+	records, err := approvalSvc.TriggerApproval(ctx, &ApprovalTriggerRequest{
+		TicketID: ticket.ID, TicketNumber: ticket.TicketNumber, TicketTitle: ticket.Title,
+		TicketType: "incident", Priority: "medium", RequesterID: user.ID, TenantID: tenant.ID,
+	})
+	require.Error(t, err)
+	require.ErrorIs(t, err, ErrApprovalRequiredWithoutWorkflow)
+	assert.Empty(t, records)
+}

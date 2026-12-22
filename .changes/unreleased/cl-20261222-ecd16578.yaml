@@ -1,0 +1,10 @@
+kind: Fixed
+body: 修复配置继承字段来源 overridden 在标量替换对象/对象替换标量时漏报，以及工单创建在审批策略要求审批但无可用流程时吞掉错误导致半完成工单；新增事务前 fail-closed 预检与可识别的哨兵错误。
+time: 2026-12-22T09:36:17.285274+08:00
+custom:
+    Breaking: "false"
+    Domain: workflow
+    ID: cl-20261222-ecd16578
+    PR: "#388"
+    QA: QA-0388
+    Upgrade: ""

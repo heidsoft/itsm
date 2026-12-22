@@ -420,6 +420,32 @@ type ApprovalTriggerRequest struct {
 }
 
 // TriggerApproval 触发审批流程
+// PreflightApprovalRequirement 在工单持久化前做只读预检，复用 TriggerApproval 的
+// 策略评估（evaluateApprovalConfigPolicy）与流程解析（resolveApprovalWorkflow），
+// 作用域同样只取认证租户与业务对象在库内的可信归属，不信任调用方传入的组织 ID。
+//
+// 仅在「配置要求必须审批且解析不到可用流程」时返回 ErrApprovalRequiredWithoutWorkflow，
+// 使 CreateTicket 能在事务前 fail-closed，避免工单已落库、审批链路却静默缺失的半完成状态。
+// 配置读取失败、流程解析错误等仍一律放行，交由 TriggerApproval 按既有安全策略处理；
+// 这里不写审计，审计仍由真正执行的 TriggerApproval 记录一次，避免伪造决策记录。
+func (s *ApprovalService) PreflightApprovalRequirement(ctx context.Context, req *ApprovalTriggerRequest) error {
+	if s == nil || req == nil {
+		return nil
+	}
+	policy := s.evaluateApprovalConfigPolicy(ctx, req)
+	if policy.Decision != approvalPolicyDecisionRequireByConfig || policy.Field == nil {
+		return nil
+	}
+	workflow, _, err := s.resolveApprovalWorkflow(ctx, req.TicketType, req.Priority, req.TenantID)
+	if err != nil || workflow != nil {
+		return nil
+	}
+	return fmt.Errorf("%w: 域配置要求工单类型 %q 必须审批，但未找到可用审批流程（来源 %s v%d）",
+		ErrApprovalRequiredWithoutWorkflow,
+		req.TicketType, policy.Field.SourceScope, policy.Field.SourceVersion,
+	)
+}
+
 func (s *ApprovalService) TriggerApproval(ctx context.Context, req *ApprovalTriggerRequest) ([]*ent.ApprovalRecord, error) {
 	if req == nil {
 		return nil, fmt.Errorf("审批触发请求不能为空")
@@ -471,8 +497,8 @@ func (s *ApprovalService) TriggerApproval(ctx context.Context, req *ApprovalTrig
 			policy.Decision = approvalPolicyDecisionRequireWithoutWorkflow
 			policy.Reason = "approval_required=true but no active approval workflow resolved"
 			s.recordApprovalConfigPolicyAudit(ctx, req, policy)
-			return nil, fmt.Errorf(
-				"域配置要求工单类型 %q 必须审批，但未找到可用审批流程（来源 %s v%d）",
+			return nil, fmt.Errorf("%w: 域配置要求工单类型 %q 必须审批，但未找到可用审批流程（来源 %s v%d）",
+				ErrApprovalRequiredWithoutWorkflow,
 				req.TicketType, policy.Field.SourceScope, policy.Field.SourceVersion,
 			)
 		}
@@ -502,6 +528,10 @@ const (
 	ApprovalPolicyConfigType    = "approval_workflow"
 	approvalPolicyRequiredField = "approval_required"
 )
+
+// ErrApprovalRequiredWithoutWorkflow 表示域配置要求必须审批，但解析不到可用审批流程。
+// 调用方用它区分「配置性硬失败」与「瞬时性失败」，避免静默跳过审批链路。
+var ErrApprovalRequiredWithoutWorkflow = errors.New("approval required but no active workflow")
 
 type approvalPolicyDecision string
 
