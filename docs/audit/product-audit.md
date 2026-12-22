@@ -1768,10 +1768,11 @@ v1.6.73 当时的 PR #213 commit body 已写明「缺的只是『发版时重新
 | 红前置 | `go test ./internal/services -run TestDeleteApprovalWorkflow -count=1 -v`（未修复） | FAIL 1/1（精确红在「error expected but got nil」，拦截器 fired）+ 对照 2/2 PASS |
 | 绿后置 | 同上（修复后） | PASS 3/3 |
 | 反向验证 | 中和写谓词为恒真 `approvalworkflow.IDGT(0)`（保持可编译） | TOCTOU 用例精确红、对照仍绿；`cp`+`cmp` 逐字恢复 BYTE_IDENTICAL，哨兵 0 |
-| 域回归 | `go test ./internal/services/ -run TestDeleteApprovalWorkflow` | PASS 3/3（待补跑全套件确认） |
-| 静态 | `gofmt -l` / `go vet` / `git diff --check` | 净（待补跑确认） |
-| 门禁 | `gate-at-head.sh` / docs-gate / C.9 / 敏感扫描 | 待补跑 |
-| 真实 PG / Playwright / 部署 | — | NOT_RUN（无 PG DSN 与部署授权，不伪造 E2E） |
+| 域回归 | `go test ./internal/services/ -count=1`（102s）/ `./internal/layering/` | PASS |
+| 静态 | `gofmt -l` / `go vet ./internal/services/` / `git diff --check` | 净 |
+| 门禁 | `gate-at-head.sh` / docs-gate / C.9 / 敏感扫描 | 0 FAIL/0 WARN（388/71/173）/ 9/9 / PASS(sha256=b5845bd) / 0 |
+| CI（head a2f930146） | GitHub API 实读 29 项 | 25 completed（关键 guard 全绿，含 Real PG integration guards / Fresh install / Lint / Docs Gate C.6 / API Contract / Secret Detection 均 success）、4 in_progress（Build/Test/GA Gate/Frontend，Test 全量套件 CI 负载）、1 failure = `Trivy Gate (High and Critical)`（非 required、与 main 同款、依赖漏洞时间驱动，非本 PR 引入）；不预判 Test 为 pass |
+| 真实 PG / Playwright / 部署 | — | NOT_RUN（无 DSN 与部署授权，不伪造 E2E；CI 的 Real PG guards 为既有守卫，非本轮新用例） |
 
 ### 49.5 代码变更与未闭合
 
