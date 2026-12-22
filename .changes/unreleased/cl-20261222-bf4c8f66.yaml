@@ -1,0 +1,11 @@
+kind: Security
+body: |-
+    修复 CMDB 配置项标签与工单关联边写路径的跨租户 TOCTOU 越权：AddTagsToCI、RemoveTagsFromCI、SetConfigurationItems 清旧边均为「租户谓词读校验 → 裸主键边写」，读校验与写入之间 CI 归属变化（跨租重装/历史脏数据/并发写）时，本租请求可把他租 CI 挂上标签或改写其工单关联边且 API 返回成功。三处写路径叠加当前租户谓词，未命中与「不存在」同口径返回，不泄漏存在性。零 schema/迁移/路由/权限码/API 契约/前端变更。
+time: 2026-12-22T13:40:00+08:00
+custom:
+    Breaking: "false"
+    Domain: "security"
+    ID: "cl-20261222-bf4c8f66"
+    PR: "TBD"
+    QA: "QA-0391"
+    Upgrade: ""
