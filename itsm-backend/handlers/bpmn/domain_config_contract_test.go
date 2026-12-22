@@ -753,3 +753,56 @@ func TestGetEffectiveDomainConfig_MissingConfigDeclaresDefaultSource(t *testing.
 	assert.Equal(t, "default", w.Header().Get("X-Config-Source-Scope"))
 	assert.Equal(t, "builtin", w.Header().Get("X-Config-Default-Source"))
 }
+
+// QA-0388-P2：override 是整段替换，标量替换父级对象时 overridden 必须与 extend
+// 分支一致地按前缀冲突判定，不能只做 leaf 路径精确键匹配。
+func TestGetEffectiveDomainConfig_OverrideScalarReplacesObjectMarksOverridden(t *testing.T) {
+	client := enttest.Open(t, "sqlite3", "file:dc_fields_scalar_replaces_object?mode=memory&cache=shared&_fk=1")
+	defer client.Close()
+
+	dept := seedDepartment(t, client, 1, "研发部")
+	seedDomainConfigRow(t, client, 0, 0, 0, "sla_rule", "shape_case",
+		map[string]interface{}{"sla": map[string]interface{}{"resolution": float64(60), "response": float64(30)}},
+		dto.InheritModeOverride, true)
+	deptRow := seedDomainConfigRow(t, client, 1, dept.ID, 0, "sla_rule", "shape_case",
+		map[string]interface{}{"sla": float64(0)}, dto.InheritModeOverride, true)
+
+	r := newDomainConfigTestRouter(t, client, 1)
+	status, env := getEffective(t, r, fmt.Sprintf(
+		"configType=sla_rule&configKey=shape_case&departmentId=%d", dept.ID))
+	require.Equal(t, http.StatusOK, status)
+	require.NotNil(t, env.Data)
+	assert.Equal(t, float64(0), env.Data.Value["sla"])
+
+	sla := requireFieldSource(t, env.Data.FieldSources, "sla")
+	assert.Equal(t, "department", sla.SourceScope)
+	assert.Equal(t, deptRow.ID, sla.SourceConfigID)
+	assert.True(t, sla.Overridden, "标量替换父级对象覆盖了父字段，必须标记 overridden")
+	assert.Len(t, env.Data.FieldSources, 1, "被整段替换的父级子字段不得残留")
+}
+
+// QA-0388-P2 对称场景：对象替换父级标量时，新的子字段同样必须标记 overridden。
+func TestGetEffectiveDomainConfig_OverrideObjectReplacesScalarMarksOverridden(t *testing.T) {
+	client := enttest.Open(t, "sqlite3", "file:dc_fields_object_replaces_scalar?mode=memory&cache=shared&_fk=1")
+	defer client.Close()
+
+	dept := seedDepartment(t, client, 1, "研发部")
+	seedDomainConfigRow(t, client, 0, 0, 0, "sla_rule", "shape_case",
+		map[string]interface{}{"sla": float64(60)}, dto.InheritModeOverride, true)
+	deptRow := seedDomainConfigRow(t, client, 1, dept.ID, 0, "sla_rule", "shape_case",
+		map[string]interface{}{"sla": map[string]interface{}{"resolution": float64(15)}},
+		dto.InheritModeOverride, true)
+
+	r := newDomainConfigTestRouter(t, client, 1)
+	status, env := getEffective(t, r, fmt.Sprintf(
+		"configType=sla_rule&configKey=shape_case&departmentId=%d", dept.ID))
+	require.Equal(t, http.StatusOK, status)
+	require.NotNil(t, env.Data)
+
+	resolution := requireFieldSource(t, env.Data.FieldSources, "sla.resolution")
+	assert.Equal(t, float64(15), resolution.Value)
+	assert.Equal(t, "department", resolution.SourceScope)
+	assert.Equal(t, deptRow.ID, resolution.SourceConfigID)
+	assert.True(t, resolution.Overridden, "对象替换父级标量覆盖了父字段，必须标记 overridden")
+	assert.Len(t, env.Data.FieldSources, 1)
+}

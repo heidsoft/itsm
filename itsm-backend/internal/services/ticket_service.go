@@ -371,6 +371,21 @@ func (s *TicketService) CreateTicket(ctx context.Context, req *dto.CreateTicketR
 	// 工单号在事务外预生成：撞唯一索引会把整条事务标记为 aborted(25P02)，事务内无法重试，
 	// 只能回滚后重开事务。重试时 GenerateTicketNumber 会取到新的序列值，因此重试是有效的。
 	// 详见 ticket.ErrTicketNumberConflict。
+	// QA-0388 fail-closed 预检：配置要求必须审批却解析不到流程时，必须在工单
+	// 持久化（含通知入箱）之前阻断。否则事务提交后 TriggerApproval 的错误只能被
+	// warn 吞掉，形成「工单已创建、审批链路静默缺失」的半完成状态。
+	// 作用域由 ApprovalService 从认证租户与库内业务对象解析，不信任请求体。
+	if s.approvalSvc != nil {
+		if preflightErr := s.approvalSvc.PreflightApprovalRequirement(ctx, &ApprovalTriggerRequest{
+			TicketType:  string(ticketType),
+			Priority:    string(params.Priority),
+			RequesterID: req.RequesterID,
+			TenantID:    tenantID,
+		}); preflightErr != nil {
+			return nil, common.NewBusinessError(common.ParamErrorCode, preflightErr.Error(), "")
+		}
+	}
+
 	var tkt *ticket.Ticket
 	const createTicketMaxAttempts = 3
 	for attempt := 0; attempt < createTicketMaxAttempts; attempt++ {
@@ -514,6 +529,13 @@ func (s *TicketService) CreateTicket(ctx context.Context, req *dto.CreateTicketR
 			DepartmentID:     deptID,
 			ApproverFallback: true,
 		}); err != nil {
+			// 预检与执行之间流程被删/停用的竞态：不再静默降级，明确返回可追溯错误。
+			// 其余瞬时性失败仍按既有策略只告警，不改变工单创建结果。
+			if errors.Is(err, ErrApprovalRequiredWithoutWorkflow) {
+				s.logger.Errorw("Approval required but no workflow after ticket persisted",
+					"error", err, "ticket_id", tkt.ID)
+				return nil, common.NewBusinessError(common.ParamErrorCode, err.Error(), "")
+			}
 			s.logger.Warnw("Approval trigger failed", "error", err, "ticket_id", tkt.ID)
 		}
 	}

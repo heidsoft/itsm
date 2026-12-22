@@ -139,3 +139,19 @@
 | 静态门禁 | `bash scripts/static-gates/check-repo-go-quality.sh --with-swagger` | 见执行结果 |
 | docs-gate | `CHANGELOG_BASE_REF=origin/main bash scripts/docs-gate/run-all.sh --strict` | 见执行结果 |
 | 真实 PG 并发 / Playwright / 部署 | — | NOT_RUN（无可用 PG DSN 与部署授权；enttest SQLite + 真实生产 Service 入口覆盖业务闭环） |
+
+## r156 执行记录（QA-0388：审批策略硬失败 fail-closed + override 形状冲突来源解释）
+
+> 隔离树 `/private/tmp/itsm-r156-qa0388`，基线 `origin/main@95cdbdf3a`（#375/#386 已合入 main）。
+
+| 判据 | 命令/口径 | 结果 |
+|:---|:---|:---:|
+| 判别性用例（修复前） | `go test ./handlers/bpmn -run 'TestGetEffectiveDomainConfig_Override(ScalarReplacesObject\|ObjectReplacesScalar)MarksOverridden' -count=1`；`go test ./internal/services -run 'TestTicketCreation_RequireWithoutWorkflowFailsBeforePersisting\|TestApprovalPolicy_RequireWithoutWorkflowErrorIsSentinel' -count=1` | FAIL 4/4（精确红：`Overridden` 期望 true 实际 false；CreateTicket 期望 error 实际 nil；sentinel 不在错误链） |
+| 判别性用例（修复后） | 同上 | PASS 4/4 |
+| 反向验证 | 中和 override 判定回精确键 / `if false &&` 中和预检 / 去掉 `%w` 哨兵包装（保持可编译） | FAIL 4/4（判别力确认），`cp`+`cmp` 逐字恢复 BYTE_IDENTICAL |
+| 包级回归（二次） | `go test ./handlers/bpmn ./internal/services -count=1` | PASS（3.729s / 101.580s 与 102.507s） |
+| 静态门禁 | `go vet ./internal/services ./handlers/bpmn`、`go build ./...`、`gofumpt -l <改动文件>` | PASS（全净） |
+| 前端 / Swagger / schema | — | NOT_RUN / 不适用（零前端、零 API 契约、零 schema 变更） |
+| 真实 PG 并发 / Playwright / 部署 | — | NOT_RUN（无 PG DSN 与部署授权；enttest SQLite + 真实生产 Service 入口覆盖业务闭环，不冒充 PG/E2E） |
+
+- 业务闭环载体：`TestTicketCreation_RequireWithoutWorkflowFailsBeforePersisting` 走真实 `TicketService.CreateTicket`（含事务与通知入箱），断言事务边界无半完成工单，非 mock service / 未接线 helper。
