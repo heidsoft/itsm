@@ -1,0 +1,10 @@
+kind: Internal
+body: 新增真实 PostgreSQL 集成守卫：验收域配置字段级来源解释（global→tenant→department→team）、审批策略真实消费有效配置与来源审计、跨租组织作用域拒绝，以及并发写入乐观锁不丢版本，并接入 pg-integration-guard 工作流。
+time: 2026-12-22T23:09:19.76539+08:00
+custom:
+    Breaking: "false"
+    Domain: platform
+    ID: cl-20261222-e8ab0e1c
+    PR: TBD
+    QA: QA-0386
+    Upgrade: ""
