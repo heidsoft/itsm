@@ -1081,3 +1081,15 @@ fix(incident): keep business recovery confirmation retryable)
 - **修复**：`UpdateOneID` 叠加 `Where(ssoprovider.TenantIDEQ(tenantID))`；`DeleteProvider` 事务内 `SSOIdentity.Delete()` 与 `SSOProvider.DeleteOneID()` 均叠加租户谓词；`ent.IsNotFound` 与读校验同口径返回「提供方不存在」（不泄漏存在性）。零 schema / 迁移 / 路由 / 权限码 / API 契约 / 前端变更；零新增 `internal/services` 文件（C.6.4 棘轮不变）。
 - **验收证据**：红前置 2/2 FAIL → 绿后置 4/4 PASS；两路反向验证（中和写谓词为恒真 `IDGT(0)` 保持可编译）各自精确红、另一条仍绿（判别力独立），`cp`+`cmp` 逐字恢复 BYTE_IDENTICAL、哨兵 0；`go test ./handlers/auth -count=1` PASS（4.075s）、`./internal/layering` PASS（3.585s）、vet/gofmt/diff-check 净。
 - **未闭合**：真实 PostgreSQL 并发复验与 Playwright E2E 未执行（无 DSN / 部署授权，明确 NOT_RUN）；另 5 组同族 P1（知识文章 / 资产 / CMDB 保存视图 / 变更 PIR / OnCall）留待后续切片；#390/#391/#374/#373/#372 待人工审批合并（唯一交付瓶颈为审批非缺功能）。
+
+## QA-0393 — 通知偏好写路径 TOCTOU 跨租越权（P1，V8.2 r162 · 自动化触发）
+
+- **状态**：FIXED（待 PR 人工审查；基准 `origin/main@4298ec203`；未合并、未部署）。
+- **来源**：本轮全量审计，`go run ./cmd/tenant-write-audit` 报出的唯一「基线外新增」无租户谓词真实写点（另一条 `root_cause_analysis_service.go:379` 为同事务刚建行回填编号的误报，已排除）。r161 声称遗留的 5 组候选（知识文章/资产/CMDB 保存视图/变更 PIR/OnCall）本轮回源码逐一核验全部安全（多为基于已读实体的写），如实记录不虚构。`preference_service.go` 未被任何在途 PR 或活跃会话认领，为干净未认领缺陷。
+- **严重程度**：P1（跨租户写越权，租户隔离红线；危害低于 SSO 账号接管但同属该类）。
+- **影响范围**：`itsm-backend/handlers/notification/preference_service.go` 的 `createOrUpdatePreferenceWithClient` 更新分支；真实入口 `router/common_system_routes.go:214` `POST /api/v1/notification-preferences`（`RequirePermission("notification","create")`），单条与批量共用同一实现。
+- **复现**：用 `baseent.Interceptor` 拦截 `NotificationPreferenceQuery`，在 Only 命中目标行后把该偏好搬到他租，模拟读校验与主键写之间的 TOCTOU 窗口；修复前 `CreateOrUpdatePreference` 返回 nil（越权成功、HTTP 200），`TestCreateOrUpdatePreferenceWriteCarriesTenantScope` 精确红（「error expected but got nil」，拦截器真实 fired）。
+- **根因**：`Where(UserID+TenantID+EventType).Only` 读校验通过，但后续 `UpdateOneID(existing.ID)` 无租户谓词；两步之间行归属可变（跨租重装 / 历史脏边 / 并发写），使本租请求改写他租用户通知偏好且 API 返回 200。强遗漏信号=同函数读校验带 TenantID，同文件 `DeletePreference`/`ResetToDefaults` 均带 `Where(TenantID)`，唯独此处裸写。
+- **修复**：`UpdateOneID(existing.ID)` 叠加 `Where(TenantID(tenantID), UserID(userID))`；`ent.IsNotFound` 与读校验同口径返回「通知偏好不存在」（不泄漏存在性）。零 schema / 迁移 / 路由 / 权限码 / API 契约 / 前端变更。
+- **验收证据**：红前置 1/1 FAIL → 绿后置 2/2 PASS；反向验证（中和写谓词为恒真 `IDGT(0)` 保持可编译）TOCTOU 用例精确红、同租对照仍绿（判别力独立），`cp`+`cmp` 逐字恢复 BYTE_IDENTICAL、哨兵 0；`go test ./handlers/notification -count=1` PASS（1.143s）、`./internal/layering` PASS（3.574s）、gofumpt/vet 净。
+- **未闭合**：真实 PostgreSQL 并发复验与 Playwright E2E 未执行（无 DSN / 部署授权，明确 NOT_RUN）；#391/#390/#374/#373/#372 及本轮新 PR 待人工审批合并（唯一交付瓶颈为审批非缺功能）。

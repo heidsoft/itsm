@@ -1800,3 +1800,77 @@ v1.6.73 当时的 PR #213 commit body 已写明「缺的只是『发版时重新
 
 - 代码：`handlers/auth/sso_provider_admin.go`；测试：`handlers/auth/sso_service_test.go`；文档：本 §51、`defect-backlog.md` QA-0392、Changie 分片 `cl-20261222-2fb5549b.yaml`。
 - 未闭合：另 5 组同族 P1（知识文章发布 / 资产写 / CMDB 保存视图 / 变更 PIR / OnCall 班次）按「一轮一切片」纪律留待后续；#390/#391/#374/#373/#372 人工审批合并（唯一交付瓶颈为审批非缺功能）；真实 PG 并发复验与 Playwright E2E 需部署授权；合并时注意 §49/§50/§51 与在途 PR 审计段的段末同锚点冲突（保留双方即可）。
+
+## 52. 全量现状审计 + QA-0393 通知偏好写路径 TOCTOU 跨租越权（V8.2 r162 · 自动化触发，基准 `origin/main@4298ec203`，2026-12-22 16:0x）
+
+### 52.1 开场真实状态（动手前必查，不读旧工作树）
+
+- 基准 `origin/main=4298ec203`（#392 QA-0392 SSO 写路径修复已合并；本地主树 1c23e2e56 落后 53 提交 + 他人 WIP，全程只读）；隔离树 `.worktrees/r162-audit-20261222`（分支 `fix/v8.2-r162-audit-20261222`），账本 `2026-12-22-r162-audit`。开工确认无 r162 孪生会话、无 r162 worktree/分支。
+- 开放 PR 13（10 dependabot + #391/#390/#374/#373/#372）、Issue 0。**交付级 P0=0**：main HEAD check-runs 21 success / 1 skipped（Go Security Scan 正常）/ 3 in_progress（CI 负载）/ 唯一 failure = Trivy Gate（非 required、依赖漏洞库时间驱动）；required checks 全绿。
+- 全量审计工具 `go run ./cmd/tenant-write-audit`：scanned roots = handlers + internal/services，findings=122、baseline=131、**new findings=2**（唯一基线外新增真实候选见 52.3）。
+
+### 52.2 九方向源码审计结论（区分推断与实证）
+
+| 方向 | 核验点 | 结论 |
+|:--|:--|:--|
+| 工单/工作流状态机 | `repository/ticket/repository_impl.go:286/374` Update 与 UpdateWithTxHook 均带 `TenantIDEQ + DeletedAtIsNil + VersionEQ` 乐观锁；同事务 hook 保 outbox | 在位 |
+| IAM/RBAC/多租户 | 敏感写路径带 `RequirePermission`；tenant 取 ctx；菜单单一真源；super_admin 通配语义展示（QA-0383） | 在位 |
+| 初始化/基线 | seeder checksum / fencing / ON CONFLICT 幂等；迁移走 SQL；`root_cause_analysis_service.go:379` 编号回填为同事务刚建行（审计工具误报） | 在位 |
+| CMDB/SLA/通知 | 统一 CI 类型 + 属性模板；`cmdb/repository_impl.go:199/324/956` 写均带 `TenantID(cs.TenantID)`；SLA business hours + exclude holidays + 时区；通知 MaxAttempts | 在位 |
+| AI Pipeline | 三道 Gate + 策略指纹重验 + principal 从 ctx；email_intake prompt injection 防护 + 合同可信校验 | 在位 |
+| 富化读面家族 | 15 例 + user_roles M2M（QA-0387）全覆盖；BPMN 审计留痕 actor 取 BPMNUserIDContextKey 认证本人 | 在位 |
+| 写路径 TOCTOU 家族 | group(#374)/approval_chain(#389)/approval_workflow(#390)/CI 边(#391)/SSO(#392) 已修；r161 遗留 5 组候选本轮逐一核验均安全（见 52.3） | 在位，但 **通知偏好域遗漏**（见 52.3） |
+| Ent 工程化 | 增量 schema 手写 DSL、迁移 SQL；生成守卫在位 | 在位 |
+| 前后端/测试/CI | required checks + GA Gate + Docs Gate 全绿；E2E 需部署授权（NOT_RUN，不伪造） | 在位 |
+
+**九方向无新的业务 P0。** 按 r101/r122/r128/r134/r147/r157/r161 判据不虚构 P0。
+
+### 52.3 真实 P0/P1 清单与修复依赖（含 r161 遗留 5 组候选的逐条排除）
+
+| 编号 | 级别 | 状态 | 依赖/归属 |
+|:--|:--|:--|:--|
+| 业务 P0 | — | 0 | 九方向回源码无干净未认领 P0 |
+| 交付级 P0 | — | 0 | main CI 0 required FAIL；瓶颈是 PR 人工审批，非缺功能 |
+| r161 遗留候选①知识文章发布 | P1 | 排除 | `handlers/knowledge/service.go:363` `s.repo.Update(ctx, a)` 基于已读实体，非裸主键写 |
+| r161 遗留候选②资产写 | P1 | 排除 | `handlers/asset/service.go` 全部 `assetEntity.Update()` 基于已读实体；`:50/62/74` 关联校验带 TenantIDEQ |
+| r161 遗留候选③CMDB 保存视图 | P1 | 排除 | `saved_view_service.go:144/220` 写均 `UpdateOne(view)`/`DeleteOne(view)` 基于已读实体，且前置 `Where(TenantID+CreatorID)` |
+| r161 遗留候选④变更 PIR | P1 | 排除 | `change/pir_service.go:245/297` `pir.Update()`/`DeleteOne(pir)` 基于已读实体，前置 `Where(ID+TenantID)` |
+| r161 遗留候选⑤OnCall 班次 | P1 | 排除 | `handlers/on_call/acknowledgement_service.go` 无裸主键写匹配 |
+| **QA-0393** | **P1（安全红线）** | **本轮新增并修复** | 审计工具唯一基线外新增真实候选；通知偏好写路径 TOCTOU；`preference_service.go` 未被任何在途 PR 或会话认领，干净 |
+
+**关键判据**：r161 声称遗留的 5 组候选经本轮回源码逐一核验**全部安全**（多为基于已读实体的 `Update()`/`DeleteOne(entity)`，非裸主键写家族）——如实记录，不虚构问题。本轮真正的干净候选来自审计工具新发现的通知偏好写路径。
+
+依赖关系：QA-0393 与 QA-0384/0389/0390/0391/0392 同一根因模式（先租户读校验 → 裸主键写）在不同域的出现，互不阻塞；与在途 13 个 PR 零文件交集，merge-tree 不冲突。
+
+### 52.4 QA-0393 问题复现 / 根因 / 影响范围
+
+- **复现（红前置，真实执行）**：新增 `TestCreateOrUpdatePreferenceWriteCarriesTenantScope`，用 `baseent.Interceptor` 拦截 `NotificationPreferenceQuery`，在其 Only 命中目标行后把该偏好搬到他租，精确模拟 TOCTOU 窗口。未修复代码 `An error is expected but got nil`（越权成功、HTTP 200）。
+- **具体位置**：`handlers/notification/preference_service.go:125` `createOrUpdatePreferenceWithClient` 更新分支 `UpdateOneID(existing.ID)`；真实入口 `router/common_system_routes.go:214` `POST /api/v1/notification-preferences`（`RequirePermission("notification","create")`）→ bulk 与单条共用同一实现。
+- **根因**：`Where(UserID+TenantID+EventType).Only(ctx)` 读校验通过，但后续 `UpdateOneID(existing.ID)` 无租户谓词；两步之间若行归属变化（跨租重装 / 历史脏边 / 并发写），本租请求即改写他租用户的通知偏好且 API 200。**强遗漏信号**：同函数读校验带 TenantID，同文件 `DeletePreference`/`ResetToDefaults` 均带 `Where(TenantID)`，唯独此处裸写。
+- **影响范围**：全部持 `notification:create` 的租户主体可借 TOCTOU 窗口改写他租用户的通知渠道开关（email/sms/inapp/push、frequency、timezone）。危害低于 SSO 账号接管，但仍属跨租户写越权红线。
+- **严重程度**：P1（跨租户写越权，租户隔离红线）。
+- **排除项**：`root_cause_analysis_service.go:379`（同事务刚建行回填编号，误报）；`ticket_notification_service.go:148`（刚 Create 的 notification.ID 立即标记 sent，无跨租语义）。
+
+### 52.5 修复方案与依赖关系（最小可行）
+
+零 Ent Schema / Migration / 路由 / 权限码 / API 契约 / 前端变更：
+1. `UpdateOneID(existing.ID)` 叠加 `Where(TenantID(tenantID), UserID(userID))`，与读校验同口径；`ent.IsNotFound` 归一为「通知偏好不存在」，不泄漏存在性。
+
+测试并入既有 `handlers/notification/preference_bulk_atomicity_test.go`（不新建 `_test.go`，遵守 C.6.4 棘轮）。
+
+### 52.6 测试报告（PASS / FAIL / BLOCKED / NOT_RUN）
+
+| 项 | 命令 | 结果 |
+|:--|:--|:--|
+| 红前置 | `TestCreateOrUpdatePreferenceWriteCarriesTenantScope`（未修复代码） | FAIL（精确红在「期望 error 但 got nil」，拦截器真实 fired） |
+| 绿后置 | 两条 QA-0393 用例（含同租正向对照） | PASS 2/2 |
+| 反向验证 | 中和写谓词为恒真 `IDGT(0)`（保持可编译） | TOCTOU 用例精确红、同租对照仍绿（判别力独立）；`cp`/`cmp` 逐字恢复 BYTE_IDENTICAL，哨兵 0 |
+| 域回归 | `go test ./handlers/notification/ -count=1` | PASS（1.143s） |
+| 守卫 | `go test ./internal/layering/ -count=1` | PASS（3.574s） |
+| 静态 | `gofumpt v0.7.0`（CI 同款） / `go vet ./handlers/notification/` | 净 |
+| 真实 PG / Playwright / 部署 | — | NOT_RUN（无 PG DSN 与部署授权，不伪造 E2E） |
+
+### 52.7 代码变更与未闭合
+
+- 代码：`handlers/notification/preference_service.go`；测试：`handlers/notification/preference_bulk_atomicity_test.go`；文档：本 §52、`defect-backlog.md` QA-0393、Changie 分片。
+- 未闭合：#391/#390/#374/#373/#372 及本轮新 PR 人工审批（唯一交付瓶颈为审批非缺功能）；真实 PG 并发复验与 Playwright E2E 需部署授权；合并时注意 §52 与在途 PR 审计段的段末同锚点冲突（保留双方即可）。
