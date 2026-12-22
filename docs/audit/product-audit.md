@@ -1793,7 +1793,7 @@ v1.6.73 当时的 PR #213 commit body 已写明「缺的只是『发版时重新
 | 反向验证 | 分别中和 Update / Delete 写谓词为恒真 `IDGT(0)`（保持可编译） | 各自精确红、另一条仍绿（判别力独立）；`cp`/`cmp` 逐字恢复 BYTE_IDENTICAL，哨兵 0 |
 | 域回归 | `go test ./handlers/auth/ -count=1` | PASS（4.075s） |
 | 守卫 | `go test ./internal/layering/ -count=1` | PASS（3.585s） |
-| 静态 | `gofmt` / `go vet ./handlers/auth/` / `git diff --check` | 净 |
+| 静态 | `gofumpt v0.7.0`（CI 同款） / `go vet ./handlers/auth/` / `git diff --check` | 净（首次 CI Lint 曾报 gofumpt drift：第三方 import `entgo.io/ent` 分组，已用 gofumpt -w 修复并单独 commit `e7035d4d6` 推送） |
 | 真实 PG / Playwright / 部署 | — | NOT_RUN（无 PG DSN 与部署授权，不伪造 E2E） |
 
 ### 51.7 代码变更与未闭合
