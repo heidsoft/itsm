@@ -1314,7 +1314,7 @@ func (e *CustomProcessEngine) resolveTaskAssignment(ctx context.Context, txc *en
 				return result
 			}
 		}
-		if candidate := e.getDefaultAssignee(ctx, instance, task); candidate != "" {
+		if candidate := e.getDefaultAssignee(ctx, txc, instance, task); candidate != "" {
 			if requesterIdentities[candidate] {
 				result.reason = "self_approval_filtered"
 			} else {
@@ -1342,7 +1342,7 @@ func (e *CustomProcessEngine) resolveTaskAssignment(ctx context.Context, txc *en
 			return result
 		}
 	}
-	if candidate := e.getDefaultAssignee(ctx, instance, task); candidate != "" {
+	if candidate := e.getDefaultAssignee(ctx, txc, instance, task); candidate != "" {
 		result.assignee = candidate
 		result.state = taskAssignmentAssigned
 		result.source = "assignment_rule"
@@ -1688,7 +1688,11 @@ func splitNonEmptyCSV(value string) []string {
 // 1. 流程变量显式指定 assignee
 // 2. 数据库 ticket_assignment_rules 规则匹配
 // 均无匹配时返回空字符串，由 candidateUsers/candidateGroups 或手动分配兜底。
-func (e *CustomProcessEngine) getDefaultAssignee(ctx context.Context, instance *ent.ProcessInstance, task *BPMNUserTask) string {
+//
+// txc 必须是调用方当前事务的 client（QA-0388）：CompleteTask 在事务内创建
+// 下一节点时若用根客户端读规则，会二次借连接；池容量=1 时自锁，池容量>1 时
+// 可能读到事务外的旧规则。这里不接受 nil，调用方必须显式传事务句柄。
+func (e *CustomProcessEngine) getDefaultAssignee(ctx context.Context, txc *ent.Client, instance *ent.ProcessInstance, task *BPMNUserTask) string {
 	taskName := task.Name
 
 	if instance.Variables != nil {
@@ -1710,17 +1714,23 @@ func (e *CustomProcessEngine) getDefaultAssignee(ctx context.Context, instance *
 		}
 	}
 
-	if assigneeFromRule := e.getAssigneeFromDBRules(ctx, instance, taskName); assigneeFromRule != "" {
+	if assigneeFromRule := e.getAssigneeFromDBRules(ctx, txc, instance, taskName); assigneeFromRule != "" {
 		return assigneeFromRule
 	}
 
 	return ""
 }
 
-// getAssigneeFromDBRules 从数据库 ticket_assignment_rules 表查询匹配的分配规则
-func (e *CustomProcessEngine) getAssigneeFromDBRules(ctx context.Context, instance *ent.ProcessInstance, taskName string) string {
+// getAssigneeFromDBRules 在调用方事务内从 ticket_assignment_rules 查询匹配规则。
+// 与 createUserTask 共用 txc，保证「任务推进 + 下一节点分配」读到同一事务快照，
+// 并且不会在事务内再借一条池连接（QA-0388）。
+func (e *CustomProcessEngine) getAssigneeFromDBRules(ctx context.Context, txc *ent.Client, instance *ent.ProcessInstance, taskName string) string {
+	if txc == nil {
+		e.logger.Warnw("分配规则查询缺少事务客户端，拒绝返回规则分配结果", "taskName", taskName)
+		return ""
+	}
 	// 查询当前租户下所有激活的分配规则，按优先级降序排列
-	rules, err := e.client.TicketAssignmentRule.Query().
+	rules, err := txc.TicketAssignmentRule.Query().
 		Where(
 			ticketassignmentrule.TenantID(instance.TenantID),
 			ticketassignmentrule.IsActive(true),

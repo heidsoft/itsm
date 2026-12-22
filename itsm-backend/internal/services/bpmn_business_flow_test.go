@@ -1123,22 +1123,22 @@ func TestBiz_GetAssigneeFromDBRules(t *testing.T) {
 	require.NoError(t, err)
 
 	t.Run("exact match at high priority", func(t *testing.T) {
-		result := engine.getAssigneeFromDBRules(ctx, instance, "经理审批")
+		result := engine.getAssigneeFromDBRules(ctx, client, instance, "经理审批")
 		assert.Equal(t, "200", result)
 	})
 
 	t.Run("contains match at lower priority", func(t *testing.T) {
-		result := engine.getAssigneeFromDBRules(ctx, instance, "部门审批任务")
+		result := engine.getAssigneeFromDBRules(ctx, client, instance, "部门审批任务")
 		assert.Equal(t, "100", result)
 	})
 
 	t.Run("prefix match", func(t *testing.T) {
-		result := engine.getAssigneeFromDBRules(ctx, instance, "变更审批L1")
+		result := engine.getAssigneeFromDBRules(ctx, client, instance, "变更审批L1")
 		assert.Equal(t, "300", result)
 	})
 
 	t.Run("no match returns empty", func(t *testing.T) {
-		result := engine.getAssigneeFromDBRules(ctx, instance, "故障处理")
+		result := engine.getAssigneeFromDBRules(ctx, client, instance, "故障处理")
 		assert.Equal(t, "", result)
 	})
 
@@ -1154,7 +1154,7 @@ func TestBiz_GetAssigneeFromDBRules(t *testing.T) {
 			}
 		}
 		assert.Equal(t, 1, disabledCount, "should have 1 disabled rule in DB")
-		result := engine.getAssigneeFromDBRules(ctx, instance, "经理审批")
+		result := engine.getAssigneeFromDBRules(ctx, client, instance, "经理审批")
 		assert.Equal(t, "200", result, "disabled rule (assignee 999) should not match")
 	})
 }
