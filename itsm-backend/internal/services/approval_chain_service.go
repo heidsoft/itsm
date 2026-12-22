@@ -229,7 +229,11 @@ func (s *ApprovalChainService) UpdateApprovalChain(ctx context.Context, id int, 
 	effectiveChain := existing.Chain
 	effectiveStatus := existing.Status
 
+	// 租户谓词钉在写语句上：上面的 Only 只是读校验，读与写之间行归属可能变化
+	// （跨租重装 / 历史脏数据 / 并发写）。裸 UpdateOneID 会改写已迁到他租的审批链，
+	// 形成「本租 200、他租审批链被篡改」——审批链控制审批流转，危害尤甚。
 	update := s.client.ApprovalChain.UpdateOneID(id).
+		Where(approvalchain.TenantIDEQ(tenantID)).
 		SetUpdatedAt(time.Now())
 
 	if req.Name != "" {
@@ -277,6 +281,10 @@ func (s *ApprovalChainService) UpdateApprovalChain(ctx context.Context, id int, 
 
 	entity, err := update.Save(ctx)
 	if err != nil {
+		// 写时租户谓词未命中（读校验后归属变化）与「不存在」同口径，不泄漏存在性。
+		if ent.IsNotFound(err) {
+			return nil, fmt.Errorf("审批链不存在: %d", id)
+		}
 		s.logger.Errorf("更新审批链失败: %v", err)
 		return nil, fmt.Errorf("更新审批链失败: %w", err)
 	}
@@ -298,8 +306,15 @@ func (s *ApprovalChainService) DeleteApprovalChain(ctx context.Context, id int, 
 		return fmt.Errorf("审批链不存在: %d", id)
 	}
 
-	err = s.client.ApprovalChain.DeleteOneID(id).Exec(ctx)
+	// 与 UpdateApprovalChain 同口径：租户谓词钉在 DELETE 上，防止Exist 读校验
+	// 与主键删除之间归属变化让本租请求销毁他租审批链。
+	err = s.client.ApprovalChain.DeleteOneID(id).
+		Where(approvalchain.TenantIDEQ(tenantID)).
+		Exec(ctx)
 	if err != nil {
+		if ent.IsNotFound(err) {
+			return fmt.Errorf("审批链不存在: %d", id)
+		}
 		s.logger.Errorf("删除审批链失败: %v", err)
 		return fmt.Errorf("删除审批链失败: %w", err)
 	}

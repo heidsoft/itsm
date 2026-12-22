@@ -2,9 +2,11 @@ package service
 
 import (
 	"context"
+	"fmt"
 	"testing"
 	"time"
 
+	baseent "entgo.io/ent"
 	_ "github.com/mattn/go-sqlite3"
 
 	"itsm-backend/dto"
@@ -736,4 +738,128 @@ func TestApprovalChainService_UpdateApprovalChain_PartialUpdate(t *testing.T) {
 	assert.Equal(t, "原始描述", response.Description)
 	assert.Equal(t, "ticket", response.EntityType)
 	assert.Equal(t, "active", response.Status)
+}
+
+// ==================== QA-0389：审批链写路径租户收窄（TOCTOU 回归） ====================
+
+// approvalChainTenantTakeover 在第一次 ApprovalChainQuery 命中目标行（Only 返回实体
+// 或 Exist 返回命中）后，把该审批链搬到他租，精确模拟「租户校验读」与「主键写」之间
+// 的 TOCTOU 窗口。夹具在挂载拦截器前全部建好；拦截器只在被测调用期间触发一次。
+// 它不修改产品代码、不复制业务逻辑，只改变 DB 在两步之间的事实。
+type approvalChainTenantTakeover struct {
+	client   *ent.Client
+	armed    bool
+	fired    bool
+	targetID int
+	toTenant int
+}
+
+func (i *approvalChainTenantTakeover) Intercept() baseent.Interceptor {
+	return baseent.InterceptFunc(func(next baseent.Querier) baseent.Querier {
+		return baseent.QuerierFunc(func(ctx context.Context, q baseent.Query) (baseent.Value, error) {
+			value, err := next.Query(ctx, q)
+			if err != nil || !i.armed || i.fired {
+				return value, err
+			}
+			if _, ok := q.(*ent.ApprovalChainQuery); !ok {
+				return value, err
+			}
+			hit := false
+			switch v := value.(type) {
+			case []*ent.ApprovalChain:
+				for _, c := range v {
+					if c != nil && c.ID == i.targetID {
+						hit = true
+					}
+				}
+			case *ent.ApprovalChain:
+				hit = v != nil && v.ID == i.targetID
+			case int:
+				hit = v > 0
+			case []int:
+				for _, id := range v {
+					if id == i.targetID {
+						hit = true
+					}
+				}
+			}
+			if !hit {
+				return value, err
+			}
+			i.fired = true
+			_, moveErr := i.client.ApprovalChain.UpdateOneID(i.targetID).
+				SetTenantID(i.toTenant).Save(ctx)
+			if moveErr != nil {
+				return value, moveErr
+			}
+			return value, nil
+		})
+	})
+}
+
+func newApprovalChainWriteGuardFixture(t *testing.T) (*ent.Client, *ApprovalChainService, int, int, int) {
+	t.Helper()
+	ctx := context.Background()
+	client := enttest.Open(t, "sqlite3",
+		fmt.Sprintf("file:approval_chain_write_guard_%d?mode=memory&cache=shared&_fk=1", time.Now().UnixNano()))
+	t.Cleanup(func() { client.Close() })
+
+	tenantA := client.Tenant.Create().SetName("ac A").SetCode("ac-a").
+		SetDomain("ac-a.example.com").SetStatus("active").SaveX(ctx)
+	tenantB := client.Tenant.Create().SetName("ac B").SetCode("ac-b").
+		SetDomain("ac-b.example.com").SetStatus("active").SaveX(ctx)
+	userA := client.User.Create().
+		SetUsername("ac-owner-a").SetEmail("ac-a@example.com").SetName("Owner A").
+		SetPasswordHash("hash").SetRole("admin").SetActive(true).SetTenantID(tenantA.ID).SaveX(ctx)
+	chain := client.ApprovalChain.Create().
+		SetName("原始审批链").SetDescription("raw").SetEntityType("change").
+		SetChain([]schema.ApprovalChainStep{
+			{Level: 1, ApproverID: userA.ID, Role: "lead", Name: "负责人", IsRequired: true},
+		}).
+		SetStatus("inactive").SetTenantID(tenantA.ID).
+		SetCreatedAt(time.Now()).SetUpdatedAt(time.Now()).SaveX(ctx)
+	return client, NewApprovalChainService(client, zaptest.NewLogger(t).Sugar()), chain.ID, tenantA.ID, tenantB.ID
+}
+
+// QA-0389：PUT /approval-chains/:id 的租户读校验与主键更新之间有窗口时，
+// 裸 UpdateOneID 会改写已迁到他租的审批链（本租 200 + 他租审批链被篡改）。
+func TestUpdateApprovalChainWriteCarriesTenantScope(t *testing.T) {
+	client, svc, chainID, tenantA, tenantB := newApprovalChainWriteGuardFixture(t)
+	ctx := context.Background()
+	takeover := &approvalChainTenantTakeover{client: client, targetID: chainID, toTenant: tenantB}
+	client.Intercept(takeover.Intercept())
+	armedSvc := NewApprovalChainService(client, zaptest.NewLogger(t).Sugar())
+	takeover.armed = true
+
+	updateReq := &dto.ApprovalChainRequest{Name: "越权改名", EntityType: "change"}
+	_, err := armedSvc.UpdateApprovalChain(ctx, chainID, updateReq, tenantA)
+	// 修复后：写带租户谓词，行已迁到他租 → NotFound → 拒绝。
+	require.Error(t, err, "读校验后归属已变，写必须重新按租户收窄并拒绝")
+	require.True(t, takeover.fired, "TOCTOU 拦截器必须真实触发，否则用例无判别力")
+
+	after, getErr := client.ApprovalChain.Get(ctx, chainID)
+	require.NoError(t, getErr)
+	require.Equal(t, tenantB, after.TenantID)
+	require.Equal(t, "原始审批链", after.Name, "他租审批链不得被本租请求改写")
+	_ = svc
+}
+
+// QA-0389：DELETE /approval-chains/:id 同构——Exist 读校验后归属变化，
+// 裸 DeleteOneID 会销毁他租审批链。
+func TestDeleteApprovalChainWriteCarriesTenantScope(t *testing.T) {
+	client, svc, chainID, tenantA, tenantB := newApprovalChainWriteGuardFixture(t)
+	ctx := context.Background()
+	takeover := &approvalChainTenantTakeover{client: client, targetID: chainID, toTenant: tenantB}
+	client.Intercept(takeover.Intercept())
+	armedSvc := NewApprovalChainService(client, zaptest.NewLogger(t).Sugar())
+	takeover.armed = true
+
+	err := armedSvc.DeleteApprovalChain(ctx, chainID, tenantA)
+	require.Error(t, err, "读校验后归属已变，删除必须重新按租户收窄并拒绝")
+	require.True(t, takeover.fired, "TOCTOU 拦截器必须真实触发，否则用例无判别力")
+
+	after, getErr := client.ApprovalChain.Get(ctx, chainID)
+	require.NoError(t, getErr, "他租审批链不得被本租请求删除")
+	require.Equal(t, tenantB, after.TenantID)
+	_ = svc
 }

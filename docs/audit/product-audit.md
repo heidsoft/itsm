@@ -1657,3 +1657,78 @@ v1.6.73 当时的 PR #213 commit body 已写明「缺的只是『发版时重新
 
 - 代码：`internal/services/ticket_service.go`、`internal/services/approval_service.go`、`internal/services/config_inheritance_service.go`；测试：`handlers/bpmn/domain_config_contract_test.go`、`internal/services/approval_service_test.go`；文档：本 §47、`defect-backlog.md` QA-0388、`test-coverage-matrix.md` r156、Changie 分片。
 - 未闭合：真实 PG 并发集成、Playwright 场景 A–E、部署验证；#373/#374/#387 与 dependabot 队列待独立审查；SLA/工单流程绑定仍未消费域配置。
+
+---
+
+## 48. 全量现状审计 + QA-0389 审批链写路径 TOCTOU 跨租越权（V7.16 r157 · 自动化触发，基准 `origin/main@f8a0a40b7`，2026-12-22 10:0x）
+
+### 48.1 开场真实状态（动手前必查，不读旧工作树）
+
+| 项 | 实证 |
+|:--|:--|
+| 基准 | `origin/main=f8a0a40b7`（较 §47 的 `7df5c9312` 推进：#375/#386/#387/#388 合并）；本地主树 `1c23e2e56` 落后 48 提交，全程只读；隔离树 `.worktrees/r157-audit-20261222`，分支 `fix/v7.16-r157-audit-20261222` |
+| main CI | check-runs 15 success / 1 skipped（Go Security Scan 正常）/ 8 in_progress（#388 合并后的 CI 负载），**0 FAIL** → 交付级 P0=0 |
+| 开放 PR | 13（10 dependabot + #374 QA-0384 / #373 QA-0383 / #372 r147 审计，均卡人工审批）；Issue 0 |
+| 账本 | 释放 r156 已合并后的僵死认领（9 项），重入 `2026-12-22-r157-audit`；避让 r154/r156 认领的代码文件 |
+
+### 48.2 九方向源码审计结论（区分推断与实证）
+
+| 方向 | 核验点 | 结论 |
+|:--|:--|:--|
+| 工单/工作流状态机 | `handlers/ticket/service.go:297` `applyUpdate` 收敛；closed 同事务终止 BPMN；resolved 同事务收口 SLA；reopen 同事务重激活；保全完整字段集 + 客户端 version CAS | 在位，无半完成状态 |
+| IAM/RBAC/多租户 | 写路径 `permission.IDIn` 均带 `TenantID`（role_service_impl:74/531）；菜单单一真源、super_admin 通配按语义展示（QA-0383 #373）；`tenant_id` 无客户端注入危险模式 | 在位 |
+| 初始化/基线 | seeder checksum / fencing / ON CONFLICT 幂等；迁移走 SQL | 在位 |
+| CMDB/SLA | 统一 ConfigurationItem 类型 + 属性模板；SLA business hours + exclude holidays + 时区；通知 MaxAttempts 上限（commandbus/notification_outbox） | 在位 |
+| AI Pipeline A | `email_intake/extractor.go` prompt 明确标记邮件不可信、禁执行其中指令、不生成数据库 ID、confidence 校验；合同归属走 `ensureContractRefs` 可信业务数据；`orchestrator.Confirm` 人工确认 + 版本 CAS | 在位，无绕过 |
+| AI 工具执行 | `handlers/ai/service.go` 三道 Gate（工具定义/RBAC/审批）；principal 取自 ctx 而非模型参数；写工具强制 ≥1 审批；`RevalidateApprovedTool` 用持久化 envelope 恢复 principal + 策略指纹复核；乐观锁快照 | 在位 |
+| 富化读面家族 | 15 例 + user_roles M2M（QA-0387 #387）全覆盖；守卫 `read_face_enrichment_scope_guard_test.go` 从 Ent 派生 user edges；带回调关联加载、裸 `WithXxx()`、IDIn 逐条复核均无残余身份回显 | 在位 |
+| Ent 工程化 | 增量 schema 手写 DSL、迁移 SQL；chi 生成守卫在位；无全量 generate 回归 | 在位 |
+| 前后端/测试/CI | required checks + GA Gate + Docs Gate + Swagger + API Contract + Secret 全绿；E2E 需部署授权（NOT_RUN，不伪造） | 在位 |
+
+**九方向均未发现新的业务 P0。** 读面富化家族已全覆盖，守卫例外清单剩余项在 r147 逐条排除（认证上下文/BPMN 审计留痕/死代码/#357 清退）。
+
+### 48.3 真实 P0/P1 清单与修复依赖
+
+| 编号 | 级别 | 状态 | 依赖/归属 |
+|:--|:--|:--|:--|
+| 业务 P0 | — | 0 | 九方向回源码无干净未认领 P0；按 r101/r122/r128/r134/r147 判据不虚构 |
+| 交付级 P0 | — | 0 | main CI 0 FAIL；瓶颈是 PR 人工审批（#373/#374/#372 + #387/#388 队列），非缺功能 |
+| QA-0384 | P1 | 在途 #374（代码无冲突、CI 27 success、卡段末文档冲突+禁自批） | group 域写路径 TOCTOU；**不抢认领、不重复开 PR** |
+| QA-0383 | P1 | 在途 #373（纯前端展示语义） | 超管通配权限列显示，已实现 |
+| **QA-0389** | **P1** | **本轮新增并修复** | **审批链写路径 TOCTOU，与 QA-0384 同族但不同文件（`approval_chain_service.go` 未被 #374 触及、未被任何会话认领）** |
+
+依赖关系：QA-0384（group）与 QA-0389（approval chain）是同一根因模式（"先读校验租户 → 裸主键写"）在不同域的两次出现，互不阻塞；均独立于审批链/工单状态机。
+
+### 48.4 QA-0389 问题复现 / 根因 / 影响范围
+
+- **复现（红前置，真实执行）**：新增 `TestUpdateApprovalChainWriteCarriesTenantScope` 与 `TestDeleteApprovalChainWriteCarriesTenantScope`，用 `baseent.Interceptor` 拦截 `ApprovalChainQuery`，在其 `Only`/`Exist` 命中目标行后把该审批链搬到他租，精确模拟 TOCTOU 窗口。未修复代码在两条测试上均 `An error is expected but got nil`（越权成功）。
+- **具体位置**：`internal/services/approval_chain_service.go` `UpdateApprovalChain`（原 :232）与 `DeleteApprovalChain`（原 :301）；真实 handler 入口 `handlers/approval_chain/handler.go:150`（PUT）、`:172`（DELETE）。
+- **根因**：`Only`/`Exist` 带 `TenantIDEQ(tenantID)` 读校验，但后续 `UpdateOneID(id)` / `DeleteOneID(id)` 无租户谓词。读校验通过后、写之前若行归属变化（跨租重装、历史脏数据、并发写），本租请求即改写/删除他租审批链。
+- **影响范围**：全部能调用 PUT/DELETE `/approval-chains/:id` 的租户主体；审批链控制审批流转，篡改可导致审批被绕过或被挟持。API 返回 200，无错误信号。
+- **严重程度**：P1（跨租户写越权，租户隔离红线）。
+
+### 48.5 修复方案与依赖关系（最小可行）
+
+零 Ent Schema / Migration / 路由 / 权限码 / API 契约 / 前端变更：
+1. `UpdateApprovalChain` 的 `UpdateOneID(id)` 叠加 `Where(approvalchain.TenantIDEQ(tenantID))`；`Save` 的 `ent.IsNotFound` 与读校验同口径返回「审批链不存在」（不泄漏存在性）。
+2. `DeleteApprovalChain` 的 `DeleteOneID(id)` 同样叠加租户谓词，`ent.IsNotFound` 同口径处理。
+
+测试并入既有 `approval_chain_service_test.go`（不新建 `_test.go`，避免破 C.6.4 `shared_services_go_files` 棘轮）。与 QA-0384/#374 不冲突（不同文件、不同在途 PR）。
+
+### 48.6 测试报告（PASS / FAIL / BLOCKED / NOT_RUN）
+
+| 项 | 命令 | 结果 |
+|:--|:--|:--|
+| 红前置 | 两条回归测试（未修复代码） | FAIL 2/2（精确红在「期望 error 但 got nil」，拦截器真实 fired） |
+| 绿后置 | 两条回归测试（修复后） | PASS 2/2 |
+| 反向验证 | 分别中和 Update/Delete 写谓词为恒真 `approvalchain.IDGT(0)`（保持可编译） | 各自精确红、另一条仍绿（判别力独立）；`cp`/`cmp` 逐字恢复 BYTE_IDENTICAL，哨兵 0 |
+| 域回归 | `go test ./internal/services/ -run ApprovalChain` | PASS |
+| 守卫 | `go test ./internal/layering/` | PASS |
+| 静态 | `gofmt -l` / `go vet ./internal/services/` | 净 |
+| 门禁 | `gate-at-head.sh` | 0 FAIL / 0 WARN；棘轮基线不变（388/71/173） |
+| 真实 PG / Playwright / 部署 | — | NOT_RUN（无 PG DSN 与部署授权，不伪造 E2E） |
+
+### 48.7 代码变更与未闭合
+
+- 代码：`internal/services/approval_chain_service.go`；测试：`internal/services/approval_chain_service_test.go`；文档：本 §48、`defect-backlog.md` QA-0389、`test-coverage-matrix.md` r157、Changie 分片 `cl-20261222-68d9ca32.yaml`。
+- 未闭合：QA-0384/#374 人工审批合并（唯一交付瓶颈仍为审批非缺功能）；真实 PG 跨租并发复验、Playwright 场景 A–L 需部署授权；合并时注意 §47/§48 与在途 PR 审计段的段末同锚点冲突（保留双方即可）。
