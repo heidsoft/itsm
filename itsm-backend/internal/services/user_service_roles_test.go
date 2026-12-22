@@ -110,3 +110,48 @@ func TestUserService_CreateUser_SyncsPrimaryRoleToM2M(t *testing.T) {
 	require.Len(t, roles, 1, "主角色应同步写入 user_roles 边")
 	assert.Equal(t, "manager", roles[0].Code)
 }
+
+// TestUserService_ListUsersDoesNotLeakForeignTenantRoles 回归 QA-0387（读面富化第 16 例）：
+// user_roles 是不带租户约束的 M2M 裸边，写路径 SyncUserRoles 会拒绝跨租角色，
+// 但历史迁移/直接 SQL/并发仍可留下「本租用户挂他租角色」的脏边（与 QA-0380/0382 同族）。
+// ListUsers 的 WithRoles 必须叠加租户谓词：只回显本租角色 ID/Name，查不到留空 fail-closed。
+func TestUserService_ListUsersDoesNotLeakForeignTenantRoles(t *testing.T) {
+	dsn := "file:" + filepath.Join(t.TempDir(), "user_roles_readface.db") + "?_fk=1"
+	client := enttest.Open(t, "sqlite3", dsn)
+	defer client.Close()
+	ctx := context.Background()
+	svc := NewUserService(client, zaptest.NewLogger(t).Sugar())
+
+	tenantA, err := client.Tenant.Create().SetName("A").SetCode("A-R154").SetDomain("a-r154.test").SetStatus("active").Save(ctx)
+	require.NoError(t, err)
+	tenantB, err := client.Tenant.Create().SetName("B").SetCode("B-R154").SetDomain("b-r154.test").SetStatus("active").Save(ctx)
+	require.NoError(t, err)
+
+	localRole, err := client.Role.Create().SetCode("local_ops").SetName("本租运维").SetTenantID(tenantA.ID).Save(ctx)
+	require.NoError(t, err)
+	foreignRole, err := client.Role.Create().SetCode("foreign_admin").SetName("他租角色-LEAK").SetTenantID(tenantB.ID).Save(ctx)
+	require.NoError(t, err)
+
+	u, err := client.User.Create().
+		SetUsername("r154-readface").
+		SetEmail("r154@a.test").
+		SetName("R154").
+		SetPasswordHash("hash").
+		SetRole("end_user").
+		SetActive(true).
+		SetTenantID(tenantA.ID).
+		Save(ctx)
+	require.NoError(t, err)
+
+	// 模拟历史脏边：Ent 的 M2M 边本身不带租户约束。
+	_, err = client.User.UpdateOneID(u.ID).AddRoleIDs(localRole.ID, foreignRole.ID).Save(ctx)
+	require.NoError(t, err)
+
+	resp, err := svc.ListUsers(ctx, &dto.ListUsersRequest{Page: 1, PageSize: 20}, tenantA.ID)
+	require.NoError(t, err)
+	require.Len(t, resp.Items, 1)
+	item := resp.Items[0]
+	assert.Equal(t, []int{localRole.ID}, item.RoleIDs, "列表读面不得回显他租角色 ID")
+	assert.NotContains(t, item.RoleNames, "他租角色-LEAK", "列表读面不得回显他租角色名")
+	assert.Contains(t, item.RoleNames, "本租运维", "本租正控制必须照常回显")
+}

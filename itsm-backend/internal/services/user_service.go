@@ -284,9 +284,11 @@ func (s *UserService) ListUsers(ctx context.Context, req *dto.ListUsersRequest, 
 		return nil, fmt.Errorf("统计用户总数失败: %w", err)
 	}
 
-	// 分页查询（预加载 roles 边供前端编辑表单回填）
+	// 分页查询（预加载 roles 边供前端编辑表单回填）。
+	// user_roles 是不带租户约束的 M2M 裸边，历史脏边可能指向他租角色；
+	// 按当前租户收窄关联加载，避免列表读面回显他租角色 ID/Name（QA-0387）。
 	users, err := query.
-		WithRoles().
+		WithRoles(func(q *ent.RoleQuery) { q.Where(entrole.TenantIDEQ(tenantID)) }).
 		Limit(req.PageSize).
 		Offset((req.Page - 1) * req.PageSize).
 		Order(ent.Desc(user.FieldCreatedAt)).

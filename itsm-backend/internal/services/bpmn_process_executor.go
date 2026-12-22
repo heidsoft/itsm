@@ -1529,7 +1529,9 @@ func (e *CustomProcessEngine) userRolesInTenant(ctx context.Context, txc *ent.Cl
 	roles := map[string]bool{}
 	u, err := txc.User.Query().
 		Where(user.ID(userID), user.TenantID(tenantID)).
-		WithRoles(func(q *ent.RoleQuery) { q.Select(role.FieldCode) }).
+		// user_roles 是 M2M 裸边，历史脏边可指向他租角色；按实例租户收窄，
+		// 否则他租角色码会命中 auto_approve_roles 触发越权自动审批（QA-0387）。
+		WithRoles(func(q *ent.RoleQuery) { q.Where(role.TenantIDEQ(tenantID)).Select(role.FieldCode) }).
 		Only(ctx)
 	if err != nil || u == nil {
 		return roles

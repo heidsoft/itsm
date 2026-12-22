@@ -1,6 +1,7 @@
 package service
 
 import (
+	"strings"
 	"testing"
 
 	"github.com/stretchr/testify/assert"
@@ -118,4 +119,30 @@ func TestResolveChainApprovers_RoleM2MTenantIsolation(t *testing.T) {
 	require.NoError(t, err)
 	assert.Equal(t, []int{localMember.ID}, ids,
 		"M2M 谓词必须带租户过滤：他租户同 code 角色成员不得串入")
+}
+
+// 5. QA-0387：userRolesInTenant 供 auto_approve_roles 的自动审批判定消费。
+// WithRoles 未叠加租户谓词时，历史脏边指向的他租角色 code 会进入「租户内角色集合」，
+// 命中自动审批名单 → 系统身份自动通过审批（比读面回显更严重）。
+// 断言直接调生产函数 userRolesInTenant（真实装配点），不手抄判定副本。
+func TestUserRolesInTenant_ExcludesForeignTenantRole(t *testing.T) {
+	client, _, ctx := setupApprovalChainTest(t)
+	defer client.Close()
+	tenant, err := createApprovalChainTestTenant(ctx, client, "r154-u1")
+	require.NoError(t, err)
+	other, err := createApprovalChainTestTenant(ctx, client, "r154-u2")
+	require.NoError(t, err)
+
+	localRole := readinessRole(t, ctx, client, tenant.ID, "local_approver")
+	foreignRole := readinessRole(t, ctx, client, other.ID, "auto_approve_hit")
+	member := readinessUser(t, ctx, client, tenant.ID, "r154-requester")
+	_, err = client.User.UpdateOneID(member.ID).AddRoleIDs(localRole.ID, foreignRole.ID).Save(ctx)
+	require.NoError(t, err)
+
+	engine := &CustomProcessEngine{}
+	roles := engine.userRolesInTenant(ctx, client, tenant.ID, member.ID)
+
+	assert.True(t, roles[strings.ToLower(localRole.Code)], "本租角色必须保留")
+	assert.False(t, roles[strings.ToLower(foreignRole.Code)], "他租角色不得进入自动审批角色集合")
+	assert.True(t, roles[strings.ToLower(string(member.Role))], "主角色仍按既有语义保留")
 }
