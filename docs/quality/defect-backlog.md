@@ -1093,3 +1093,16 @@ fix(incident): keep business recovery confirmation retryable)
 - **修复**：`UpdateOneID(existing.ID)` 叠加 `Where(TenantID(tenantID), UserID(userID))`；`ent.IsNotFound` 与读校验同口径返回「通知偏好不存在」（不泄漏存在性）。零 schema / 迁移 / 路由 / 权限码 / API 契约 / 前端变更。
 - **验收证据**：红前置 1/1 FAIL → 绿后置 2/2 PASS；反向验证（中和写谓词为恒真 `IDGT(0)` 保持可编译）TOCTOU 用例精确红、同租对照仍绿（判别力独立），`cp`+`cmp` 逐字恢复 BYTE_IDENTICAL、哨兵 0；`go test ./handlers/notification -count=1` PASS（1.143s）、`./internal/layering` PASS（3.574s）、gofumpt/vet 净。
 - **未闭合**：真实 PostgreSQL 并发复验与 Playwright E2E 未执行（无 DSN / 部署授权，明确 NOT_RUN）；#391/#390/#374/#373/#372 及本轮新 PR 待人工审批合并（唯一交付瓶颈为审批非缺功能）。
+
+## QA-0394 — 知识文章发布写路径 TOCTOU 跨租越权 / 线上版本指针劫持（P1 安全红线，V8.3 r163 · 自动化触发）
+
+- **状态**：FIXED（待 PR 人工审查；基准 `origin/main@695f81061`；未合并、未部署）。
+- **来源**：r161 §51 遗留候选①，r162 §52 曾以「`s.repo.Update(ctx, a)` 基于已读实体」排除——该理由只核验了在线更新（PUT）路径，遗漏了真正的发布指针路径 `publishWithPointerTx`。本轮按「同一业务动作的多条路径必须对称」横切 `repository_impl.go` 全部写函数时命中：同文件 `unpublishWithPointerTx`/`updateTx`/`TransitionReview`/`MarkReviewed`/`Delete` 均带租户谓词，唯独 `publishWithPointerTx` 裸写。与 QA-0392(SSO)/QA-0393(通知偏好) 同根因不同文件，未被任何在途 PR 或活跃会话认领。
+- **严重程度**：P1 安全红线（跨租写越权 + RAG 可见面污染 + 线上版本身份劫持）。
+- **影响范围**：`itsm-backend/handlers/knowledge/repository_impl.go` 的 `publishWithPointerTx`；真实入口 `router/knowledge_routes.go:23`（`POST /knowledge/articles/:id/publish`，`RequirePermission("knowledge","write")`）→ `service.SetArticlePublished` → `setPublishedWithVectorOutbox`/`repo.PublishWithPointer`。
+- **复现**：用 `baseent.Interceptor` 拦截 `KnowledgeArticleQuery`，在 `Only` 命中目标行后把文章搬到他租，模拟读校验与主键写之间的 TOCTOU 窗口；修复前 `publishWithPointerTx` 返回 nil（裸 `UpdateOneID(id)` 改写他租行的 `is_published`/`published_version` 且 API 200），`TestPublishWriteCarriesTenantScope` 精确红（「error expected but got nil」，`takeover.fired` 真实命中）。
+- **根因**：`Query().Where(ID, TenantID, DeletedAtIsNil).Only` 读校验通过后，`UpdateOneID(id)` 无租户谓词；两步之间行归属可变（跨租重装 / 历史脏数据 / 并发写），本租请求即改写他租文章的发布状态与线上版本指针。他租知识被发布进 RAG 可见面 = 内容注入；`published_version` 被改写 = 审计「线上是哪一版」失真。
+- **修复**：`UpdateOneID(id)` 叠加 `Where(knowledgearticle.TenantID(tenantID), knowledgearticle.DeletedAtIsNil())`（与读校验完全同口径）；`ent.IsNotFound` 与 `Only` 的 `NotFoundError` 同类型同口径，404 语义一致不泄漏存在性。零 schema / 迁移 / 路由 / 权限码 / API 契约 / 前端变更；零新增测试文件（并入既有 `published_version_pointer_test.go`，C.6.4 棘轮不变）。
+- **验收证据**：红前置 1/1 FAIL（精确红，拦截器 fired，同租对照 PASS）→ 绿后置 2/2 PASS → 反向中和 `IDGT(0)` 精确红/同租对照绿 → `cp`+`cmp` 逐字恢复 BYTE_IDENTICAL、哨兵 0、二次正向 PASS；`go test ./handlers/knowledge -count=1` PASS（2.642s）、`./internal/layering` PASS、gofumpt/vet/format/diff-check 净。
+- **测试方法判据**：`repo.PublishWithPointer`/`setPublishedWithVectorOutbox` 均在事务内，interceptor 搬运用根 client 会撞 SQLite 事务锁（首轮假红在「拦截器自身失败」）；改直调非事务核心 `publishWithPointerTx(ctx, client, …)` 后得到有效红。TOCTOU 靶子与是否开事务无关；事务路径由 `TestPublishSameTenantStillWorks` 覆盖。
+- **未闭合**：真实 PostgreSQL 并发复验与 Playwright E2E 未执行（无 DSN / 部署授权，明确 NOT_RUN）；另 4 组 r161 遗留候选（资产 / CMDB 保存视图 / 变更 PIR / OnCall）留待后续，须回源码逐条核验 r162 排除理由；在途 5 PR 待人工审批合并。
