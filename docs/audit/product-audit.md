@@ -1733,6 +1733,52 @@ v1.6.73 当时的 PR #213 commit body 已写明「缺的只是『发版时重新
 - 代码：`internal/services/approval_chain_service.go`；测试：`internal/services/approval_chain_service_test.go`；文档：本 §48、`defect-backlog.md` QA-0389、`test-coverage-matrix.md` r157、Changie 分片 `cl-20261222-68d9ca32.yaml`。
 - 未闭合：QA-0384/#374 人工审批合并（唯一交付瓶颈仍为审批非缺功能）；真实 PG 跨租并发复验、Playwright 场景 A–L 需部署授权；合并时注意 §47/§48 与在途 PR 审计段的段末同锚点冲突（保留双方即可）。
 
+---
+
+## 49. 全量审计 + QA-0390 审批工作流删除写路径 TOCTOU 跨租越权（V7.17 r158 · 自动化触发，基准 `origin/main@1a5931c9e`，2026-12-22）
+
+### 49.1 现状核验（main 真实状态）
+
+- 基准 `origin/main = 1a5931c9e50f7aeb3d9ebf2656531d3b6030519f`（较 §48 的 `f8a0a40b7` 推进：#389 QA-0389 审批链写路径 TOCTOU、#382 dependabot axios 合并）。本地主树 `1c23e2e56` 落后 49 提交 + 他人 WIP，全程只读；隔离树 `.worktrees/r158-audit-20261222`（分支 `fix/v7.17-r158-audit-20261222`）。
+- **交付级 P0 = 0**：main HEAD 的 required checks（Lint/Build/Test/Frontend）中 `Frontend` success，backend-ci workflow（`f4bdaeee3`）success、GA Gate success、Docs Gate success、Version Truth/Secret Detection success；`Trivy Gate (High and Critical)` 为 `failure` 但非 required 且属依赖漏洞时间驱动门禁；`Go Security Scan` skipped 为正常。开放 PR 12（10 dependabot + #374 QA-0384 + #373 QA-0383 + #372 r147 审计），开放 Issue 0。
+- **业务 P0 = 0**：九方向回源码核验，历史判据指向的关键不变量均在位——工单状态机（`ticket_lifecycle_service.go` 的 `UpdateTicketStatus`/`SyncTicketStatusWithWorkflow`/`IsValidTicketStatusTransition` 白名单，状态更新走同事务 CAS）；AI 审批三道 Gate（`ai_generator.go`:138-142 `RequirePermission` + `PreflightApprovalRequirement` fail-closed + 策略指纹复核）；租户上下文覆盖（认证中间件 ctx 取 tenant）；seeder 幂等（`pkg/seeder` 的 reconcile/manifest_digest/tenant_scope/fencing 机制）；SLA 工作日历/时区（`bpmn_sla_service.go`/`sla_policy_service.go`/`sla_timezone_e2e_test.go`）；通知 `MaxAttempts` 上限（`notification_outbox.go:52`）；CMDB 统一 CI 类型（`dto/cmdb_dto.go` 含 `BusinessService`/`RuntimeInstance`/`IndustrialEquipment`）。Ent 142 个 schema 采用增量生成方案（未恢复全量生成）。按 r101/r122/r128/r134/r147/r157 判据，不虚构 P0。
+
+### 49.2 P1 问题清单与修复依赖关系
+
+| ID | 问题 | 严重程度 | 依赖/同族 | 本轮处理 |
+|:--|:--|:--|:--|:--|
+| QA-0390 | `ApprovalService.DeleteWorkflow` 先 `TenantIDEQ` 读校验 → 裸 `DeleteOneID(id)`，TOCTOU 可删他租审批工作流 | P1 | 与 QA-0384(group)/QA-0389(approval_chain) 同根因不同文件；无在途 PR 认领 | **本轮修复 + PR** |
+| QA-0384 | group 域写路径 TOCTOU（在途 #374，CONFLICTING） | P1 | 同族，待人工审批/解冲突 | 不动（在途） |
+| QA-0383 | 超管权限数量列展示（在途 #373） | P1 | 前端展示层 | 不动（在途） |
+
+- 发现方式：`UpdateWorkflow` 已用 `Update().Where(IDEQ, TenantIDEQ)` 收窄，同文件 `DeleteWorkflow` 却用「读校验 + 裸主键写」——同类操作不对称即强遗漏信号（沿用 r59/r95 横切判据）。
+- 为何是商业交付最大 P0/P1 切片：审批工作流直接决定工单审批流转，跨租删除可破坏/绕过他租审批链，属租户隔离红线（P1）；且在途 PR 均未触及，可干净交付。业务 P0 为 0，故如实取此 P1 作为本轮纵向切片，不虚构 P0。
+
+### 49.3 问题复现 / 根因 / 修复 / 回归
+
+- **复现**：`baseent.Interceptor` 拦截 `ApprovalWorkflowQuery`，在 `Only` 命中后把工作流搬到他租；修复前 `TestDeleteApprovalWorkflowWriteCarriesTenantScope` 精确红（期望 error 但 got nil，他租工作流被删），对照用例（同租删除成功、跨租直删拒绝）通过。
+- **根因**：`Query().Where(IDEQ, TenantIDEQ).Only(ctx)` 读校验与 `DeleteOneID(id)` 之间无租户谓词约束，行归属可变（历史脏边/并发写/跨租重装）时越权。
+- **修复**：`DeleteOneID(id).Where(approvalworkflow.TenantIDEQ(tenantID)).Exec(ctx)`；`ent.IsNotFound` 归一化为「workflow not found」不泄漏存在性。零 schema/迁移/路由/权限码/API/前端变更。
+- **回归**：三条用例并入既有 `approval_service_test.go`（不新建 `_test.go`，避免破 C.6.4 `shared_services_go_files` 棘轮）。
+
+### 49.4 测试报告（PASS / FAIL / BLOCKED / NOT_RUN）
+
+| 项 | 命令 | 结果 |
+|:--|:--|:--|
+| 红前置 | `go test ./internal/services -run TestDeleteApprovalWorkflow -count=1 -v`（未修复） | FAIL 1/1（精确红在「error expected but got nil」，拦截器 fired）+ 对照 2/2 PASS |
+| 绿后置 | 同上（修复后） | PASS 3/3 |
+| 反向验证 | 中和写谓词为恒真 `approvalworkflow.IDGT(0)`（保持可编译） | TOCTOU 用例精确红、对照仍绿；`cp`+`cmp` 逐字恢复 BYTE_IDENTICAL，哨兵 0 |
+| 域回归 | `go test ./internal/services/ -count=1`（102s）/ `./internal/layering/` | PASS |
+| 静态 | `gofmt -l` / `go vet ./internal/services/` / `git diff --check` | 净 |
+| 门禁 | `gate-at-head.sh` / docs-gate / C.9 / 敏感扫描 | 0 FAIL/0 WARN（388/71/173）/ 9/9 / PASS(sha256=b5845bd) / 0 |
+| CI（head a2f930146） | GitHub API 实读 29 项 | 25 completed（关键 guard 全绿，含 Real PG integration guards / Fresh install / Lint / Docs Gate C.6 / API Contract / Secret Detection 均 success）、4 in_progress（Build/Test/GA Gate/Frontend，Test 全量套件 CI 负载）、1 failure = `Trivy Gate (High and Critical)`（非 required、与 main 同款、依赖漏洞时间驱动，非本 PR 引入）；不预判 Test 为 pass |
+| 真实 PG / Playwright / 部署 | — | NOT_RUN（无 DSN 与部署授权，不伪造 E2E；CI 的 Real PG guards 为既有守卫，非本轮新用例） |
+
+### 49.5 代码变更与未闭合
+
+- 代码：`internal/services/approval_service.go`（DeleteWorkflow 叠加租户谓词）；测试：`internal/services/approval_service_test.go`（3 条回归）；文档：本 §49、`defect-backlog.md` QA-0390、Changie 分片 `cl-20261222-13ba6dae.yaml`。
+- 未闭合：QA-0384/#374 等历史安全修复人工审批（唯一交付瓶颈为审批非缺功能）；真实 PG 跨租并发复验与 Playwright 场景 A–L 需部署授权；合并时注意 §47/§48/§49 与在途 PR 审计段的段末同锚点冲突（保留双方即可）。
+
 ## 51. 全量现状审计 + QA-0392 SSO 提供方写路径 TOCTOU 跨租越权（V8.1 r161 · 自动化触发，基准 `origin/main@1a5931c9e`，2026-12-22 14:0x）
 
 ### 51.1 开场真实状态（动手前必查，不读旧工作树）

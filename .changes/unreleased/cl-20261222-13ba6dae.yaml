@@ -1,0 +1,11 @@
+kind: Security
+body: |-
+    修复审批工作流删除的跨租户 TOCTOU 越权：DeleteWorkflow 先以租户谓词读校验、再用裸主键删除，读校验与删除之间若行归属变化（跨租重装/历史脏数据/并发写），本租请求可删除他租审批工作流且 API 返回 200。删除写路径叠加当前租户谓词，未命中与「不存在」同口径返回，不泄漏存在性。零 schema/迁移/路由/权限码/API 契约/前端变更。
+time: 2026-12-22T12:15:00+08:00
+custom:
+    Breaking: "false"
+    Domain: "security"
+    ID: "cl-20261222-13ba6dae"
+    PR: "#390"
+    QA: "QA-0390"
+    Upgrade: ""
