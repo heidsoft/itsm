@@ -2081,3 +2081,40 @@ r162 §52 将 r161 遗留候选①「知识文章发布」判为**排除**，理
 - 下一轮建议：①合并 #399 + 本 PR 后复核 main 的 Security Scan 全绿终态；②将「先租户读校验→写（含实体对象 `UpdateOne`/`DeleteOne`）必须钉租户谓词」纳入 `tenant-write-audit` 检测面，一次覆盖 QA-0403/0404 之外的未来回归；③在获得授权后做场景 A–L 的真实 PG + Playwright 验收。
 
 - **PR #400 head CI 实读（`794d4831a`）**：关键目标 `NPM Security Audit` = **success**（红→绿实证）；`Docs Gate (C.6 hard)` / `Script Guard Tests` / `Go Vulnerability Check` / `pnpm Lockfile Guard` / `Secret Detection` / `Version Truth` 均 success；唯一 failure = `Trivy Gate (High and Critical)`（main 基线既有红，由在途 #399 处理，非本 PR 引入）；`Frontend`/`Lint`/`GA Gate` 在 CI 负载队列中，不预判结论。
+
+---
+
+## 55. 审批组四条写路径租户谓词收口（V7.11 r151 · 自动化触发，基准 `origin/main@7df5c9312`，2026-12-21 22:xx）
+
+### 55.1 事实基线与审计结论
+- 基准：`git fetch` 后 `origin/main=7df5c9312`（#371 QA-0382 团队成员富化收窄已合入）。开放 PR：#373（r149 QA-0383 超管权限数量展示，全部 required checks success，因 #371 合入后 docs 段末同锚点冲突转 `CONFLICTING`）、#372（r147 审计文档，`CONFLICTING`）。
+- 并行会话在途认领（开工 22:19 实读 ledger）：`r150-enrichment-guard-o2m`（团队成员成员端点 + O2M 守卫扩面，工作树仅改测试尚未触及产品代码）、`r150-bpmn-cond-body`（BPMN 条件体，主树 WIP）。本轮代码范围全程避开其文件；其 docs 认领自 22:18 起 38 分钟无任何写入/进程/日志活动，按账本「僵死会话」口径回收 4 条 docs 认领（保留其守卫测试认领），随后按正常认领流程提交。
+- 业务 P0=0；读面富化家族（第 1–15 例）已由 #371 收口。本轮转向**写路径越权面**（QA-0376 同族）：逐函数扫描 `handlers/`、`internal/services/`、`service/` 的 `UpdateOneID`/`DeleteOneID`，核验租户谓词是否钉在写语句本身，而非只做读校验。
+- 审计命中：`handlers/group/service.go` 四条写路径读校验带租户谓词、写语句按全局主键执行 → **QA-0384（P1）**。其余 `UpdateOneID/DeleteOneID` 抽样核对均已把租户谓词写在写语句上（email_intake、ticket_view、ticket_category、project 等）或属身份/平台上下文（auth 改密与 sso provider 管理、平台配置）。
+
+### 55.2 QA-0384 修复闭环（复现→根因→修复→回归）
+- **复现**：ent Query 拦截器在首次 `GroupQuery` 命中目标组后把该组迁到租户 B（确定性 TOCTOU，不依赖 goroutine 时序）；随后以租户 A 调用 `UpdateGroup` / `DeleteGroup` / `AddUserToGroup` / `RemoveUserFromGroup` → 修复前四条路径全部返回 nil（HTTP 200），B 租组的描述被改写、组被删除、成员被增删。本租正控制绿。
+- **根因**：四条写路径都先 `Query().Where(ID, TenantID).Only/Exist` 读校验，随后 `UpdateOneID(id)` / `DeleteOneID(id)` 不带租户谓词；读与写之间行归属变化（跨租重装 / 历史脏数据 / 并发写）时，本租请求按全局主键命中他租行。与 QA-0376 同族。
+- **ent 语义发现**：`UpdateOneID(groupID).Where(tenant).AddMembers(u)` 这类**纯边更新**在 `sqlgraph.updater.node` 中因 `update.Empty()` 跳过带谓词的 UPDATE、直接改边，谓词形同虚设（探针 E 实测假绿）。因此两条边写路径同时 `SetUpdatedAt(time.Now())`，强制带租户谓词的 UPDATE 真实执行，0 行命中时 `ensureExists` 按同一谓词判定 NotFound。
+- **修复**：四条写语句把 `group.TenantIDEQ(tenantID)` 钉在 UPDATE/DELETE 上；写侧 `ent.IsNotFound` 返回与读校验相同的「组不存在或无权访问」，不新增状态码、不改 API 契约；边写路径叠加 `SetUpdatedAt(time.Now())`。新增 `time` import 使守卫例外清单 `ListGroups WithMembers` 行号由 75:3 移至 76:3（TSV 同步 1 行）。
+- **回归**：新增 `handlers/group/write_path_tenant_guard_test.go` 5 例（四条写路径各一负例 + 本租正控制），断言「返回 error + 他租行外部事实未变（描述未改/组仍在/成员未增删）」。
+
+### 55.3 验证矩阵
+| 项 | 命令 | 结果 |
+|:--|:--|:--|
+| 红前置（修复前） | `go test ./handlers/group -run 'Test(UpdateGroup\|DeleteGroup\|AddUserToGroup\|RemoveUserFromGroup)WriteCarriesTenantScope' -count=1 -v` | FAIL（4 例精确红 `An error is expected but got nil`；正控制绿） |
+| 绿后置 | 同命令 + `TestGroupWritesSameTenantStillSucceed` | PASS（5/5，0.36s） |
+| 反向注入 A/B/C/D | 各只摘一处写侧谓词（`MATCH_COUNT=1` 可编译） | 各自仅对应负例红、其余绿（判别力独立） |
+| 探针 E | 保留 `Where` 仅摘 `SetUpdatedAt` | PASS（假绿 → 证明 ent 纯边更新跳过谓词） |
+| 逐字恢复 | `cp`+`cmp` vs FIXED 备份 | BYTE_IDENTICAL，SHA256 `5720da3a…` |
+| 整包回归 | `go test ./handlers/group ./internal/layering -count=1` | PASS（2.098s / 4.062s） |
+| 全 handler 包回归 | `go test ./handlers/... -count=1` | PASS（EXIT=0，12m22s） |
+| 静态门禁 | `bash scripts/static-gates/check-repo-go-quality.sh` | PASS（gofumpt v0.7.0 / vet / build 两模块） |
+| 真实 PG / Playwright / 部署 | — | NOT_RUN（零 schema/迁移/路由/前端变更；enttest SQLite 已覆盖 TOCTOU 负例） |
+
+### 55.4 交付与未闭合
+- 业务代码仅 `handlers/group/service.go`（四处写语句）+ 新增 `write_path_tenant_guard_test.go` + TSV 行号 1 行；产出：本审计 §55 + backlog QA-0384 + 测试矩阵 r151 + changelog fragment `cl-20261221-3f9c2a71.yaml`。
+- PR [#374](https://github.com/heidsoft/itsm/pull/374) 供人工审查（不合并/不部署/不打 tag/不迁移）；回滚点 `7df5c9312`。
+- **安全检查**：未触碰凭据/secrets；`git diff --check` 净；敏感扫描 0。
+- **数据库兼容性**：零 schema/迁移变更，无兼容性问题。
+- 未闭合/下一轮：①#373/#372 解除 `CONFLICTING`（#373 是已全绿的 P0-B 修复，仅 docs 段末同锚点冲突）；②并行会话 r150 的团队成员成员端点第 16 例与 O2M 守卫扩面；③ QA-0341/0353 产品拍板；④ 场景 A–L E2E 需 prod 重建+部署授权。

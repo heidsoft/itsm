@@ -19,6 +19,19 @@
 > §r130 与 PR #344 的 §r131，以及 main 的 r126 节。三个 PR 的共有节逐字相同
 > （交叉验证：共有节内容差异为 0），恢复内容不引入任何新结论。
 
+## QA-0384 — 审批组四条写路径按主键裸写跨租改写/销毁他租组（P1，P0-04 写路径租户谓词缺失）
+
+- **严重程度**：P1（P0-04 租户数据边界；读校验通过后按全局主键 UPDATE/DELETE，读与写之间行归属变化时本租请求可改写/删除他租组、往他租组挂成员或移除他租组成员）。
+- **影响范围**：`itsm-backend/handlers/group/service.go` 的四条写路径——`UpdateGroup`（PUT `/api/v1/groups/:id`）、`DeleteGroup`（DELETE `/api/v1/groups/:id`）、`AddUserToGroup`（POST `/api/v1/groups/:id/members`）、`RemoveUserFromGroup`（DELETE `/api/v1/groups/:id/members`）。四者都先按 `ID + TenantID` 做读校验，随后用 `UpdateOneID`/`DeleteOneID` 按全局主键写。
+- **复现步骤**：① 建租户 A/B 与 A 租用户；② 在 A 下建审批组；③ 在读校验与写之间把组行迁到 B 租（ent Query 拦截器在首次 `GroupQuery` 命中后执行 `SetTenantID(B)`，确定性复现 TOCTOU）；④ 以 A 租调用四条写路径 → 修复前全部返回 nil（HTTP 200），B 租组的描述被改写 / 组被删除 / 成员被增删。
+- **根因**：读校验与写语句分离，写侧没有租户谓词。与 QA-0376（change_review 评审组成员写路径）同族，是读面富化家族（QA-0346…QA-0382）之外独立的**写路径越权面**。
+- **额外发现（ent 语义）**：`UpdateOneID(...).Where(tenant).AddMembers(u)` 的**纯边更新**不会执行带谓词的 UPDATE——ent `sqlgraph.updater.node` 在 `update.Empty()` 时跳过谓词直接改边；因此边写路径必须同时写一个字段（`SetUpdatedAt`）让带租户谓词的 UPDATE 真实执行。反向探针 E（仅保留 `Where`、去掉 `SetUpdatedAt`）仍为假绿，已纳入证据。
+- **涉及代码**：仅 `itsm-backend/handlers/group/service.go`（四处写语句）+ 新增 `handlers/group/write_path_tenant_guard_test.go`（5 例）+ `internal/layering/testdata/user_enrichment_exceptions.tsv` 行号指纹 1 行（新增 `time` import 使 `ListGroups WithMembers` 由 `75:3` 移至 `76:3`）。零 schema / 迁移 / 路由 / 权限码 / API 契约 / 前端变更；C.6.4 产物面 388 不变。
+- **修复**：四条写语句把 `group.TenantIDEQ(tenantID)` 钉在 UPDATE/DELETE 上；写侧未命中（`ent.IsNotFound`）返回与读校验相同的「组不存在或无权访问」，不新增状态码；边写路径叠加 `SetUpdatedAt(time.Now())`。
+- **回归用例**：`TestUpdateGroupWriteCarriesTenantScope`、`TestDeleteGroupWriteCarriesTenantScope`、`TestAddUserToGroupWriteCarriesTenantScope`、`TestRemoveUserFromGroupWriteCarriesTenantScope`（ent Query 拦截器确定性制造 TOCTOU + 断言他租行外部事实未变）、`TestGroupWritesSameTenantStillSucceed`（本租正控制，防「一律拒绝」式伪修复）。
+- **验收证据**：修复前 4 例精确红（`An error is expected but got nil`）、正控制绿；反向注入 A/B/C/D 各只摘一处写侧谓词（`MATCH_COUNT=1` 可编译）→ 各自仅对应负例红、其余绿（判别力独立）；探针 E（仅摘 `SetUpdatedAt` 保留 `Where`）红；`cp`+`cmp` 逐字恢复 `BYTE_IDENTICAL`（SHA256 `5720da3ae50233ebd2f76f9d924bbb28ac1be74b51aa45dfb01cbf0829384b14`）；`go test ./handlers/group ./internal/layering -count=1` PASS；`check-repo-go-quality.sh` PASS（gofumpt v0.7.0 / vet / build）。详见测试矩阵 r151 节与 `output/v7.11-r151-commercial-quality-report.md`。
+- **未闭合**：两租户 IDOR 全矩阵、真实 PG 并发、Playwright E2E 未执行；Gate 4 仅补审批组写路径单点。
+
 ## QA-0381 — BPMN 候选审批组跨租成员泄漏（P1，P0-01 工作流待办归属 + P0-04 租户隔离）
 
 - **严重程度**：P1（流程可发布、任务可创建，但候选审批人可落到他租账号；不直接篡改工单状态，故非 P0）。
