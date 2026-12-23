@@ -192,11 +192,13 @@ test('TicketType preset → HTTP ticket → real outbox worker → task → audi
     }
   );
   expect(department.tenantId).toBe(admin.tenantId);
+  const assigneeUsername = `agent${suffix}`;
+  const assigneePassword = `E2e!${randomBytes(16).toString('hex')}`;
   const assignee = await write<SessionUser>(page, 'POST', '/api/v1/users', {
-    username: `agent${suffix}`,
+    username: assigneeUsername,
     name: `E2E Agent ${suffix}`,
     email: `agent${suffix}@example.invalid`,
-    password: `E2e!${randomBytes(16).toString('hex')}`,
+    password: assigneePassword,
     role: 'agent',
   });
   expect(assignee.tenantId).toBe(admin.tenantId);
@@ -337,13 +339,20 @@ test('TicketType preset → HTTP ticket → real outbox worker → task → audi
     status: 'running',
   });
   expect(instance.instanceId).not.toBe('');
-  const task = single(await ticketTasks(page, businessKey), 'one requester task');
+  // QA-0405（职责分离）：工单起流变量带 assignee_id（ticket.assignee_id = 分配规则
+  // 命中的坐席），首个待办归属该处理人而不是提交人。GET /bpmn/tasks 是「我的待办」
+  // 语义，因此提交人列表里不应出现该任务，处理人本人可见且可完成。
+  expect(await ticketTasks(page, businessKey)).toHaveLength(0);
+  const agentContext = await browser.newContext({ baseURL });
+  const agentPage = await agentContext.newPage();
+  await login(agentPage, assigneeUsername, assigneePassword);
+  const task = single(await ticketTasks(agentPage, businessKey), 'one assignee task');
   expect(task).toMatchObject({
     taskDefinitionKey: 'handle',
     processInstanceId: Number(instance.id),
     processInstanceKey: instance.instanceId,
     businessKey,
-    assignee: String(admin.id),
+    assignee: String(assignee.id),
     status: 'created',
   });
 
@@ -412,7 +421,7 @@ test('TicketType preset → HTTP ticket → real outbox worker → task → audi
   });
 
   await test.step('Complete task via HTTP and verify persisted instance, task and audits', async () => {
-    const completion = await mutate(page, 'PUT', `${TASKS}/${task.id}/complete`, {
+    const completion = await mutate(agentPage, 'PUT', `${TASKS}/${task.id}/complete`, {
       variables: { resolution: 'done' },
     });
     // This route returns a message-only envelope, not a data DTO.
@@ -432,8 +441,8 @@ test('TicketType preset → HTTP ticket → real outbox worker → task → audi
     });
     expect(timestamp(completed.endTime)).toBeGreaterThanOrEqual(timestamp(completed.startTime));
     expect(
-      single(await ticketTasks(page, businessKey), 'completed task remains queryable')
-    ).toMatchObject({ id: task.id, status: 'completed', assignee: String(admin.id) });
+      single(await ticketTasks(agentPage, businessKey), 'completed task remains queryable')
+    ).toMatchObject({ id: task.id, status: 'completed', assignee: String(assignee.id) });
 
     const timeline = await get<Timeline>(
       page,
@@ -454,7 +463,7 @@ test('TicketType preset → HTTP ticket → real outbox worker → task → audi
           eventType: 'completed',
           activityId: 'handle',
           activityType: 'user_task',
-          userId: admin.id,
+          userId: assignee.id,
         }),
       ])
     );
@@ -503,8 +512,10 @@ test('TicketType preset → HTTP ticket → real outbox worker → task → audi
         commandId: command.id,
         instanceId: instance.instanceId,
         taskId: task.id,
+        taskAssigneeId: assignee.id,
       }),
       contentType: 'application/json',
     });
   });
+  await agentContext.close();
 });
