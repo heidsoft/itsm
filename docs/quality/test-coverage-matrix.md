@@ -258,3 +258,19 @@
 | 包级回归 | `go test ./service/bpmn/ ./internal/services/ ./internal/layering/ -count=1` | PASS（5.525s / 95.870s / 3.656s） |
 | 静态门禁 | `go vet ./service/bpmn/ ./internal/services/ ./internal/layering/`、`go build ./...`、`git diff --check` | PASS |
 | 真实 PG / Playwright E2E / 部署 | — | NOT_RUN（无 DSN 与部署授权，如实标注） |
+## r166 执行记录（QA-0413 BPMN generic_task action 执行契约与 complete_service 切片）
+
+> 隔离树 `.worktrees/r166-generic-task`，基线 `origin/main@9961890a6`（未合并、未部署）。注：上方已有另一个并行会话的 r166（QA-0387 SLA 配置消费）记录，本记录为 QA-0413 专项，互不改写。
+
+| 判据 | 命令/口径 | 结果 |
+|:---|:---|:---:|
+| 反向中和（修复前） | 临时回退 `service/bpmn/generic_handler.go` 至 HEAD → `go test ./service/bpmn -run TestGenericHandler_ -count=1` | **FAIL 7/7** 顶层（精确红：缺 action/未实现/Validate 返回 nil；complete_service 假成功、不写库、version 1、输入原样透传、无结构化输出）；`cp`+`cmp` 恢复 BYTE_IDENTICAL |
+| 判别用例（修复后） | `go test ./service/bpmn -run 'TestGenericHandler_' -count=1 -v` | **PASS 7/7** 顶层（含 13 子用例：缺 action、5 类未实现/未知 action、Validate、成功写库、5 类缺租户/参数/租户冲突、跨租拒绝、cancelled/rejected/delivered 不一致、delivered 幂等重放） |
+| BPMN 端到端 + lint/内置模板 | `go test ./internal/services -run 'TestBPMNGenericTask_\|TestBPMNLint_ServiceTaskMissingActionIsError\|TestBuiltinTemplates_Gate\|TestServiceTaskAction_' -count=1 -v` | **PASS**（成功流程推进到 completed 且 SR delivered/completed_at/note/version=2；未实现 action 失败不推进流程；lint missing action error + 未实现 warning；21 内置模板门禁绿） |
+| 受影响包全量 | `go test ./service/bpmn ./internal/services ./internal/layering -count=1` | **PASS**（7.781s / 115.764s / 4.072s） |
+| 编译 / Vet | `GOFLAGS=-p=1 GOMAXPROCS=2 go build ./...`；`go vet ./service/bpmn ./internal/services ./internal/layering` | **PASS**（`BUILD_VET_OK`） |
+| 格式 / 空白 | `gofmt -l`（改动文件）、`git diff --check` | **PASS**（净） |
+| 产品门禁 / docs-gate / static-gates / C.9 | `gate-at-head.sh`；`CHANGELOG_BASE_REF=origin/main bash scripts/docs-gate/run-all.sh --strict`；`bash scripts/static-gates/run-all.sh`；C.9 validate | **PASS**（判定行一致；docs-gate 9/9；static-gates 8/8；C.6.4 388 不变；C.9 OK） |
+| 真实 PostgreSQL / 浏览器 E2E / 外部系统 | — | **BLOCKED / NOT_RUN**（无 DSN / 部署授权 / 外部环境；enttest SQLite + 真实 BPMN 命令链路覆盖业务闭环，不冒充 PG/E2E） |
+
+- 业务闭环载体：`TestBPMNGenericTask_CompleteServiceEndToEnd` 走真实 `CustomProcessEngine.StartProcess → OperationalCommand（BPMN service task）→ lease → HandleBPMNServiceTaskCommand → generic_task 注册表 → complete_service → SR 更新 → 流程 completed`，非 mock service / 未接线 helper；失败用例验证未实现 action 不写流程变量、不推进、不产生 SR 副作用。

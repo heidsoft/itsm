@@ -2561,3 +2561,86 @@ QA-0409 (活动日志操作者) ──► 需先决定事实来源与 schema 扩
 - 安全检查：零密钥/口令/令牌写入；`notification_task`/`webhook_task`/`service_request_task` 未知 action 由静默降级改为显式报错（不再把错误动作伪装成功）；模板路由不引入越权路径；`git diff --check` 与敏感信息扫描见交付摘要。
 - 数据库兼容性：零 Schema / Migration / Seed 变更，零数据删除；模板版本为声明 patch（`2.0.1` / `1.0.1`），重新部署触发自动升级，无需手工 SQL；回退代码即恢复旧模板版本（但会重新暴露 QA-0412）。
 - 未闭合：QA-0413 `generic_task` 29 节点空转（下一轮）；在途 PR 人工审批（唯一瓶颈仍是审批）；场景 A–L 真实 PG / Playwright E2E 与 WMS/MES/PLC 真实适配器需部署授权与外部系统对接，明确 NOT_RUN/BLOCKED。
+## 62. BPMN generic_task 忽略 action 且恒返回成功修复（QA-0413，V8.6 r166 · 专项 · 基准 `origin/main@9961890a6`，2026-12-23）
+
+### 62.1 Inspect：内置模板 `generic_task` 逐节点盘点（21 个模板，共 30 个节点）
+
+分类口径：A=已有完整真实实现可复用/本轮落地；B=已有域 Service/工具/队列但尚未绑定到 `generic_task` action（部分实现）；C=无真实实现，必须显式拒绝；D=外部系统动作，必须先有适配器（幂等+审计+HITL）；E=纯流程控制，不应伪装业务副作用。所有 action 均回源码核对 handler/Service/工具注册表，不凭名称推断。
+
+| # | 模板 | 流程 (version) | element id | name | action | 其他元数据 / 真实实现证据 | 分类 |
+|:--|:--|:--|:--|:--|:--|:--|:--|
+| 1 | change_normal_flow_cn.bpmn | change_normal_flow_cn (2.0.0) | Activity_NotifyRejection | 通知申请被拒绝 | `notify_rejection` | notify_roles=requester; reason_required=true；通知能力见 B | B |
+| 2 | cloud_security_scan_flow.bpmn | cloud_security_scan (1.1) | Task_AutoScan | 自动安全扫描 | `cloud_security_scan` | 本轮补显式 action（原缺 action）；未发现对应扫描 worker/tool | C |
+| 3 | ddl_ai_approval_flow.bpmn | ddl_ai_approval_flow (0.1.0-skeleton) | Activity_AIAnalyze | 变更分析 | `analyze_ddl` | principal=agent; tool_code=analyze_ddl; permission_code=ai:triage；`internal/services/tool_registry.go:1028` 有工具实现，未绑定 generic_task | B |
+| 4 | ddl_ai_approval_flow.bpmn | ddl_ai_approval_flow (0.1.0-skeleton) | Activity_AIClassify | 变更分类 | `classify_ddl` | tool_code=classify_ddl；`tool_registry.go:1035` 有工具实现 | B |
+| 5 | ddl_ai_approval_flow.bpmn | ddl_ai_approval_flow (0.1.0-skeleton) | Activity_AIGenerateSOP | 起草SOP | `generate_sop` | tool_code=generate_sop；`tool_registry.go:1042` 有工具入口但依赖 RAG/外部模型，需权限与审计接线 | B |
+| 6 | ddl_ai_approval_flow.bpmn | ddl_ai_approval_flow (0.1.0-skeleton) | Activity_AIRefineSOP | 修订SOP | `refine_sop` | tool_code=refine_sop；`tool_registry.go:1061` 有工具实现 | B |
+| 7 | incident_emergency_flow.bpmn | incident_emergency_flow (1.1.0) | Activity_Notify | 通知相关方 | `notify` | NotificationHandler 支持 notification_task 的 send_email/send_sms/send_in_app/send_webhook + `notification.deliver` outbox，未绑定 generic_task | B |
+| 8 | incident_emergency_flow_cn.bpmn | incident_emergency_flow_cn (2.0.0) | Activity_InstantNotify | 即时通知 | `instant_notify` | notification_channel=sms,wechat,email; notify_roles=manager,agent; timeout_seconds=30；通知能力见 B | B |
+| 9 | incident_emergency_flow_cn.bpmn | incident_emergency_flow_cn (2.0.0) | Activity_NotifyStakeholders | 通知相关方 | `notify_stakeholders` | notify_roles=reporter,manager,audit; report_required=true；通知能力见 B | B |
+| 10 | incident_emergency_flow_v1.1.bpmn | incident_emergency_flow (1.1.0) | Activity_Notify | 通知相关方 | `notify` | Camunda inputParameter action；通知能力见 B | B |
+| 11 | problem_management_flow.bpmn | problem_management_flow (1.0.0) | Activity_KnowledgeBase | 更新知识库 | `update_kb` | knowledge 域存在；未绑定 generic_task | B |
+| 12 | problem_management_flow_cn.bpmn | problem_management_flow_cn (2.0.0) | Activity_AutoClassify | 自动分类 | `classify_problem` | ai_enabled=true; category=hardware,software,network,process,other；无真实分类执行器 | C |
+| 13 | problem_management_flow_cn.bpmn | problem_management_flow_cn (2.0.0) | Activity_RootCausePendingNotify | 通知相关人 | `notify_root_cause_pending` | notify_roles=it_admin,manager；通知能力见 B | B |
+| 14 | problem_management_flow_cn.bpmn | problem_management_flow_cn (2.0.0) | Activity_CreateRFC | 创建变更请求 | `create_change_request` | link_problem=true；change 域存在但问题→变更桥接未实现 | B |
+| 15 | problem_management_flow_cn.bpmn | problem_management_flow_cn (2.0.0) | Activity_CreateKBArticle | 创建知识库 | `create_knowledge_article` | article_type=problem_solution; auto_publish=true；`handlers/problem/service.go:296 PromoteToKnowledge` + knowledge 域可复用，未绑定 generic_task | B |
+| 16 | problem_management_flow_cn.bpmn | problem_management_flow_cn (2.0.0) | Activity_TriggerPrevention | 启动预防措施 | `trigger_prevention_measures` | actions=monitoring_update,process_improvement,training；无真实执行器 | C |
+| 17 | release_approval_flow_cn.bpmn | release_approval_flow_cn (2.0.0) | Activity_HotfixDeploy | 热修复部署 | `hotfix_deploy` | auto_rollback=true; timeout_minutes=30; monitoring_enabled=true；ReleaseService 仅元数据/状态机，无部署适配器 | D |
+| 18 | release_approval_flow_cn.bpmn | release_approval_flow_cn (2.0.0) | Activity_StagingDeploy | 预发布部署 | `staging_deploy` | timeout_hours=2；无部署适配器 | D |
+| 19 | release_approval_flow_cn.bpmn | release_approval_flow_cn (2.0.0) | Activity_StagingDeploy_Major | 预发布部署 | `staging_deploy` | timeout_hours=4；无部署适配器 | D |
+| 20 | release_approval_flow_cn.bpmn | release_approval_flow_cn (2.0.0) | Activity_CanaryDeploy | 灰度发布(10%) | `canary_deploy` | initial_percentage=10; monitoring_enabled=true; auto_rollback=true；无灰度适配器 | D |
+| 21 | release_approval_flow_cn.bpmn | release_approval_flow_cn (2.0.0) | Activity_AutoRollback | 自动回滚 | `auto_rollback` | notify_roles=manager,technician；`release_service.go:566 RollbackRelease` 仅改发布单状态，无真实部署回滚适配器 | D |
+| 22 | release_approval_flow_cn.bpmn | release_approval_flow_cn (2.0.0) | Activity_FullDeploy | 全量发布 | `full_deploy` | maintenance_window_check=true; timeout_hours=4；无部署适配器 | D |
+| 23 | service_request_flow.bpmn | service_request_flow (2.1.0) | Activity_RejectNotify | 驳回通知 | `notify_rejection` | 通知能力见 B | B |
+| 24 | service_request_flow.bpmn | service_request_flow (2.1.0) | Activity_Complete | 服务完成 | `complete_service` | **本轮纵向切片实现（A）**：租户隔离查询 + 终态守卫 + 乐观锁 CAS + 幂等重放 + 结构化输出 | A |
+| 25 | service_request_flow_cn.bpmn | service_request_flow_cn (2.0.0) | Activity_AutoCategorize | 请求分类 | `auto_categorize_request` | ai_enabled=true; confidence_threshold=0.8；无真实分类执行器 | C |
+| 26 | service_request_flow_cn.bpmn | service_request_flow_cn (2.0.0) | Activity_GrantAccess | 授权执行 | `grant_system_access` | auto_provision=true; timeout_hours=1; notification_required=true；需外部 IAM 适配器；ProvisioningService 仅支持 ECS 云资源且未绑定该 action | D |
+| 27 | service_request_flow_cn.bpmn | service_request_flow_cn (2.0.0) | Activity_SoftwareProvision | 软件部署 | `provision_software` | auto_install=true; timeout_hours=8；需软件分发/外部系统适配器 | D |
+| 28 | service_request_flow_cn.bpmn | service_request_flow_cn (2.0.0) | Activity_SoftwarePurchase | 采购申请 | `initiate_purchase_request` | notify_roles=manager,finance; timeout_hours=24；需采购外部系统适配器 | D |
+| 29 | service_request_flow_cn.bpmn | service_request_flow_cn (2.0.0) | Activity_HardwareProvision | 硬件准备 | `prepare_hardware` | timeout_days=5; delivery_tracking=true；需硬件/资产外部系统适配器 | D |
+| 30 | service_request_flow_cn.bpmn | service_request_flow_cn (2.0.0) | Activity_NotifyRequester | 通知申请人 | `notify_requester` | notify_channel=email,wechat；ticket_handler 有工单域 notify_requester，但未按服务请求目标解析 | B |
+
+E=无（纯流程控制应由 userTask/approval_task/gateway 承担，不应在 generic_task 中伪装业务副作用）。
+
+### 62.2 真实缺陷（QA-0413）
+
+- **根因**：`service/bpmn/generic_handler.go` 原 `Execute` 只读取 `variables["operation"]`，不读 `action`，还始终返回 `Success:true` 并把全部输入原样透传为 `OutputVars`；`Validate` 恒返回 nil。结果所有内置模板的 30 个 `generic_task` 节点（部署 `staging_deploy`、通知、知识沉淀、服务完成等）都会「流程推进成功、业务实际未发生」，且失败/未实现动作无法暴露。
+- **影响**：流程状态与业务状态系统性不一致（流程成功但业务未成功）；无租户校验、无幂等、无审计、无真实副作用验证；部署期 lint 还把 `generic_task` 排除在 action 必填集合外，缺 action 的模板（`cloud_security_scan_flow.bpmn:Task_AutoScan`）直接漏过门禁。
+- **修复范围**：只落一个纵向切片 `complete_service` 并建立统一执行契约；其余 action 一律显式拒绝，不再静默成功。
+
+### 62.3 Reproduce（修复前精确红）与反向验证
+
+- 判别测试 9 个顶层用例（`service/bpmn/generic_handler_test.go` 7 个 + 并入既有 `internal/services/bpmn_service_task_action_test.go` 的 2 个端到端），覆盖：缺 action、5 类未知/未实现 action、Validate、成功写库、缺租户/缺 request_id/非法类型/租户变量冲突、跨租拒绝、cancelled/rejected 终态拒绝、delivered 缺 completed_at 失败关闭、delivered 幂等重放、BPMN 端到端成功推进、未实现动作失败不推进。
+- **反向中和**：将 `generic_handler.go` 临时替换为 `HEAD` 版本运行 `go test ./service/bpmn -run TestGenericHandler_ -count=1`：**7/7 顶层用例 FAIL**（精确红：缺 action/未实现 action/Validate 均返回 `An error is expected but got nil`；`complete_service` 返回「通用任务  执行完成」、不写库 `expected delivered actual submitted`、`completed_at` 为空、version 1 未递增、输入原样透传含 `secret_input`/`completion_note`、无结构化输出）；恢复后 `cmp` 校验 **BYTE_IDENTICAL**。
+- 端到端修复前在旧 handler 下同样因 `notify_rejection` 静默成功而推进流程；修复后 `TestBPMNGenericTask_UnimplementedActionFailsWithoutAdvancingFlow` 精确断言实例不 completed、变量不写伪造结果、SR 保持 submitted/version 1。
+
+### 62.4 Design / Implement（统一执行契约 + 纵向切片）
+
+- **契约**：`genericTaskActions` 注册表作为 action 白名单与唯一事实源；`SupportedGenericTaskActions()` / `IsGenericTaskActionImplemented()` 供运行期与部署期 lint 共用；`Execute` 依次做非空 action → 注册表查找 → 参数 Validate → 真实执行器 → 结果必须 `Success=true` 才允许推进；`Validate` 对缺 action/未知/未实现与参数类型返回明确错误。`complete_service` 的 `Validate` 校验 `completion_note` 必须为字符串、`request_id` 若存在必须正整数；执行器强制 `ResolveTenantID`（缺上下文/变量冲突拒绝）、严格解析正整数 `request_id`、租户隔离查询 SR。
+- **业务副作用**：复用服务请求域既有终态词表与 CAS，抽 `writableSRUpdateFor(client, id, tenantID)`（`writableSRUpdate` 委派同一实现，不造第二套语义）以租户谓词 + `StatusNotIn(rejected/delivered/cancelled)` + `AddVersion(1)` 更新 `status=delivered`、`completed_at=now`、`completion_note=note`。
+- **幂等/失败**：`delivered` 且 `completed_at` 非空 → 幂等成功 `service_request_idempotent=true`，不改 version/时间/备注；`delivered` 缺 `completed_at` → 数据不一致失败关闭；`cancelled/rejected` → 拒绝复活；不存在/跨租 → 明确错误且零副作用。
+- **结构化输出**：仅返回 `service_request_id`、`service_request_status`、`service_request_completed`、`service_request_idempotent`，不再回灌输入变量；流程引擎既有命令层继续负责流程变量回写与失败不推进，不新建第二套引擎。
+- **部署期 lint**：`internal/services/bpmn_lint_service.go` 将 `generic_task` 纳入 action 必填 error 集合；对已声明但未实现 action 报 warning 并列出当前已实现动作，避免阻断 21 个既有内置模板但明确暴露未实现风险；内置模板 `cloud_security_scan_flow.bpmn` 的 `Task_AutoScan` 补 `<metaData name="action">cloud_security_scan</metaData>`，版本 `versionTag 1.0→1.1` 并按锚点纪律同步 `bteMigratedDigest`（模板集合仍 21 个）。
+- **变更文件**：`itsm-backend/service/bpmn/generic_handler.go`、`service/bpmn/service_request_handler.go`（共享 `writableSRUpdateFor`）、`service/bpmn/generic_handler_test.go`、`internal/services/bpmn_lint_service.go`、`internal/services/bpmn_service_task_action_test.go`（并入 2 个端到端回归，不新增 `internal/services` 文件以保持 C.6.4 棘轮 388）、`internal/bpmntemplates/bpmn/cloud_security_scan_flow.bpmn`、`internal/layering/bpmn_template_embed_ownership_test.go`、`.changes/unreleased/cl-20261223-c949581c.yaml`。零 schema / 迁移 / 路由 / 权限码 / API 契约 / 前端变更。
+
+### 62.5 测试报告（PASS / FAIL / BLOCKED / NOT_RUN）
+
+| 项 | 命令 / 证据 | 结果 |
+|:--|:--|:--|
+| 反向中和（修复前） | `cp` 备份 → `git show HEAD:itsm-backend/service/bpmn/generic_handler.go > service/bpmn/generic_handler.go` → `go test ./service/bpmn -run TestGenericHandler_ -count=1` | **FAIL 7/7** 顶层用例（精确红，见 62.3） |
+| 逐字恢复 | `cp` 回新文件 + `cmp` | **BYTE_IDENTICAL** |
+| 窄回归（修复后） | `go test ./service/bpmn -run 'TestGenericHandler_' -count=1 -v` | **PASS 7/7** 顶层（含 13 子用例） |
+| BPMN 端到端 + lint/gate | `go test ./internal/services -run 'TestBPMNGenericTask_\|TestBPMNLint_ServiceTaskMissingActionIsError\|TestBuiltinTemplates_Gate\|TestServiceTaskAction_' -count=1 -v` | **PASS**（2 端到端 + 既有 action/lint/内置模板门禁全绿） |
+| 受影响包全量 | `go test ./service/bpmn ./internal/services ./internal/layering -count=1` | **PASS**（7.781s / 115.764s / 4.072s） |
+| 编译 / Vet | `GOFLAGS=-p=1 GOMAXPROCS=2 go build ./...` + `go vet ./service/bpmn ./internal/services ./internal/layering` | **PASS**（`BUILD_VET_OK`） |
+| 格式 / 空白 | `gofmt -l <改动 Go 文件>`、`git diff --check` | **PASS**（净） |
+| 产品门禁 / docs-gate / static-gates / C.9 | `gate-at-head.sh`；`CHANGELOG_BASE_REF=origin/main bash scripts/docs-gate/run-all.sh --strict`；`bash scripts/static-gates/run-all.sh`；`CHANGIE_BIN=... node scripts/changelog/validate.js --base origin/main` | **PASS**（gate-at-head 判定行一致；docs-gate 9/9、0 FAIL；static-gates 8/8、0 failed；C.9 PASS；C.6.4 棘轮 71/0/388/173 不变） |
+| 真实 PostgreSQL / 浏览器 E2E / WMS-MES-PLC 外部系统 | — | **BLOCKED / NOT_RUN**（无 DSN / 部署授权 / 外部环境；不伪造通过） |
+
+### 62.6 安全检查、数据库兼容性与交付
+
+- **安全检查**：租户上下文缺失与变量冲突 fail-closed；先租户隔离查询再带租户谓词的 CAS 更新，跨租 SR 拒绝；结构化输出不回灌输入，避免敏感输入泄漏到流程变量；终态不可复活；无密钥/令牌/口令写入；无新权限通道，未放宽任何 RBAC/CI/PR 门禁。语义说明：`complete_service` 复用既有服务任务命令层的租户认证与审计链路，不新增审计表，但避免把未实现动作记为成功。
+- **数据库兼容性**：**无 schema / 迁移 / SQL DDL / 初始化数据变更**；复用既有 `service_request` 字段与乐观锁 `version`；回滚点 `9961890a6`，回退代码即恢复旧行为（会重新暴露 QA-0413）。
+- **模板兼容性**：内置模板节点 ID 不变；`cloud_security_scan_flow.bpmn` 仅补 action 元数据并升级 `versionTag`，`TestBuiltinTemplates_Gate` 保持通过；其余未实现 action 运行期显式失败而非假成功，是预期安全行为，需在后续切片补齐真实实现/适配器。
+- **交付**：分支 `fix/v8.6-r166-generic-task`，独立 PR 待人工审批；不合并、不部署、不打 tag、不执行迁移。
+- **未解决 / 下一轮建议**：①29 个未实现 `generic_task` action 仍会在运行期显式失败（这是本轮安全收敛结果，不是回归），建议按 B→D 顺序分片：通知族复用 `notification.deliver` outbox；知识沉淀复用 `PromoteToKnowledge`；DDL 工具桥接需补 `ai:triage` 权限、审计与幂等；发布/交付外部动作（部署、IAM、采购、硬件）先建适配器 + HITL + 幂等审计再绑定；②`cloud_security_scan` 需落实真实扫描 worker 或改为人工任务；③补真实 PostgreSQL 并发/回放与浏览器端 BPMN 触发的 E2E 验收（当前 BLOCKED/NOT_RUN）。

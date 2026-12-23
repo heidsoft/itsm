@@ -47,7 +47,13 @@ var bpmnTerminalSRStates = []string{
 // 被并发推进到终态时同样失败关闭（CAS 语义）。租户谓词与读时 getRequestByIDWithTenant
 // 同口径，构成双层隔离。
 func (h *ServiceRequestServiceTaskHandler) writableSRUpdate(id, tenantID int) *ent.ServiceRequestUpdateOne {
-	return h.client.ServiceRequest.UpdateOneID(id).
+	return writableSRUpdateFor(h.client, id, tenantID)
+}
+
+// writableSRUpdateFor 与 writableSRUpdate 同口径，供 generic_task 等复用同一份
+// 终态守卫 + 租户谓词 + 乐观锁更新构造，避免第二套写入语义。
+func writableSRUpdateFor(client *ent.Client, id, tenantID int) *ent.ServiceRequestUpdateOne {
+	return client.ServiceRequest.UpdateOneID(id).
 		Where(
 			servicerequest.TenantID(tenantID),
 			servicerequest.StatusNotIn(bpmnTerminalSRStates...),
