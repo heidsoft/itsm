@@ -3,8 +3,11 @@ package service
 import (
 	"context"
 	"errors"
+	"fmt"
 	"testing"
+	"time"
 
+	baseent "entgo.io/ent"
 	_ "github.com/mattn/go-sqlite3"
 	"itsm-backend/common"
 	"itsm-backend/ent"
@@ -249,4 +252,87 @@ func requireTicketAssociationNotFound(t *testing.T, err error) {
 	var bizErr *common.BusinessError
 	require.True(t, errors.As(err, &bizErr), "必须是可分类的业务拒绝: %v", err)
 	assert.Equal(t, common.NotFoundCode, bizErr.Code)
+}
+
+// ==================== QA-0391：SetConfigurationItems 清边写路径租户收窄（TOCTOU 回归） ====================
+
+// ciAssociationTakeover 在第一次 ConfigurationItemQuery 命中目标 CI 后，把该 CI
+// 搬到他租，模拟 SetConfigurationItems 读校验与 491 行裸 UpdateOneID 清边写之间
+// 的 TOCTOU 窗口。同文件 linkUpdateMutation 已带租户谓词，唯独清旧边这处遗漏。
+type ciAssociationTakeover struct {
+	client   *ent.Client
+	armed    bool
+	fired    bool
+	targetID int
+	toTenant int
+}
+
+func (i *ciAssociationTakeover) Intercept() baseent.Interceptor {
+	return baseent.InterceptFunc(func(next baseent.Querier) baseent.Querier {
+		return baseent.QuerierFunc(func(ctx context.Context, q baseent.Query) (baseent.Value, error) {
+			value, err := next.Query(ctx, q)
+			if err != nil || !i.armed || i.fired {
+				return value, err
+			}
+			if _, ok := q.(*ent.ConfigurationItemQuery); !ok {
+				return value, err
+			}
+			hit := false
+			switch v := value.(type) {
+			case *ent.ConfigurationItem:
+				hit = v != nil && v.ID == i.targetID
+			case []*ent.ConfigurationItem:
+				for _, ci := range v {
+					if ci != nil && ci.ID == i.targetID {
+						hit = true
+					}
+				}
+			}
+			if !hit {
+				return value, err
+			}
+			i.fired = true
+			_, moveErr := i.client.ConfigurationItem.UpdateOneID(i.targetID).
+				SetTenantID(i.toTenant).Save(ctx)
+			if moveErr != nil {
+				return value, moveErr
+			}
+			return value, nil
+		})
+	})
+}
+
+// QA-0391：SetConfigurationItems 先用租户读校验查出「现有关联 CI」（485 行查询带
+// TenantIDEQ），随后 491 行清旧边却是裸 UpdateOneID。读校验与清边写之间 CI 归属
+// 变化时，本租请求会改写他租 CI 的工单关联边。
+func TestSetConfigurationItemsClearEdgeCarriesTenantScope(t *testing.T) {
+	ctx := context.Background()
+	client := enttest.Open(t, "sqlite3",
+		fmt.Sprintf("file:ci_assoc_guard_%d?mode=memory&cache=shared&_fk=1", time.Now().UnixNano()))
+	defer client.Close()
+
+	tenantA := createTicketAssociationTenant(t, ctx, client, "qa391a")
+	tenantB := createTicketAssociationTenant(t, ctx, client, "qa391b")
+	user := createTicketAssociationUser(t, ctx, client, tenantA.ID, "qa391-user")
+	ciType := createTicketAssociationCIType(t, ctx, client, tenantA.ID, "server")
+	ticket := createTicketAssociationTicket(t, ctx, client, tenantA.ID, user.ID, "TKT-QA391-001")
+	ci1 := createTicketAssociationCI(t, ctx, client, tenantA.ID, ciType.ID, "qa391-01", "SN-QA391-001")
+	ci2 := createTicketAssociationCI(t, ctx, client, tenantA.ID, ciType.ID, "qa391-02", "SN-QA391-002")
+
+	svc := NewTicketAssociationService(client)
+	// 先建立 ci1 的现有关联，SetConfigurationItems 才会走「清旧边」分支。
+	require.NoError(t, svc.AddConfigurationItem(ctx, ticket.ID, ci1.ID, tenantA.ID))
+
+	takeover := &ciAssociationTakeover{client: client, targetID: ci1.ID, toTenant: tenantB.ID}
+	client.Intercept(takeover.Intercept())
+	takeover.armed = true
+
+	// 换成 ci2：先触发「查现有 → 清 ci1 旧边（目标行在读后迁他租）」→ 再加 ci2。
+	err := svc.SetConfigurationItems(ctx, ticket.ID, []int{ci2.ID}, tenantA.ID)
+	require.Error(t, err, "清旧边写必须按租户收窄：读校验后 CI 归属已变，裸写即越权")
+	require.True(t, takeover.fired, "TOCTOU 拦截器必须真实触发，否则用例无判别力")
+
+	after, getErr := client.ConfigurationItem.Get(ctx, ci1.ID)
+	require.NoError(t, getErr)
+	require.Equal(t, tenantB.ID, after.TenantID)
 }

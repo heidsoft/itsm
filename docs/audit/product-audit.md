@@ -1779,6 +1779,42 @@ v1.6.73 当时的 PR #213 commit body 已写明「缺的只是『发版时重新
 - 代码：`internal/services/approval_service.go`（DeleteWorkflow 叠加租户谓词）；测试：`internal/services/approval_service_test.go`（3 条回归）；文档：本 §49、`defect-backlog.md` QA-0390、Changie 分片 `cl-20261222-13ba6dae.yaml`。
 - 未闭合：QA-0384/#374 等历史安全修复人工审批（唯一交付瓶颈为审批非缺功能）；真实 PG 跨租并发复验与 Playwright 场景 A–L 需部署授权；合并时注意 §47/§48/§49 与在途 PR 审计段的段末同锚点冲突（保留双方即可）。
 
+## 50. V8.0 专项 r159：横切审计（首选切片未命中→扩大到 CMDB 命中）+ QA-0391 CI 标签/关联边 TOCTOU 跨租越权（基准 `origin/main@1a5931c9e`，2026-12-22）
+
+### 50.1 本轮审计过程（如实记录未命中）
+
+- 用户 2026-12-22 确认按 V8.0 专项启动第一轮（「是的」）。首选切片 = 横切 `knowledge_service` / `user_service` 的裸主键写。**核验结果：全部写点已带租户谓词或 ID 来自已验证上下文，未命中**——`knowledge_service.go` 4 处（UpdateArticle/DeleteArticle 带 `TenantID+DeletedAtIsNil`；LikeArticle 计数器更新先 Exist 校验）；`user_service.go` 8 处（6 处带 `TenantIDEQ`，2 处 SyncUserRoles 的 M2M 边替换有「角色全部属本租」校验 + 调用方 UpdateUser 先租户读校验）。
+- 按同族判据扩大横切面：`internal/services` 全部 44 个文件的裸 `UpdateOneID/DeleteOneID` 写点逐一读上下文。**结果：绝大多数已收窄**（incident 12 处全部带 `TenantIDEQ+VersionEQ` 乐观锁；ticket_workflow 12 处走 `getTicket` 前序校验 + 主写带谓词；ci_type/ci_attribute_definition/ci_relationship/ci_tag/ticket_tag/automation_rule/ticket_template 均带谓词；tenant_service 3 处为平台管理面按 tenantID 主键自更新，入口挂 `tenant write` 权限；bpmn_* 各处经 `requireBPMNTenantContext`/前序租户查询）。**命中 3 处同族遗漏**（见 50.2）。
+- 交付级 P0=0、业务 P0=0 维持（main required checks 与上轮一致；`Trivy Gate` failure 为非 required 依赖漏洞时间驱动）。
+
+### 50.2 QA-0391：CMDB CI 标签/关联边写路径 TOCTOU
+
+| 写点 | 文件:行 | 真实入口 | 链路 |
+|:--|:--|:--|:--|
+| AddTagsToCI 挂标签边 | configuration_item_service.go:1023 | `POST /api/v1/cmdb/cis/:id/tags`（cmdb write） | handlers/cmdb/production_service.go → ciService |
+| RemoveTagsFromCI 摘标签边 | configuration_item_service.go:1068 | `DELETE /api/v1/cmdb/cis/:id/tags`（cmdb write） | 同上 |
+| SetConfigurationItems 清旧边 | ticketassociationservice.go:491 | `POST /api/v1/alerts/sources/:source/ingest`（alert write） | connector/alert Ingest → alertpromotion promoter → 工单 CI 重建 |
+
+- 根因与修复：见缺陷台账 QA-0391。`linkUpdateMutation` 同文件注释明文要求写路径钉租户谓词，清旧边违反自身规范——同类操作不对称强遗漏信号（写路径 TOCTOU 家族第 4 例：QA-0384/0389/0390/0391）。
+- 为何是商业交付最大可交付切片：CMDB CI 归属租户资产边界，跨租边注入直接破坏资产隔离；告警提升链路（Pipeline B 智能事件处理）经 SetConfigurationItems 落 CI 关联，属 V8.0 专项 §Pipeline B 的关键路径。三写点均无在途 PR/会话认领。
+
+### 50.3 测试报告（PASS/FAIL/BLOCKED/NOT_RUN）
+
+| 项 | 命令 | 结果 |
+|:--|:--|:--|
+| 红前置 | `go test ./internal/services -run 'TestAddTagsToCI|TestSetConfigurationItemsClearEdge'`（修复前） | FAIL 2/2 精确红（TOCTOU 越权成功 err==nil）+ 对照 2/2 PASS |
+| 绿后置 | 同上（修复后） | PASS 4/4 |
+| 反向验证 | 中和为恒真 `configurationitem.IDGT(0)`（保持可编译） | TOCTOU 精确红；`cp`+`cmp` BYTE_IDENTICAL 恢复、哨兵 0 |
+| 全量域回归 | `go test ./internal/services/ -count=1` + `./internal/layering/` | 见提交前验证记录（gate-at-head 同步执行） |
+| 静态 | gofmt / go vet / `git diff --check` | 净 |
+| 门禁 | docs-gate 9/9、gate-at-head、C.9、敏感扫描 | 提交前执行 |
+| 真实 PG / Playwright / 部署 | — | BLOCKED / NOT_RUN（无部署授权，不伪造 E2E） |
+
+### 50.4 变更清单与未闭合
+
+- 代码：`configuration_item_service.go`（2 写点）、`ticketassociationservice.go`（1 写点）；测试：并入 `configuration_item_lifecycle_test.go`（3 条）、`ticketassociationservice_test.go`（1 条）；文档：本 §50、台账 QA-0391、Changie 分片。
+- 未闭合：#390/#374/#373/#372 人工审批队列；真实 PG 并发复验与场景 A–L E2E 需部署授权（BLOCKED）；写路径 TOCTOU 家族建议纳入静态守卫检测面（「读校验带 TenantIDEQ → 同函数裸 UpdateOneID/DeleteOneID」AST 模式），本轮不扩面。
+
 ## 51. 全量现状审计 + QA-0392 SSO 提供方写路径 TOCTOU 跨租越权（V8.1 r161 · 自动化触发，基准 `origin/main@1a5931c9e`，2026-12-22 14:0x）
 
 ### 51.1 开场真实状态（动手前必查，不读旧工作树）

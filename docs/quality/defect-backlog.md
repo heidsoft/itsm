@@ -1083,6 +1083,22 @@ fix(incident): keep business recovery confirmation retryable)
 - **验收证据**：红前置 1/1 FAIL（精确红）+ 对照 2/2 PASS → 绿后置 3/3 PASS；反向验证（中和写谓词为恒真 `approvalworkflow.IDGT(0)` 保持可编译）TOCTOU 用例精确红、对照仍绿，`cp`+`cmp` 逐字恢复 BYTE_IDENTICAL、哨兵 0；域回归、vet/gofmt、门禁、C.9、敏感扫描见本轮审计 §49。
 - **未闭合**：真实 PostgreSQL 并发复验与 Playwright E2E 未执行（无 DSN / 部署授权，明确 NOT_RUN）；QA-0384/#374 等历史安全修复仍待人工审批合并（唯一交付瓶颈为审批非缺功能）。
 
+## QA-0391 — CMDB CI 标签/关联边写路径 TOCTOU 跨租越权（P1，V8.0 r159 · 用户确认启动）
+
+- **状态**：FIXED（待 PR 人工审查；基准 `origin/main@1a5931c9e`；未合并、未部署）。
+- **来源**：V8.0 专项第一轮（用户 2026-12-22 确认「是的」启动）。首选切片（knowledge_service/user_service 横切）核验为**全部已收窄**（如实记录未命中），按同族判据横切扩大到 CMDB 域后命中。与 QA-0384(group)/QA-0389(approval_chain)/QA-0390(approval_workflow) 同根因不同文件。
+- **严重程度**：P1（跨租户边注入，租户隔离红线）。
+- **影响范围**（三个真实写点，均有生产 HTTP 入口）：
+  1. `internal/services/configuration_item_service.go` `AddTagsToCI`（挂标签边）：入口 `POST /api/v1/cmdb/cis/:id/tags`（`cmdb write`）。
+  2. 同文件 `RemoveTagsFromCI`（摘标签边）：入口 `DELETE /api/v1/cmdb/cis/:id/tags`。
+  3. `internal/services/ticketassociationservice.go` `SetConfigurationItems` 清旧边：入口 `POST /api/v1/alerts/sources/:source/ingest`（`alert write`）→ alertpromotion promoter → 工单 CI 关联重建。
+- **复现**：`baseent.Interceptor` 拦截 `ConfigurationItemQuery`，读校验命中后把 CI 搬到他租；修复前三条路径均成功（`Tags added to CI successfully` 日志 + err==nil），本租请求把标签/工单关联写进他租 CI。`TestAddTagsToCIWriteCarriesTenantScope` / `TestSetConfigurationItemsClearEdgeCarriesTenantScope` 精确红。
+- **根因**：三处均「先租户谓词读校验（First/All）→ 裸 `UpdateOneID` 边写」。读校验与写入之间行归属可变（跨租重装/历史脏数据/并发写）时越权。`ticketassociationservice.go` 同文件 393 行 `linkUpdateMutation` 注释已明文要求写路径钉租户谓词——清旧边恰好违反同文件自身规范（同类操作不对称强遗漏信号）。
+- **修复**：三处写叠加 `Where(configurationitem.TenantIDEQ(...))`，`ent.IsNotFound` 与读校验同口径返回 not-found（不泄漏存在性）。零 schema/迁移/路由/权限码/API 契约/前端变更；零新增 `internal/services` 文件。
+- **回归用例**：并入既有测试文件（不新建 `_test.go`，C.6.4 棘轮不变）——`configuration_item_lifecycle_test.go` 3 条（TOCTOU + 同租正向 + 跨租拒绝）、`ticketassociationservice_test.go` 1 条（清边 TOCTOU）。
+- **验收证据**：红前置 2 条 TOCTOU 精确红 + 对照 2 条绿 → 绿后置 4/4 PASS → 反向验证（中和为恒真 `configurationitem.IDGT(0)` 保持可编译）TOCTOU 精确红 → `cp`+`cmp` 逐字恢复 BYTE_IDENTICAL、哨兵 0；全量 `internal/services` 套件、vet/gofmt、门禁见审计 §50。
+- **未闭合**：真实 PostgreSQL 并发复验与 Playwright E2E 未执行（无部署授权，标 BLOCKED/NOT_RUN）；#390 及历史安全 PR 仍待人工审批（瓶颈仍是审批非缺功能）。
+
 ## QA-0392 — SSO 提供方写路径 TOCTOU 跨租越权 / OIDC 登录劫持（P1 安全红线，V8.1 r161 · 自动化触发）
 
 - **状态**：FIXED（待 PR 人工审查；基准 `origin/main@1a5931c9e`；未合并、未部署）。
