@@ -2,11 +2,17 @@ package knowledge
 
 import (
 	"context"
+	"fmt"
 	"testing"
+	"time"
 
+	baseent "entgo.io/ent"
+	"itsm-backend/ent"
+	"itsm-backend/ent/enttest"
 	"itsm-backend/ent/knowledgearticle"
 
 	_ "github.com/mattn/go-sqlite3"
+	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 )
 
@@ -288,4 +294,111 @@ func TestEditingPublishedArticleMovesPointer(t *testing.T) {
 	require.NoError(t, err)
 	require.Equal(t, live.Content, snap.Content,
 		"指针指向的版本内容必须与线上正文一致——这是「线上是哪个版本」的全部意义")
+}
+
+// ==================== QA-0394：知识文章发布写路径租户收窄（TOCTOU 回归） ====================
+
+// knowledgeArticleTenantTakeover 在第一次 KnowledgeArticleQuery 命中目标行
+// （Only 返回实体）后，把该文章搬到他租，精确模拟「租户校验读」与「主键写」
+// 之间的 TOCTOU 窗口。夹具在挂载拦截器前全部建好；拦截器只在被测调用期间
+// 触发一次。它不修改产品代码、不复制业务逻辑，只改变 DB 在两步之间的事实。
+type knowledgeArticleTenantTakeover struct {
+	client   *ent.Client
+	armed    bool
+	fired    bool
+	targetID int
+	toTenant int
+}
+
+func (i *knowledgeArticleTenantTakeover) Intercept() baseent.Interceptor {
+	return baseent.InterceptFunc(func(next baseent.Querier) baseent.Querier {
+		return baseent.QuerierFunc(func(ctx context.Context, q baseent.Query) (baseent.Value, error) {
+			value, err := next.Query(ctx, q)
+			if err != nil || !i.armed || i.fired {
+				return value, err
+			}
+			if _, ok := q.(*ent.KnowledgeArticleQuery); !ok {
+				return value, err
+			}
+			hit := false
+			switch v := value.(type) {
+			case *ent.KnowledgeArticle:
+				hit = v != nil && v.ID == i.targetID
+			case []*ent.KnowledgeArticle:
+				for _, a := range v {
+					if a != nil && a.ID == i.targetID {
+						hit = true
+					}
+				}
+			}
+			if !hit {
+				return value, err
+			}
+			i.fired = true
+			_, moveErr := i.client.KnowledgeArticle.UpdateOneID(i.targetID).
+				SetTenantID(i.toTenant).Save(ctx)
+			if moveErr != nil {
+				return value, moveErr
+			}
+			return value, nil
+		})
+	})
+}
+
+// QA-0394：POST /knowledge/articles/:id/publish 的租户读校验与主键更新之间
+// 有窗口时，publishWithPointerTx 的裸 UpdateOneID 会改写已迁到他租的文章
+// （本租 200 + 他租文章被发布且 published_version 指针被改写）。
+func TestPublishWriteCarriesTenantScope(t *testing.T) {
+	ctx := context.Background()
+	client := enttest.Open(t, "sqlite3",
+		fmt.Sprintf("file:pub_tenant_write_%d?mode=memory&cache=shared&_fk=1", time.Now().UnixNano()))
+	t.Cleanup(func() { _ = client.Close() })
+
+	tenantA := client.Tenant.Create().SetName("pub A").SetCode("pub-a").
+		SetDomain("pub-a.example.com").SetStatus("active").SaveX(ctx)
+	tenantB := client.Tenant.Create().SetName("pub B").SetCode("pub-b").
+		SetDomain("pub-b.example.com").SetStatus("active").SaveX(ctx)
+	article := client.KnowledgeArticle.Create().
+		SetTenantID(tenantA.ID).SetTitle("TOCTOU 靶子文章").SetContent("正文").
+		SetCategory("运维").SetAuthorID(1).SetIsPublished(false).SaveX(ctx)
+
+	takeover := &knowledgeArticleTenantTakeover{
+		client: client, targetID: article.ID, toTenant: tenantB.ID,
+	}
+	client.Intercept(takeover.Intercept())
+	takeover.armed = true
+
+	// 直接调用发布核心（repo.PublishWithPointer 与 setPublishedWithVectorOutbox
+	// 的共享实现）。不开事务：TOCTOU 靶子是「读校验→裸主键写」之间的窗口，
+	// 与事务无关；同 client 执行可避免 SQLite 事务锁让拦截器自身失败。
+	_, err := publishWithPointerTx(ctx, client, article.ID, tenantA.ID)
+
+	require.True(t, takeover.fired, "TOCTOU 拦截器必须真实命中读校验")
+	require.Error(t, err, "读写之间归属变化后，本租发布必须失败（写必须带租户谓词）")
+
+	moved, getErr := client.KnowledgeArticle.Get(ctx, article.ID)
+	require.NoError(t, getErr, "他租文章不得被本租删除")
+	assert.Equal(t, tenantB.ID, moved.TenantID)
+	require.False(t, moved.IsPublished, "他租文章不得被本租发布（is_published 不得被翻 true）")
+}
+
+// QA-0394 对照：同租正常发布路径不受影响（修复不破坏既有行为）。
+func TestPublishSameTenantStillWorks(t *testing.T) {
+	ctx := context.Background()
+	client := enttest.Open(t, "sqlite3",
+		fmt.Sprintf("file:pub_tenant_ok_%d?mode=memory&cache=shared&_fk=1", time.Now().UnixNano()))
+	t.Cleanup(func() { _ = client.Close() })
+
+	tenantA := client.Tenant.Create().SetName("pub ok").SetCode("pub-ok").
+		SetDomain("pub-ok.example.com").SetStatus("active").SaveX(ctx)
+	article := client.KnowledgeArticle.Create().
+		SetTenantID(tenantA.ID).SetTitle("同租发布").SetContent("正文").
+		SetCategory("运维").SetAuthorID(1).SetIsPublished(false).SaveX(ctx)
+
+	repo := NewEntRepository(client)
+	updated, err := repo.PublishWithPointer(ctx, article.ID, tenantA.ID)
+
+	require.NoError(t, err, "同租发布必须成功（修复不得破坏正常路径）")
+	require.True(t, updated.IsPublished)
+	require.NotNil(t, updated.PublishedVersion, "发布必须建立线上版本指针")
 }

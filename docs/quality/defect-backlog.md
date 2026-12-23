@@ -1085,3 +1085,40 @@ fix(incident): keep business recovery confirmation retryable)
 - **回归用例**：并入既有测试文件（不新建 `_test.go`，C.6.4 棘轮不变）——`configuration_item_lifecycle_test.go` 3 条（TOCTOU + 同租正向 + 跨租拒绝）、`ticketassociationservice_test.go` 1 条（清边 TOCTOU）。
 - **验收证据**：红前置 2 条 TOCTOU 精确红 + 对照 2 条绿 → 绿后置 4/4 PASS → 反向验证（中和为恒真 `configurationitem.IDGT(0)` 保持可编译）TOCTOU 精确红 → `cp`+`cmp` 逐字恢复 BYTE_IDENTICAL、哨兵 0；全量 `internal/services` 套件、vet/gofmt、门禁见审计 §50。
 - **未闭合**：真实 PostgreSQL 并发复验与 Playwright E2E 未执行（无部署授权，标 BLOCKED/NOT_RUN）；#390 及历史安全 PR 仍待人工审批（瓶颈仍是审批非缺功能）。
+
+## QA-0392 — SSO 提供方写路径 TOCTOU 跨租越权 / OIDC 登录劫持（P1 安全红线，V8.1 r161 · 自动化触发）
+
+- **状态**：FIXED（待 PR 人工审查；基准 `origin/main@1a5931c9e`；未合并、未部署）。
+- **来源**：本轮九方向审计 + 独立审计代理交叉复核。按「同一业务动作的多条路径必须对称」横切 handlers 域写路径时发现；与 QA-0384(group)/QA-0389(approval_chain)/QA-0390(approval_workflow)/QA-0391(CI 边) 同根因模式、不同文件，`sso_provider_admin.go` 未被任何在途 PR 或活跃会话认领，为干净未认领缺陷。
+- **严重程度**：P1 安全红线（跨租户写越权 + 身份系统接管面，危害等同 P0）。
+- **影响范围**：`itsm-backend/handlers/auth/sso_provider_admin.go` 的 `UpdateProvider` / `DeleteProvider`；真实入口 `router/sso_routes.go:51-52`（`RequirePermission("sso","write")`）→ `handlers/auth/sso_handler.go:286-298/318-330`。
+- **复现**：用 `baseent.Interceptor` 拦截 `SSOProviderQuery`，在 `Only` 命中目标行后把该 provider 搬到他租，模拟读校验与主键写之间的 TOCTOU 窗口；修复前 `UpdateProvider`/`DeleteProvider` 均返回 nil（越权成功），`TestSSOUpdateProviderWriteCarriesTenantScope` / `TestSSODeleteProviderWriteCarriesTenantScope` 精确红（「error expected but got nil」，拦截器真实 fired）。
+- **根因**：`Query().Where(TenantIDEQ).Only` 读校验通过，但后续 `UpdateOneID(provider.ID)` / `DeleteOneID(provider.ID)` 及 `SSOIdentity.Delete(ProviderID)` 无租户谓词；两步之间行归属可变（跨租重装 / 历史脏数据 / 并发写），使本租请求改写/删除他租 SSO 提供方且 API 返回 200。issuer / client_secret 被改写等于劫持他租 OIDC 登录实现账号接管。
+- **修复**：`UpdateOneID` 叠加 `Where(ssoprovider.TenantIDEQ(tenantID))`；`DeleteProvider` 事务内 `SSOIdentity.Delete()` 与 `SSOProvider.DeleteOneID()` 均叠加租户谓词；`ent.IsNotFound` 与读校验同口径返回「提供方不存在」（不泄漏存在性）。零 schema / 迁移 / 路由 / 权限码 / API 契约 / 前端变更；零新增 `internal/services` 文件（C.6.4 棘轮不变）。
+- **验收证据**：红前置 2/2 FAIL → 绿后置 4/4 PASS；两路反向验证（中和写谓词为恒真 `IDGT(0)` 保持可编译）各自精确红、另一条仍绿（判别力独立），`cp`+`cmp` 逐字恢复 BYTE_IDENTICAL、哨兵 0；`go test ./handlers/auth -count=1` PASS（4.075s）、`./internal/layering` PASS（3.585s）、vet/gofmt/diff-check 净。
+- **未闭合**：真实 PostgreSQL 并发复验与 Playwright E2E 未执行（无 DSN / 部署授权，明确 NOT_RUN）；另 5 组同族 P1（知识文章 / 资产 / CMDB 保存视图 / 变更 PIR / OnCall）留待后续切片；#390/#391/#374/#373/#372 待人工审批合并（唯一交付瓶颈为审批非缺功能）。
+
+## QA-0393 — 通知偏好写路径 TOCTOU 跨租越权（P1，V8.2 r162 · 自动化触发）
+
+- **状态**：FIXED（待 PR 人工审查；基准 `origin/main@4298ec203`；未合并、未部署）。
+- **来源**：本轮全量审计，`go run ./cmd/tenant-write-audit` 报出的唯一「基线外新增」无租户谓词真实写点（另一条 `root_cause_analysis_service.go:379` 为同事务刚建行回填编号的误报，已排除）。r161 声称遗留的 5 组候选（知识文章/资产/CMDB 保存视图/变更 PIR/OnCall）本轮回源码逐一核验全部安全（多为基于已读实体的写），如实记录不虚构。`preference_service.go` 未被任何在途 PR 或活跃会话认领，为干净未认领缺陷。
+- **严重程度**：P1（跨租户写越权，租户隔离红线；危害低于 SSO 账号接管但同属该类）。
+- **影响范围**：`itsm-backend/handlers/notification/preference_service.go` 的 `createOrUpdatePreferenceWithClient` 更新分支；真实入口 `router/common_system_routes.go:214` `POST /api/v1/notification-preferences`（`RequirePermission("notification","create")`），单条与批量共用同一实现。
+- **复现**：用 `baseent.Interceptor` 拦截 `NotificationPreferenceQuery`，在 Only 命中目标行后把该偏好搬到他租，模拟读校验与主键写之间的 TOCTOU 窗口；修复前 `CreateOrUpdatePreference` 返回 nil（越权成功、HTTP 200），`TestCreateOrUpdatePreferenceWriteCarriesTenantScope` 精确红（「error expected but got nil」，拦截器真实 fired）。
+- **根因**：`Where(UserID+TenantID+EventType).Only` 读校验通过，但后续 `UpdateOneID(existing.ID)` 无租户谓词；两步之间行归属可变（跨租重装 / 历史脏边 / 并发写），使本租请求改写他租用户通知偏好且 API 返回 200。强遗漏信号=同函数读校验带 TenantID，同文件 `DeletePreference`/`ResetToDefaults` 均带 `Where(TenantID)`，唯独此处裸写。
+- **修复**：`UpdateOneID(existing.ID)` 叠加 `Where(TenantID(tenantID), UserID(userID))`；`ent.IsNotFound` 与读校验同口径返回「通知偏好不存在」（不泄漏存在性）。零 schema / 迁移 / 路由 / 权限码 / API 契约 / 前端变更。
+- **验收证据**：红前置 1/1 FAIL → 绿后置 2/2 PASS；反向验证（中和写谓词为恒真 `IDGT(0)` 保持可编译）TOCTOU 用例精确红、同租对照仍绿（判别力独立），`cp`+`cmp` 逐字恢复 BYTE_IDENTICAL、哨兵 0；`go test ./handlers/notification -count=1` PASS（1.143s）、`./internal/layering` PASS（3.574s）、gofumpt/vet 净。
+- **未闭合**：真实 PostgreSQL 并发复验与 Playwright E2E 未执行（无 DSN / 部署授权，明确 NOT_RUN）；#391/#390/#374/#373/#372 及本轮新 PR 待人工审批合并（唯一交付瓶颈为审批非缺功能）。
+
+## QA-0394 — 知识文章发布写路径 TOCTOU 跨租越权 / 线上版本指针劫持（P1 安全红线，V8.3 r163 · 自动化触发）
+
+- **状态**：FIXED（待 PR 人工审查；基准 `origin/main@695f81061`；未合并、未部署）。
+- **来源**：r161 §51 遗留候选①，r162 §52 曾以「`s.repo.Update(ctx, a)` 基于已读实体」排除——该理由只核验了在线更新（PUT）路径，遗漏了真正的发布指针路径 `publishWithPointerTx`。本轮按「同一业务动作的多条路径必须对称」横切 `repository_impl.go` 全部写函数时命中：同文件 `unpublishWithPointerTx`/`updateTx`/`TransitionReview`/`MarkReviewed`/`Delete` 均带租户谓词，唯独 `publishWithPointerTx` 裸写。与 QA-0392(SSO)/QA-0393(通知偏好) 同根因不同文件，未被任何在途 PR 或活跃会话认领。
+- **严重程度**：P1 安全红线（跨租写越权 + RAG 可见面污染 + 线上版本身份劫持）。
+- **影响范围**：`itsm-backend/handlers/knowledge/repository_impl.go` 的 `publishWithPointerTx`；真实入口 `router/knowledge_routes.go:23`（`POST /knowledge/articles/:id/publish`，`RequirePermission("knowledge","write")`）→ `service.SetArticlePublished` → `setPublishedWithVectorOutbox`/`repo.PublishWithPointer`。
+- **复现**：用 `baseent.Interceptor` 拦截 `KnowledgeArticleQuery`，在 `Only` 命中目标行后把文章搬到他租，模拟读校验与主键写之间的 TOCTOU 窗口；修复前 `publishWithPointerTx` 返回 nil（裸 `UpdateOneID(id)` 改写他租行的 `is_published`/`published_version` 且 API 200），`TestPublishWriteCarriesTenantScope` 精确红（「error expected but got nil」，`takeover.fired` 真实命中）。
+- **根因**：`Query().Where(ID, TenantID, DeletedAtIsNil).Only` 读校验通过后，`UpdateOneID(id)` 无租户谓词；两步之间行归属可变（跨租重装 / 历史脏数据 / 并发写），本租请求即改写他租文章的发布状态与线上版本指针。他租知识被发布进 RAG 可见面 = 内容注入；`published_version` 被改写 = 审计「线上是哪一版」失真。
+- **修复**：`UpdateOneID(id)` 叠加 `Where(knowledgearticle.TenantID(tenantID), knowledgearticle.DeletedAtIsNil())`（与读校验完全同口径）；`ent.IsNotFound` 与 `Only` 的 `NotFoundError` 同类型同口径，404 语义一致不泄漏存在性。零 schema / 迁移 / 路由 / 权限码 / API 契约 / 前端变更；零新增测试文件（并入既有 `published_version_pointer_test.go`，C.6.4 棘轮不变）。
+- **验收证据**：红前置 1/1 FAIL（精确红，拦截器 fired，同租对照 PASS）→ 绿后置 2/2 PASS → 反向中和 `IDGT(0)` 精确红/同租对照绿 → `cp`+`cmp` 逐字恢复 BYTE_IDENTICAL、哨兵 0、二次正向 PASS；`go test ./handlers/knowledge -count=1` PASS（2.642s）、`./internal/layering` PASS、gofumpt/vet/format/diff-check 净。
+- **测试方法判据**：`repo.PublishWithPointer`/`setPublishedWithVectorOutbox` 均在事务内，interceptor 搬运用根 client 会撞 SQLite 事务锁（首轮假红在「拦截器自身失败」）；改直调非事务核心 `publishWithPointerTx(ctx, client, …)` 后得到有效红。TOCTOU 靶子与是否开事务无关；事务路径由 `TestPublishSameTenantStillWorks` 覆盖。
+- **未闭合**：真实 PostgreSQL 并发复验与 Playwright E2E 未执行（无 DSN / 部署授权，明确 NOT_RUN）；另 4 组 r161 遗留候选（资产 / CMDB 保存视图 / 变更 PIR / OnCall）留待后续，须回源码逐条核验 r162 排除理由；在途 5 PR 待人工审批合并。
