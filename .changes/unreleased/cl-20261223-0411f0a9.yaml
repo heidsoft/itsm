@@ -1,0 +1,11 @@
+kind: Security
+body: |-
+    升级 itsm-cli 锁文件中的 es-toolkit 1.45.1→1.53.1（传递依赖，^1.39.10 范围内），修复 CVE-2026-144776 / GHSA-mc5p-3gj7-h877 高危代码注入：compat.template 会把攻击者可控的 options 编译为可执行源码。至此全仓前后端锁文件均已清除该漏洞，解除 Trivy Gate (High and Critical) 对 main 与全量 PR 的供应链门禁红灯。零 package.json / 业务代码 / API / schema / 迁移变更。
+time: 2026-12-23T14:10:36+08:00
+custom:
+    Breaking: "false"
+    Domain: "security"
+    ID: "cl-20261223-0411f0a9"
+    PR: "#402"
+    QA: "QA-0411"
+    Upgrade: ""
