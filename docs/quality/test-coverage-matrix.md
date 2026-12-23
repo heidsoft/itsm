@@ -1,5 +1,24 @@
 
 
+## r151 执行记录（QA-0384 审批组四条写路径租户谓词收口）
+
+> 隔离树 `.worktrees/r151-group-write-tenant`，基线 `origin/main@7df5c9312`（未合并、未部署）。
+
+| 判据 | 命令/口径 | 结果 |
+|:---|:---|:---:|
+| 判别用例（修复前） | `go test ./handlers/group -run 'Test(UpdateGroup\|DeleteGroup\|AddUserToGroup\|RemoveUserFromGroup)WriteCarriesTenantScope' -count=1 -v` | FAIL（4 例精确红：`An error is expected but got nil`；本租正控制绿） |
+| 判别用例（修复后） | 同命令（含 `TestGroupWritesSameTenantStillSucceed`） | PASS（5/5，0.36s） |
+| 反向注入 A（只摘 UpdateGroup 写侧 `Where`，`MATCH_COUNT=1`） | 同命令 | FAIL（仅 `TestUpdateGroupWriteCarriesTenantScope` 红） |
+| 反向注入 B（只摘 DeleteGroup 写侧 `Where`） | 同命令 | FAIL（仅 `TestDeleteGroupWriteCarriesTenantScope` 红） |
+| 反向注入 C（只摘 AddUserToGroup `Where`+`SetUpdatedAt`） | 同命令 | FAIL（仅 `TestAddUserToGroupWriteCarriesTenantScope` 红） |
+| 反向注入 D（只摘 RemoveUserFromGroup `Where`+`SetUpdatedAt`） | 同命令 | FAIL（仅 `TestRemoveUserFromGroupWriteCarriesTenantScope` 红） |
+| 探针 E（保留 `Where`、仅摘 `SetUpdatedAt`） | 同命令 | PASS（假绿 → 证明 ent 纯边更新跳过谓词，`SetUpdatedAt` 不可省） |
+| 逐字恢复 | `cp` + `cmp` vs FIXED 备份 | BYTE_IDENTICAL，SHA256 `5720da3ae50233ebd2f76f9d924bbb28ac1be74b51aa45dfb01cbf0829384b14` |
+| 整包回归 | `go test ./handlers/group ./internal/layering -count=1` | PASS（group 2.098s / layering 4.062s；TSV 行号指纹 75:3→76:3） |
+| 全 handler 包回归 | `go test ./handlers/... -count=1` | PASS（EXIT=0，12m22s） |
+| 静态门禁 | `bash scripts/static-gates/check-repo-go-quality.sh` | PASS（gofumpt v0.7.0 / vet / build 两模块） |
+| 判据口径 | 真实 ent + enttest SQLite 内存库（`_fk=1`），两租户 + A 租用户 + A 租组；ent Query 拦截器在读与写之间迁组，确定性复现 TOCTOU | 未执行 Playwright / 真实 PG 并发 / 场景 A–G（无隔离栈授权） |
+
 ## QA-0377 自动化规则创建人（PR #362）
 
 在 itsm-backend 下运行 `go test ./internal/services ./handlers/automation_rule -run '^Test(AutomationRuleCreatorTenantScope|CreateAutomationRuleTenantScope)$' -count=1 -v`。
@@ -173,6 +192,23 @@
 | 真实 PG 并发 / Playwright / 部署 | — | NOT_RUN（无 DSN 与部署授权；enttest SQLite + 真实 Service 方法入口覆盖业务闭环，不冒充 PG/E2E） |
 
 - 业务闭环载体：两条回归测试走真实 `ApprovalChainService.UpdateApprovalChain` / `DeleteApprovalChain`（生产装配使用的方法），断言的是「他租行不被本租请求改写/删除」这一安全不变量，非 mock service / 未接线 helper。
+
+## r166 执行记录（QA-0387 SLA 策略消费统一配置）
+
+> 隔离树 `.worktrees/r166-sla-config-closure`，基线 `origin/main@299a5e9ab`（QA-0386/0388 已合入）。
+
+| 判据 | 命令/口径 | 结果 |
+|:---|:---|:---:|
+| 域配置继承 + 审计 + 安全默认 | `go test ./internal/services -run TestQA0387 -count=1 -v` | PASS 4/4（全链继承、部门隔离、恢复继承/快照、失败安全、创建工单闭环；用例已并入既有 `ticket_sla_service_test.go`，不新增产品表面文件） |
+| 真实 PostgreSQL 并发/回滚/唯一约束 | `ITSM_QA0387_SLA_DSN=... go test ./integration -run TestQA0387 -count=1` | PASS（专用 PG 17 容器 `itsm_qa0387_test`；4 写 8 读并发、版本 CAS 无丢更新、事务回滚不可见、唯一索引拒绝重复、跨租不泄漏） |
+| 包级回归 | `go test ./internal/services ./service/sla ./integration -count=1` | PASS（184.088s / 2.665s / 1.112s） |
+| 静态门禁 | `bash scripts/static-gates/check-repo-go-quality.sh` | PASS（gofumpt v0.7.0 / vet / build 两模块；首跑漂移 1 文件已修） |
+| docs-gate | `CHANGELOG_BASE_REF=origin/main bash scripts/docs-gate/run-all.sh --strict` | PASS 9/9（C.6.4 首跑因新增测试文件 +1 失败，已并入既有测试文件后归零） |
+| Playwright E2E | — | NOT_RUN（本分支未构建部署栈；现有 :3001 栈来自其他分支且 proof 过期，不能作为本轮证据） |
+| P0-B Workflow 完整生命周期 | — | NOT_RUN（本轮范围收敛至 P0-A，未修改 BPMN 定义/任务/状态机） |
+| P0-C 工单与流程实例状态一致性 | — | NOT_RUN（未修改跨服务事务边界；仅验证 SLA 与工单落库一致性） |
+| P1-B 权限/Agent/撤销全矩阵 | — | PARTIAL（本轮覆盖租户/组织归属与跨租不可见；Agent 权限码与撤销行为未执行） |
+| 缺陷台账同步 | — | BLOCKED（`docs/quality/defect-backlog.md` 被活跃会话 r164 认领，未越界写入） |
 
 ## r168 执行记录（QA-0386 真实 PostgreSQL 配置继承审批闭环验收）
 

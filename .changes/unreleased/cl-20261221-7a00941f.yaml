@@ -1,0 +1,10 @@
+kind: Fixed
+body: 角色列表「权限数量」列对 super_admin 显示 0：该角色走登录全局旁路（会话签发 [*]），DB 不落权限码行。现按权威语义展示「全部权限（通配授权）」，其余角色仍显示真实计数；新增 permissionCountDisplay 纯函数与中英文案，并入既有回归测试 3 断言（修复前恒显示 0）。
+time: 2026-12-21T17:27:58.085944+08:00
+custom:
+    Breaking: "false"
+    Domain: frontend
+    ID: cl-20261221-7a00941f
+    PR: TBD
+    QA: QA-0383
+    Upgrade: ""

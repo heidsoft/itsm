@@ -488,9 +488,15 @@ func (s *TicketAssociationService) SetConfigurationItems(ctx context.Context, ti
 		return fmt.Errorf("查询现有关联配置项失败: %w", err)
 	}
 	for _, item := range existingItems {
+		// 清旧边复用 linkUpdateMutation 的口径：租户谓词必须钉在 UPDATE 上，
+		// 读校验（上面的 All 查询）与写入之间归属可变，裸 UpdateOneID 会跨租改边。
 		if _, err := s.client.ConfigurationItem.UpdateOneID(item.ID).
+			Where(configurationitem.TenantIDEQ(ticketEntity.TenantID)).
 			RemoveTicketIDs(ticketID).
 			Save(ctx); err != nil {
+			if ent.IsNotFound(err) {
+				return common.NewBusinessError(common.NotFoundCode, "配置项不存在或无权访问", "")
+			}
 			return fmt.Errorf("清除现有配置项关联失败: %w", err)
 		}
 	}

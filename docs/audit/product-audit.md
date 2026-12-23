@@ -1733,6 +1733,88 @@ v1.6.73 当时的 PR #213 commit body 已写明「缺的只是『发版时重新
 - 代码：`internal/services/approval_chain_service.go`；测试：`internal/services/approval_chain_service_test.go`；文档：本 §48、`defect-backlog.md` QA-0389、`test-coverage-matrix.md` r157、Changie 分片 `cl-20261222-68d9ca32.yaml`。
 - 未闭合：QA-0384/#374 人工审批合并（唯一交付瓶颈仍为审批非缺功能）；真实 PG 跨租并发复验、Playwright 场景 A–L 需部署授权；合并时注意 §47/§48 与在途 PR 审计段的段末同锚点冲突（保留双方即可）。
 
+---
+
+## 49. 全量审计 + QA-0390 审批工作流删除写路径 TOCTOU 跨租越权（V7.17 r158 · 自动化触发，基准 `origin/main@1a5931c9e`，2026-12-22）
+
+### 49.1 现状核验（main 真实状态）
+
+- 基准 `origin/main = 1a5931c9e50f7aeb3d9ebf2656531d3b6030519f`（较 §48 的 `f8a0a40b7` 推进：#389 QA-0389 审批链写路径 TOCTOU、#382 dependabot axios 合并）。本地主树 `1c23e2e56` 落后 49 提交 + 他人 WIP，全程只读；隔离树 `.worktrees/r158-audit-20261222`（分支 `fix/v7.17-r158-audit-20261222`）。
+- **交付级 P0 = 0**：main HEAD 的 required checks（Lint/Build/Test/Frontend）中 `Frontend` success，backend-ci workflow（`f4bdaeee3`）success、GA Gate success、Docs Gate success、Version Truth/Secret Detection success；`Trivy Gate (High and Critical)` 为 `failure` 但非 required 且属依赖漏洞时间驱动门禁；`Go Security Scan` skipped 为正常。开放 PR 12（10 dependabot + #374 QA-0384 + #373 QA-0383 + #372 r147 审计），开放 Issue 0。
+- **业务 P0 = 0**：九方向回源码核验，历史判据指向的关键不变量均在位——工单状态机（`ticket_lifecycle_service.go` 的 `UpdateTicketStatus`/`SyncTicketStatusWithWorkflow`/`IsValidTicketStatusTransition` 白名单，状态更新走同事务 CAS）；AI 审批三道 Gate（`ai_generator.go`:138-142 `RequirePermission` + `PreflightApprovalRequirement` fail-closed + 策略指纹复核）；租户上下文覆盖（认证中间件 ctx 取 tenant）；seeder 幂等（`pkg/seeder` 的 reconcile/manifest_digest/tenant_scope/fencing 机制）；SLA 工作日历/时区（`bpmn_sla_service.go`/`sla_policy_service.go`/`sla_timezone_e2e_test.go`）；通知 `MaxAttempts` 上限（`notification_outbox.go:52`）；CMDB 统一 CI 类型（`dto/cmdb_dto.go` 含 `BusinessService`/`RuntimeInstance`/`IndustrialEquipment`）。Ent 142 个 schema 采用增量生成方案（未恢复全量生成）。按 r101/r122/r128/r134/r147/r157 判据，不虚构 P0。
+
+### 49.2 P1 问题清单与修复依赖关系
+
+| ID | 问题 | 严重程度 | 依赖/同族 | 本轮处理 |
+|:--|:--|:--|:--|:--|
+| QA-0390 | `ApprovalService.DeleteWorkflow` 先 `TenantIDEQ` 读校验 → 裸 `DeleteOneID(id)`，TOCTOU 可删他租审批工作流 | P1 | 与 QA-0384(group)/QA-0389(approval_chain) 同根因不同文件；无在途 PR 认领 | **本轮修复 + PR** |
+| QA-0384 | group 域写路径 TOCTOU（在途 #374，CONFLICTING） | P1 | 同族，待人工审批/解冲突 | 不动（在途） |
+| QA-0383 | 超管权限数量列展示（在途 #373） | P1 | 前端展示层 | 不动（在途） |
+
+- 发现方式：`UpdateWorkflow` 已用 `Update().Where(IDEQ, TenantIDEQ)` 收窄，同文件 `DeleteWorkflow` 却用「读校验 + 裸主键写」——同类操作不对称即强遗漏信号（沿用 r59/r95 横切判据）。
+- 为何是商业交付最大 P0/P1 切片：审批工作流直接决定工单审批流转，跨租删除可破坏/绕过他租审批链，属租户隔离红线（P1）；且在途 PR 均未触及，可干净交付。业务 P0 为 0，故如实取此 P1 作为本轮纵向切片，不虚构 P0。
+
+### 49.3 问题复现 / 根因 / 修复 / 回归
+
+- **复现**：`baseent.Interceptor` 拦截 `ApprovalWorkflowQuery`，在 `Only` 命中后把工作流搬到他租；修复前 `TestDeleteApprovalWorkflowWriteCarriesTenantScope` 精确红（期望 error 但 got nil，他租工作流被删），对照用例（同租删除成功、跨租直删拒绝）通过。
+- **根因**：`Query().Where(IDEQ, TenantIDEQ).Only(ctx)` 读校验与 `DeleteOneID(id)` 之间无租户谓词约束，行归属可变（历史脏边/并发写/跨租重装）时越权。
+- **修复**：`DeleteOneID(id).Where(approvalworkflow.TenantIDEQ(tenantID)).Exec(ctx)`；`ent.IsNotFound` 归一化为「workflow not found」不泄漏存在性。零 schema/迁移/路由/权限码/API/前端变更。
+- **回归**：三条用例并入既有 `approval_service_test.go`（不新建 `_test.go`，避免破 C.6.4 `shared_services_go_files` 棘轮）。
+
+### 49.4 测试报告（PASS / FAIL / BLOCKED / NOT_RUN）
+
+| 项 | 命令 | 结果 |
+|:--|:--|:--|
+| 红前置 | `go test ./internal/services -run TestDeleteApprovalWorkflow -count=1 -v`（未修复） | FAIL 1/1（精确红在「error expected but got nil」，拦截器 fired）+ 对照 2/2 PASS |
+| 绿后置 | 同上（修复后） | PASS 3/3 |
+| 反向验证 | 中和写谓词为恒真 `approvalworkflow.IDGT(0)`（保持可编译） | TOCTOU 用例精确红、对照仍绿；`cp`+`cmp` 逐字恢复 BYTE_IDENTICAL，哨兵 0 |
+| 域回归 | `go test ./internal/services/ -count=1`（102s）/ `./internal/layering/` | PASS |
+| 静态 | `gofmt -l` / `go vet ./internal/services/` / `git diff --check` | 净 |
+| 门禁 | `gate-at-head.sh` / docs-gate / C.9 / 敏感扫描 | 0 FAIL/0 WARN（388/71/173）/ 9/9 / PASS(sha256=b5845bd) / 0 |
+| CI（head a2f930146） | GitHub API 实读 29 项 | 25 completed（关键 guard 全绿，含 Real PG integration guards / Fresh install / Lint / Docs Gate C.6 / API Contract / Secret Detection 均 success）、4 in_progress（Build/Test/GA Gate/Frontend，Test 全量套件 CI 负载）、1 failure = `Trivy Gate (High and Critical)`（非 required、与 main 同款、依赖漏洞时间驱动，非本 PR 引入）；不预判 Test 为 pass |
+| 真实 PG / Playwright / 部署 | — | NOT_RUN（无 DSN 与部署授权，不伪造 E2E；CI 的 Real PG guards 为既有守卫，非本轮新用例） |
+
+### 49.5 代码变更与未闭合
+
+- 代码：`internal/services/approval_service.go`（DeleteWorkflow 叠加租户谓词）；测试：`internal/services/approval_service_test.go`（3 条回归）；文档：本 §49、`defect-backlog.md` QA-0390、Changie 分片 `cl-20261222-13ba6dae.yaml`。
+- 未闭合：QA-0384/#374 等历史安全修复人工审批（唯一交付瓶颈为审批非缺功能）；真实 PG 跨租并发复验与 Playwright 场景 A–L 需部署授权；合并时注意 §47/§48/§49 与在途 PR 审计段的段末同锚点冲突（保留双方即可）。
+
+## 50. V8.0 专项 r159：横切审计（首选切片未命中→扩大到 CMDB 命中）+ QA-0391 CI 标签/关联边 TOCTOU 跨租越权（基准 `origin/main@1a5931c9e`，2026-12-22）
+
+### 50.1 本轮审计过程（如实记录未命中）
+
+- 用户 2026-12-22 确认按 V8.0 专项启动第一轮（「是的」）。首选切片 = 横切 `knowledge_service` / `user_service` 的裸主键写。**核验结果：全部写点已带租户谓词或 ID 来自已验证上下文，未命中**——`knowledge_service.go` 4 处（UpdateArticle/DeleteArticle 带 `TenantID+DeletedAtIsNil`；LikeArticle 计数器更新先 Exist 校验）；`user_service.go` 8 处（6 处带 `TenantIDEQ`，2 处 SyncUserRoles 的 M2M 边替换有「角色全部属本租」校验 + 调用方 UpdateUser 先租户读校验）。
+- 按同族判据扩大横切面：`internal/services` 全部 44 个文件的裸 `UpdateOneID/DeleteOneID` 写点逐一读上下文。**结果：绝大多数已收窄**（incident 12 处全部带 `TenantIDEQ+VersionEQ` 乐观锁；ticket_workflow 12 处走 `getTicket` 前序校验 + 主写带谓词；ci_type/ci_attribute_definition/ci_relationship/ci_tag/ticket_tag/automation_rule/ticket_template 均带谓词；tenant_service 3 处为平台管理面按 tenantID 主键自更新，入口挂 `tenant write` 权限；bpmn_* 各处经 `requireBPMNTenantContext`/前序租户查询）。**命中 3 处同族遗漏**（见 50.2）。
+- 交付级 P0=0、业务 P0=0 维持（main required checks 与上轮一致；`Trivy Gate` failure 为非 required 依赖漏洞时间驱动）。
+
+### 50.2 QA-0391：CMDB CI 标签/关联边写路径 TOCTOU
+
+| 写点 | 文件:行 | 真实入口 | 链路 |
+|:--|:--|:--|:--|
+| AddTagsToCI 挂标签边 | configuration_item_service.go:1023 | `POST /api/v1/cmdb/cis/:id/tags`（cmdb write） | handlers/cmdb/production_service.go → ciService |
+| RemoveTagsFromCI 摘标签边 | configuration_item_service.go:1068 | `DELETE /api/v1/cmdb/cis/:id/tags`（cmdb write） | 同上 |
+| SetConfigurationItems 清旧边 | ticketassociationservice.go:491 | `POST /api/v1/alerts/sources/:source/ingest`（alert write） | connector/alert Ingest → alertpromotion promoter → 工单 CI 重建 |
+
+- 根因与修复：见缺陷台账 QA-0391。`linkUpdateMutation` 同文件注释明文要求写路径钉租户谓词，清旧边违反自身规范——同类操作不对称强遗漏信号（写路径 TOCTOU 家族第 4 例：QA-0384/0389/0390/0391）。
+- 为何是商业交付最大可交付切片：CMDB CI 归属租户资产边界，跨租边注入直接破坏资产隔离；告警提升链路（Pipeline B 智能事件处理）经 SetConfigurationItems 落 CI 关联，属 V8.0 专项 §Pipeline B 的关键路径。三写点均无在途 PR/会话认领。
+
+### 50.3 测试报告（PASS/FAIL/BLOCKED/NOT_RUN）
+
+| 项 | 命令 | 结果 |
+|:--|:--|:--|
+| 红前置 | `go test ./internal/services -run 'TestAddTagsToCI|TestSetConfigurationItemsClearEdge'`（修复前） | FAIL 2/2 精确红（TOCTOU 越权成功 err==nil）+ 对照 2/2 PASS |
+| 绿后置 | 同上（修复后） | PASS 4/4 |
+| 反向验证 | 中和为恒真 `configurationitem.IDGT(0)`（保持可编译） | TOCTOU 精确红；`cp`+`cmp` BYTE_IDENTICAL 恢复、哨兵 0 |
+| 全量域回归 | `go test ./internal/services/ -count=1` + `./internal/layering/` | 见提交前验证记录（gate-at-head 同步执行） |
+| 静态 | gofmt / go vet / `git diff --check` | 净 |
+| 门禁 | docs-gate 9/9、gate-at-head、C.9、敏感扫描 | 提交前执行 |
+| 真实 PG / Playwright / 部署 | — | BLOCKED / NOT_RUN（无部署授权，不伪造 E2E） |
+
+### 50.4 变更清单与未闭合
+
+- 代码：`configuration_item_service.go`（2 写点）、`ticketassociationservice.go`（1 写点）；测试：并入 `configuration_item_lifecycle_test.go`（3 条）、`ticketassociationservice_test.go`（1 条）；文档：本 §50、台账 QA-0391、Changie 分片。
+- 未闭合：#390/#374/#373/#372 人工审批队列；真实 PG 并发复验与场景 A–L E2E 需部署授权（BLOCKED）；写路径 TOCTOU 家族建议纳入静态守卫检测面（「读校验带 TenantIDEQ → 同函数裸 UpdateOneID/DeleteOneID」AST 模式），本轮不扩面。
+
 ## 51. 全量现状审计 + QA-0392 SSO 提供方写路径 TOCTOU 跨租越权（V8.1 r161 · 自动化触发，基准 `origin/main@1a5931c9e`，2026-12-22 14:0x）
 
 ### 51.1 开场真实状态（动手前必查，不读旧工作树）
@@ -1918,3 +2000,300 @@ r162 §52 将 r161 遗留候选①「知识文章发布」判为**排除**，理
 
 - 代码：`itsm-backend/handlers/knowledge/repository_impl.go`（+1 谓词行 +5 注释）；测试：`published_version_pointer_test.go`（+1 拦截器 +2 用例）；文档：本 §53、`defect-backlog.md` QA-0394、Changie 分片 `cl-20261222-27606466.yaml`。
 - 未闭合：另 4 组 r161 遗留候选（资产 / CMDB 保存视图 / 变更 PIR / OnCall）按「一轮一切片」留待后续，且**须按本轮判据回源码逐条核验 r162 的排除理由**（r162 对知识文章的排除即因只查了一条路径）；在途 5 PR 人工审批（瓶颈仍是审批非缺功能）；真实 PG 并发复验与 Playwright E2E 需部署授权。
+
+## 54. 全量现状审计 + QA-0404 前端生产依赖高危代码注入阻断供应链门禁（V8.12 r173 · 自动化触发，基准 `origin/main@299a5e9ab`，2026-12-23）
+
+### 54.1 开场真实状态（Inspect）
+
+- 基准 `origin/main = 299a5e9ab`（#394 QA-0394 知识文章发布写路径合并）；主树 `1c23e2e56` 落后 69+ 且含他人 WIP，全程只读；隔离树 `.worktrees/r173-audit-20261223`（分支 `fix/v8.12-r173-audit-20261223`），账本 `r173-audit-20261223`（认领 `docs/audit/product-audit.md`、`docs/quality/defect-backlog.md`）。
+- 开放 PR 19（10 dependabot + #399/#398/#397/#396/#395/#391/#390/#374/#373/#372），开放 Issue 0。
+- `origin/main@299a5e9ab` check-runs 逐项实读：27 success / 1 skipped（Go Security Scan 正常）/ 1 failure（`Trivy Gate (High and Critical)`，非 required、时间驱动）；分支保护 required 四项（`Lint`/`Build`/`Test`/`Frontend`）全 success。
+- 额外对 PR 实际触发的 `Security Scan / NPM Security Audit`（`.github/workflows/security.yml:149-167`）逐条读日志：于 `itsm-frontend` 执行 `npm ci --legacy-peer-deps` + `npm audit --omit=dev --audit-level=high`，**真实 FAILURE**，唯一 HIGH 为 `es-toolkit@1.45.1`（GHSA-mc5p-3gj7-h877）。这与 main 的 Trivy Gate 红一起构成当前全部时间驱动供应链红。
+
+### 54.2 九方向回源码审计结论与真实 P0/P1 清单（不虚构 P0）
+
+| 方向 | 回源码核验点 | 结论 |
+|:--|:--|:--|
+| 工单/工作流状态机 | `handlers/ticket/service.go:304` `TxTicketLifecycleUpdater`、`handlers/ticket/contracts.go:75` 同事务完整字段+CAS | 在位，无 P0 |
+| IAM/RBAC/多租户 | `go run ./cmd/tenant-write-audit` 120 findings / 131 基线 / 仅 1 条基线外新增（`root_cause_analysis_service.go:379` 同事务刚建行回填，误报）；`handlers/on_call/service.go` 写路径全带 TenantID | 无新增裸主键写 P0/P1 |
+| 初始化/基线幂等 | r157/r162/r163 已核验 seeder checksum + fencing，本轮未发现回退 | 在位 |
+| SLA 工作日历 | `internal/services/sla_policy_service_test.go` BusinessHours/ExcludeHolidays 与实现 | 在位 |
+| 通知可靠性 | `handlers/notification/delivery_handler.go:302` MaxAttempts | 在位 |
+| CMDB 统一 CI | `handlers/cmdb/` 统一 ConfigurationItem + 属性模板 + 关系 | 在位 |
+| AI 三道 Gate | `handlers/ai/handler.go:60` ExecuteTool 写工具走审批/权限 | 在位 |
+| Ent 工程化 | 142 schema 增量生成、`Ent generated code drift` success | 在位 |
+| 前端状态/权限 | 菜单基线 101 条解析 + gate-at-head 0 FAIL/0 WARN | 在位 |
+
+**r161 遗留 4 组「写路径 TOCTOU」候选逐条复核（按 r163 判据「只查一条路径不算排除」）**：
+
+1. **OnCall**：`handlers/on_call/service.go` 全部 `UpdateOneID`/`Delete()` 均带 `TenantIDEQ` → **安全，排除**。
+2. **CMDB 保存视图**：`handlers/cmdb/saved_view_service.go:161/238` 用 `UpdateOne(view)` / `DeleteOne(view)`（实体对象，非裸主键写）；`handlers/ticket_view/service.go:178/240/277` 三处均显式带 `Where(ticketview.TenantID)` → **按现行判据排除**。
+3. **资产/许可证**：`handlers/asset/service.go:207/302` 为 `assetEntity.Update()` 实体写，`DeleteAsset` 带 `Where(ID, TenantID)`；`handlers/asset/license_service.go:191/493/516/306` 均带 `Where(TenantID)`（含 CAS）；`CheckAndUpdateLicenseStatus` 跨租全表扫描仅按各行自身到期日回写自身状态，不构成跨租篡改 → **按现行判据排除**。
+4. **变更 PIR**：`handlers/change/pir_service.go:245` `pir.Update()` 基于已读实体（Ent 生成 `UpdateOne(entity)`，仅按主键定位，理论上与裸 `UpdateOneID` 同样存在读校验→写之间行归属变化的窗口）→ **观察项（不构成新增可复现越权，因行归属变更本身需要另一处跨租写）；本轮不虚构 P1，留待架构层统一判定「实体对象写是否必须钉租户谓词」**。
+
+**真实 P0/P1 清单与依赖关系**：
+
+| 编号 | 级别 | 问题 | 位置 | 依赖/状态 |
+|:--|:--|:--|:--|:--|
+| QA-0404 | **P0 供应链交付门禁**（HIGH CVE） | `es-toolkit@1.45.1` compat.template 代码注入；`NPM Security Audit` FAIL | `itsm-frontend/package-lock.json:9718` | **本轮修复**；与 #399 不同锁文件、互不阻塞 |
+| — | P0 供应链交付门禁（时间驱动） | `http-cache-semantics@4.2.0` CVE-2026-93750；main `Trivy Gate` FAIL | `itsm-cli/package-lock.json` | 在途 **#399**（已全绿、待人工审查），本轮不重复 |
+| QA-0384/0389/0390/0391/0392/0393/0394 | P1 写路径 TOCTOU 家族（7 例，均已修） | 先租户读校验→裸主键写 | 各域 service/repository | 已合并或在途 #390/#391/#374，等待人工审批 |
+| QA-0403 | P1 工单更新 category_id 跨租引用写入 | 在途分支 `fix/v8.5-r167-bpmn-requester-sod` 等 | `handlers/ticket/` | 在途 r171 已修，本轮不重复 |
+
+**核心判断**：业务/交付 required 级 P0 = 0（不虚构业务 P0）；影响商业交付最大的**当前可复现红**是 QA-0404 前端生产依赖 HIGH 代码注入，使每条 PR 的 `NPM Security Audit` 失败。选其作为本轮唯一纵向切片：复现 → 最小锁文件修复 → 验证 → PR。
+
+### 54.3 QA-0404 复现 / 根因 / 影响范围
+
+- **复现方式**：`cd itsm-frontend && npm audit --registry=https://registry.npmjs.org --omit=dev --audit-level=high` 退出码 1，输出 `es-toolkit >=1.26.0 <1.53.1 / Severity: high / GHSA-mc5p-3gj7-h877`；CI 同命令在 `Security Scan / NPM Security Audit` 真实 FAILURE。
+- **具体位置**：`itsm-frontend/package-lock.json:9718-9722` `node_modules/es-toolkit`（版本 1.45.1，resolved npmmirror）；上游声明 `es-toolkit: ^1.39.3`（`package-lock.json:18092`）。
+- **根因**：`package-lock.json` 钉死有漏洞的传递依赖旧版 1.45.1；新披露漏洞 `GHSA-mc5p-3gj7-h877` 指出 `compat.template` 将攻击者可控 options 编译为可执行源码（三处注入点）。时间驱动的 CVE，非本次提交引入。
+- **影响范围**：生产依赖树（`--omit=dev` 仍命中）；所有 PR 的 `NPM Security Audit` 非 required 门禁失败；商业交付中前端构建/托管镜像携带高危代码注入面。
+- **严重程度**：P0（供应链安全 + 交付门禁阻断）。
+- **不重复范围**：#399 处理 `itsm-cli/package-lock.json` 的 Trivy Gate；3 个 moderate（`next`/`semver`/`terser`）不触发 `--audit-level=high`，留待独立评估。
+
+### 54.4 修复方案与依赖关系（最小可行）
+
+零 `package.json` / 业务代码 / API / Schema / Migration / 路由 / 权限码 / 前端组件变更：仅将 `itsm-frontend/package-lock.json` 中 `es-toolkit` 的 `version` / `resolved` / `integrity` 三行升级至 `1.53.1`（满足上游 `^1.39.3`；npmmirror 与 npmjs 官方源 integrity 一致 `sha512-VhMc6IXme…`）。与在途 #399/#395–#398 零文件交集，merge-tree 0 冲突。
+
+### 54.5 测试报告（PASS / FAIL / BLOCKED / NOT_RUN）
+
+| 项 | 命令 | 结果 |
+|:--|:--|:--|
+| 红前置 | `npm audit --registry=https://registry.npmjs.org --omit=dev --audit-level=high`（未修复锁文件） | **FAIL**（1 high / 3 moderate，GHSA-mc5p-3gj7-h877） |
+| 绿后置 | 同命令（修复至 1.53.1） | **PASS**（退出码 0，仅 3 moderate） |
+| 全新安装 | `npm ci --legacy-peer-deps` + `require('es-toolkit/package.json').version` | **PASS**（退出码 0，解析为 `1.53.1`） |
+| 类型/lint | `npm run type-check`、`npm run lint:antd` | **PASS**（均退出码 0） |
+| 前端全量 Jest（默认 10s 超时） | `npm test -- --watchAll=false` | **FAIL 11 suites / 17 tests**（全部为 `Exceeded timeout of 10000 ms`，本机负载所致，非断言失败） |
+| 前端全量 Jest（30s 超时归因复跑） | `npm test -- --watchAll=false --testTimeout=30000` | **PASS**（364/364 suites，3814 passed / 6 skipped，0 failed）——证明上行为本机负载 flaky |
+| 门禁 | `bash scripts/parallel/gate-at-head.sh` | **PASS**（0 FAIL / 0 WARN，C.6 判定行一致，棘轮 388/71/173 不变） |
+| 真实 PG / Playwright E2E / 部署 | — | **NOT_RUN**（无 DSN 与部署授权，不伪造） |
+
+### 54.6 安全检查与数据库兼容性
+
+- 敏感信息扫描：变更仅含锁文件三行与文档，无凭据/令牌/私钥；`git diff --check` 净。
+- 供应链：升级在 semver 范围内，零新增依赖；`npm ci` 完整性校验通过。
+- 数据库兼容性：**无影响**（零 schema / 迁移 / SQL / 初始化数据变更；无回滚数据风险，回滚点 `299a5e9ab`）。
+
+### 54.7 代码变更、PR、未解决问题与下一轮建议
+
+- 变更：`itsm-frontend/package-lock.json`（3 行）、`docs/audit/product-audit.md` §54、`docs/quality/defect-backlog.md` QA-0404、`.changes/unreleased/cl-20261223-84fbb1ec.yaml`。
+- 未闭合：#399（Trivy Gate）与 #390/#391/#374/#373/#372/#395–#398 人工审批（瓶颈仍是审批非缺功能）；3 个 moderate 依赖漏洞；QA-0404 观察项「实体对象写是否必须钉租户谓词」需架构统一；真实 PG 并发复验与 Playwright E2E 需部署授权。
+- 下一轮建议：①合并 #399 + 本 PR 后复核 main 的 Security Scan 全绿终态；②将「先租户读校验→写（含实体对象 `UpdateOne`/`DeleteOne`）必须钉租户谓词」纳入 `tenant-write-audit` 检测面，一次覆盖 QA-0403/0404 之外的未来回归；③在获得授权后做场景 A–L 的真实 PG + Playwright 验收。
+
+- **PR #400 head CI 实读（`794d4831a`）**：关键目标 `NPM Security Audit` = **success**（红→绿实证）；`Docs Gate (C.6 hard)` / `Script Guard Tests` / `Go Vulnerability Check` / `pnpm Lockfile Guard` / `Secret Detection` / `Version Truth` 均 success；唯一 failure = `Trivy Gate (High and Critical)`（main 基线既有红，由在途 #399 处理，非本 PR 引入）；`Frontend`/`Lint`/`GA Gate` 在 CI 负载队列中，不预判结论。
+
+---
+
+## 55. 审批组四条写路径租户谓词收口（V7.11 r151 · 自动化触发，基准 `origin/main@7df5c9312`，2026-12-21 22:xx）
+
+### 55.1 事实基线与审计结论
+- 基准：`git fetch` 后 `origin/main=7df5c9312`（#371 QA-0382 团队成员富化收窄已合入）。开放 PR：#373（r149 QA-0383 超管权限数量展示，全部 required checks success，因 #371 合入后 docs 段末同锚点冲突转 `CONFLICTING`）、#372（r147 审计文档，`CONFLICTING`）。
+- 并行会话在途认领（开工 22:19 实读 ledger）：`r150-enrichment-guard-o2m`（团队成员成员端点 + O2M 守卫扩面，工作树仅改测试尚未触及产品代码）、`r150-bpmn-cond-body`（BPMN 条件体，主树 WIP）。本轮代码范围全程避开其文件；其 docs 认领自 22:18 起 38 分钟无任何写入/进程/日志活动，按账本「僵死会话」口径回收 4 条 docs 认领（保留其守卫测试认领），随后按正常认领流程提交。
+- 业务 P0=0；读面富化家族（第 1–15 例）已由 #371 收口。本轮转向**写路径越权面**（QA-0376 同族）：逐函数扫描 `handlers/`、`internal/services/`、`service/` 的 `UpdateOneID`/`DeleteOneID`，核验租户谓词是否钉在写语句本身，而非只做读校验。
+- 审计命中：`handlers/group/service.go` 四条写路径读校验带租户谓词、写语句按全局主键执行 → **QA-0384（P1）**。其余 `UpdateOneID/DeleteOneID` 抽样核对均已把租户谓词写在写语句上（email_intake、ticket_view、ticket_category、project 等）或属身份/平台上下文（auth 改密与 sso provider 管理、平台配置）。
+
+### 55.2 QA-0384 修复闭环（复现→根因→修复→回归）
+- **复现**：ent Query 拦截器在首次 `GroupQuery` 命中目标组后把该组迁到租户 B（确定性 TOCTOU，不依赖 goroutine 时序）；随后以租户 A 调用 `UpdateGroup` / `DeleteGroup` / `AddUserToGroup` / `RemoveUserFromGroup` → 修复前四条路径全部返回 nil（HTTP 200），B 租组的描述被改写、组被删除、成员被增删。本租正控制绿。
+- **根因**：四条写路径都先 `Query().Where(ID, TenantID).Only/Exist` 读校验，随后 `UpdateOneID(id)` / `DeleteOneID(id)` 不带租户谓词；读与写之间行归属变化（跨租重装 / 历史脏数据 / 并发写）时，本租请求按全局主键命中他租行。与 QA-0376 同族。
+- **ent 语义发现**：`UpdateOneID(groupID).Where(tenant).AddMembers(u)` 这类**纯边更新**在 `sqlgraph.updater.node` 中因 `update.Empty()` 跳过带谓词的 UPDATE、直接改边，谓词形同虚设（探针 E 实测假绿）。因此两条边写路径同时 `SetUpdatedAt(time.Now())`，强制带租户谓词的 UPDATE 真实执行，0 行命中时 `ensureExists` 按同一谓词判定 NotFound。
+- **修复**：四条写语句把 `group.TenantIDEQ(tenantID)` 钉在 UPDATE/DELETE 上；写侧 `ent.IsNotFound` 返回与读校验相同的「组不存在或无权访问」，不新增状态码、不改 API 契约；边写路径叠加 `SetUpdatedAt(time.Now())`。新增 `time` import 使守卫例外清单 `ListGroups WithMembers` 行号由 75:3 移至 76:3（TSV 同步 1 行）。
+- **回归**：新增 `handlers/group/write_path_tenant_guard_test.go` 5 例（四条写路径各一负例 + 本租正控制），断言「返回 error + 他租行外部事实未变（描述未改/组仍在/成员未增删）」。
+
+### 55.3 验证矩阵
+| 项 | 命令 | 结果 |
+|:--|:--|:--|
+| 红前置（修复前） | `go test ./handlers/group -run 'Test(UpdateGroup\|DeleteGroup\|AddUserToGroup\|RemoveUserFromGroup)WriteCarriesTenantScope' -count=1 -v` | FAIL（4 例精确红 `An error is expected but got nil`；正控制绿） |
+| 绿后置 | 同命令 + `TestGroupWritesSameTenantStillSucceed` | PASS（5/5，0.36s） |
+| 反向注入 A/B/C/D | 各只摘一处写侧谓词（`MATCH_COUNT=1` 可编译） | 各自仅对应负例红、其余绿（判别力独立） |
+| 探针 E | 保留 `Where` 仅摘 `SetUpdatedAt` | PASS（假绿 → 证明 ent 纯边更新跳过谓词） |
+| 逐字恢复 | `cp`+`cmp` vs FIXED 备份 | BYTE_IDENTICAL，SHA256 `5720da3a…` |
+| 整包回归 | `go test ./handlers/group ./internal/layering -count=1` | PASS（2.098s / 4.062s） |
+| 全 handler 包回归 | `go test ./handlers/... -count=1` | PASS（EXIT=0，12m22s） |
+| 静态门禁 | `bash scripts/static-gates/check-repo-go-quality.sh` | PASS（gofumpt v0.7.0 / vet / build 两模块） |
+| 真实 PG / Playwright / 部署 | — | NOT_RUN（零 schema/迁移/路由/前端变更；enttest SQLite 已覆盖 TOCTOU 负例） |
+
+### 55.4 交付与未闭合
+- 业务代码仅 `handlers/group/service.go`（四处写语句）+ 新增 `write_path_tenant_guard_test.go` + TSV 行号 1 行；产出：本审计 §55 + backlog QA-0384 + 测试矩阵 r151 + changelog fragment `cl-20261221-3f9c2a71.yaml`。
+- PR [#374](https://github.com/heidsoft/itsm/pull/374) 供人工审查（不合并/不部署/不打 tag/不迁移）；回滚点 `7df5c9312`。
+- **安全检查**：未触碰凭据/secrets；`git diff --check` 净；敏感扫描 0。
+- **数据库兼容性**：零 schema/迁移变更，无兼容性问题。
+- 未闭合/下一轮：①#373/#372 解除 `CONFLICTING`（#373 是已全绿的 P0-B 修复，仅 docs 段末同锚点冲突）；②并行会话 r150 的团队成员成员端点第 16 例与 O2M 守卫扩面；③ QA-0341/0353 产品拍板；④ 场景 A–L E2E 需 prod 重建+部署授权。
+
+## 56. 全量现状审计 + P0/P1 清单与依赖关系核验（V7.8 r147 · 自动化触发，基准 `origin/main@cace9007c`，2026-12-21 14:0x）
+
+### 56.1 审计范围与方法
+本轮为自动化触发的全量现状审计，遵循 Inspect → Reproduce → Design → Implement → Test → Review → Report 循环。基准 `origin/main = cace9007c007601f663119a2bedbec8c5fa78560`（本地主树 `1c23e2e56` 落后 36 提交，含他人 WIP，全程只读未碰；所有核验一律 `git show origin/main:<path>` 或 `git grep ... origin/main`，不读工作树）。隔离树 `.worktrees/r147-audit-20261221`，账本 `2026-12-21-r147-audit`。开工开放 PR 2（#370 QA-0381、#371 QA-0382，均 OPEN/MERGEABLE/BLOCKED 禁自批）、Issue 0。
+
+方法：九方向回源码独立核验（不照搬历史结论、不凭命名推断功能），并对守卫例外清单（QA-0374）中每一处「待验证」候选逐条判定是否为可复现的真实越权。用户任务书措辞要求「选一个 P0 修复」，但按 r101/r122/r128/r134 判据——**不得为满足任务虚构 P0**；无干净未认领缺陷时不制造代码改动。
+
+### 56.2 交付级 P0 核验（main CI 终态）
+对 `cace9007c` 的 check-runs 逐项取证（GitHub API 实读，非 PR 标题/head）：
+
+| 结论 | 检查项 |
+|:--|:--|
+| success（27 项） | Lint / Build / Test / Frontend / API Contract Check / API Field Naming Check / Backend Route Registration Check / Build documentation / Dependency Review / Deploy GitHub Pages / Docs Gate (C.6 hard) / Script Guard Tests / Engineering Contract Guard / Ent generated code drift / Fresh install · empty volume / GA Gate · Approved / Go Vulnerability Check / NPM Security Audit / pnpm Lockfile Guard / Real PostgreSQL integration guards / Secret Detection / Source/Test Coverage Guard / Swagger Docs Freshness / Trivy Gate (High and Critical) / Trivy Vulnerability Report / Version Truth 等 |
+| skipped（1 项，正常） | Go Security Scan（非 required，配置性跳过） |
+
+**FAIL = 0 → 交付级 P0 = 0。** 历史 §22/§23/§34/§36/§37 反复记载的「main 双红 / ga-gate 红点」已在 #324/#354 合并后闭环（§38 取证）。「PR head 绿 ≠ main 绿」判据继续成立，本轮以 main 终态为准。
+
+### 56.3 业务 P0 核验（九方向源码回读）
+| 方向 | 真实代码事实（origin/main） | 结论 |
+|:--|:--|:--|
+| 前后端目录与模块边界 | 新逻辑落 `handlers/<domain>/`，`internal/layering/` 棘轮守卫在（C.6.4 产物面 388） | 无 P0 |
+| Ent/Schema/Migration/Seed 职责 | 迁移 SQL 手写；seeder checksum/fencing_token/ON CONFLICT 幂等（§38 复核） | 无新缺口 |
+| Next.js 路由/API Client/权限 | 无本轮业务变更，沿用 §40 结论 | 无新缺口 |
+| 工单与工作流状态机 | `Update → applyUpdate → TxTicketLifecycleUpdater` 同事务收敛；`PUT /tickets/:id/status` 终态与 `CloseTicket` 同路径；`AcceptTicket` version+status+tenant CAS + first_response_at 幂等 | 无 P0 |
+| 租户/组织/用户/角色/菜单 | 主角色 ctx + 权限码 handler 层判定；菜单单一真源 | 无新缺口 |
+| CMDB 统一配置模型 | `business_service`/`application_environment`/`deployment`/`runtime_instance`/`industrial_equipment` 类型 + 属性模板已在 `pkg/seeder/manifest_definitions.go` 落地；CI 走 `dto.CreateCIRequest`（ciTypeId 动态） | 无 P0（增强项另列） |
+| 系统初始化/升级 | 空库 Fresh install check success；基线数据幂等（§38） | 无新缺口 |
+| 自动化测试/CI/部署 | 见 §54.2，全绿 | 无 P0 |
+| AI Agent/LLM/工具/审计 | `bpmnAI.POST(/generate)` 带 `RequirePermission("workflow","write")`；ExecuteTool RBAC+审批 CAS（§37/§40 复核在位） | 无新缺口 |
+
+### 56.4 守卫例外清单候选逐条排除（本轮核心增量）
+QA-0374 读面富化守卫例外清单（`internal/layering/testdata/user_enrichment_exceptions.tsv`）中标注「待验证/待核对」的条目，是本族历史缺陷的金矿（第 11–15 例均由此发现）。本轮对剩余候选逐条独立判定：
+
+| 候选（清单位置） | 源码判定 | 结论 |
+|:--|:--|:--|
+| MSP `WithMspUser`（allocation_service_impl.go:335/386） | 委派关系展示 MSP 主体；MSP operator/customer tenant 是设计内的跨租户语义，且 `allocationDTOFromEdges` 只取 Name 与 customerTenantID，属授权范围内的委派展示 | 设计内，非泄漏 |
+| BPMN 审计留痕 `User.Get`（compensation.go:187/471、executor.go:150/450/548、lifecycle.go:385） | actorID 一律取 `ctx.Value(bpmn.BPMNUserIDContextKey)`（认证操作人本人）或 `req.ActorUserID`（本人），反查 Name 仅填审计 UserName 字段；无跨主体输入 | 非泄漏 |
+| `GetAssignRecommendations` 裸 `User.Get`（ticket_assignment_smart_service.go:205） | `availableUsers` 来自 `getAvailableUsers`，其查询已 `user.TenantIDEQ(req.TenantID)` + `ActiveEQ(true)`；req.TenantID 经 getTicket 同租户校验。裸 Get 是本租富化 | 非泄漏 |
+| `CanUserAccessTicket` 裸 `User.Get`（ticket_workflow_service.go:1472） | 仅测试调用（`git grep` 全仓仅 `_test.go`），无生产入口；工单侧 `getTicket(ticketID, tenantID)` 已收窄 | 死代码，非 live |
+| `TicketCoreService.validateAssignee` 缺 ActiveEQ（ticket_core_service.go:521） | `TicketCoreService` 全仓仅自身文件定义/调用，无 router/handler 装配；change/problem 域同名函数带在职校验 | 死代码，非 live |
+| `TicketAssignmentService.AssignTickets`（:584） | 仅测试调用，live 走 `handlers/ticket/service.go:799` | 死代码，非 live |
+| 通知三处 `User.Get`（ticket_notification_service.go:160/752/794） | 历史已随 #357 清退；清单标注「违规邮件随 #357 清退」 | 已处置 |
+| group/common/bpmn-resolver 三族 | 已由 #369（r144）/#371（r146）/#370（r145）修复或在途 | 已修/在途 |
+
+**本轮无干净未认领的可复现越权。** 守卫盲区（O2M 裸边 `WithMembers`/`QueryMembers`、`IDIn` 批量反查）已在 §41/§42 建议纳入检测面，本轮不扩面以免与在途守卫改动冲突。
+
+### 56.5 P0/P1 清单与修复依赖关系
+- **P0（业务）= 0；P0（交付级）= 0。** 无干净未认领 P0。
+- **P1（干净未认领、可复现）= 0。** 富化泄漏家族第 1–15 例（QA-0352/0366/0368/0370/0373/0375/0377/0378/0379/0380/0381/0382 等）已全部修复或在途 PR。
+- **P2 增强方向（路线图，非缺陷，不虚构为 P1）**：①排班独立建模（DutyRoster/OnCallSchedule/EscalationPolicy 无独立 ent schema）；②AI Pipeline 完整 Execution Trace / Tool Allowlist / HITL 编排；③商业化场景二/三 E2E 需真实 WMS/MES 接口或模拟适配器。均需产品拍板或部署授权，非本轮可做切片。
+- **依赖关系**：唯一交付瓶颈是**人工审批**——#370/#371 待审（BLOCKED 仅因禁自批），合并后 main 需复核 CI 终态；QA-0341（首单自动分配）/QA-0353（幂等键语义）待产品决策；场景 A–L E2E 需 prod 重建+授权。
+
+### 56.6 证据链与验证矩阵
+| 项 | 命令/证据 | 结果 |
+|:--|:--|:--|
+| 交付级 P0 | `gh api repos/heidsoft/itsm/commits/cace9007c/check-runs` | 27 success / 1 skipped / 0 FAIL |
+| 基线真实性 | `git fetch origin` + `git rev-parse origin/main` + `git rev-list --count HEAD..origin/main` | origin/main=cace9007c；主树落后 36 |
+| 状态机/AI 权限 | `git show origin/main:handlers/ticket/service.go`（applyUpdate 收敛）、`handlers/bpmn/ai_generator.go`（RequirePermission） | 在位 |
+| 守卫候选排除 | `git grep ... origin/main`（CanUserAccessTicket/TicketCoreService/AssignTickets 调用点）、`git show origin/main:...`（各富化点） | 全部排除 |
+| CMDB/SLA 落地 | `git show origin/main:pkg/seeder/manifest_definitions.go`、`git grep LoadTenantLocation/ExcludeHolidays` | 在位 |
+| 真实 PG / Playwright | 本轮零业务变更、未部署 | NOT_RUN（非缺陷） |
+
+### 56.7 未解决问题与下一轮建议
+1. **#370/#371 人工审批**（唯一交付瓶颈，瓶颈是审批不是缺功能）；合并后最新 main 复核 required checks + GA Gate 终态。
+2. QA-0341/0353 产品拍板；场景 A–L E2E 需 prod 重建+部署授权。
+3. 建议把 O2M 裸边（`WithMembers`/`QueryMembers`/`WithUsers`）与 `IDIn` 批量反查纳入 `TestReadFaceEnrichment` 守卫检测面（本轮不扩面；由在途守卫改动收口后评估）。
+4. 本轮零业务代码/schema/路由/权限码/API/前端变更；产物仅本审计 §54 + fragment。回滚点 `cace9007c`。
+
+## 57. V7.2 收敛专项 r149：P0-A 超管权限数量列显示 0（基准 `origin/main@a4c5d570c`，2026-12-21）
+
+### 57.1 专项背景与审计基准
+- 任务书来自资料库《CloudMesh ITSM V7.2 产品功能收敛与核心能力正式化专项》（V7.1 协议继承，P0-A/B/C/D 优先，验收=真实业务闭环非报告篇幅）。
+- 基准 `origin/main@a4c5d570c`；开放 PR 2（#371 MERGEABLE 待审批、#372 CONFLICTING 审计文档）；Issue 0；账本无同日冲突认领。
+- 主树 HEAD `1c23e2e56` 落后 36 提交且含他人 WIP，全程只读；操作树 `.worktrees/r149-superadmin-perm`（新分支 `fix/v7.9-r149-superadmin-perm`）。
+
+### 57.2 P0 四方向真实现状（不虚构缺口）
+| 方向 | 现状 | 依据 |
+|:--|:--|:--|
+| P0-A 超管权限显示 0 | **真实存在，本轮修复** | 前端 render `permissions?.length \|\| 0` vs 后端 super_admin 全局旁路（Login `["*"]`，DB 永不播种）——展示与生效语义背离 |
+| P0-B 配置继承 | 已有 `internal/services/config_inheritance_service.go` 实现与专项 | 源码在位，无本轮新证据的缺口；不重复审计 |
+| P0-C BPMN 正式化 | 大量在位（设计器/发布/绑定/会签/补偿/退回）且 15 轮富化家族已收口 | `handlers/bpmn/` 40+ 文件含各异常路径测试；近期 QA-0381 修复覆盖候选组解析 |
+| P0-D 服务目录人工履约 | `service_catalog` + `provisioning` 域在位（人工履约与自动交付成熟度分离已在注释中体现） | 源码结构；无用户可见失败报告 |
+
+按任务书「不虚构」与 r101/r122/r128/r134 判据，P0-A 是唯一「任务书点名 + 源码可复现 + 无在途修复」的干净 P1 级切片，选定为本轮纵向闭环。
+
+### 57.3 根因链（复现 → 根因 → 修复 → 回归）
+- **复现**：角色列表 super_admin 行「权限数量」= 0，而该账号实际持全量权限。
+- **根因**：后端 `userPermissions`（`auth/service.go`）对 super_admin 返回 `["*"]` 全局旁路；`role_permission_guard_test.go` 契约明确豁免其 DB 播种；`getRolePermissionsByIDs` 按 DB 查询正确返回空。缺陷纯在前端 render 把「DB 无行」渲染成「0 权限」。
+- **修复**：新增导出纯函数 `permissionCountDisplay(permissions, roleCode, t)`——super_admin 展示 i18n 键 `roles.wildcardPermission`（「全部权限（通配授权）/All Permissions (Wildcard Grant)」），其余角色真实计数。零后端变更（后端口径本就正确）。
+- **回归**：`role-permission-display.test.ts` 并入 3 断言（超管非 0 且命中 i18n / 英文不暴露 key / 其余角色真实计数）；**反向验证**：中和 `if (false && roleCode === 'super_admin')` → 2 例精确红（判别力确认）；恢复后 11/11 绿。
+
+### 57.4 验证矩阵（全部实跑）
+| 项 | 命令 | 结果 |
+|:--|:--|:--|
+| 专项回归 | `npx jest role-permission-display --testTimeout=30000` | PASS 11/11 |
+| 反向验证 | 中和 super_admin 分支 | 2 例精确红 → 恢复 BYTE_IDENTICAL |
+| 类型 | `npm run type-check` | PASS（0 error） |
+| 组件规范 | `npm run lint:antd` | PASS（存量基线内 0 新增） |
+| 真实浏览器/多租户/部署 | — | NOT_RUN（纯前端展示层修复，验收见 §56.5 浏览器步骤） |
+
+### 57.5 交付与未闭合
+- 变更：前端 3 文件（page.tsx / 测试 / translations.ts）+ backlog QA-0383 + changie 分片 `cl-20261221-7a00941f.yaml` + 本审计节。零后端/schema/迁移/路由/权限码/API 变更。
+- 浏览器验收步骤（可操作）：以任意租户管理员登录 → 管理 → 角色管理 → super_admin 行权限数量列应显示「全部权限（通配授权）」而其他角色显示数字。
+- 未闭合：#371/#372 人工审批（交付瓶颈仍是审批非缺功能）；QA-0341/0353 产品拍板；P0-B/C/D 深度专项验收（本轮只核实在位性）。
+- 下一轮优先（≤3）：① P0-C BPMN「界面新建流程→发布→绑定→工单→待办→归档」全旅程 Playwright 实测（任务书 §7）；② P0-B 配置继承回归测试补齐（继承/恢复继承/非法覆盖/安全策略不可降级四象限）；③ #371/#372 审批跟进。
+
+## 58. 全量现状审计 + QA-0411 CLI 锁文件 es-toolkit 高危代码注入阻断 Trivy Gate（V8.19 r179 · 自动化触发，基准 `origin/main@64b493f1b`，2026-12-23）
+
+### 58.1 开场真实状态（Inspect）
+
+- 基准 `origin/main = 64b493f1b`（已合并 #399 `http-cache-semantics`、#400 前端 `es-toolkit`、#390 审批工作流写路径）；主树 `1c23e2e56` 落后 70+ 且含他人 WIP，全程只读；隔离树 `.worktrees/r179-audit-20261223`（分支 `fix/v8.19-r179-audit-20261223`），账本 `r179-audit-20261223`。
+- 开放 PR 18（10 dependabot + #401/#398/#397/#396/#395/#391/#374/#373/#372），开放 Issue 0；并行活跃会话 `r177-bpmn-assignee-tenant`、`r178-ticket-priority-vocab`、`r168-qa0386-pg-closure` 各自认领避让。
+- `origin/main@64b493f1b` 分支保护 required 四项（`Lint`/`Build`/`Test`/`Frontend`）与核心门禁（Docs Gate C.6 / API Contract / Swagger Freshness / Secret Detection / Version Truth / NPM Security Audit / Go Vulnerability Check）逐项实读均 success。
+- **唯一真实 red**：`Security Scan / Trivy Gate (High and Critical)`（run `51261995375` / job `158346056834`）FAILURE。日志实读：`Total: 1 (HIGH: 1, CRITICAL: 0)`，`es-toolkit 1.45.1 → 1.53.1`，`CVE-2026-144776`，即 GHSA-mc5p-3gj7-h877 高危代码注入。`.trivyignore` 仅豁免 `CVE-2026-48779`（ws 误报）。这不是历史遗留描述：**#400 只修了 `itsm-frontend/package-lock.json`，同源漏洞仍留在 `itsm-cli/package-lock.json`**。
+
+### 58.2 九方向回源码审计与真实 P0/P1 清单（不虚构 P0）
+
+| 方向 | 回源码核验点 | 结论 |
+|:--|:--|:--|
+| 工单/工作流状态机 | `handlers/ticket/service.go:297` `applyUpdate` → `TxTicketLifecycleUpdater`；`handlers/ticket/contracts.go:75` 同事务完整字段集 + 客户端 version CAS | 在位，无新增 P0 |
+| IAM/RBAC/多租户 | `go run ./cmd/tenant-write-audit`：119 findings / 131 基线 / 1 条同事务回填误报（`root_cause_analysis_service.go:379`）；另手工横切 `UpdateOneID`/`DeleteOneID` 93 处 | 无干净未认领新增越权 P0 |
+| 初始化/基线幂等 | `internal/initialization/engine.go` checksum + fence | 在位 |
+| SLA 工作日历 | `internal/services/sla_policy_service.go:40/58/159/291` BusinessHours / ExcludeHolidays / 窗口提取 | 在位 |
+| 通知可靠性 | `handlers/notification/delivery_handler.go:302` MaxAttempts | 在位 |
+| CMDB 统一 CI | `handlers/cmdb/` + 统一 ConfigurationItem / 属性模板 | 在位 |
+| AI 三道 Gate | `handlers/ai/handler.go:60` ExecuteTool 按角色过滤工具 + 写工具审批 | 在位 |
+| Ent 工程化 | 142 schema、增量生成、`Ent generated code drift` success | 在位 |
+| 前端状态/权限 | 菜单基线与权限码守卫在位 | 在位 |
+
+**真实 P0/P1 清单与修复依赖关系**：
+
+| 编号 | 级别 | 问题 | 位置 | 依赖 / 状态 |
+|:--|:--|:--|:--|:--|
+| **QA-0411** | **P0 供应链交付门禁**（HIGH CVE） | `es-toolkit@1.45.1` `compat.template` 代码注入（CVE-2026-144776 / GHSA-mc5p-3gj7-h877），令 main 与每条 PR 的 `Trivy Gate` 真实 FAIL | `itsm-cli/package-lock.json:310-313` | **本轮唯一纵向切片**；与 #400（前端锁文件）互补、零冲突 |
+| QA-0405 | P0 职责分离（BPMN 首个待办归属提交人） | `bpmn_process_executor.go:1337` 分配优先级错误 | `internal/services/` | 在途 **#401**，待人工审批；本轮不重复 |
+| QA-0407 / QA-0408 | P1 BPMN 流程变量裸写入 | 分配节点写他租/停用处理人、升级动作写词表外优先级 | `service/bpmn/ticket_handler.go` | 并行会话 r177 / r178 在途，本轮避让 |
+| QA-0384/0389/0390/0391/0392/0393/0394 | P1 写路径 TOCTOU 家族（7 例） | 先租户读校验→裸主键写 | 各域 service/repository | 已合并或在途 #391/#374，等待人工审批 |
+| QA-0409 / 模板 taskPurpose | P2 观察项 | 活动日志操作者归因、21 个老模板缺显式 taskPurpose（桥接层有语义推断兜底） | `internal/services/ticket_service.go:1963`、`internal/bpmntemplates/` | 不阻断商业交付，留待后续切片 |
+
+**核心判断**：业务交付级 required P0 = 0（不虚构业务 P0）；当前对商业交付影响最大的**可复现 P0** 是残留于 CLI 锁文件的高危代码注入，它使 `Trivy Gate` 在 main 与全部 PR 上持续红灯。按「一轮一个纵向切片」选中 QA-0411。
+
+### 58.3 QA-0411 复现 / 根因 / 影响范围
+
+- **复现方式**：`cd itsm-cli && npm audit --registry=https://registry.npmjs.org --omit=dev --audit-level=high` 退出码 1，报 `es-toolkit >=1.26.0 <1.53.1 / Severity: high / GHSA-mc5p-3gj7-h877`；CI 侧 `Trivy Gate (High and Critical)` 同步 FAIL，`Total: 1 (HIGH: 1)`。
+- **具体位置**：`itsm-cli/package-lock.json:310-313` `node_modules/es-toolkit`（`1.45.1`，resolved npmmirror）；上游 `@inklint/...` 声明 `es-toolkit: ^1.39.10`（`package-lock.json:438`）。
+- **根因**：#400 仅升级前端锁文件，CLI 锁文件独立钉死旧版 `1.45.1`；`compat.template` 将攻击者可控的 options 编译为可执行源码（三处注入点）。时间驱动 CVE，非本轮提交引入。
+- **影响范围**：`itsm-cli` 依赖树（Trivy `fs` 全仓扫描 `scan-ref: '.'`，不看 dev/prod）；`Trivy Gate` 对 main 及全部 PR 红灯，阻塞商业化安全交付门禁。
+- **严重程度**：P0（供应链安全 + 交付门禁阻断）。
+- **不重复范围**：#399 已处理 `itsm-cli/package-lock.json` 的 `http-cache-semantics@4.2.0`；#400 已处理前端锁文件；本轮只改 CLI 锁文件 `es-toolkit` 三行，与两者零行交集。
+
+### 58.4 修复方案与依赖关系（最小可行）
+
+零 `package.json` / 业务代码 / API / Schema / Migration / 路由 / 权限码变更：仅将 `itsm-cli/package-lock.json` 中 `es-toolkit` 的 `version` / `resolved` / `integrity` 三行升到 `1.53.1`（满足上游 `^1.39.10`；npmmirror 与 npmjs 官方源 integrity 一致 `sha512-VhMc6IXmexu8iYFfL2aaAww6IvJTdHlqBLruLoEUs33YD4IcP5DdZcLOybMsMmmLsiy1c8PsiLsrM0DdIuuRUA==`）。
+
+### 58.5 测试报告（PASS / FAIL / BLOCKED / NOT_RUN）
+
+| 项 | 命令 | 结果 |
+|:--|:--|:--|
+| 红前置 | `cd itsm-cli && npm audit --registry=https://registry.npmjs.org --omit=dev --audit-level=high` | **FAIL**（1 high，GHSA-mc5p-3gj7-h877）；CI Trivy Gate 同步 FAIL |
+| 绿后置 | 同命令（修复至 `1.53.1`） | **PASS**（退出码 0，`found 0 vulnerabilities`） |
+| 全新安装 | `npm ci --legacy-peer-deps --no-audit --ignore-scripts` + `require('es-toolkit/package.json').version` | **PASS**（解析 `1.53.1`，integrity 校验通过） |
+| CLI 类型/构建 | `npm run typecheck`、`npm run build`、`test -f dist/index.js` | **PASS** |
+| CLI 测试套件 | `npm test`（build + `node --test tests/*.test.mjs`） | **PASS**（108/108，0 fail） |
+| 门禁 | `bash scripts/parallel/gate-at-head.sh`、`bash scripts/docs-gate/run-all.sh` | 提交前实跑记录见 PR 描述 |
+| Trivy Gate 远端复验 | GitHub Actions `Security Scan`（run `51263716907`，head `ff3e2183e`） | **PASS**（`Trivy Gate (High and Critical)` = **success**，红→绿实证；同 run 的 `NPM Security Audit` / `Go Vulnerability Check` / `Secret Detection` / `pnpm Lockfile Guard` 均 success，`Go Security Scan` 正常 skipped） |
+| 真实 PG / Playwright E2E / 部署 | — | **NOT_RUN**（零业务变更、无 DSN 与部署授权，不伪造） |
+
+### 58.6 安全检查与数据库兼容性
+
+- 敏感信息扫描：变更仅含锁文件三行与文档，无凭据/令牌/私钥；`git diff --check` 净。
+- 供应链：升级在 semver 范围内，零新增依赖；`npm ci` integrity 校验通过。
+- 数据库兼容性：**无影响**（零 schema / 迁移 / SQL / 初始化数据变更；无回滚数据风险，回滚点 `64b493f1b`）。
+
+### 58.7 代码变更、PR、未解决问题与下一轮建议
+
+- 变更：`itsm-cli/package-lock.json`（3 行）、`docs/audit/product-audit.md` §58、`docs/quality/defect-backlog.md` QA-0411、`.changes/unreleased/cl-20261223-0411f0a9.yaml`。
+- 未闭合：#401/#398/#397/#396/#395/#391/#374/#373/#372 人工审批（唯一交付瓶颈仍是审批非缺功能）；QA-0409 活动日志操作者与老模板 taskPurpose 属 P2；真实 PG 并发复验与 Playwright 场景验收需部署授权。
+- 下一轮建议：①本 PR 合并后复核 main 的 `Trivy Gate` 终态转绿（全仓供应链门禁闭环）；②合并 #401 后按序处理 #396 rebase，再推进 r177/r178 的 BPMN 流程变量写入收口；③将「先租户读校验→裸主键写」纳入静态守卫检测面，一次覆盖未来回归。
