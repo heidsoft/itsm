@@ -828,20 +828,12 @@ func (s *TicketWorkflowService) approveTicketLegacy(
 			return txErr
 		}
 		if pendingCount == 0 {
-			_, err = txClient.Ticket.UpdateOneID(req.TicketID).
-				SetStatus("approved").
-				Save(ctx)
-			if err != nil {
-				txErr = fmt.Errorf("更新工单状态为已审批失败: %w", err)
+			if txErr = updateTicketStatusTenantScoped(ctx, txClient, req.TicketID, tenantID, "approved", "已审批"); txErr != nil {
 				return txErr
 			}
 		}
 	} else if req.Action == "reject" {
-		_, err = txClient.Ticket.UpdateOneID(req.TicketID).
-			SetStatus("rejected").
-			Save(ctx)
-		if err != nil {
-			txErr = fmt.Errorf("更新工单状态为已拒绝失败: %w", err)
+		if txErr = updateTicketStatusTenantScoped(ctx, txClient, req.TicketID, tenantID, "rejected", "已拒绝"); txErr != nil {
 			return txErr
 		}
 	}
@@ -960,20 +952,31 @@ func (s *TicketWorkflowService) updateTicketStatusFromBPMN(
 			return fmt.Errorf("查询 BPMN 待办状态失败: %w", err)
 		}
 		if !hasPending {
-			_, err = txClient.Ticket.UpdateOneID(req.TicketID).
-				SetStatus("approved").
-				Save(ctx)
-			if err != nil {
-				return fmt.Errorf("更新工单状态为已审批失败: %w", err)
-			}
+			return updateTicketStatusTenantScoped(ctx, txClient, req.TicketID, tenantID, "approved", "已审批")
 		}
 	case "reject":
-		_, err := txClient.Ticket.UpdateOneID(req.TicketID).
-			SetStatus("rejected").
-			Save(ctx)
-		if err != nil {
-			return fmt.Errorf("更新工单状态为已拒绝失败: %w", err)
+		return updateTicketStatusTenantScoped(ctx, txClient, req.TicketID, tenantID, "rejected", "已拒绝")
+	}
+	return nil
+}
+
+// updateTicketStatusTenantScoped 是工单审批状态写入的统一租户收口（QA-0406）。
+// ApproveTicket 先以 getTicket(TenantIDEQ) 读校验，再在事务内写 status；
+// 若写侧用裸 UpdateOneID，读校验与写之间的 TOCTOU 行归属漂移会让本租审批人
+// 改写他租工单状态。写侧与读侧同口径钉租户谓词，并把 not-found 掩码为
+// 「工单不存在」，不泄漏目标存在性。
+func updateTicketStatusTenantScoped(
+	ctx context.Context, client *ent.Client, ticketID, tenantID int, status, statusLabel string,
+) error {
+	_, err := client.Ticket.UpdateOneID(ticketID).
+		Where(ticket.TenantID(tenantID), ticket.DeletedAtIsNil()).
+		SetStatus(status).
+		Save(ctx)
+	if err != nil {
+		if ent.IsNotFound(err) {
+			return common.NewBusinessError(common.NotFoundCode, "工单不存在", "")
 		}
+		return fmt.Errorf("更新工单状态为%s失败: %w", statusLabel, err)
 	}
 	return nil
 }
