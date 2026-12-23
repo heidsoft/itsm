@@ -2502,3 +2502,62 @@ QA-0409 (活动日志操作者) ──► 需先决定事实来源与 schema 扩
 - 安全检查：零密钥/口令/令牌写入；写路径租户谓词与读校验同口径，错误口径 not-found 不泄漏存在性；`git diff --check` 与敏感信息扫描见本轮交付摘要。
 - 数据库兼容性：仅 Ent 查询谓词收窄，零 DDL、零迁移、零数据删除；无需回滚脚本，回退代码即恢复原行为（但会重新暴露 QA-0406）。
 - 未闭合：#402/#401/#398/#397/#396/#395 人工审批（唯一瓶颈仍是审批非缺功能）；同族写路径「读校验→裸主键写」静态守卫扩面建议；场景 A–L E2E 需 prod 重建与授权。
+
+## 62. 全量现状审计 + QA-0412 内置 BPMN 模板 service task 动作失配运行期死信修复（V8.5 r165 · 自动化触发，基准 `origin/main@9961890a6`，2026-12-23 22:0x）
+
+### 62.1 开场真实状态（Inspect）
+
+- 基准 `origin/main = 9961890a6`（Merge PR #403，含 r181/r182 审计与 #401 职责分离修复）；主树 `1c23e2e56` 落后且含他人 WIP，全程只读；隔离树 `/private/tmp/itsm-r165-commercial-audit`（分支 `fix/v8.5-r165-commercial-audit`），账本 `2026-12-22-r165-bpmn-action`。
+- `go run ./cmd/tenant-write-audit`（扫描范围仅 `handlers` + `internal/services`）在基线实跑：findings=121 / baseline=131 / new=1（`root_cause_analysis_service.go:379` 同事务新建行回填编号，判定误报）；未覆盖 `itsm-backend/service/` 等目录，结论按真实扫描范围表述。
+- 审计九方向（真实证据）：
+  - 模块边界/目录：`handlers/<domain>/` 为唯一目标架构，`router/` 接线，本轮修改仅落在 `service/bpmn/`、`internal/services/`、`internal/bpmntemplates/bpmn/`、`internal/layering/`。
+  - 工单/工作流状态机：状态词表 `TicketStatus` / `WorkflowInstanceStatus` / `WorkflowTaskStatus` / `ApprovalStatus` 与前端 `taxonomy.ts` 一致；BPMN 节点名不充作工单状态。BPMN service task 执行链路 `ProcessExecutor` 读 `variables["action"]` → handler `switch`。
+  - CMDB / 租户 IAM / 初始化 / AI 审计 / CI：与 §61 审计一致，本轮未发现新的干净未认领 P0/P1 安全越权（最近安全修复 #394/#401/#403 均在位）。
+- **本轮命中 P0（商业交付业务闭环）**：内置 BPMN 模板若干 service task 声明的 `action` 不在对应 handler 支持集中，而部署期 `BPMNLintService` 只校验「action 非空」不校验动作合法性；模板可成功部署，运行期每次执行都落入 handler `default` 分支报错，重试 8 次后进 `dead_letter`。受影响模板：`incident_emergency_flow_cn.bpmn`（`auto_assign` / `escalate_to_l2` / `escalate_to_l3` / `major_incident_escalate` 四个 `incident_task` 动作），`ticket_assignment_flow.bpmn`（`auto_assign`、`notify_assignee` / `sla_warning` 三个 `ticket_task` 动作）；且 `ticket_assignment_flow` 两个排他网关无 `default` 分支、成功分配未输出网关判据变量，通知节点缺省无文案。`notification_task` / `webhook_task` 的 `default` 分支原为静默降级（分别执行 in-app 通知 / 调 webhook），未知动作会伪装成功；`service_request_task` / `notification_task` / `webhook_task` 的 `Validate` 恒返回 nil。
+- **独立保留的高危根因（未在本轮重写）**：`service/bpmn/generic_handler.go:37-53` 的 `GenericServiceTaskHandler.Execute` 忽略模板声明的 `action` 恒返回成功，29 个内置模板节点（`change_normal_flow_cn` 通知驳回、`release_approval_flow_cn` 的 `staging_deploy`/`canary_deploy`/`auto_rollback`/`hotfix_deploy`/`full_deploy`、`problem_management_flow_cn` 建变更/知识、`service_request_flow_cn` 开权限/装软件/采购等）当前**不产生任何业务副作用**。本轮将其在部署期 lint 暴露为 **warning**（不阻断既有 21 模板门禁），作为下一轮 P1 立项，不虚构为已实现。
+
+### 62.2 本轮选定切片（Reproduce → Design → Implement）
+
+- **唯一纵向切片**：QA-0412「内置 BPMN 模板 service task action 与 handler 动作集不一致 + lint 放行 → 运行期死信」。全部 21 个内置模板此前通过 `TestBuiltinTemplates_Gate`（0 error），证明 lint 无法拦截失配。
+- **设计**：
+  1. `service/bpmn/service_task_action.go` 导出唯一事实源 `serviceTaskActionCatalog` / `SupportedServiceTaskActions()` / `IsActionBasedServiceTaskType()`，覆盖六个 action-based handler（`incident_task` / `ticket_task` / `change_task` / `service_request_task` / `notification_task` / `webhook_task`），lint 与各 handler 的 `Validate`/`Execute` 错误信息共用，杜绝两份清单分叉。
+  2. `BPMNLintService` 规则组 7 从白名单派生 `actionRequiringServiceTaskTypes`：action 为空报 error；action 不在白名单报 error（附可选值）；`generic_task` 声明非空 action 报 warning（空转可见）。保留对 `generic_task` 的既有门禁兼容性。
+  3. 三个 handler 补齐 `Validate` 与 `default` 分支：`notification_task`（4 动作）与 `webhook_task`（2 动作）未知 action 不再静默降级；`service_request_task`（8 动作）补 `Validate`。
+  4. 修正两个内置模板：`incident_emergency_flow_cn.bpmn` 动作映射为 `assign_incident` / `escalate_incident`，版本 `2.0.0`→`2.0.1`；`ticket_assignment_flow.bpmn` 动作映射为 `assign` / `notify_handler`，`Gateway_AssignResult` default=`Flow_ManualAssign`、`Gateway_SLA` default=`Flow_Complete` 并移除 default 流条件表达式，版本 `1.0.0`→`1.0.1`。
+  5. `ticket_handler.assignTicket` 成功输出 `OutputVars{"assign_success": true}` 供 `Gateway_AssignResult` 路由；`notifyRequester` / `notifyHandler` 缺省 content 生成默认文案。
+  6. 同步更新 `internal/layering/bpmn_template_embed_ownership_test.go` 内置模板摘要锚点为 `68f1d74fafaa668709ca9f59fb1e35de7d1579f19c021b5d5abf990ae105fa54`（模板内容按声明 patch 升级）。
+- **零变更面**：零 Ent Schema / Migration / Seed、零路由 / 权限码 / API 契约 / 前端 / Swagger 变更；模板升级走声明 patch 版本，重新部署由 `resolveTemplateDeployVersion` 触发自动升级。
+
+### 62.3 真实 P0/P1 问题清单与修复依赖关系（承接 §61，更新）
+
+| 编号 | 级别 | 位置与复现 | 根因 / 影响 | 修复方案与回归方法 | 依赖 / 状态 |
+|:--|:--|:--|:--|:--|:--|
+| **QA-0412** | **P0（商业流程闭环 / 运行期死信）** | `internal/bpmntemplates/bpmn/incident_emergency_flow_cn.bpmn`、`ticket_assignment_flow.bpmn` + `internal/services/bpmn_lint_service.go:285` | 模板 action 不在 handler 支持集，lint 只检非空放行；部署成功但事件/派单流程服务节点执行必败，重试 8 次进 dead_letter；未知 action 在 notification/webhook 静默假成功 | 本轮修复（见 §62.2）；新增 lint 未知动作 error / generic_task warning / 内置模板动作支持集断言 / handler 未知动作与 `assign_success` 回归；反向中和 lint 判定与 `assign_success` 输出各精确红后逐字恢复 | **本轮 PR 待创建**（分支 `fix/v8.5-r165-commercial-audit`）；不依赖在途 PR，与 main 无冲突 |
+| **QA-0413（新发现，下一轮）** | **P1（流程空转 / 业务副作用缺失）** | `service/bpmn/generic_handler.go:37-53`；29 个内置 `generic_task` 节点（见 §62.1） | `GenericServiceTaskHandler.Execute` 忽略 `action` 恒成功，模板看似执行实则无副作用（部署动作、建变更/知识、开权限、通知等全部空转） | 需按动作逐个实现真实 handler 或改绑已有 handler；本轮仅 lint warning 暴露，不重写 | 下一轮立项，依赖产品对 29 个动作的业务验收标准 |
+| QA-0405 | P0 | 见 §61 | 职责分离 | #401 已合并 main（`9961890a6`） | **已合入**，场景验收待执行 |
+| QA-0411 / QA-0404 | P0 | 见 §58/§54 | 供应链门禁 | #402/#400 已合并 | **已闭环** |
+| QA-0406 | P1 | 见 §61 | 审批写路径跨租越权 | #403 已合并 main | **已合入** |
+| QA-0407/0408 | P1 | `handlers/ticket/repository_impl.go`、`service/bpmn/ticket_handler.go` | 升级动作优先级梯子、分配节点处理人 | 在途 #397 / r177 / r178 | 待审批，本轮不重复 |
+
+**依赖关系（优先级从高到低）**：① QA-0412 本轮 PR 人工审批合并 → 内置事件/派单模板可真实跑通；② QA-0413（generic_task 空转）需产品定义 29 个动作的业务契约后分切片实现，是「模板看起来能跑」与「商业场景真实闭环」之间的剩余鸿沟；③ 场景 A–L 真实 PG / Playwright E2E 依赖部署授权与真实 WMS/MES/PLC 适配器（当前无真实接口，仅可明确标注的模拟适配器），保持 BLOCKED。
+
+### 62.4 测试报告（PASS / FAIL / BLOCKED / NOT_RUN）
+
+| 项 | 命令 / 证据 | 结果 |
+|:--|:--|:--|
+| 红前置（lint 放行） | 修复前 21 个内置模板 `TestBuiltinTemplates_Gate` 0 error 通过；新增 `TestBPMNLint_ServiceTaskUnsupportedActionIsError` 与逐模板动作支持集断言 | **FAIL**（确认修复前未知 action 无 error） |
+| 绿后置（lint + 模板） | `go test ./internal/services -run 'TestBuiltinTemplates_Gate\|TestBPMNLint_ValidTemplate\|TestServiceTaskAction\|TestBPMNLint_ServiceTaskUnsupportedActionIsError\|TestBPMNLint_GenericTaskWithActionWarns' -count=1` | **PASS** |
+| 绿后置（handler） | `go test ./service/bpmn -run 'TestTicket\|TestIncident\|TestNotification\|TestWebhook\|TestServiceRequest\|TestChange\|TestServiceTaskActionCatalog' -count=1` | **PASS** |
+| 反向中和 A（lint 动作校验） | 中和 `!containsString(allowed, action)` 条件（保持可编译） | **FAIL** 精确三例（`wantError=true`，实际 issues `[]`）；`cp`+`cmp` BYTE_IDENTICAL，复跑 PASS |
+| 反向中和 B（`assign_success` 输出） | 移除 `assignTicket` 的 `OutputVars`（保持可编译） | **FAIL** 精确两子例（期望 `true` 实际 `<nil>`）；`cp`+`cmp` BYTE_IDENTICAL，复跑 PASS |
+| 包级回归 | `go test ./service/bpmn/ ./internal/services/ ./internal/layering/ -count=1` | **PASS**（5.525s / 95.870s / 3.656s） |
+| 嵌入式模板单源 | `go test ./internal/layering -run TestBTEEmbeddedTemplatesAreSingleSource -count=1` | **PASS**（摘要锚点已更新） |
+| 静态 | `go vet ./service/bpmn/ ./internal/services/ ./internal/layering/`、`GOFLAGS=-p=1 GOMAXPROCS=2 go build ./...`、`git diff --check` | **PASS**（无输出 / BUILD_OK） |
+| 文档与 Changelog 门禁 | `bash scripts/docs-gate/run-all.sh`、`bash scripts/static-gates/run-all.sh`、`node scripts/changelog/validate.js --base origin/main` | 见交付摘要补记 |
+| 真实 PG / Playwright E2E / 部署 | — | **NOT_RUN**（无 DSN 与部署授权，如实标注） |
+
+### 62.5 安全检查、数据库兼容性与交付
+
+- 安全检查：零密钥/口令/令牌写入；`notification_task`/`webhook_task`/`service_request_task` 未知 action 由静默降级改为显式报错（不再把错误动作伪装成功）；模板路由不引入越权路径；`git diff --check` 与敏感信息扫描见交付摘要。
+- 数据库兼容性：零 Schema / Migration / Seed 变更，零数据删除；模板版本为声明 patch（`2.0.1` / `1.0.1`），重新部署触发自动升级，无需手工 SQL；回退代码即恢复旧模板版本（但会重新暴露 QA-0412）。
+- 未闭合：QA-0413 `generic_task` 29 节点空转（下一轮）；在途 PR 人工审批（唯一瓶颈仍是审批）；场景 A–L 真实 PG / Playwright E2E 与 WMS/MES/PLC 真实适配器需部署授权与外部系统对接，明确 NOT_RUN/BLOCKED。

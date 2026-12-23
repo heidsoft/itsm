@@ -135,13 +135,19 @@ func (h *ServiceRequestServiceTaskHandler) Execute(ctx context.Context, task *en
 	case "cancel_request":
 		return h.cancelRequest(ctx, variables)
 	default:
-		return nil, fmt.Errorf("未知的服务任务动作: %s", action)
+		return nil, serviceTaskActionError("service_request_task", task, action, serviceRequestServiceTaskActions)
 	}
+}
+
+// serviceRequestServiceTaskActions 是 service_request_task 支持的全部动作，供错误信息与 Validate 共用。
+var serviceRequestServiceTaskActions = []string{
+	"create_request", "update_request", "approve_request", "reject_request",
+	"assign_request", "provision_resource", "complete_request", "cancel_request",
 }
 
 // Validate 验证配置
 func (h *ServiceRequestServiceTaskHandler) Validate(ctx context.Context, config map[string]interface{}) error {
-	return nil
+	return validateServiceTaskAction("service_request_task", config, serviceRequestServiceTaskActions)
 }
 
 // getRequestByIDWithTenant 按 ID + TenantID 查询，找不到或不属于该租户均返回错误。

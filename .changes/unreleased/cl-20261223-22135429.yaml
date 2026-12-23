@@ -1,0 +1,10 @@
+kind: Fixed
+body: 修复内置 BPMN 模板 service task 动作与 handler 支持集不一致导致运行期死信的 P0：incident_emergency_flow_cn 的 4 个 incident_task 动作与 ticket_assignment_flow 的 3 个 ticket_task 动作原本不在任何 handler 支持集，部署期 lint 只校验 action 非空而放行，运行时每次重试 8 次后进入 dead_letter。现由 service/bpmn 导出唯一动作白名单供六个 handler 与 BPMN lint 共用，lint 对未知 action 报 error、对 generic_task 空转声明报 warning；修正两个内置模板动作并升补丁版本 2.0.1/1.0.1，为 ticket_assignment_flow 网关补显式默认分支与 assign_success 输出、通知默认文案；notification_task/webhook_task 未知动作不再静默降级，service_request_task 补齐 Validate。零 schema/迁移/路由/权限码/API 契约/前端变更。
+time: 2026-12-23T21:42:04.796237+08:00
+custom:
+    Breaking: "false"
+    Domain: workflow
+    ID: cl-20261223-22135429
+    PR: TBD
+    QA: QA-0412
+    Upgrade: ""

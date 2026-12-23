@@ -56,13 +56,16 @@ func (h *NotificationHandler) Execute(ctx context.Context, task *ent.ProcessTask
 	case "send_webhook":
 		return h.sendWebhookNotification(ctx, variables)
 	default:
-		return h.sendInAppNotification(ctx, task, variables)
+		return nil, serviceTaskActionError("notification_task", task, action, notificationServiceTaskActions)
 	}
 }
 
+// notificationServiceTaskActions 是 notification_task 支持的全部动作，供错误信息与 Validate 共用。
+var notificationServiceTaskActions = []string{"send_email", "send_sms", "send_in_app", "send_webhook"}
+
 // Validate 验证配置
 func (h *NotificationHandler) Validate(ctx context.Context, config map[string]interface{}) error {
-	return nil
+	return validateServiceTaskAction("notification_task", config, notificationServiceTaskActions)
 }
 
 // sendEmail 发送邮件通知：按邮箱解析租户内的真实收件人后入队可靠投递

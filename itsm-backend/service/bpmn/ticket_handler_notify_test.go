@@ -184,6 +184,22 @@ func TestTicketNotifyHandler_EnqueuesDelivery(t *testing.T) {
 	require.Len(t, env.deliverCommands(t), 1)
 }
 
+// TestTicketNotify_DefaultContentWhenOmitted 内置模板不显式传 content 时，
+// notify_handler/notify_requester 也必须生成可投递内容，而不是因空内容死信。
+func TestTicketNotify_DefaultContentWhenOmitted(t *testing.T) {
+	env := setupTicketNotifyTest(t, "default_content")
+	tk := env.createTicket(t, "fallback", env.requester.ID, env.assignee.ID)
+
+	result, err := env.handler.Execute(env.ctx, nil, map[string]interface{}{
+		"business_id": tk.ID,
+		"action":      "notify_handler",
+	})
+	require.NoError(t, err)
+	require.NotNil(t, result)
+	assert.True(t, result.Success)
+	require.Len(t, env.deliverCommands(t), 1, "缺省内容也必须入箱投递")
+}
+
 // TestTicketAssign_EnqueuesAssignmentNotification 分配动作必须同时入箱指派提醒。
 // 用 new 状态覆盖「合法迁移」分支：new→assigned 在权威状态机里允许。
 func TestTicketAssign_EnqueuesAssignmentNotification(t *testing.T) {
