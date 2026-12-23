@@ -1,0 +1,11 @@
+kind: Security
+body: |-
+    升级前端生产依赖树中的 es-toolkit 1.45.1→1.53.1（传递依赖，^1.39.3 范围内），修复 GHSA-mc5p-3gj7-h877 高危代码注入：compat.template 会把攻击者可控的 options 编译为可执行源码。npm audit --omit=dev --audit-level=high 由 FAIL 恢复 PASS，解除 NPM Security Audit 对全量 PR 的供应链门禁红灯。零 package.json / 业务代码 / API / schema / 迁移变更。
+time: 2026-12-23T10:28:42+08:00
+custom:
+    Breaking: "false"
+    Domain: "security"
+    ID: "cl-20261223-84fbb1ec"
+    PR: "#400"
+    QA: "QA-0404"
+    Upgrade: ""

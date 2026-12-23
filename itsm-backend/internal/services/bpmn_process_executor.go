@@ -1209,8 +1209,13 @@ func filterCandidateUsers(csv string, excluded map[string]bool) (string, bool) {
 // 被发起人兜底抢占；审批任务在任何路径都不允许落到发起人，没有可用审批人就
 // 如实留空待指派，而不是退回发起人。
 func (e *CustomProcessEngine) resolveTaskAssignment(ctx context.Context, txc *ent.Client, instance *ent.ProcessInstance, task *BPMNUserTask) taskAssignment {
+	declaredPurpose := strings.ToLower(strings.TrimSpace(task.TaskPurpose))
 	purpose := normalizeTaskPurpose(task.TaskPurpose)
-	isApproval := purpose == "approval"
+	// QA-0405：老模板未声明 itsm:taskPurpose 时，审批节点按与业务桥接共用的
+	// inferredTaskPurposeFromNode 推断，避免 Activity_Approval 落进作业兜底把
+	// 发起人写成自己的审批人。
+	isApproval := declaredPurpose == "approval" ||
+		(declaredPurpose == "" && inferredTaskPurposeFromNode(task.ID, task.Name) == "approval")
 	declaredCandidates := strings.TrimSpace(task.CandidateUsers) != "" || strings.TrimSpace(task.CandidateGroups) != ""
 
 	result := taskAssignment{candidateUsers: strings.TrimSpace(task.CandidateUsers)}
@@ -1334,13 +1339,14 @@ func (e *CustomProcessEngine) resolveTaskAssignment(ctx context.Context, txc *en
 		return result
 	}
 
-	for _, key := range []string{"requester_id", "triggered_by", "assignee_id"} {
-		if candidate := variableUserID(instance, key); candidate != "" {
-			result.assignee = candidate
-			result.state = taskAssignmentAssigned
-			result.source = key
-			return result
-		}
+	// QA-0405（P0 职责分离）：显式派单 → 租户分派规则 → 发起人兜底（仅显式声明用途的节点）。
+	// 工单起流必带 requester_id，旧顺序把发起人放在规则之前，导致服务台队列为空、
+	// 提交人看到自己的「任务分配」待办，且管理员配置的分配规则静默失效。
+	if candidate := variableUserID(instance, "assignee_id"); candidate != "" {
+		result.assignee = candidate
+		result.state = taskAssignmentAssigned
+		result.source = "assignee_id"
+		return result
 	}
 	if candidate := e.getDefaultAssignee(ctx, txc, instance, task); candidate != "" {
 		result.assignee = candidate
@@ -1348,11 +1354,26 @@ func (e *CustomProcessEngine) resolveTaskAssignment(ctx context.Context, txc *en
 		result.source = "assignment_rule"
 		return result
 	}
+	if declaredPurpose != "" {
+		for _, key := range []string{"requester_id", "triggered_by"} {
+			if candidate := variableUserID(instance, key); candidate != "" {
+				result.assignee = candidate
+				result.state = taskAssignmentAssigned
+				result.source = key
+				return result
+			}
+		}
+	}
 	result.state = taskAssignmentUnassigned
 	result.source = "none"
-	result.reason = "no_assignment_source"
+	if declaredPurpose == "" && (variableUserID(instance, "requester_id") != "" || variableUserID(instance, "triggered_by") != "") {
+		// 未声明用途的节点不得以发起人为默认处理人，留待指派供服务台/管理员认领。
+		result.reason = "requester_self_assignment_filtered"
+	} else {
+		result.reason = "no_assignment_source"
+	}
 	e.logger.Warnw("任务没有可用处理人，任务待指派",
-		"taskID", task.ID, "taskName", task.Name, "purpose", purpose)
+		"taskID", task.ID, "taskName", task.Name, "purpose", purpose, "reason", result.reason)
 	return result
 }
 

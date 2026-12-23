@@ -2171,6 +2171,17 @@ POST /knowledge/articles/{id}/unpublish          # 不设门槛：撤下内容�
 - 配置读取失败或字段类型非法时执行安全策略：不跳过审批，回退到既有租户内审批流程解析（不读取跨租配置），并记录失败原因。
 - 每次评估写入审计日志（`resource=ticket:<id>`、`action=approval_config_evaluated`、`method=DOMAIN`），正文包含 `decision`、`sourceScope`、`sourceConfigId`、`sourceVersion`、`inherited`、`overridden`、`inheritancePath` 与实际使用的值，可追溯到具体配置版本。
 
+## SLA 策略消费域配置继承（QA-0387）
+
+工单创建、事件/问题/服务请求等 SLA 计算入口统一通过 `ConfigInheritanceService` 读取 `configType=sla_policy`、`configKey=<工单类型>` 的有效配置。既有 SLA 定义表与 `service/sla.Engine` 保持不变，域配置只替换策略来源，不新建平行 SLA 配置引擎。
+
+- 字段：`response_time`（响应时限，分钟）、`resolution_time`（解决时限，分钟）、`business_hours`（工作日历，可选）。继承语义与 `/domain-configs/effective` 完全一致：`global → tenant → department → team`，`override` 整段替换、`extend` 逐字段合并、`inherit` 不提供字段。
+- 作用域只从认证租户与库内业务对象归属解析：工单有部门时取工单部门，否则取同租户申请人部门；不信任调用方传入的部门/团队 ID。当前数据模型没有可信的工单/用户团队字段，团队作用域恒为 0，不会伪造团队来源。
+- 域配置命中时优先于工单类型绑定的 SLA 定义与旧 `SLADefinition` 查询；未命中时保留既有回退链（绑定定义 → 精确/默认定义 → 内置 60/480 分钟默认值）。
+- 配置读取失败或字段非法（`<=0`、超过 30 天、类型错误）时采用安全默认：60 分钟响应 / 480 分钟解决，自然时间计算，不产生无限期 SLA，也不读取跨租配置。
+- 每次评估写入 `audit_logs`（`action=sla_config_evaluated`、`resource=ticket:<id>`、`method=DOMAIN`），正文含 `decision`、`reason`、`sourceScope`、`sourceConfigId`、`sourceVersion`、`inherited`、`overridden`、`inheritancePath` 与实际截止时间。
+- 截止时间采用落库快照策略：配置变更只影响之后创建/重算的工单，已落库的 `tickets.sla_response_deadline` 与 `sla_states.response_deadline` 不随配置漂移。
+
 ## 版本历史与恢复
 
 ```http

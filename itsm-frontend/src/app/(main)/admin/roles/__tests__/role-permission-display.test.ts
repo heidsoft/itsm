@@ -10,7 +10,7 @@
  * 确保「展示名口径」与「i18n 覆盖」两件事都被锁住。
  */
 import { translations } from '@/lib/i18n/translations';
-import { actionDisplay, derivePermissionModules } from '../page';
+import { actionDisplay, derivePermissionModules, permissionCountDisplay } from '../page';
 import type { PermissionCatalogItem } from '@/lib/api/api-config';
 
 type Dict = Record<string, unknown>;
@@ -107,5 +107,31 @@ describe('actionDisplay 操作名展示', () => {
   it('未知 action 才兜底为 code（可诊断，不白屏）', () => {
     const t = makeT('zh-CN');
     expect(actionDisplay('totally_new_action', t)).toBe('totally_new_action');
+  });
+});
+
+describe('permissionCountDisplay 超管权限数量口径', () => {
+  it('super_admin 展示通配语义，不显示 0（Login ["*"] 全局旁路，DB 无权限码行）', () => {
+    const t = makeT('zh-CN');
+    // 修复前：列表 render permissions?.length || 0 → 超管恒显示 0
+    expect(permissionCountDisplay([], 'super_admin', t)).not.toBe('0');
+    expect(permissionCountDisplay(undefined, 'super_admin', t)).not.toBe('0');
+    expect(permissionCountDisplay([], 'super_admin', t)).toBe(t('roles.wildcardPermission'));
+  });
+
+  it('英文字典同样命中，不暴露 i18n key', () => {
+    const t = makeT('en-US');
+    const shown = permissionCountDisplay([], 'super_admin', t);
+    expect(shown).toBe(t('roles.wildcardPermission'));
+    expect(shown).not.toBe('roles.wildcardPermission');
+  });
+
+  it('其余角色展示真实权限码计数', () => {
+    const t = makeT('zh-CN');
+    expect(permissionCountDisplay(['ticket:read', 'ticket:write'], 'agent', t)).toBe('2');
+    expect(permissionCountDisplay([], 'end_user', t)).toBe('0');
+    expect(permissionCountDisplay(undefined, 'manager', t)).toBe('0');
+    // code 缺失的自定义角色按真实计数渲染，不误判为通配
+    expect(permissionCountDisplay(['a:b'], undefined, t)).toBe('1');
   });
 });

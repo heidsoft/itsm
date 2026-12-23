@@ -11,6 +11,8 @@ import (
 
 	_ "github.com/mattn/go-sqlite3"
 
+	baseent "entgo.io/ent"
+
 	"itsm-backend/dto"
 	"itsm-backend/ent"
 	"itsm-backend/ent/approvalrecord"
@@ -1287,4 +1289,116 @@ func TestApprovalPolicy_RequireWithoutWorkflowErrorIsSentinel(t *testing.T) {
 	require.Error(t, err)
 	require.ErrorIs(t, err, ErrApprovalRequiredWithoutWorkflow)
 	assert.Empty(t, records)
+}
+
+// ==================== QA-0390：审批工作流删除写路径租户收窄（TOCTOU 回归） ====================
+
+// approvalWorkflowTenantTakeover 在第一次 ApprovalWorkflowQuery 命中目标行（Only 返回实体）
+// 后，把该审批工作流搬到他租，精确模拟 DeleteWorkflow 中「租户校验读」与「主键删除」
+// 之间的 TOCTOU 窗口。夹具在挂载拦截器前全部建好；拦截器只在被测调用期间触发一次。
+// 它不修改产品代码、不复制业务逻辑，只改变 DB 在两步之间的事实。
+type approvalWorkflowTenantTakeover struct {
+	client   *ent.Client
+	armed    bool
+	fired    bool
+	targetID int
+	toTenant int
+}
+
+func (i *approvalWorkflowTenantTakeover) Intercept() baseent.Interceptor {
+	return baseent.InterceptFunc(func(next baseent.Querier) baseent.Querier {
+		return baseent.QuerierFunc(func(ctx context.Context, q baseent.Query) (baseent.Value, error) {
+			value, err := next.Query(ctx, q)
+			if err != nil || !i.armed || i.fired {
+				return value, err
+			}
+			if _, ok := q.(*ent.ApprovalWorkflowQuery); !ok {
+				return value, err
+			}
+			hit := false
+			switch v := value.(type) {
+			case *ent.ApprovalWorkflow:
+				hit = v != nil && v.ID == i.targetID
+			case []*ent.ApprovalWorkflow:
+				for _, wf := range v {
+					if wf != nil && wf.ID == i.targetID {
+						hit = true
+					}
+				}
+			}
+			if !hit {
+				return value, err
+			}
+			i.fired = true
+			_, moveErr := i.client.ApprovalWorkflow.UpdateOneID(i.targetID).
+				SetTenantID(i.toTenant).Save(ctx)
+			if moveErr != nil {
+				return value, moveErr
+			}
+			return value, nil
+		})
+	})
+}
+
+func newApprovalWorkflowDeleteGuardFixture(t *testing.T) (*ent.Client, *ApprovalService, int, int, int) {
+	t.Helper()
+	ctx := context.Background()
+	client := enttest.Open(t, "sqlite3",
+		fmt.Sprintf("file:approval_workflow_delete_guard_%d?mode=memory&cache=shared&_fk=1", time.Now().UnixNano()))
+	t.Cleanup(func() { client.Close() })
+
+	tenantA := client.Tenant.Create().SetName("aw A").SetCode("aw-a").
+		SetDomain("aw-a.example.com").SetStatus("active").SaveX(ctx)
+	tenantB := client.Tenant.Create().SetName("aw B").SetCode("aw-b").
+		SetDomain("aw-b.example.com").SetStatus("active").SaveX(ctx)
+	wf := client.ApprovalWorkflow.Create().
+		SetName("原始审批工作流").SetDescription("raw").
+		SetTicketType("incident").SetPriority("medium").
+		SetIsActive(true).SetTenantID(tenantA.ID).
+		SetCreatedAt(time.Now()).SetUpdatedAt(time.Now()).SaveX(ctx)
+	return client, NewApprovalService(client, zaptest.NewLogger(t).Sugar()), wf.ID, tenantA.ID, tenantB.ID
+}
+
+// QA-0390：DELETE /api/v1/approval-workflows/:id 的租户读校验与主键删除之间有窗口时，
+// 裸 DeleteOneID 会销毁已迁到他租的审批工作流（本租 200 + 他租审批工作流被删除）。
+func TestDeleteApprovalWorkflowWriteCarriesTenantScope(t *testing.T) {
+	client, _, wfID, tenantA, tenantB := newApprovalWorkflowDeleteGuardFixture(t)
+	ctx := context.Background()
+	takeover := &approvalWorkflowTenantTakeover{client: client, targetID: wfID, toTenant: tenantB}
+	client.Intercept(takeover.Intercept())
+	armedSvc := NewApprovalService(client, zaptest.NewLogger(t).Sugar())
+	takeover.armed = true
+
+	err := armedSvc.DeleteWorkflow(ctx, wfID, tenantA)
+	// 修复后：删除带租户谓词，行已迁到他租 → NotFound → 拒绝。
+	require.Error(t, err, "读校验后归属已变，删除必须重新按租户收窄并拒绝")
+	require.True(t, takeover.fired, "TOCTOU 拦截器必须真实触发，否则用例无判别力")
+
+	after, getErr := client.ApprovalWorkflow.Get(ctx, wfID)
+	require.NoError(t, getErr, "他租审批工作流不得被本租请求删除")
+	require.Equal(t, tenantB, after.TenantID)
+	require.Equal(t, "原始审批工作流", after.Name)
+}
+
+// QA-0390 正向对照：同租户归属未变时，删除仍正常成功（fail-closed 不误伤正常路径）。
+func TestDeleteApprovalWorkflowSameTenantStillDeletes(t *testing.T) {
+	client, svc, wfID, tenantA, _ := newApprovalWorkflowDeleteGuardFixture(t)
+	ctx := context.Background()
+
+	err := svc.DeleteWorkflow(ctx, wfID, tenantA)
+	require.NoError(t, err, "同租户删除仍应成功")
+	_, getErr := client.ApprovalWorkflow.Get(ctx, wfID)
+	require.True(t, ent.IsNotFound(getErr), "同租户删除后行应不存在")
+}
+
+// QA-0390 负向对照：他租户直接删除本租工作流应被读校验拒绝（不触发 TOCTOU）。
+func TestDeleteApprovalWorkflowCrossTenantDenied(t *testing.T) {
+	client, svc, wfID, tenantA, tenantB := newApprovalWorkflowDeleteGuardFixture(t)
+	ctx := context.Background()
+
+	err := svc.DeleteWorkflow(ctx, wfID, tenantB)
+	require.Error(t, err, "他租户不得删除本租工作流")
+	after, getErr := client.ApprovalWorkflow.Get(ctx, wfID)
+	require.NoError(t, getErr)
+	require.Equal(t, tenantA, after.TenantID)
 }
