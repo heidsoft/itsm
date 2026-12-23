@@ -2,10 +2,18 @@ package service
 
 import (
 	"context"
+	"encoding/json"
+	"errors"
+	"fmt"
 	"testing"
 	"time"
 
+	"itsm-backend/dto"
+	"itsm-backend/ent"
+	"itsm-backend/ent/auditlog"
 	"itsm-backend/ent/enttest"
+	"itsm-backend/ent/slastate"
+	ticketrepo "itsm-backend/repository/ticket"
 	"itsm-backend/service/sla"
 
 	"github.com/stretchr/testify/assert"
@@ -502,4 +510,329 @@ func TestTicketSLAService_calculateDeadlineWithBusinessHours_EmptyCalendarUses24
 
 	// 应该正好是1小时后
 	assert.Equal(t, startTime.Add(1*time.Hour), result)
+}
+
+// QA-0387：SLA 策略必须消费统一域配置服务，作用域只取库内工单归属，
+// 来源/版本/继承路径可审计，失败时落到有限的安全默认值。
+
+func qa0387Tenant(t *testing.T, client *ent.Client, suffix string) *ent.Tenant {
+	t.Helper()
+	tn, err := client.Tenant.Create().
+		SetName("QA0387 Tenant " + suffix).
+		SetCode("qa0387-" + suffix).
+		SetStatus("active").
+		SetType("internal").
+		SetBillingEnabled(false).
+		Save(context.Background())
+	require.NoError(t, err)
+	return tn
+}
+
+func qa0387Department(t *testing.T, client *ent.Client, ctx context.Context, tenantID int, name string) *ent.Department {
+	t.Helper()
+	dept, err := client.Department.Create().
+		SetName(name).
+		SetCode(name + "-code").
+		SetTenantID(tenantID).
+		Save(ctx)
+	require.NoError(t, err)
+	return dept
+}
+
+func qa0387User(t *testing.T, client *ent.Client, ctx context.Context, tenantID, deptID int, suffix string) *ent.User {
+	t.Helper()
+	u, err := client.User.Create().
+		SetUsername("qa0387-user-" + suffix).
+		SetEmail("qa0387-" + suffix + "@example.test").
+		SetName("QA0387 User " + suffix).
+		SetPasswordHash("hashed").
+		SetRole("end_user").
+		SetActive(true).
+		SetTenantID(tenantID).
+		SetDepartmentID(deptID).
+		Save(ctx)
+	require.NoError(t, err)
+	return u
+}
+
+func qa0387Ticket(t *testing.T, client *ent.Client, ctx context.Context, tenantID, deptID, requesterID int, number string) *ent.Ticket {
+	t.Helper()
+	tk, err := client.Ticket.Create().
+		SetTitle("QA0387 ticket " + number).
+		SetDescription("SLA config inheritance regression").
+		SetPriority("high").
+		SetType("incident").
+		SetStatus("open").
+		SetTicketNumber(number).
+		SetTenantID(tenantID).
+		SetRequesterID(requesterID).
+		SetDepartmentID(deptID).
+		Save(ctx)
+	require.NoError(t, err)
+	return tk
+}
+
+func qa0387Config(t *testing.T, client *ent.Client, ctx context.Context, tenantID, deptID, teamID int, value map[string]interface{}, mode string) *ent.DomainConfig {
+	t.Helper()
+	row, err := client.DomainConfig.Create().
+		SetConfigType(SLAConfigType).
+		SetConfigKey("incident").
+		SetConfigValue(value).
+		SetInheritMode(mode).
+		SetTenantID(tenantID).
+		SetDepartmentID(deptID).
+		SetTeamID(teamID).
+		SetIsActive(true).
+		Save(ctx)
+	require.NoError(t, err)
+	return row
+}
+
+func qa0387Audit(t *testing.T, client *ent.Client, ctx context.Context, tenantID, ticketID int) map[string]interface{} {
+	t.Helper()
+	row, err := client.AuditLog.Query().
+		Where(
+			auditlog.TenantIDEQ(tenantID),
+			auditlog.ActionEQ("sla_config_evaluated"),
+			auditlog.ResourceEQ(fmt.Sprintf("ticket:%d", ticketID)),
+		).
+		Order(ent.Desc(auditlog.FieldID)).
+		First(ctx)
+	require.NoError(t, err, "必须写入 SLA 配置评估审计")
+	require.NotNil(t, row.RequestBody)
+	var body map[string]interface{}
+	require.NoError(t, json.Unmarshal([]byte(*row.RequestBody), &body))
+	return body
+}
+
+func qa0387Service(t *testing.T, client *ent.Client) *TicketSLAService {
+	t.Helper()
+	logger := zaptest.NewLogger(t).Sugar()
+	svc := NewTicketSLAService(client, logger)
+	svc.SetConfigResolver(NewConfigInheritanceService(client, logger))
+	svc.withNowFunc(func() time.Time { return time.Date(2026, 12, 22, 3, 0, 0, 0, time.UTC) })
+	return svc
+}
+
+func TestQA0387_SLAConfigInheritanceChainAndAudit(t *testing.T) {
+	client := enttest.Open(t, "sqlite3", testDSN())
+	defer client.Close()
+	ctx := context.Background()
+
+	tenant := qa0387Tenant(t, client, "chain")
+	deptA := qa0387Department(t, client, ctx, tenant.ID, "qa0387-a")
+	deptB := qa0387Department(t, client, ctx, tenant.ID, "qa0387-b")
+	userA := qa0387User(t, client, ctx, tenant.ID, deptA.ID, "a")
+	userB := qa0387User(t, client, ctx, tenant.ID, deptB.ID, "b")
+	ticketA := qa0387Ticket(t, client, ctx, tenant.ID, deptA.ID, userA.ID, "QA0387-CHAIN-A")
+	ticketB := qa0387Ticket(t, client, ctx, tenant.ID, deptB.ID, userB.ID, "QA0387-CHAIN-B")
+
+	globalRow := qa0387Config(t, client, ctx, 0, 0, 0, map[string]interface{}{
+		"response_time":   60,
+		"resolution_time": 480,
+		"business_hours":  map[string]interface{}{"is_24_7": true},
+	}, dto.InheritModeOverride)
+	tenantRow := qa0387Config(t, client, ctx, tenant.ID, 0, 0, map[string]interface{}{
+		"response_time": 30,
+	}, dto.InheritModeExtend)
+	deptRow := qa0387Config(t, client, ctx, tenant.ID, deptA.ID, 0, map[string]interface{}{
+		"response_time": 15,
+	}, dto.InheritModeExtend)
+	// 他租配置即使 ID 更大/值更激进，也不能参与本租计算或来源解释。
+	foreignTenant := qa0387Tenant(t, client, "foreign")
+	foreignRow := qa0387Config(t, client, ctx, foreignTenant.ID, 0, 0, map[string]interface{}{
+		"response_time": 1, "resolution_time": 1,
+	}, dto.InheritModeOverride)
+
+	svc := qa0387Service(t, client)
+	// 不可信调用方参数：即便传入他租部门/团队和错误定义 ID，也不能改变作用域。
+	resultA, err := svc.CalculateSLADeadlineForTicket(ctx, tenant.ID, ticketA.ID, 987654, 987654, 999999, "incident", "high")
+	require.NoError(t, err)
+	require.NotNil(t, resultA.ResponseDeadline)
+	require.NotNil(t, resultA.ResolutionDeadline)
+	assert.Equal(t, 15*time.Minute, resultA.ResponseDeadline.Sub(time.Date(2026, 12, 22, 3, 0, 0, 0, time.UTC)))
+	assert.Equal(t, 480*time.Minute, resultA.ResolutionDeadline.Sub(time.Date(2026, 12, 22, 3, 0, 0, 0, time.UTC)))
+	assert.True(t, resultA.BusinessHoursOnly, "global 配置的工作日历必须随继承生效")
+
+	auditA := qa0387Audit(t, client, ctx, tenant.ID, ticketA.ID)
+	assert.Equal(t, "applied", auditA["decision"])
+	assert.Equal(t, "department", auditA["sourceScope"])
+	assert.Equal(t, float64(deptRow.ID), auditA["sourceConfigId"])
+	assert.Equal(t, float64(deptRow.Version), auditA["sourceVersion"])
+	assert.Equal(t, false, auditA["inherited"])
+	assert.Contains(t, auditA["inheritancePath"], "global")
+	assert.Contains(t, auditA["inheritancePath"], "tenant")
+	assert.NotEqual(t, float64(foreignRow.ID), auditA["sourceConfigId"])
+
+	resultB, err := svc.CalculateSLADeadlineForTicket(ctx, tenant.ID, ticketB.ID, deptA.ID, 0, 0, "incident", "high")
+	require.NoError(t, err)
+	assert.Equal(t, 30*time.Minute, resultB.ResponseDeadline.Sub(time.Date(2026, 12, 22, 3, 0, 0, 0, time.UTC)),
+		"部门 A 的覆盖不得影响部门 B")
+	auditB := qa0387Audit(t, client, ctx, tenant.ID, ticketB.ID)
+	assert.Equal(t, "tenant", auditB["sourceScope"])
+	assert.Equal(t, float64(tenantRow.ID), auditB["sourceConfigId"])
+	assert.NotEqual(t, float64(globalRow.ID), auditB["sourceConfigId"])
+}
+
+func TestQA0387_SLAConfigRestoreInheritAndSnapshot(t *testing.T) {
+	client := enttest.Open(t, "sqlite3", testDSN())
+	defer client.Close()
+	ctx := context.Background()
+
+	tenant := qa0387Tenant(t, client, "restore")
+	dept := qa0387Department(t, client, ctx, tenant.ID, "qa0387-restore")
+	user := qa0387User(t, client, ctx, tenant.ID, dept.ID, "restore")
+	ticket := qa0387Ticket(t, client, ctx, tenant.ID, dept.ID, user.ID, "QA0387-RESTORE")
+	svc := qa0387Service(t, client)
+	configSvc := NewConfigInheritanceService(client, zaptest.NewLogger(t).Sugar())
+	fixed := time.Date(2026, 12, 22, 3, 0, 0, 0, time.UTC)
+
+	// 无配置：明确安全默认，而不是无限期 SLA。
+	result, err := svc.CalculateSLADeadlineForTicket(ctx, tenant.ID, ticket.ID, 0, 0, 0, "incident", "high")
+	require.NoError(t, err)
+	assert.Equal(t, 60*time.Minute, result.ResponseDeadline.Sub(fixed))
+	assert.Equal(t, 480*time.Minute, result.ResolutionDeadline.Sub(fixed))
+	audit := qa0387Audit(t, client, ctx, tenant.ID, ticket.ID)
+	assert.Equal(t, "default", audit["decision"])
+	assert.Equal(t, "default", audit["sourceScope"])
+
+	globalRow := qa0387Config(t, client, ctx, 0, 0, 0, map[string]interface{}{
+		"response_time": 90, "resolution_time": 600,
+	}, dto.InheritModeOverride)
+	tenantRow := qa0387Config(t, client, ctx, tenant.ID, 0, 0, map[string]interface{}{
+		"response_time": 20, "resolution_time": 120,
+	}, dto.InheritModeOverride)
+
+	result, err = svc.CalculateSLADeadlineForTicket(ctx, tenant.ID, ticket.ID, 0, 0, 0, "incident", "high")
+	require.NoError(t, err)
+	assert.Equal(t, 20*time.Minute, result.ResponseDeadline.Sub(fixed))
+	audit = qa0387Audit(t, client, ctx, tenant.ID, ticket.ID)
+	assert.Equal(t, float64(tenantRow.ID), audit["sourceConfigId"])
+
+	// 恢复继承：租户记录仍在，但不再提供字段，必须回落到全局配置。
+	require.NoError(t, configSvc.SetConfig(ctx, tenant.ID, 0, 0, SLAConfigType, "incident",
+		map[string]interface{}{"response_time": 20, "resolution_time": 120}, dto.InheritModeInherit, "恢复继承"))
+	result, err = svc.CalculateSLADeadlineForTicket(ctx, tenant.ID, ticket.ID, 0, 0, 0, "incident", "high")
+	require.NoError(t, err)
+	assert.Equal(t, 90*time.Minute, result.ResponseDeadline.Sub(fixed))
+	assert.Equal(t, 600*time.Minute, result.ResolutionDeadline.Sub(fixed))
+	audit = qa0387Audit(t, client, ctx, tenant.ID, ticket.ID)
+	assert.Equal(t, "global", audit["sourceScope"])
+	assert.Equal(t, float64(globalRow.ID), audit["sourceConfigId"])
+
+	// 快照策略：已落库的 sla_states 截止时间不随配置变更漂移，新工单才用新值。
+	store := sla.NewStore(client, svc.engine)
+	require.NoError(t, store.SaveDeadlines(ctx, tenant.ID, "ticket", ticket.ID, 0, result.ResponseDeadline, result.ResolutionDeadline))
+	before, err := store.GetState(ctx, tenant.ID, "ticket", ticket.ID)
+	require.NoError(t, err)
+	require.NotNil(t, before.ResponseDeadline)
+
+	require.NoError(t, client.DomainConfig.UpdateOneID(globalRow.ID).
+		SetConfigValue(map[string]interface{}{"response_time": 5, "resolution_time": 10}).
+		SetVersion(globalRow.Version+1).Exec(ctx))
+	newTicket := qa0387Ticket(t, client, ctx, tenant.ID, dept.ID, user.ID, "QA0387-RESTORE-NEW")
+	newResult, err := svc.CalculateSLADeadlineForTicket(ctx, tenant.ID, newTicket.ID, 0, 0, 0, "incident", "high")
+	require.NoError(t, err)
+	assert.Equal(t, 5*time.Minute, newResult.ResponseDeadline.Sub(fixed))
+
+	after, err := client.SLAState.Query().
+		Where(slastate.TenantIDEQ(tenant.ID), slastate.AggregateTypeEQ("ticket"), slastate.AggregateIDEQ(ticket.ID)).
+		Only(ctx)
+	require.NoError(t, err)
+	assert.True(t, before.ResponseDeadline.Equal(after.ResponseDeadline), "已有工单 SLA 采用落库快照")
+}
+
+type qa0387FailingResolver struct{ err error }
+
+func (r qa0387FailingResolver) GetEffectiveConfig(context.Context, int, int, int, string, string) (*dto.ResolvedConfig, error) {
+	return nil, r.err
+}
+
+func TestQA0387_SLAConfigFailureUsesFiniteSafeDefault(t *testing.T) {
+	client := enttest.Open(t, "sqlite3", testDSN())
+	defer client.Close()
+	ctx := context.Background()
+
+	tenant := qa0387Tenant(t, client, "failure")
+	dept := qa0387Department(t, client, ctx, tenant.ID, "qa0387-failure")
+	user := qa0387User(t, client, ctx, tenant.ID, dept.ID, "failure")
+	ticket := qa0387Ticket(t, client, ctx, tenant.ID, dept.ID, user.ID, "QA0387-FAILURE")
+	fixed := time.Date(2026, 12, 22, 3, 0, 0, 0, time.UTC)
+
+	svc := qa0387Service(t, client)
+	svc.SetConfigResolver(qa0387FailingResolver{err: errors.New("config db unavailable")})
+	result, err := svc.CalculateSLADeadlineForTicket(ctx, tenant.ID, ticket.ID, 0, 0, 0, "incident", "high")
+	require.NoError(t, err, "配置读取失败不得中断工单创建")
+	assert.Equal(t, 60*time.Minute, result.ResponseDeadline.Sub(fixed))
+	assert.Equal(t, 480*time.Minute, result.ResolutionDeadline.Sub(fixed))
+	audit := qa0387Audit(t, client, ctx, tenant.ID, ticket.ID)
+	assert.Equal(t, "config_read_error_fallback", audit["decision"])
+	assert.Equal(t, "config_read_error", audit["reason"])
+	assert.NotEmpty(t, audit["error"])
+
+	// 非法配置同样不得产生无限期 SLA。
+	svc = qa0387Service(t, client)
+	qa0387Config(t, client, ctx, tenant.ID, 0, 0, map[string]interface{}{
+		"response_time": "not-a-number", "resolution_time": 480,
+	}, dto.InheritModeOverride)
+	result, err = svc.CalculateSLADeadlineForTicket(ctx, tenant.ID, ticket.ID, 0, 0, 0, "incident", "high")
+	require.NoError(t, err)
+	assert.Equal(t, 60*time.Minute, result.ResponseDeadline.Sub(fixed))
+	audit = qa0387Audit(t, client, ctx, tenant.ID, ticket.ID)
+	assert.Equal(t, "invalid_config_fallback", audit["decision"])
+	assert.Equal(t, "default", audit["sourceScope"], "非法配置不得伪造来源")
+}
+
+func TestQA0387_TicketCreationConsumesSLAConfig(t *testing.T) {
+	client := enttest.Open(t, "sqlite3", testDSN())
+	defer client.Close()
+	ctx := context.Background()
+
+	tenant := qa0387Tenant(t, client, "creation")
+	dept := qa0387Department(t, client, ctx, tenant.ID, "qa0387-creation")
+	user := qa0387User(t, client, ctx, tenant.ID, dept.ID, "creation")
+	qa0387Config(t, client, ctx, 0, 0, 0, map[string]interface{}{
+		"response_time": 12, "resolution_time": 34,
+	}, dto.InheritModeOverride)
+	qa0387Config(t, client, ctx, tenant.ID, dept.ID, 0, map[string]interface{}{
+		"response_time": 7,
+	}, dto.InheritModeExtend)
+
+	logger := zaptest.NewLogger(t).Sugar()
+	approvalSvc := NewApprovalService(client, logger)
+	slaSvc := qa0387Service(t, client)
+	slaSvc.SetSLAStore(sla.NewStore(client, slaSvc.engine))
+	svc := NewTicketService(&TicketServiceConfig{
+		Repository:      ticketrepo.NewEntRepository(client, logger),
+		Client:          client,
+		Logger:          logger,
+		ApprovalService: approvalSvc,
+		SLAService:      slaSvc,
+	})
+
+	created, err := svc.CreateTicket(ctx, &dto.CreateTicketRequest{
+		Title:       "QA0387 配置继承工单",
+		Description: "验证创建链路消费 SLA 域配置",
+		Priority:    "high",
+		Type:        "incident",
+		RequesterID: user.ID,
+	}, tenant.ID)
+	require.NoError(t, err)
+	require.NotNil(t, created)
+
+	audit := qa0387Audit(t, client, ctx, tenant.ID, created.ID)
+	assert.Equal(t, "applied", audit["decision"])
+	assert.Equal(t, "department", audit["sourceScope"])
+	assert.Equal(t, "incident", audit["configKey"])
+	assert.NotEmpty(t, audit["sourceConfigId"])
+
+	stored := client.Ticket.GetX(ctx, created.ID)
+	assert.False(t, stored.SLAResponseDeadline.IsZero())
+	assert.False(t, stored.SLAResolutionDeadline.IsZero())
+	state, err := client.SLAState.Query().
+		Where(slastate.TenantIDEQ(tenant.ID), slastate.AggregateTypeEQ("ticket"), slastate.AggregateIDEQ(created.ID)).
+		Only(ctx)
+	require.NoError(t, err, "SLA 权威状态必须随工单创建落库")
+	assert.False(t, state.ResponseDeadline.IsZero())
+	assert.False(t, state.ResolutionDeadline.IsZero())
 }

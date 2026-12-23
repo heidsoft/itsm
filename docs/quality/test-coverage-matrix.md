@@ -192,3 +192,20 @@
 | 真实 PG 并发 / Playwright / 部署 | — | NOT_RUN（无 DSN 与部署授权；enttest SQLite + 真实 Service 方法入口覆盖业务闭环，不冒充 PG/E2E） |
 
 - 业务闭环载体：两条回归测试走真实 `ApprovalChainService.UpdateApprovalChain` / `DeleteApprovalChain`（生产装配使用的方法），断言的是「他租行不被本租请求改写/删除」这一安全不变量，非 mock service / 未接线 helper。
+
+## r166 执行记录（QA-0387 SLA 策略消费统一配置）
+
+> 隔离树 `.worktrees/r166-sla-config-closure`，基线 `origin/main@299a5e9ab`（QA-0386/0388 已合入）。
+
+| 判据 | 命令/口径 | 结果 |
+|:---|:---|:---:|
+| 域配置继承 + 审计 + 安全默认 | `go test ./internal/services -run TestQA0387 -count=1 -v` | PASS 4/4（全链继承、部门隔离、恢复继承/快照、失败安全、创建工单闭环；用例已并入既有 `ticket_sla_service_test.go`，不新增产品表面文件） |
+| 真实 PostgreSQL 并发/回滚/唯一约束 | `ITSM_QA0387_SLA_DSN=... go test ./integration -run TestQA0387 -count=1` | PASS（专用 PG 17 容器 `itsm_qa0387_test`；4 写 8 读并发、版本 CAS 无丢更新、事务回滚不可见、唯一索引拒绝重复、跨租不泄漏） |
+| 包级回归 | `go test ./internal/services ./service/sla ./integration -count=1` | PASS（184.088s / 2.665s / 1.112s） |
+| 静态门禁 | `bash scripts/static-gates/check-repo-go-quality.sh` | PASS（gofumpt v0.7.0 / vet / build 两模块；首跑漂移 1 文件已修） |
+| docs-gate | `CHANGELOG_BASE_REF=origin/main bash scripts/docs-gate/run-all.sh --strict` | PASS 9/9（C.6.4 首跑因新增测试文件 +1 失败，已并入既有测试文件后归零） |
+| Playwright E2E | — | NOT_RUN（本分支未构建部署栈；现有 :3001 栈来自其他分支且 proof 过期，不能作为本轮证据） |
+| P0-B Workflow 完整生命周期 | — | NOT_RUN（本轮范围收敛至 P0-A，未修改 BPMN 定义/任务/状态机） |
+| P0-C 工单与流程实例状态一致性 | — | NOT_RUN（未修改跨服务事务边界；仅验证 SLA 与工单落库一致性） |
+| P1-B 权限/Agent/撤销全矩阵 | — | PARTIAL（本轮覆盖租户/组织归属与跨租不可见；Agent 权限码与撤销行为未执行） |
+| 缺陷台账同步 | — | BLOCKED（`docs/quality/defect-backlog.md` 被活跃会话 r164 认领，未越界写入） |
