@@ -1019,11 +1019,17 @@ func (s *ConfigurationItemService) AddTagsToCI(ctx context.Context, ciID, tenant
 		return nil, fmt.Errorf("some tags not found or not belong to current tenant")
 	}
 
-	// 添加标签关联
+	// 添加标签关联。UPDATE 自带租户谓词：上面的 First 是读校验，不能代替写入
+	// 定位条件（UpdateOneID 只按主键，不加租户就会在谓词被放宽时变成跨租边注入）。
+	// 谓词落空时 ent 返回 NotFoundError，翻成与读校验同一个 not-found 口径。
 	err = s.client.ConfigurationItem.UpdateOneID(ciID).
+		Where(configurationitem.TenantIDEQ(tenantID)).
 		AddTagIDs(tagIDs...).
 		Exec(ctx)
 	if err != nil {
+		if ent.IsNotFound(err) {
+			return nil, fmt.Errorf("CI not found")
+		}
 		s.logger.Errorw("Failed to add tags to CI", "error", err, "ci_id", ciID, "tag_ids", tagIDs)
 		return nil, fmt.Errorf("failed to add tags: %w", err)
 	}
@@ -1064,11 +1070,16 @@ func (s *ConfigurationItemService) RemoveTagsFromCI(ctx context.Context, ciID, t
 		return nil, fmt.Errorf("failed to get CI: %w", err)
 	}
 
-	// 移除标签关联
+	// 移除标签关联。UPDATE 自带租户谓词（同 AddTagsToCI）：读校验不能代替写入
+	// 定位条件，谓词落空时按 not-found 口径返回。
 	err = s.client.ConfigurationItem.UpdateOneID(ciID).
+		Where(configurationitem.TenantIDEQ(tenantID)).
 		RemoveTagIDs(tagIDs...).
 		Exec(ctx)
 	if err != nil {
+		if ent.IsNotFound(err) {
+			return nil, fmt.Errorf("CI not found")
+		}
 		s.logger.Errorw("Failed to remove tags from CI", "error", err, "ci_id", ciID, "tag_ids", tagIDs)
 		return nil, fmt.Errorf("failed to remove tags: %w", err)
 	}

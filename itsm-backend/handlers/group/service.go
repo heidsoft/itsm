@@ -4,6 +4,7 @@ import (
 	"context"
 	"fmt"
 	"strings"
+	"time"
 
 	"itsm-backend/common"
 	"itsm-backend/dto"
@@ -105,7 +106,10 @@ func (s *GroupService) UpdateGroup(ctx context.Context, id int, req *dto.UpdateG
 		}
 	}
 
-	update := s.client.Group.UpdateOneID(id)
+	// 主键定位必须同时带租户谓词：上面的 Only 只是读校验，读与写之间
+	// 行归属可能变化（跨租重装 / 历史脏数据 / 并发写）。裸 UpdateOneID
+	// 会改写已迁到他租的组，形成「本租 200、他租数据被改」。
+	update := s.client.Group.UpdateOneID(id).Where(group.TenantIDEQ(tenantID))
 	if req.Name != "" {
 		update = update.SetName(req.Name)
 	}
@@ -115,6 +119,9 @@ func (s *GroupService) UpdateGroup(ctx context.Context, id int, req *dto.UpdateG
 
 	g, err := update.Save(ctx)
 	if err != nil {
+		if ent.IsNotFound(err) {
+			return nil, fmt.Errorf("组不存在或无权访问")
+		}
 		return nil, fmt.Errorf("更新组失败: %w", err)
 	}
 	return g, nil
@@ -138,9 +145,13 @@ func (s *GroupService) DeleteGroup(ctx context.Context, id, tenantID int) error 
 		return err
 	}
 
-	// 删除组（会自动清除关联）
-	err = s.client.Group.DeleteOneID(id).Exec(ctx)
+	// 删除组（会自动清除关联）。与 UpdateGroup 同口径：租户谓词钉在 DELETE 上，
+	// 防止读校验与写之间的归属变化让本租请求销毁他租组。
+	err = s.client.Group.DeleteOneID(id).Where(group.TenantIDEQ(tenantID)).Exec(ctx)
 	if err != nil {
+		if ent.IsNotFound(err) {
+			return fmt.Errorf("组不存在或无权访问")
+		}
 		return fmt.Errorf("删除组失败: %w", err)
 	}
 	return nil
@@ -226,11 +237,19 @@ func (s *GroupService) AddUserToGroup(ctx context.Context, groupID, userID, tena
 		return fmt.Errorf("用户不存在或无权访问: %w", err)
 	}
 
-	// 添加用户到组
+	// 添加用户到组。租户谓词钉在 UPDATE 上：Exist 只是读校验，读与写之间
+	// 组归属可能变化，裸 UpdateOneID 会把本租用户挂进他租组。
+	// 注意：ent 的纯边更新（无字段变更）会跳过 Where 谓词直接改边，因此必须
+	// 同时写 updated_at，让带租户谓词的 UPDATE 真实执行并在归属不符时 NotFound。
 	err = s.client.Group.UpdateOneID(groupID).
+		Where(group.TenantIDEQ(tenantID)).
+		SetUpdatedAt(time.Now()).
 		AddMembers(u).
 		Exec(ctx)
 	if err != nil {
+		if ent.IsNotFound(err) {
+			return fmt.Errorf("组不存在或无权访问")
+		}
 		return fmt.Errorf("添加用户到组失败: %w", err)
 	}
 	return nil
@@ -252,11 +271,18 @@ func (s *GroupService) RemoveUserFromGroup(ctx context.Context, groupID, userID,
 		return fmt.Errorf("组不存在或无权访问")
 	}
 
-	// 移除用户（使用ID直接移除）
+	// 移除用户（使用ID直接移除）。租户谓词钉在 UPDATE 上：Exist 只是读校验，
+	// 读与写之间组归属可能变化，裸 UpdateOneID 会改动他租组成员。
+	// 与 AddUserToGroup 同口径：写 updated_at 以强制带谓词的 UPDATE 执行。
 	err = s.client.Group.UpdateOneID(groupID).
+		Where(group.TenantIDEQ(tenantID)).
+		SetUpdatedAt(time.Now()).
 		RemoveMemberIDs(userID).
 		Exec(ctx)
 	if err != nil {
+		if ent.IsNotFound(err) {
+			return fmt.Errorf("组不存在或无权访问")
+		}
 		return fmt.Errorf("从组移除用户失败: %w", err)
 	}
 	return nil
