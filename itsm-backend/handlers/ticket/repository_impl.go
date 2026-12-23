@@ -571,6 +571,24 @@ func (r *EntRepository) CloseTicketWithTxHook(
 	return r.toDomain(updated), nil
 }
 
+// 升级必须改变优先级：接口契约写的是「升级到更高优先级/处理层级」，只翻状态会让
+// 服务台以为已经升了级、SLA 却仍按原优先级计时。critical 封顶后不再上抬，
+// 词表外的存量取值原样保留，避免升级凭空造出一个非法优先级。
+func escalatePriorityLadder(current string) string {
+	switch current {
+	case "low":
+		return "medium"
+	case "medium":
+		return "high"
+	case "high":
+		return "urgent"
+	case "urgent":
+		return "critical"
+	default:
+		return current
+	}
+}
+
 func (r *EntRepository) EscalateTicket(ctx context.Context, id int, reason string, tenantID int, escalatedBy int) (*Ticket, error) {
 	current, err := r.repo.GetByID(ctx, id, tenantID)
 	if err != nil {
@@ -578,6 +596,10 @@ func (r *EntRepository) EscalateTicket(ctx context.Context, id int, reason strin
 	}
 	escalated := ticket.StatusInProgress
 	params := &ticket.UpdateParams{Status: &escalated, Version: current.Version}
+	if next := escalatePriorityLadder(string(current.Priority)); next != string(current.Priority) {
+		priority := ticket.Priority(next)
+		params.Priority = &priority
+	}
 	t, err := r.repo.Update(ctx, id, params, tenantID)
 	if err != nil {
 		return nil, err
