@@ -264,3 +264,82 @@ func TestResolveTaskAssignmentApprovalPlanMissingLevelStaysUnassigned(t *testing
 	assert.Empty(t, assignment.assignee, "审批计划缺层级时不得回退到发起人")
 	assert.Equal(t, "no_approver_available", assignment.reason)
 }
+
+// QA-0405（P0）：未声明 itsm:taskPurpose 的节点（如 ticket_general_flow 的
+// Activity_Assign/Activity_Handle）不得把发起人写进自己的待办，否则违反职责分离，
+// 且管理员配置的 ticket_assignment_rules 会被 requester_id 抢先绕过。
+func TestResolveTaskAssignmentUndeclaredPurposeNeverFallsBackToRequester(t *testing.T) {
+	engine, ctx, client, tenantID, instance := newAssignmentTestEnv(t, "undeclared-no-self")
+	requester := newAssignmentUser(t, client, tenantID, "requester")
+	setAssignmentRequester(instance, requester)
+
+	assignment := engine.resolveTaskAssignment(ctx, client, instance, &BPMNUserTask{
+		ID: "Activity_Assign", Name: "任务分配",
+	})
+
+	assert.Equal(t, taskAssignmentUnassigned, assignment.state)
+	assert.Empty(t, assignment.assignee, "未声明用途的节点不得回落给发起人")
+	assert.Equal(t, "none", assignment.source)
+	assert.Equal(t, "requester_self_assignment_filtered", assignment.reason)
+}
+
+// QA-0405：业务层显式派单（assignee_id）必须优先于 requester_id，即使两者同时存在。
+func TestResolveTaskAssignmentExplicitAssigneeBeatsRequester(t *testing.T) {
+	engine, ctx, client, tenantID, instance := newAssignmentTestEnv(t, "assignee-beats-requester")
+	requester := newAssignmentUser(t, client, tenantID, "requester")
+	agent := newAssignmentUser(t, client, tenantID, "agent")
+	setAssignmentRequester(instance, requester)
+	instance.Variables["assignee_id"] = agent.ID
+
+	assignment := engine.resolveTaskAssignment(ctx, client, instance, &BPMNUserTask{
+		ID: "Activity_Handle", Name: "工单处理",
+	})
+
+	assert.Equal(t, taskAssignmentAssigned, assignment.state)
+	assert.Equal(t, strconv.Itoa(agent.ID), assignment.assignee)
+	assert.Equal(t, "assignee_id", assignment.source)
+}
+
+// QA-0405：租户配置的分派规则必须优先于 requester_id 兜底，否则规则静默失效。
+func TestResolveTaskAssignmentAssignmentRuleBeatsRequester(t *testing.T) {
+	engine, ctx, client, tenantID, instance := newAssignmentTestEnv(t, "rule-beats-requester")
+	requester := newAssignmentUser(t, client, tenantID, "requester")
+	agent := newAssignmentUser(t, client, tenantID, "rule-agent")
+	setAssignmentRequester(instance, requester)
+
+	_, err := client.TicketAssignmentRule.Create().
+		SetName("任务分配规则").
+		SetPriority(10).
+		SetConditions([]map[string]interface{}{
+			{"field": "task_name", "operator": "equals", "value": "任务分配"},
+		}).
+		SetActions(map[string]interface{}{"assignee_id": float64(agent.ID)}).
+		SetIsActive(true).
+		SetTenantID(tenantID).
+		Save(ctx)
+	require.NoError(t, err)
+
+	assignment := engine.resolveTaskAssignment(ctx, client, instance, &BPMNUserTask{
+		ID: "Activity_Assign", Name: "任务分配",
+	})
+
+	assert.Equal(t, taskAssignmentAssigned, assignment.state)
+	assert.Equal(t, strconv.Itoa(agent.ID), assignment.assignee)
+	assert.Equal(t, "assignment_rule", assignment.source)
+}
+
+// QA-0405：老模板未声明 taskPurpose 的审批节点须按节点语义推断为 approval，
+// 从而复用审批分支的发起人剔除，不得落回发起人；同时不误伤 change/release 业务桥接。
+func TestResolveTaskAssignmentInferredApprovalNodeNeverFallsBackToRequester(t *testing.T) {
+	engine, ctx, client, tenantID, instance := newAssignmentTestEnv(t, "inferred-approval")
+	requester := newAssignmentUser(t, client, tenantID, "requester")
+	setAssignmentRequester(instance, requester)
+
+	assignment := engine.resolveTaskAssignment(ctx, client, instance, &BPMNUserTask{
+		ID: "Activity_Approval", Name: "工单审批",
+	})
+
+	assert.Equal(t, taskAssignmentUnassigned, assignment.state)
+	assert.Empty(t, assignment.assignee)
+	assert.Equal(t, "no_approver_available", assignment.reason)
+}

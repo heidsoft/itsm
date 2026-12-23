@@ -853,6 +853,9 @@ func NewApplication() *Application {
 	// 审批策略在工单创建触发的 TriggerApproval 中消费统一域配置服务
 	// （configType=approval_workflow / configKey=工单类型 / approval_required）。
 	approvalService.SetConfigResolver(configInheritanceService)
+	// SLA 策略同样消费统一域配置服务（configType=sla_policy / configKey=工单类型），
+	// 继承链与审批共用单一 ConfigInheritanceService，不建平行 SLA 配置引擎。
+	ticketSLAService.SetConfigResolver(configInheritanceService)
 	bpmnProcessTriggerHandler := bpmnHandler.NewProcessTriggerHandler(processTriggerService, processBindingService, configInheritanceService)
 
 	// BPMN Dashboard Handler (监控仪表盘)

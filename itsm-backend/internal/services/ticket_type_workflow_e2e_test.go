@@ -24,7 +24,7 @@ const ticketTypeWorkflowE2E = `<?xml version="1.0" encoding="UTF-8"?>
 <bpmn:definitions xmlns:bpmn="http://www.omg.org/spec/BPMN/20100524/MODEL" targetNamespace="http://bpmn.io/schema/bpmn">
   <bpmn:process id="ticket_type_e2e" name="Ticket Type E2E" isExecutable="true">
     <bpmn:startEvent id="start" name="Start"/>
-    <bpmn:userTask id="handle" name="Handle Ticket"/>
+    <bpmn:userTask id="handle" name="Handle Ticket" taskPurpose="work"/>
     <bpmn:endEvent id="end" name="End"/>
     <bpmn:sequenceFlow id="flow_start" sourceRef="start" targetRef="handle"/>
     <bpmn:sequenceFlow id="flow_end" sourceRef="handle" targetRef="end"/>

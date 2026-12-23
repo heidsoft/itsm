@@ -57,6 +57,7 @@ on:
       - 'itsm-backend/handlers/skill/**'
       - 'itsm-backend/pkg/seeder/**'
       - 'itsm-backend/service/bpmn/**'
+      - 'itsm-backend/integration/**'
       - '.github/workflows/pg-integration-guard.yml'
   pull_request:
     paths:
@@ -72,6 +73,7 @@ on:
       - 'itsm-backend/handlers/skill/**'
       - 'itsm-backend/pkg/seeder/**'
       - 'itsm-backend/service/bpmn/**'
+      - 'itsm-backend/integration/**'
       - '.github/workflows/pg-integration-guard.yml'
   workflow_dispatch:
 
@@ -105,6 +107,8 @@ jobs:
       ITSM_BPMN_ACTOR_USERNAME_DSN: 'postgres://postgres:postgres@127.0.0.1:5432/itsm_init_test_actor_username?sslmode=disable'
       ITSM_BPMN_TASK_AUTH_DSN: 'postgres://postgres:postgres@127.0.0.1:5432/itsm_init_test_bpmn_task_auth?sslmode=disable'
       ITSM_ON_CALL_ACK_DSN: 'postgres://postgres:postgres@127.0.0.1:5432/itsm_init_test_on_call_ack?sslmode=disable'
+      # QA-0386：域配置字段级来源解释 + 审批策略消费闭环（真实 PG）。
+      ITSM_QA0386_CONFIG_DSN: 'postgres://postgres:postgres@127.0.0.1:5432/itsm_init_test_config_inherit?sslmode=disable'
     steps:
       - name: Checkout
         uses: actions/checkout@v7
@@ -157,7 +161,8 @@ jobs:
             itsm_init_test_bpmn_sr_idem \
             itsm_init_test_actor_username \
             itsm_init_test_bpmn_task_auth \
-            itsm_init_test_on_call_ack; do
+            itsm_init_test_on_call_ack \
+            itsm_init_test_config_inherit; do
             docker exec pg-integration-guard-pg psql -U postgres -d postgres \
               -c "CREATE DATABASE ${db};" >/dev/null
             docker exec pg-integration-guard-pg psql -U postgres -d "${db}" -Atc "SELECT 1;" >/dev/null
@@ -198,6 +203,11 @@ jobs:
           # 迁移（不进 ent schema），因此守卫自带建表逻辑。
           go test ./handlers/on_call/ -count=1 -timeout 10m -v \
             -run 'TestAckStatusMachine|TestAckRepository_Postgres|TestAckService_Postgres|TestAckConcurrentDecide_Postgres|TestAckAuditSink_Postgres|TestAckDispatcher_Postgres'
+          # 域配置字段级来源解释与审批策略真实消费闭环（QA-0386）：
+          # global→tenant→department→team 字段来源、真实 TicketService 创建
+          # 工单消费有效配置、跨租作用域拒绝、并发 CAS 不丢版本。
+          go test ./integration/ -count=1 -timeout 10m -v \
+            -run 'TestQA0386_'
 
       - name: Run seeder guards
         working-directory: itsm-backend
@@ -247,9 +257,9 @@ jobs:
             "./migration/ ./database/ ./internal/initialization/" \
             "./handlers/skill/ ./handlers/incident/ ./handlers/service_request/" \
             "./handlers/learning/ ./internal/services/ ./service/bpmn/" \
-            "./handlers/on_call/"; do
+            "./handlers/on_call/ ./integration/"; do
             go test $batch -count=1 -timeout 20m -v \
-              -run 'TestDuplicateIndexPairs|TestEnsureIndexConvergence|TestApplyMigration_EmbeddedTxControl|TestInitializationTestDatabaseGuard|TestPostgresSQLStore|TestPostgresEngine|TestUpsertDefinition_PostgreSQLDialect|TestPostgres_Pool1_IncidentCreateBindsSLAWithoutDeadlock|TestPostgres_PoolSaturation_ConcurrentIncidentCreatesDoNotExhaustPool|TestPostgres_IdempotencyUniqueConstraint|TestPGIntegration|TestTwoTenantWorkerActions_Postgres|TestTwoTenantApprovalActions_Postgres|TestTwoTenantReadsAndLists_Postgres|TestCITicketLinkTenantPostgres|TestTicketWorkflowResolve|TestPostgresBPMNSRCreateReplayIdempotent|TestTaskActorUsernameCollision_Postgres|TestTaskObjectAuth_TenantScope_Postgres|TestAckStatusMachine|TestAckRepository_Postgres|TestAckService_Postgres|TestAckConcurrentDecide_Postgres|TestAckAuditSink_Postgres|TestAckDispatcher_Postgres' \
+              -run 'TestDuplicateIndexPairs|TestEnsureIndexConvergence|TestApplyMigration_EmbeddedTxControl|TestInitializationTestDatabaseGuard|TestPostgresSQLStore|TestPostgresEngine|TestUpsertDefinition_PostgreSQLDialect|TestPostgres_Pool1_IncidentCreateBindsSLAWithoutDeadlock|TestPostgres_PoolSaturation_ConcurrentIncidentCreatesDoNotExhaustPool|TestPostgres_IdempotencyUniqueConstraint|TestPGIntegration|TestTwoTenantWorkerActions_Postgres|TestTwoTenantApprovalActions_Postgres|TestTwoTenantReadsAndLists_Postgres|TestCITicketLinkTenantPostgres|TestTicketWorkflowResolve|TestPostgresBPMNSRCreateReplayIdempotent|TestTaskActorUsernameCollision_Postgres|TestTaskObjectAuth_TenantScope_Postgres|TestAckStatusMachine|TestAckRepository_Postgres|TestAckService_Postgres|TestAckConcurrentDecide_Postgres|TestAckAuditSink_Postgres|TestAckDispatcher_Postgres|TestQA0386_' \
               2>&1 | tee -a "$output_file" || true
           done
           grep -E '^(--- (PASS|FAIL|SKIP)|ok|FAIL|PASS)' "$output_file" | head -80

@@ -1,0 +1,10 @@
+kind: Fixed
+body: 工单升级现在会按 low→medium→high→urgent→critical 提升一档优先级（critical 保持不变），此前 /tickets/:id/escalate 只改状态、不动优先级
+time: 2026-12-22T23:00:44.52738+08:00
+custom:
+    Breaking: "false"
+    Domain: ticket
+    ID: cl-20261222-73ac2477
+    PR: '#397'
+    QA: N/A
+    Upgrade: ""

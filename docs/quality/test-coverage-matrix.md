@@ -19,6 +19,24 @@
 | 静态门禁 | `bash scripts/static-gates/check-repo-go-quality.sh` | PASS（gofumpt v0.7.0 / vet / build 两模块） |
 | 判据口径 | 真实 ent + enttest SQLite 内存库（`_fk=1`），两租户 + A 租用户 + A 租组；ent Query 拦截器在读与写之间迁组，确定性复现 TOCTOU | 未执行 Playwright / 真实 PG 并发 / 场景 A–G（无隔离栈授权） |
 
+## r167 执行记录（QA-0388 Workflow 节点分配规则事务作用域）
+
+> 隔离树 `.worktrees/r167-workflow-ticket-closure`，基线 `origin/main@299a5e9ab`（未合并、未部署）；零 schema / 迁移 / 路由 / 权限码 / API 契约 / 前端变更，零新增 `internal/services` 生产文件。
+
+| 判据 | 命令/口径 | 结果 |
+|:---|:---|:---:|
+| 判别用例（修复前） | `go test ./internal/services -run '^TestQa0388CompleteTaskUsesTxClientForAssignmentRule$' -count=1 -v` | FAIL（3.08s，`查询分配规则失败: context deadline exceeded`，`创建用户任务失败: context deadline exceeded`） |
+| 判别用例（修复后） | 同命令 | PASS（0.06s；下一节点 assignee=200，assignmentSource=assignment_rule） |
+| 反向注入 | 把 `getAssigneeFromDBRules` 的 `txc.TicketAssignmentRule.Query()` 改回 `e.client...`（可编译，`MATCH_COUNT=1`） | 同用例 FAIL（精确红：3s deadline）；`cp`+`cmp` vs FIXED 恢复 BYTE_IDENTICAL |
+| 真实 PostgreSQL 17 | `ITSM_BPMN_ASSIGNEE_DSN=... go test ./internal/services -run '^TestQa0388PostgresCompleteTaskUsesTxClientForAssignmentRule$' -count=1 -v` | PASS（2.80s；专用隔离库 `itsm_r167_test`，池容量=1，下一节点 assignee=200；无 DSN 时 SKIP，绝不用 SQLite 冒充） |
+| 包级回归 | `go test ./internal/services -count=1` | PASS（154.205s，EXIT=0） |
+| 编译与静态检查 | `go build ./... && go vet ./...`；`bash scripts/static-gates/check-repo-go-quality.sh` | PASS（13m21s，无输出）；repo-go-gate PASS（gofumpt v0.7.0 / vet / build 两模块） |
+| 产品门禁 | `bash scripts/parallel/gate-at-head.sh --drift` | PASS（判定行一致，C.6.4 棘轮不变：shared_services=388 / handlers_dirs=71 / frontend_pages=173） |
+| docs-gate | `CHANGIE_BIN=... CHANGELOG_BASE_REF=origin/main bash scripts/docs-gate/run-all.sh --strict` | PASS 9/9（修正分片 ID 格式后；CHANGELOG 生成 sha256 `b5845bd974746d2e…`） |
+| Playwright / 部署 | — | NOT_RUN/BLOCKED（本轮为后端事务边界修复，零前端/路由变更；未取得部署与浏览器验收授权，不复用其他分支过期证据） |
+
+- 业务闭环载体：`TestQa0388PostgresCompleteTaskUsesTxClientForAssignmentRule` 走真实 `CustomProcessEngine.CompleteTask` 生产入口，在事务内推进两节点流程并断言下一节点分配结果，非 mock service / 未接线 helper。
+
 ## QA-0377 自动化规则创建人（PR #362）
 
 在 itsm-backend 下运行 `go test ./internal/services ./handlers/automation_rule -run '^Test(AutomationRuleCreatorTenantScope|CreateAutomationRuleTenantScope)$' -count=1 -v`。
@@ -192,3 +210,35 @@
 | 真实 PG 并发 / Playwright / 部署 | — | NOT_RUN（无 DSN 与部署授权；enttest SQLite + 真实 Service 方法入口覆盖业务闭环，不冒充 PG/E2E） |
 
 - 业务闭环载体：两条回归测试走真实 `ApprovalChainService.UpdateApprovalChain` / `DeleteApprovalChain`（生产装配使用的方法），断言的是「他租行不被本租请求改写/删除」这一安全不变量，非 mock service / 未接线 helper。
+
+## r166 执行记录（QA-0387 SLA 策略消费统一配置）
+
+> 隔离树 `.worktrees/r166-sla-config-closure`，基线 `origin/main@299a5e9ab`（QA-0386/0388 已合入）。
+
+| 判据 | 命令/口径 | 结果 |
+|:---|:---|:---:|
+| 域配置继承 + 审计 + 安全默认 | `go test ./internal/services -run TestQA0387 -count=1 -v` | PASS 4/4（全链继承、部门隔离、恢复继承/快照、失败安全、创建工单闭环；用例已并入既有 `ticket_sla_service_test.go`，不新增产品表面文件） |
+| 真实 PostgreSQL 并发/回滚/唯一约束 | `ITSM_QA0387_SLA_DSN=... go test ./integration -run TestQA0387 -count=1` | PASS（专用 PG 17 容器 `itsm_qa0387_test`；4 写 8 读并发、版本 CAS 无丢更新、事务回滚不可见、唯一索引拒绝重复、跨租不泄漏） |
+| 包级回归 | `go test ./internal/services ./service/sla ./integration -count=1` | PASS（184.088s / 2.665s / 1.112s） |
+| 静态门禁 | `bash scripts/static-gates/check-repo-go-quality.sh` | PASS（gofumpt v0.7.0 / vet / build 两模块；首跑漂移 1 文件已修） |
+| docs-gate | `CHANGELOG_BASE_REF=origin/main bash scripts/docs-gate/run-all.sh --strict` | PASS 9/9（C.6.4 首跑因新增测试文件 +1 失败，已并入既有测试文件后归零） |
+| Playwright E2E | — | NOT_RUN（本分支未构建部署栈；现有 :3001 栈来自其他分支且 proof 过期，不能作为本轮证据） |
+| P0-B Workflow 完整生命周期 | — | NOT_RUN（本轮范围收敛至 P0-A，未修改 BPMN 定义/任务/状态机） |
+| P0-C 工单与流程实例状态一致性 | — | NOT_RUN（未修改跨服务事务边界；仅验证 SLA 与工单落库一致性） |
+| P1-B 权限/Agent/撤销全矩阵 | — | PARTIAL（本轮覆盖租户/组织归属与跨租不可见；Agent 权限码与撤销行为未执行） |
+| 缺陷台账同步 | — | BLOCKED（`docs/quality/defect-backlog.md` 被活跃会话 r164 认领，未越界写入） |
+
+## r168 执行记录（QA-0386 真实 PostgreSQL 配置继承审批闭环验收）
+
+> 隔离树 `.worktrees/r168-qa0386-pg-closure`，基线 `origin/main@299a5e9ab`（#386 已合入）；零生产代码/schema/迁移/路由/权限码/API/前端变更；新增测试位于 `itsm-backend/integration/`，不增加 `internal/services` 文件数（C.6.4 / L.1 不变）。
+
+| 判据 | 命令/口径 | 结果 |
+|:---|:---|:---:|
+| 字段级来源解释（真实 PG） | `ITSM_QA0386_CONFIG_DSN=... go test ./integration/ -run 'TestQA0386_' -count=1 -v` | PASS 3/3（字段来源链 0.79s / 审批闭环 0.95s / 并发版本 0.72s） |
+| 反向注入 A（去掉版本 CAS） | `VersionEQ(existing.Version)` → `VersionGTE(0)`，可编译 | 仅并发用例 FAIL（版本期望 4 实际 3；期望 8 实际 5）；`cp`+`cmp` 恢复 BYTE_IDENTICAL |
+| 反向注入 B（去掉跳过审批判定） | `if !required {` → `if !required && false {` | 仅审批闭环 FAIL（`skip_by_config` vs `require_by_config`）；`cp`+`cmp` 恢复 BYTE_IDENTICAL |
+| 包级回归 | `go test ./integration/ ./handlers/bpmn ./internal/layering -count=1`；`go test ./internal/services/ -count=1` | PASS（4.934s / 4.560s / 4.212s）；services 见执行记录 |
+| 静态门禁 | `go build ./...`、`go vet ./integration/`、pinned gofumpt v0.7.0、`scripts/static-gates/check-repo-go-quality.sh` | 见执行记录 |
+| 文档/产品门禁 | `DOCS_GATE_ARGS=--strict make docs-gate`、`bash scripts/parallel/gate-at-head.sh` | 见执行记录 |
+| CI 接线 | `.github/workflows/pg-integration-guard.yml` | 新增 `ITSM_QA0386_CONFIG_DSN` / `itsm_init_test_config_inherit` / `go test ./integration/ -run 'TestQA0386_'` 并纳入 SKIP 统计 |
+| Playwright E2E / 部署 | — | NOT_RUN（无部署授权与前端变更，不伪造 E2E） |

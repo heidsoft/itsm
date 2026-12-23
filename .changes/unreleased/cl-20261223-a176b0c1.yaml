@@ -1,0 +1,11 @@
+kind: Fixed
+body: |-
+    修复 BPMN 首个待办错误归属工单提交人的 P0 职责分离缺陷：resolveTaskAssignment 过去把 requester_id/triggered_by 排在显式派单与租户分配规则之前，且 normalizeTaskPurpose("") 默认按 work 处理，导致 21 个内置模板中的 20 个未声明用途节点（含 ticket_general_flow 的任务分配与工单审批）把发起人写成自己的待办，服务台队列为空、管理员配置的分配规则静默失效、审批节点可自批。现按「显式派单 assignee_id → 租户分派规则 → 仅显式声明 taskPurpose 时才允许发起人兜底」重排，未声明用途节点留待指派并记录 requester_self_assignment_filtered；审批节点用途与业务桥接共用 inferredTaskPurposeFromNode 判据；接受/分配工单时同事务 CAS 同步写入 assignee_id 与 requester_id。零 schema/迁移/路由/权限码/API 契约/前端变更。
+time: 2026-12-23T12:30:00+08:00
+custom:
+    Breaking: "false"
+    Domain: "workflow"
+    ID: "cl-20261223-a176b0c1"
+    PR: "#401"
+    QA: "QA-0405"
+    Upgrade: ""

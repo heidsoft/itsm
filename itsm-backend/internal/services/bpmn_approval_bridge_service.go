@@ -93,7 +93,13 @@ func inferredTaskPurpose(task *ent.ProcessTask) string {
 			return purpose
 		}
 	}
-	haystack := strings.ToLower(task.TaskDefinitionKey + " " + task.TaskName)
+	return inferredTaskPurposeFromNode(task.TaskDefinitionKey, task.TaskName)
+}
+
+// inferredTaskPurposeFromNode 是按节点 ID / 名称推断用途的唯一判据，
+// 供业务桥接与引擎分派共用，避免两处语义漂移（QA-0405）。
+func inferredTaskPurposeFromNode(taskDefinitionKey, taskName string) string {
+	haystack := strings.ToLower(taskDefinitionKey + " " + taskName)
 	workMarkers := []string{
 		"assessment", "review", "schedule", "implement", "verify", "close", "fulfill", "submit", "execute",
 		"评估", "评审", "排期", "实施", "验证", "关闭", "履行", "提交", "执行",

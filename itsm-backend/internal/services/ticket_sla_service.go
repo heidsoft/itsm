@@ -2,6 +2,8 @@ package service
 
 import (
 	"context"
+	"encoding/json"
+	"errors"
 	"fmt"
 	"strconv"
 	"strings"
@@ -13,10 +15,45 @@ import (
 	"itsm-backend/ent/sladefinition"
 	"itsm-backend/ent/slastate"
 	"itsm-backend/ent/ticket"
+	"itsm-backend/ent/user"
 	"itsm-backend/service/sla"
 
 	"go.uber.org/zap"
 )
+
+// QA-0387：SLA 策略接入统一域配置服务。
+// 不新建 SLA 配置引擎：继承解析复用 ConfigInheritanceService，截止时间计算复用 service/sla.Engine。
+const (
+	SLAConfigType          = "sla_policy"
+	slaResponseTimeField   = "response_time"
+	slaResolutionTimeField = "resolution_time"
+	slaBusinessHoursField  = "business_hours"
+	defaultSLAResponseTime = 60           // 分钟：配置缺失/异常时的安全默认
+	defaultSLAResolution   = 480          // 分钟：配置缺失/异常时的安全默认
+	maxSLAConfigMinutes    = 30 * 24 * 60 // 防止脏配置产生无限期 SLA
+)
+
+type slaConfigDecision string
+
+const (
+	slaConfigApplied   slaConfigDecision = "applied"
+	slaConfigDefault   slaConfigDecision = "default"
+	slaConfigReadError slaConfigDecision = "config_read_error_fallback"
+	slaConfigInvalid   slaConfigDecision = "invalid_config_fallback"
+)
+
+// slaConfigPolicyResult 是 SLA 域配置评估的内部结果；对外只暴露截止时间，
+// 来源/版本/继承路径写入审计日志，避免扩大既有 DTO/API 契约。
+type slaConfigPolicyResult struct {
+	Decision       slaConfigDecision
+	Reason         string
+	ResponseTime   int
+	ResolutionTime int
+	BusinessHours  map[string]interface{}
+	Field          *dto.ConfigFieldSource
+	Resolved       *dto.ResolvedConfig
+	Err            error
+}
 
 // TicketSLAServiceInterface 工单SLA服务接口
 type TicketSLAServiceInterface interface {
@@ -65,19 +102,32 @@ type TicketStats struct {
 
 // TicketSLAService 工单SLA服务
 type TicketSLAService struct {
-	client   *ent.Client
-	logger   *zap.SugaredLogger
-	nowFunc  func() time.Time
-	slaStore *sla.Store
+	client         *ent.Client
+	logger         *zap.SugaredLogger
+	nowFunc        func() time.Time
+	slaStore       *sla.Store
+	configResolver EffectiveConfigResolver
+	engine         *sla.Engine
 }
 
 // NewTicketSLAService 创建工单SLA服务
 func NewTicketSLAService(client *ent.Client, logger *zap.SugaredLogger) *TicketSLAService {
+	// 与统一 SLA 引擎共用一套工作日历算法；租户时区解析与 timer_cron 同口径。
+	engine := sla.NewEngine(func(ctx context.Context, tenantID int) *time.Location {
+		return LoadTenantLocation(ctx, client, tenantID)
+	})
 	return &TicketSLAService{
 		client:  client,
 		logger:  logger,
 		nowFunc: time.Now,
+		engine:  engine,
 	}
+}
+
+// SetConfigResolver 注入统一域配置服务，使 SLA 策略在运行时走 global → tenant →
+// department → team 的继承解析。未注入时保持既有 SLA 定义/内置默认行为。
+func (s *TicketSLAService) SetConfigResolver(resolver EffectiveConfigResolver) {
+	s.configResolver = resolver
 }
 
 // SetSLAStore 注入统一 SLA 持久化 store（双写阶段）。
@@ -655,8 +705,290 @@ func addBusinessMinutes(start time.Time, minutes int, cfg businessHoursConfig) t
 	return cursor
 }
 
-// CalculateSLADeadlineFromRequest 根据请求参数计算SLA截止时间（包含SLADefinitionID）
+// CalculateSLADeadlineForTicket 在工单生命周期中计算 SLA 截止时间。
+// 组织作用域仅从已认证租户 + 库内工单归属解析；departmentID/teamID 入参仅为
+// 兼容旧调用签名，刻意不信任外部传入值（QA-0386/0387 同一安全口径）。
+func (s *TicketSLAService) CalculateSLADeadlineForTicket(
+	ctx context.Context, tenantID, ticketID, departmentID, teamID, definitionID int,
+	ticketType, priority string,
+) (*SLADeadlineResult, error) {
+	_ = departmentID
+	_ = teamID
+	return s.calculateSLADeadline(ctx, tenantID, ticketID, definitionID, ticketType, priority)
+}
+
+// CalculateSLADeadlineFromRequest 保持旧调用方兼容，同时让 incident/problem/
+// service_request 等入口也消费统一域配置（作用域只有认证租户，没有组织上下文）。
 func (s *TicketSLAService) CalculateSLADeadlineFromRequest(ctx context.Context, tenantID int, ticketType, priority string) (*SLADeadlineResult, error) {
+	return s.calculateSLADeadline(ctx, tenantID, 0, 0, ticketType, priority)
+}
+
+// CalculateSLADeadlineByDefinition 保持旧调用方兼容；若域配置命中则优先于绑定定义。
+func (s *TicketSLAService) CalculateSLADeadlineByDefinition(ctx context.Context, tenantID, definitionID int) (*SLADeadlineResult, error) {
+	return s.calculateSLADeadline(ctx, tenantID, 0, definitionID, "", "")
+}
+
+func (s *TicketSLAService) calculateSLADeadline(
+	ctx context.Context, tenantID, ticketID, definitionID int, ticketType, priority string,
+) (*SLADeadlineResult, error) {
+	configKey := normalizeSLAServiceType(ticketType)
+	if definitionID > 0 && configKey == "" {
+		def, err := s.client.SLADefinition.Query().
+			Where(sladefinition.IDEQ(definitionID), sladefinition.TenantIDEQ(tenantID), sladefinition.IsActiveEQ(true)).
+			Only(ctx)
+		if err == nil {
+			configKey = normalizeSLAServiceType(def.ServiceType)
+		}
+	}
+
+	policy := s.resolveSLAConfigPolicy(ctx, tenantID, ticketID, configKey)
+	var result *SLADeadlineResult
+	var err error
+	switch policy.Decision {
+	case slaConfigApplied:
+		now := s.nowFunc()
+		computed := s.engine.ComputeDeadlines(ctx, sla.ComputeInput{
+			TenantID:       tenantID,
+			ResponseTime:   policy.ResponseTime,
+			ResolutionTime: policy.ResolutionTime,
+			BusinessHours:  policy.BusinessHours,
+			StartTime:      now,
+		})
+		result = &SLADeadlineResult{
+			ResponseDeadline:   computed.ResponseDeadline,
+			ResolutionDeadline: computed.ResolutionDeadline,
+			BusinessHoursOnly:  len(policy.BusinessHours) > 0,
+		}
+	case slaConfigReadError, slaConfigInvalid:
+		// 明确的安全策略：有限的自然时间默认值，绝不产生无限期 SLA，也不读跨租配置。
+		now := s.nowFunc()
+		result = &SLADeadlineResult{
+			ResponseDeadline:   toPointer(now.Add(time.Duration(defaultSLAResponseTime) * time.Minute)),
+			ResolutionDeadline: toPointer(now.Add(time.Duration(defaultSLAResolution) * time.Minute)),
+		}
+	default:
+		if definitionID > 0 {
+			result, err = s.legacySLADeadlineByDefinition(ctx, tenantID, definitionID)
+		} else {
+			result, err = s.legacySLADeadlineFromRequest(ctx, tenantID, ticketType, priority)
+		}
+	}
+	if err != nil {
+		return nil, err
+	}
+	s.recordSLAConfigAudit(ctx, tenantID, ticketID, configKey, policy, result)
+	return result, nil
+}
+
+func normalizeSLAServiceType(ticketType string) string {
+	switch strings.ToLower(strings.TrimSpace(ticketType)) {
+	case "incident", "service_request", "change", "problem":
+		return strings.ToLower(strings.TrimSpace(ticketType))
+	case "":
+		return ""
+	default:
+		return "incident"
+	}
+}
+
+// trustedSLAScope 只取库内同租户工单的部门归属。当前数据模型没有可信的工单
+// team_id / 用户 team_id，因此 teamID 恒为 0，不为配置预览伪造团队作用域。
+func (s *TicketSLAService) trustedSLAScope(ctx context.Context, tenantID, ticketID int) (departmentID, teamID int) {
+	if s == nil || s.client == nil || tenantID <= 0 || ticketID <= 0 {
+		return 0, 0
+	}
+	t, err := s.client.Ticket.Query().
+		Where(ticket.IDEQ(ticketID), ticket.TenantIDEQ(tenantID), ticket.DeletedAtIsNil()).
+		Only(ctx)
+	if err != nil {
+		return 0, 0
+	}
+	if t.DepartmentID != 0 {
+		return t.DepartmentID, 0
+	}
+	// 工单未显式带部门时，取同租户申请人在库内的部门归属；不信任外部参数。
+	if t.RequesterID <= 0 {
+		return 0, 0
+	}
+	u, err := s.client.User.Query().
+		Where(user.IDEQ(t.RequesterID), user.TenantIDEQ(tenantID)).
+		Only(ctx)
+	if err != nil || u.DepartmentID == 0 {
+		return 0, 0
+	}
+	return u.DepartmentID, 0
+}
+
+func slaConfigMinutes(raw interface{}) (int, bool) {
+	switch v := raw.(type) {
+	case int:
+		return v, true
+	case int64:
+		return int(v), true
+	case float64:
+		return int(v), v == float64(int(v))
+	case json.Number:
+		n, err := v.Int64()
+		return int(n), err == nil
+	case string:
+		n, err := strconv.Atoi(strings.TrimSpace(v))
+		return n, err == nil
+	default:
+		return 0, false
+	}
+}
+
+// slaFieldValue 优先使用字段级来源解释；兼容未提供 FieldSources 的自定义 resolver
+// （此时不伪造来源 ID/版本，只消费最终值）。
+func slaFieldValue(resolved *dto.ResolvedConfig, name string) (interface{}, *dto.ConfigFieldSource) {
+	if field, ok := resolved.FieldSources[name]; ok {
+		return field.Value, &field
+	}
+	if raw, ok := resolved.Value[name]; ok {
+		return raw, nil
+	}
+	return nil, nil
+}
+
+func (s *TicketSLAService) resolveSLAConfigPolicy(
+	ctx context.Context, tenantID, ticketID int, configKey string,
+) slaConfigPolicyResult {
+	if s == nil || s.configResolver == nil {
+		return slaConfigPolicyResult{Decision: slaConfigDefault, Reason: "config_resolver_not_wired"}
+	}
+	if tenantID <= 0 {
+		return slaConfigPolicyResult{Decision: slaConfigDefault, Reason: "missing_tenant_context"}
+	}
+	if configKey == "" {
+		return slaConfigPolicyResult{Decision: slaConfigDefault, Reason: "missing_ticket_type"}
+	}
+	departmentID, teamID := s.trustedSLAScope(ctx, tenantID, ticketID)
+	resolved, err := s.configResolver.GetEffectiveConfig(ctx, tenantID, departmentID, teamID, SLAConfigType, configKey)
+	if err != nil {
+		if errors.Is(err, dto.ErrConfigNotFound) {
+			return slaConfigPolicyResult{Decision: slaConfigDefault, Reason: "no_config_matched"}
+		}
+		return slaConfigPolicyResult{Decision: slaConfigReadError, Reason: "config_read_error", Err: err}
+	}
+	if resolved == nil {
+		return slaConfigPolicyResult{Decision: slaConfigDefault, Reason: "no_config_matched"}
+	}
+
+	respRaw, respField := slaFieldValue(resolved, slaResponseTimeField)
+	resRaw, resField := slaFieldValue(resolved, slaResolutionTimeField)
+	bhRaw, bhField := slaFieldValue(resolved, slaBusinessHoursField)
+	resp, respOK := slaConfigMinutes(respRaw)
+	res, resOK := slaConfigMinutes(resRaw)
+	if !respOK || !resOK || resp <= 0 || res <= 0 || resp > maxSLAConfigMinutes || res > maxSLAConfigMinutes {
+		return slaConfigPolicyResult{Decision: slaConfigInvalid, Reason: "sla_minutes_invalid", Resolved: resolved}
+	}
+	var businessHours map[string]interface{}
+	if bhRaw != nil {
+		parsed, ok := bhRaw.(map[string]interface{})
+		if !ok {
+			return slaConfigPolicyResult{Decision: slaConfigInvalid, Reason: "business_hours_not_object", Resolved: resolved}
+		}
+		businessHours = parsed
+	}
+
+	field := respField
+	if field == nil {
+		field = resField
+	}
+	if field == nil {
+		field = bhField
+	}
+	if field == nil {
+		sourceScope := scopeKind(resolved.Source)
+		field = &dto.ConfigFieldSource{
+			SourceScope:     sourceScope,
+			SourceVersion:   resolved.Version,
+			InheritancePath: []string{resolved.Source},
+		}
+	}
+	return slaConfigPolicyResult{
+		Decision:       slaConfigApplied,
+		Reason:         "effective_sla_config",
+		ResponseTime:   resp,
+		ResolutionTime: res,
+		BusinessHours:  businessHours,
+		Field:          field,
+		Resolved:       resolved,
+	}
+}
+
+func (s *TicketSLAService) recordSLAConfigAudit(
+	ctx context.Context, tenantID, ticketID int, configKey string,
+	policy slaConfigPolicyResult, result *SLADeadlineResult,
+) {
+	if s == nil || s.client == nil || policy.Reason == "config_resolver_not_wired" {
+		return
+	}
+	resource := "sla:" + configKey
+	if ticketID > 0 {
+		resource = fmt.Sprintf("ticket:%d", ticketID)
+	}
+	payload := map[string]interface{}{
+		"tenantId":        tenantID,
+		"ticketId":        ticketID,
+		"ticketType":      configKey,
+		"configType":      SLAConfigType,
+		"configKey":       configKey,
+		"decision":        string(policy.Decision),
+		"reason":          policy.Reason,
+		"sourceScope":     "default",
+		"sourceConfigId":  0,
+		"sourceVersion":   0,
+		"inherited":       false,
+		"overridden":      false,
+		"inheritancePath": []string{"default"},
+	}
+	if policy.Field != nil {
+		payload["sourceScope"] = policy.Field.SourceScope
+		payload["sourceConfigId"] = policy.Field.SourceConfigID
+		payload["sourceVersion"] = policy.Field.SourceVersion
+		payload["inherited"] = policy.Field.Inherited
+		payload["overridden"] = policy.Field.Overridden
+		if len(policy.Field.InheritancePath) > 0 {
+			payload["inheritancePath"] = policy.Field.InheritancePath
+		}
+	}
+	if policy.Resolved != nil {
+		payload["configSource"] = policy.Resolved.Source
+		payload["configInheritMode"] = policy.Resolved.InheritMode
+		payload["configVersion"] = policy.Resolved.Version
+	}
+	if policy.Err != nil {
+		payload["error"] = policy.Err.Error()
+	}
+	if result != nil {
+		payload["responseDeadline"] = result.ResponseDeadline
+		payload["resolutionDeadline"] = result.ResolutionDeadline
+		payload["businessHoursOnly"] = result.BusinessHoursOnly
+	}
+	body, err := json.Marshal(payload)
+	if err != nil {
+		s.logger.Warnw("序列化 SLA 配置审计失败", "error", err, "ticket_id", ticketID)
+		return
+	}
+	bodyStr := string(body)
+	_, err = s.client.AuditLog.Create().
+		SetTenantID(tenantID).
+		SetUserID(0).
+		SetResource(resource).
+		SetAction("sla_config_evaluated").
+		SetPath(fmt.Sprintf("service://tickets/%d/sla-config-policy", ticketID)).
+		SetMethod("DOMAIN").
+		SetStatusCode(0).
+		SetNillableRequestBody(&bodyStr).
+		Save(ctx)
+	if err != nil {
+		s.logger.Warnw("记录 SLA 配置审计失败", "error", err, "ticket_id", ticketID)
+	}
+}
+
+// CalculateSLADeadlineFromRequest 根据请求参数计算SLA截止时间（包含SLADefinitionID）
+func (s *TicketSLAService) legacySLADeadlineFromRequest(ctx context.Context, tenantID int, ticketType, priority string) (*SLADeadlineResult, error) {
 	now := s.nowFunc()
 
 	// 确定service_type
@@ -734,7 +1066,7 @@ func (s *TicketSLAService) CalculateSLADeadlineFromRequest(ctx context.Context, 
 }
 
 // CalculateSLADeadlineByDefinition applies the exact tenant-owned SLA bound to a TicketType.
-func (s *TicketSLAService) CalculateSLADeadlineByDefinition(ctx context.Context, tenantID, definitionID int) (*SLADeadlineResult, error) {
+func (s *TicketSLAService) legacySLADeadlineByDefinition(ctx context.Context, tenantID, definitionID int) (*SLADeadlineResult, error) {
 	sla, err := s.client.SLADefinition.Query().Where(sladefinition.IDEQ(definitionID), sladefinition.TenantIDEQ(tenantID), sladefinition.IsActiveEQ(true)).Only(ctx)
 	if err != nil {
 		return nil, fmt.Errorf("bound SLA definition is unavailable: %w", err)

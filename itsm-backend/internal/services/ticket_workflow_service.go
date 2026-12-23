@@ -2292,12 +2292,13 @@ func advanceTicketWorkflowSteer(
 		steer = steerUserID
 	}
 
-	// P0-2：接受事务内把流程实例变量 requester_id 写成接受人（服务台）。
-	// 引擎认领语义（bpmn_process_executor.go resolveTaskAssignment）回退顺序是
-	// requester_id/triggered_by/assignee_id：不写这份变量，推进出来的活跃待办
-	// （工单处理）会落在发起人名下，与 ticket.assignee_id 不一致。
-	// 与ticket域的「发起人」是否分离：ticket.requester_id 仍是发起人，这里只改
-	// 进程实例变量（待办认领维度），不回写 ticket 域。
+	// P0-2 / QA-0405：接受/分配事务内把流程实例变量 assignee_id（显式业务归属）
+	// 与 requester_id（兼容既有回落认领态）同时写成接受人/新处理人。
+	// 引擎认领顺序（bpmn_process_executor.go resolveTaskAssignment）为
+	// assignee_id → 分派规则 → 显式声明用途的 requester_id 兜底：
+	// 不写 assignee_id，推进出来的活跃待办（工单处理）会脱离 ticket.assignee_id；
+	// 只写 requester_id 则会污染「发起人」语义。这里只改进程实例变量（待办认领维度），
+	// 不回写 ticket.requester_id。
 	if steer > 0 {
 		if inst, ierr := txc.ProcessInstance.Get(ctx, task.ProcessInstanceID); ierr == nil && inst != nil {
 			// P1-04：接受人写入必须走 version 条件更新。原实现 Get 后无条件
@@ -2306,6 +2307,7 @@ func advanceTicketWorkflowSteer(
 			// 且不增加 version，其他写者的 CAS 也察觉不到这次覆盖）。CAS 冲突
 			// 时该写入仅告警不阻断推进，与原「非阻断」语义一致。
 			if _, uerr := updateProcessInstanceVariablesCAS(ctx, txc, inst.ID, inst.TenantID, func(vars map[string]interface{}) error {
+				vars["assignee_id"] = steer
 				vars["requester_id"] = steer
 				return nil
 			}); uerr != nil {
