@@ -96,6 +96,27 @@ export function actionDisplay(action: string, t: (key: string) => string): strin
   return label && label !== key ? label : action;
 }
 
+/**
+ * 权限数量单元格的展示口径（单一事实源，列表与详情共用）。
+ *
+ * super_admin 在后端是全局旁路：登录/SSO 会话签发返回 ["*"]（auth/service.go
+ * userPermissions），DB role_permissions 从不播种其权限码行
+ * （pkg/seeder/role_permission_guard_test.go 契约豁免）。因此该角色的
+ * `permissions` 恒为空数组，直接渲染 length 会显示 0，被误读为「超管没有任何
+ * 权限」。此处按权威语义展示通配权限，而非伪造计数；其余角色展示真实
+ * role_permissions 计数。
+ */
+export function permissionCountDisplay(
+  permissions: string[] | undefined | null,
+  roleCode: string | undefined | null,
+  t: (key: string) => string
+): string {
+  if (roleCode === 'super_admin') {
+    return t('roles.wildcardPermission');
+  }
+  return String(permissions?.length ?? 0);
+}
+
 export function derivePermissionModules(
   catalog: PermissionCatalogItem[],
   t: (key: string) => string
@@ -378,7 +399,9 @@ export default function RoleManagement() {
       key: 'permissions',
       dataIndex: 'permissions',
       width: 120,
-      render: (permissions: string[]) => <span>{permissions?.length || 0}</span>,
+      render: (permissions: string[], record: Role) => (
+        <span>{permissionCountDisplay(permissions, record.code, t)}</span>
+      ),
     },
     {
       title: t('roles.createdAt'),
