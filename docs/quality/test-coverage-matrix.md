@@ -209,3 +209,18 @@
 | P0-C 工单与流程实例状态一致性 | — | NOT_RUN（未修改跨服务事务边界；仅验证 SLA 与工单落库一致性） |
 | P1-B 权限/Agent/撤销全矩阵 | — | PARTIAL（本轮覆盖租户/组织归属与跨租不可见；Agent 权限码与撤销行为未执行） |
 | 缺陷台账同步 | — | BLOCKED（`docs/quality/defect-backlog.md` 被活跃会话 r164 认领，未越界写入） |
+
+## r168 执行记录（QA-0386 真实 PostgreSQL 配置继承审批闭环验收）
+
+> 隔离树 `.worktrees/r168-qa0386-pg-closure`，基线 `origin/main@299a5e9ab`（#386 已合入）；零生产代码/schema/迁移/路由/权限码/API/前端变更；新增测试位于 `itsm-backend/integration/`，不增加 `internal/services` 文件数（C.6.4 / L.1 不变）。
+
+| 判据 | 命令/口径 | 结果 |
+|:---|:---|:---:|
+| 字段级来源解释（真实 PG） | `ITSM_QA0386_CONFIG_DSN=... go test ./integration/ -run 'TestQA0386_' -count=1 -v` | PASS 3/3（字段来源链 0.79s / 审批闭环 0.95s / 并发版本 0.72s） |
+| 反向注入 A（去掉版本 CAS） | `VersionEQ(existing.Version)` → `VersionGTE(0)`，可编译 | 仅并发用例 FAIL（版本期望 4 实际 3；期望 8 实际 5）；`cp`+`cmp` 恢复 BYTE_IDENTICAL |
+| 反向注入 B（去掉跳过审批判定） | `if !required {` → `if !required && false {` | 仅审批闭环 FAIL（`skip_by_config` vs `require_by_config`）；`cp`+`cmp` 恢复 BYTE_IDENTICAL |
+| 包级回归 | `go test ./integration/ ./handlers/bpmn ./internal/layering -count=1`；`go test ./internal/services/ -count=1` | PASS（4.934s / 4.560s / 4.212s）；services 见执行记录 |
+| 静态门禁 | `go build ./...`、`go vet ./integration/`、pinned gofumpt v0.7.0、`scripts/static-gates/check-repo-go-quality.sh` | 见执行记录 |
+| 文档/产品门禁 | `DOCS_GATE_ARGS=--strict make docs-gate`、`bash scripts/parallel/gate-at-head.sh` | 见执行记录 |
+| CI 接线 | `.github/workflows/pg-integration-guard.yml` | 新增 `ITSM_QA0386_CONFIG_DSN` / `itsm_init_test_config_inherit` / `go test ./integration/ -run 'TestQA0386_'` 并纳入 SKIP 统计 |
+| Playwright E2E / 部署 | — | NOT_RUN（无部署授权与前端变更，不伪造 E2E） |
