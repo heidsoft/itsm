@@ -1551,14 +1551,382 @@ v1.6.73 当时的 PR #213 commit body 已写明「缺的只是『发版时重新
 - **安全检查**：未触碰凭据/secrets；暂存区敏感扫描 0；`git diff --check` 净。
 - **数据库兼容性**：零 schema/迁移变更，无兼容性问题。
 - 未闭合/下一轮：①#371/#372 人工审批（唯一交付瓶颈仍是审批非缺功能）；② QA-0341/0353 产品拍板；③ 场景 A–L E2E 需 prod 重建+部署授权；④ 建议把 O2M 裸边（`WithUsers`/`WithMembers`/`QueryMembers`）与 `IDIn` 批量反查纳入富化守卫检测面（家族已 15 例同源复发，本轮不扩面避免与在途守卫改动冲突）。
-## 45. V7.2 收敛专项 r149：P0-A 超管权限数量列显示 0（基准 `origin/main@a4c5d570c`，2026-12-21）
 
-### 45.1 专项背景与审计基准
+## 45. 域配置继承组织作用域与并发版本（V7.12 r152 · 自动化触发，基准 `origin/main@7df5c9312`，2026-12-21 23:1x）
+
+### 45.1 审计结论（任务书 P0-C 配置继承）
+
+| 级别 | 结论 |
+|:--|:--|
+| 业务 P0 | 0（无新增业务 P0；本轮为 P0-C 配置继承的确定性缺陷修复） |
+| 新发现 | **QA-0385（P1）**：`SetConfig` 不校验部门/团队归属，`buildInheritanceChain`/`getDepartmentAncestors` 把任意传入的组织 ID 纳入继承链；并发保存读后盲写版本号导致丢更新 |
+
+对 `itsm-backend/internal/services/config_inheritance_service.go` 逐函数核验（任务书 P0-C 重点检查项）：
+
+| 检查项 | 现状 | 结论 |
+|:--|:--|:--|
+| 组织归属校验 | 写入口对 `departmentId`/`teamId` 零校验；解析链对部门先入链后查存在、对团队无条件入链 | **缺陷 → 本轮修复** |
+| 配置版本 / 并发更新 | `UpdateOneID(id).SetVersion(existing.Version+1)` 无 CAS；并发创建撞唯一索引直接报错 | **缺陷 → 本轮修复** |
+| 继承模式语义 | `inherit` 跳过、`override` 整段替换、`extend` 嵌套递归合并；写入口校验闭合枚举（handler + 本轮补 service 层） | 既有实现正确 |
+| 跨租户隔离 | 配置行查询已带 `TenantIDEQ(tenantID)`，但作用域 ID 本身可为他租组织 | 随组织归属校验一并收口 |
+| 字段级来源解释（#5） | 仅返回命中层级 `source`，无字段级来源 | 未做（需新增 API 字段 + swagger/docs 同批，另立切片） |
+| 真实业务消费者（#6/#7） | 当前仅 `/domain-configs/effective` 预览接口消费；工单流程绑定/SLA/审批策略尚未读取域配置 | 未做（属产品能力接入，非本轮单点修复） |
+
+### 45.2 QA-0385 修复闭环
+
+- **写入口校验**：`SetConfig` 新增 `validateOrgScope`——`departmentId > 0` 必须命中 `department(id, tenant_id, deleted_at IS NULL)`，`teamId > 0` 必须命中 `team(id, tenant_id, deleted_at IS NULL)`；不存在/他租/已软删统一返回 `common.NewValidationError`（HTTP 400 / 业务码 4000，文案「部门/团队不存在或不属于当前租户」，不区分情形防探测）；负数 ID、非法 `inheritMode` 一并拒绝。
+- **解析链收窄**：`getDepartmentAncestors` 改为先查存在再入链（NotFound 不再把悬空 ID 留在链里）；`buildInheritanceChain` 仅在部门作用域合法且 `team(id, tenant_id, deleted_at IS NULL)` 命中时才追加团队层级。
+- **并发保存**：`SetConfig` 更新语句改为 `Update().Where(ID, TenantIDEQ, VersionEQ(existing.Version)).SetVersion(existing.Version+1)`；影响 0 行说明版本被并发推进 → 重读重试（上限 5 次）；`Create` 命中 `ent.IsConstraintError`（并发创建同作用域）→ 转为下一轮更新；用尽返回 409（`NewStateConflictError`），不覆盖他人更新。
+- **既有测试 fixture 同步**：`domain_config_contract_test.go` 中 4 个作用域用例原先直接以不存在的部门/团队 ID 播种配置；按新契约先建真实 Department/Team 行再播种，断言口径（命中层级、值、深合并）不变。
+- **零变更**：schema / 迁移 / 路由 / 权限码 / API 契约 / 前端；C.6.4 产物面 388 不变。
+
+### 45.3 验证矩阵（全部实跑）
+
+| 项 | 命令 | 结果 |
+|:--|:--|:--|
+| 红前置 | 新 4 用例 vs `git show HEAD` 原实现 | FAIL：5 子例 200/0、链测试命中他租/悬空组织、版本 2≠3、并发创建唯一约束错误；既有 4 作用域用例正控制 PASS |
+| 绿后置 | `go test ./handlers/bpmn -run 'Test(GetEffectiveDomainConfig\|SetDomainConfig\|SetConfig)' -count=1 -v` | PASS 9/9（含表驱动 4 子例）（0.740s） |
+| 反向注入 A/B1/B2/C/D | 各 `MATCH_COUNT=1` 可编译变异 | 各自仅红对应用例，判别力独立 |
+| 逐字恢复 | `cp` + `cmp` vs FIXED 备份 | BYTE_IDENTICAL（sha256 `e16313bbed0f…`） |
+| 包级回归 | `go test ./handlers/bpmn ./internal/layering ./internal/services -count=1` | PASS（3.286s / 3.432s / 100.436s） |
+| 静态门禁 | `bash scripts/static-gates/check-repo-go-quality.sh` | PASS（gofumpt v0.7.0 / vet / build 两模块） |
+| docs-gate | `CHANGELOG_BASE_REF=origin/main bash scripts/docs-gate/run-all.sh --strict` | PASS 9/9（amend 补 PR 号前后各一次） |
+| 真实 PG / Playwright / 部署 | — | NOT_RUN（零 schema/路由/前端变更） |
+
+### 45.4 交付与未闭合
+
+- 代码：`itsm-backend/internal/services/config_inheritance_service.go`；测试：`itsm-backend/handlers/bpmn/domain_config_contract_test.go`；文档：本 §45、`defect-backlog.md` QA-0385、`test-coverage-matrix.md` r152、`.changes/unreleased/cl-20261221-9b7e4d2c.yaml`。
+- 未闭合：① 字段级来源解释；② 域配置接入真实业务消费链路（工单流程绑定/SLA/审批策略）；③ 场景 A–L、Playwright E2E、真实 PG 并发需 prod 重建 + 部署授权；④ #373（QA-0383）/ #374（QA-0384）人工审批。
+
+## 46. 配置继承字段级来源与审批策略消费闭环（V7.12 r153 · 自动化触发，基准 `origin/main@7df5c9312` + QA-0385 `4abe8fda1`，2026-12-22 07:2x）
+
+### 46.1 审计结论（任务书 P0-C 配置继承闭环）
+
+| 级别 | 结论 |
+|:--|:--|
+| 业务 P0 | 0（无新增业务 P0；本轮补齐 P0-C 字段级可解释性与真实业务消费链路） |
+| 新发现 | **QA-0386**：`/domain-configs/effective` 仅返回命中层级 `source`，无字段级来源/版本解释；域配置无任何真实业务消费者（仅预览接口），配置继承无法证明实际生效 |
+
+### 46.2 QA-0386 落地闭环
+
+- **QA-0386-A 字段级来源解释**：`ResolvedConfig` 新增 `fieldSources`，保留 `key/value/source/inheritMode/version`。按 `global → tenant → department 祖先链 → team` 解析时逐层跟踪每个叶子字段（嵌套对象展开为 `a.b` 路径）的来源：`value`、`sourceScope`（global/tenant/department/team）、`sourceConfigId`、`sourceVersion`、`inherited`（是否来自查询目标更上层）、`overridden`（是否覆盖父级已有值）、`inheritancePath`（global 到提供层的标签链）。`override` 整段替换并清理被替换字段来源；`extend` 递归合并、仅改写其声明字段来源；`inherit`/停用/未知模式脏记录不提供字段也不成为来源；跨租户或不存在组织在继承链构建阶段已排除，来源解释不含他租 ID/内容。全链路未命中保持 `data=null` 兼容，新增响应头 `X-Config-Source-Scope: default` / `X-Config-Default-Source: builtin` 声明默认值来源。
+- **QA-0386-B 真实业务消费**：选择审批策略（既有 `approval_workflow` 配置类型 + `TicketService.CreateTicket` → `ApprovalService.TriggerApproval`）。`ApprovalService` 通过 `SetConfigResolver` 注入统一 `ConfigInheritanceService`（`internal/bootstrap/app.go` 生产装配），读取 `approval_workflow/<工单类型>` 的 `approval_required`：`false` 跳过审批；`true` 要求审批且无流程时返回错误；读取失败/字段非法时不跳过审批、回退既有租户内流程解析（不读跨租配置）并审计原因。作用域仅取认证租户与工单/申请人在库内归属，忽略调用方传入的部门/团队参数。每次评估写 `audit_logs`（`approval_config_evaluated`），记录决策与配置来源/版本/继承路径。
+- **兼容与边界**：零 Ent Schema/迁移/路由/权限码变更；零新增 `internal/services` 文件（C.6.4=388 / L.1 不变）；Swagger 补端点与 DTO 定义并同步 API 文档；前端配置继承页展示字段来源表（旧字段兼容）。未新建平行规则引擎，审批人/流程解析仍沿用既有 ProcessBinding/ApprovalWorkflow。
+
+### 46.3 验证矩阵
+
+| 项 | 命令 | 结果 |
+|:--|:--|:--|
+| 字段来源契约 | `go test ./handlers/bpmn -run 'Test(GetEffectiveDomainConfig\|SetDomainConfig\|SetConfig)' -count=1 -v` | PASS 18/18 |
+| 审批策略/创建闭环 | `go test ./internal/services -run 'TestApprovalPolicy\|TestTicketCreation_ConsumesApprovalPolicyEffectiveConfig\|TestApprovalService_TriggerApproval\|TestTriggerApproval' -count=1 -v` | PASS 9/9（含表驱动 4 子例） |
+| 包级回归 | `go test ./handlers/bpmn ./internal/layering ./internal/services -count=1` | 见 test-coverage-matrix r153 |
+| 前端 | `npx jest src/lib/api/__tests__/domain-config-api.test.ts --runInBand` + `npx tsc --noEmit` | PASS 11/11 / 干净 |
+| 静态门禁 | `bash scripts/static-gates/check-repo-go-quality.sh --with-swagger` | 见 PR 检查项 |
+| docs-gate | `CHANGELOG_BASE_REF=origin/main bash scripts/docs-gate/run-all.sh --strict` | 见 PR 检查项 |
+| 真实 PG / Playwright / 部署 | — | NOT_RUN（无 PG DSN 与部署授权；未伪造 E2E） |
+
+### 46.4 交付与未闭合
+
+- 代码：`dto/bpmn_config_inheritance_dto.go`、`internal/services/config_inheritance_service.go`、`handlers/bpmn/process_trigger.go`、`internal/services/approval_service.go`、`internal/bootstrap/app.go`；测试：`handlers/bpmn/domain_config_contract_test.go`、`internal/services/approval_service_test.go`；前端：`lib/api/domain-config-api.ts`、`app/(main)/admin/config-inheritance/page.tsx`；文档：本 §46、`defect-backlog.md` QA-0386、`test-coverage-matrix.md` r153、`docs/api-reference.md`、Swagger 三件、Changie 分片。
+- 未闭合：真实 PG 并发、Playwright E2E、场景 A–L；SLA/工单流程绑定尚未消费域配置；`approval_workflow` 仅消费 `approval_required` 字段；未合并、未部署。
+
+### 47.1 审计结论（V7.13 r156，PR 合并推进 + #386 合并前复核 findings）
+
+| 级别 | 结论 |
+|:--|:--|
+| PR 队列 | #375（QA-0385）、#386（QA-0386）按依赖顺序合入 main：#375→`3b995f5bd`（merge commit，4abe8fda1 成为真实祖先），随后 #386 base 由 #375 分支改为 main 并复核 diff 仅剩 18 文件 +1664/−29，合并为 `95cdbdf3a` |
+| 新发现 | **QA-0388**：codex 在 #386 的两个未解决 findings 经独立复核成立（P1 审批硬失败被吞成半完成工单；P2 override 形状变化时 `overridden` 漏报） |
+
+### 47.2 QA-0388 落地闭环
+
+- **P1**：`TriggerApproval` 的 `require_without_workflow` 错误改以 `%w` 包装 `ErrApprovalRequiredWithoutWorkflow`；新增只读 `PreflightApprovalRequirement`（复用既有策略评估与流程解析、作用域仍只取认证租户与库内业务对象），在 `CreateTicket` 事务前 fail-closed；`TriggerApproval` 调用处对哨兵做竞态兜底，其余瞬时失败仍告警。避免「工单已落库、审批静默缺失」，且预检不写审计以免伪造决策记录。
+- **P2**：override 分支 `overridden` 改用 `configFieldConflicts` 前缀冲突判定，与 extend 分支一致；标量替换对象、对象替换标量两种形状变化均正确标记覆盖。
+- **兼容与边界**：零 Ent Schema / Migration / 路由 / 权限码 / API 契约 / 前端 / Swagger 变更；零新增 `internal/services` 文件（C.6.4 / L.1 不变）；未新建平行规则引擎，未放宽任何校验或守卫。
+
+### 47.3 验证矩阵
+
+| 项 | 命令 | 结果 |
+|:--|:--|:--|
+| 判别性用例 | 4 个新用例（P1 事务边界 + 哨兵；P2 两种形状冲突） | 修复前 FAIL 4/4 → 修复后 PASS 4/4 |
+| 反向验证 | 三处中和（保持可编译）+ `cp`/`cmp` 逐字恢复 | FAIL 4/4 → 二次正向 PASS |
+| 包级回归 | `go test ./handlers/bpmn ./internal/services -count=1` | PASS |
+| 静态门禁 | `go vet` / `go build ./...` / `gofumpt -l` | PASS |
+| 真实 PG / Playwright / 部署 | — | NOT_RUN（无 PG DSN 与部署授权，未伪造 E2E） |
+
+### 47.4 交付与未闭合
+
+- 代码：`internal/services/ticket_service.go`、`internal/services/approval_service.go`、`internal/services/config_inheritance_service.go`；测试：`handlers/bpmn/domain_config_contract_test.go`、`internal/services/approval_service_test.go`；文档：本 §47、`defect-backlog.md` QA-0388、`test-coverage-matrix.md` r156、Changie 分片。
+- 未闭合：真实 PG 并发集成、Playwright 场景 A–E、部署验证；#373/#374/#387 与 dependabot 队列待独立审查；SLA/工单流程绑定仍未消费域配置。
+
+---
+
+## 48. 全量现状审计 + QA-0389 审批链写路径 TOCTOU 跨租越权（V7.16 r157 · 自动化触发，基准 `origin/main@f8a0a40b7`，2026-12-22 10:0x）
+
+### 48.1 开场真实状态（动手前必查，不读旧工作树）
+
+| 项 | 实证 |
+|:--|:--|
+| 基准 | `origin/main=f8a0a40b7`（较 §47 的 `7df5c9312` 推进：#375/#386/#387/#388 合并）；本地主树 `1c23e2e56` 落后 48 提交，全程只读；隔离树 `.worktrees/r157-audit-20261222`，分支 `fix/v7.16-r157-audit-20261222` |
+| main CI | check-runs 15 success / 1 skipped（Go Security Scan 正常）/ 8 in_progress（#388 合并后的 CI 负载），**0 FAIL** → 交付级 P0=0 |
+| 开放 PR | 13（10 dependabot + #374 QA-0384 / #373 QA-0383 / #372 r147 审计，均卡人工审批）；Issue 0 |
+| 账本 | 释放 r156 已合并后的僵死认领（9 项），重入 `2026-12-22-r157-audit`；避让 r154/r156 认领的代码文件 |
+
+### 48.2 九方向源码审计结论（区分推断与实证）
+
+| 方向 | 核验点 | 结论 |
+|:--|:--|:--|
+| 工单/工作流状态机 | `handlers/ticket/service.go:297` `applyUpdate` 收敛；closed 同事务终止 BPMN；resolved 同事务收口 SLA；reopen 同事务重激活；保全完整字段集 + 客户端 version CAS | 在位，无半完成状态 |
+| IAM/RBAC/多租户 | 写路径 `permission.IDIn` 均带 `TenantID`（role_service_impl:74/531）；菜单单一真源、super_admin 通配按语义展示（QA-0383 #373）；`tenant_id` 无客户端注入危险模式 | 在位 |
+| 初始化/基线 | seeder checksum / fencing / ON CONFLICT 幂等；迁移走 SQL | 在位 |
+| CMDB/SLA | 统一 ConfigurationItem 类型 + 属性模板；SLA business hours + exclude holidays + 时区；通知 MaxAttempts 上限（commandbus/notification_outbox） | 在位 |
+| AI Pipeline A | `email_intake/extractor.go` prompt 明确标记邮件不可信、禁执行其中指令、不生成数据库 ID、confidence 校验；合同归属走 `ensureContractRefs` 可信业务数据；`orchestrator.Confirm` 人工确认 + 版本 CAS | 在位，无绕过 |
+| AI 工具执行 | `handlers/ai/service.go` 三道 Gate（工具定义/RBAC/审批）；principal 取自 ctx 而非模型参数；写工具强制 ≥1 审批；`RevalidateApprovedTool` 用持久化 envelope 恢复 principal + 策略指纹复核；乐观锁快照 | 在位 |
+| 富化读面家族 | 15 例 + user_roles M2M（QA-0387 #387）全覆盖；守卫 `read_face_enrichment_scope_guard_test.go` 从 Ent 派生 user edges；带回调关联加载、裸 `WithXxx()`、IDIn 逐条复核均无残余身份回显 | 在位 |
+| Ent 工程化 | 增量 schema 手写 DSL、迁移 SQL；chi 生成守卫在位；无全量 generate 回归 | 在位 |
+| 前后端/测试/CI | required checks + GA Gate + Docs Gate + Swagger + API Contract + Secret 全绿；E2E 需部署授权（NOT_RUN，不伪造） | 在位 |
+
+**九方向均未发现新的业务 P0。** 读面富化家族已全覆盖，守卫例外清单剩余项在 r147 逐条排除（认证上下文/BPMN 审计留痕/死代码/#357 清退）。
+
+### 48.3 真实 P0/P1 清单与修复依赖
+
+| 编号 | 级别 | 状态 | 依赖/归属 |
+|:--|:--|:--|:--|
+| 业务 P0 | — | 0 | 九方向回源码无干净未认领 P0；按 r101/r122/r128/r134/r147 判据不虚构 |
+| 交付级 P0 | — | 0 | main CI 0 FAIL；瓶颈是 PR 人工审批（#373/#374/#372 + #387/#388 队列），非缺功能 |
+| QA-0384 | P1 | 在途 #374（代码无冲突、CI 27 success、卡段末文档冲突+禁自批） | group 域写路径 TOCTOU；**不抢认领、不重复开 PR** |
+| QA-0383 | P1 | 在途 #373（纯前端展示语义） | 超管通配权限列显示，已实现 |
+| **QA-0389** | **P1** | **本轮新增并修复** | **审批链写路径 TOCTOU，与 QA-0384 同族但不同文件（`approval_chain_service.go` 未被 #374 触及、未被任何会话认领）** |
+
+依赖关系：QA-0384（group）与 QA-0389（approval chain）是同一根因模式（"先读校验租户 → 裸主键写"）在不同域的两次出现，互不阻塞；均独立于审批链/工单状态机。
+
+### 48.4 QA-0389 问题复现 / 根因 / 影响范围
+
+- **复现（红前置，真实执行）**：新增 `TestUpdateApprovalChainWriteCarriesTenantScope` 与 `TestDeleteApprovalChainWriteCarriesTenantScope`，用 `baseent.Interceptor` 拦截 `ApprovalChainQuery`，在其 `Only`/`Exist` 命中目标行后把该审批链搬到他租，精确模拟 TOCTOU 窗口。未修复代码在两条测试上均 `An error is expected but got nil`（越权成功）。
+- **具体位置**：`internal/services/approval_chain_service.go` `UpdateApprovalChain`（原 :232）与 `DeleteApprovalChain`（原 :301）；真实 handler 入口 `handlers/approval_chain/handler.go:150`（PUT）、`:172`（DELETE）。
+- **根因**：`Only`/`Exist` 带 `TenantIDEQ(tenantID)` 读校验，但后续 `UpdateOneID(id)` / `DeleteOneID(id)` 无租户谓词。读校验通过后、写之前若行归属变化（跨租重装、历史脏数据、并发写），本租请求即改写/删除他租审批链。
+- **影响范围**：全部能调用 PUT/DELETE `/approval-chains/:id` 的租户主体；审批链控制审批流转，篡改可导致审批被绕过或被挟持。API 返回 200，无错误信号。
+- **严重程度**：P1（跨租户写越权，租户隔离红线）。
+
+### 48.5 修复方案与依赖关系（最小可行）
+
+零 Ent Schema / Migration / 路由 / 权限码 / API 契约 / 前端变更：
+1. `UpdateApprovalChain` 的 `UpdateOneID(id)` 叠加 `Where(approvalchain.TenantIDEQ(tenantID))`；`Save` 的 `ent.IsNotFound` 与读校验同口径返回「审批链不存在」（不泄漏存在性）。
+2. `DeleteApprovalChain` 的 `DeleteOneID(id)` 同样叠加租户谓词，`ent.IsNotFound` 同口径处理。
+
+测试并入既有 `approval_chain_service_test.go`（不新建 `_test.go`，避免破 C.6.4 `shared_services_go_files` 棘轮）。与 QA-0384/#374 不冲突（不同文件、不同在途 PR）。
+
+### 48.6 测试报告（PASS / FAIL / BLOCKED / NOT_RUN）
+
+| 项 | 命令 | 结果 |
+|:--|:--|:--|
+| 红前置 | 两条回归测试（未修复代码） | FAIL 2/2（精确红在「期望 error 但 got nil」，拦截器真实 fired） |
+| 绿后置 | 两条回归测试（修复后） | PASS 2/2 |
+| 反向验证 | 分别中和 Update/Delete 写谓词为恒真 `approvalchain.IDGT(0)`（保持可编译） | 各自精确红、另一条仍绿（判别力独立）；`cp`/`cmp` 逐字恢复 BYTE_IDENTICAL，哨兵 0 |
+| 域回归 | `go test ./internal/services/ -run ApprovalChain` | PASS |
+| 守卫 | `go test ./internal/layering/` | PASS |
+| 静态 | `gofmt -l` / `go vet ./internal/services/` | 净 |
+| 门禁 | `gate-at-head.sh` | 0 FAIL / 0 WARN；棘轮基线不变（388/71/173） |
+| 真实 PG / Playwright / 部署 | — | NOT_RUN（无 PG DSN 与部署授权，不伪造 E2E） |
+
+### 48.7 代码变更与未闭合
+
+- 代码：`internal/services/approval_chain_service.go`；测试：`internal/services/approval_chain_service_test.go`；文档：本 §48、`defect-backlog.md` QA-0389、`test-coverage-matrix.md` r157、Changie 分片 `cl-20261222-68d9ca32.yaml`。
+- 未闭合：QA-0384/#374 人工审批合并（唯一交付瓶颈仍为审批非缺功能）；真实 PG 跨租并发复验、Playwright 场景 A–L 需部署授权；合并时注意 §47/§48 与在途 PR 审计段的段末同锚点冲突（保留双方即可）。
+
+## 51. 全量现状审计 + QA-0392 SSO 提供方写路径 TOCTOU 跨租越权（V8.1 r161 · 自动化触发，基准 `origin/main@1a5931c9e`，2026-12-22 14:0x）
+
+### 51.1 开场真实状态（动手前必查，不读旧工作树）
+
+- 基准 `origin/main=1a5931c9e`（本地主树 1c23e2e56 落后 53 提交，全程只读）；隔离树 `.worktrees/r161-audit-20261222`（分支 `fix/v8.1-r161-audit-20261222`），账本 `2026-12-22-r161-audit-20261222`。开工前释放僵死会话 `r160-tenant-guard`（13:47 enter、claim 仅 `pending-audit` 占位、0 提交、无进程、无远端分支）。
+- 开放 PR 5（非 dependabot）：#391/#390（在途安全修复，MERGEABLE）、#374/#373/#372（CONFLICTING 段末文档冲突）、Issue 0。
+- **交付级 P0=0**：main HEAD check-runs 逐项实读，required = Frontend success、backend-ci 最近 main run（f4bdaeee3）success；GA Gate · Approved / Docs Gate(C.6) / Version Truth / Secret Detection / Go Vulnerability Check / pnpm Lockfile Guard / NPM Security Audit 全 success；唯一 failure = Trivy Gate (High and Critical)，非 required、依赖漏洞库时间驱动（历史已知）。
+
+### 51.2 九方向源码审计结论（区分推断与实证）
+
+| 方向 | 核验点 | 结论 |
+|:--|:--|:--|
+| 工单/工作流状态机 | `handlers/ticket/service.go:297` `applyUpdate` 收敛；closed 同事务终止 BPMN、resolved 收口 SLA、reopen 重激活；保全完整字段集 + 客户端 version CAS；重复解决/关闭有 ConflictCode 拒绝 | 在位 |
+| IAM/RBAC/多租户 | router 敏感写路径带 `RequirePermission`；tenant 取认证上下文；菜单单一真源；super_admin 通配按语义展示（QA-0383） | 在位 |
+| 初始化/基线 | seeder checksum / fencing / ON CONFLICT 幂等；迁移走 SQL | 在位 |
+| CMDB/SLA/通知 | 统一 CI 类型 + 属性模板；SLA business hours + exclude holidays + 时区；通知 MaxAttempts + 幂等键（notification_outbox） | 在位 |
+| AI Pipeline | `email_intake/extractor.go` prompt injection 防护 + 合同可信校验；`handlers/ai/service.go` 工具执行三道 Gate + RevalidateApprovedTool 策略指纹 + principal 从 ctx | 在位 |
+| 富化读面家族 | 15 例 + user_roles M2M（QA-0387）全覆盖；eager-load/裸 `WithXxx()`/IDIn 逐条复核 | 在位 |
+| 写路径 TOCTOU 家族 | 已修 group(#374)/approval_chain(#389)/approval_workflow(#390)/CI 标签边(#391)/ticket_view/change_review/problem/email_intake/project | 在位，但 **SSO 域遗漏**（见 51.3） |
+| Ent 工程化 | 增量 schema 手写 DSL、迁移 SQL；chi 生成守卫在位 | 在位 |
+| 前后端/测试/CI | required checks + GA Gate + Docs Gate 全绿；E2E 需部署授权（NOT_RUN，不伪造） | 在位 |
+
+**九方向除 SSO 写路径外无新的业务 P0。** 独立审计代理交叉复核确认业务 P0=0，并定位 6 组同族未认领 P1（SSO / 知识文章 / 资产 / CMDB 保存视图 / 变更 PIR / OnCall），本轮取危害最大的 SSO（账号接管面）。
+
+### 51.3 真实 P0/P1 清单与修复依赖
+
+| 编号 | 级别 | 状态 | 依赖/归属 |
+|:--|:--|:--|:--|
+| 业务 P0 | — | 0 | 九方向回源码无干净未认领 P0；按 r101/r122/r128/r134/r147 判据不虚构 |
+| 交付级 P0 | — | 0 | main CI 0 required FAIL；瓶颈是 PR 人工审批（#390/#391/#374/#373/#372），非缺功能 |
+| **QA-0392** | **P1（安全红线，等同 P0 危害）** | **本轮新增并修复** | SSO 提供方写路径 TOCTOU；跨租改写 issuer/client_secret = OIDC 登录劫持/账号接管；`sso_provider_admin.go` 未被任何在途 PR 或活跃会话认领，干净 |
+
+依赖关系：QA-0392 与 QA-0384(group)/QA-0389(approval_chain)/QA-0390(approval_workflow)/QA-0391(CI 边) 是同一根因模式（"先读校验租户 → 裸主键写"）在不同域的出现，互不阻塞；与在途 3 个安全修复 PR 零文件交集，merge-tree 不冲突。
+
+### 51.4 QA-0392 问题复现 / 根因 / 影响范围
+
+- **复现（红前置，真实执行）**：新增 `TestSSOUpdateProviderWriteCarriesTenantScope` 与 `TestSSODeleteProviderWriteCarriesTenantScope`，用 `baseent.Interceptor` 拦截 `SSOProviderQuery`，在其 `Only` 命中目标行后把该 provider 搬到他租，精确模拟 TOCTOU 窗口。未修复代码两条均 `An error is expected but got nil`（越权成功）。
+- **具体位置**：`handlers/auth/sso_provider_admin.go` `UpdateProvider`（原 :197 `UpdateOneID`）与 `DeleteProvider`（原 :302 `DeleteOneID` + :301 `SSOIdentity.Delete(ProviderID)`）；真实入口 `router/sso_routes.go:51-52`（`RequirePermission("sso","write")`）→ `handlers/auth/sso_handler.go:286-298/318-330`（tenant 取 ctx）。
+- **根因**：`Query().Where(TenantIDEQ).Only` 读校验通过，但后续 `UpdateOneID(provider.ID)` / `DeleteOneID(provider.ID)` 及其身份绑定删除无租户谓词。读校验通过后、写之前若行归属变化（跨租重装、历史脏数据、并发写），本租请求即改写/删除他租 SSO 提供方且 API 200。
+- **影响范围**：全部持 `sso:write` 的租户主体。issuer / client_secret / 端点被改写可劫持他租 OIDC 登录实现账号接管；删除可导致他租 SSO 登录中断、用户被锁在"能登录但解绑不了"状态。API 返回 200，无错误信号。
+- **严重程度**：P1 安全红线（跨租户写越权 + 身份系统接管面，危害等同 P0）。
+- **排除项**：`handlers/auth/service.go:196/230` 为令牌绑定/改密按设计非租户作用域；`GetProvider`/`ListProviders` 读路径已带租户谓词。
+
+### 51.5 修复方案与依赖关系（最小可行）
+
+零 Ent Schema / Migration / 路由 / 权限码 / API 契约 / 前端变更：
+1. `UpdateProvider` 的 `UpdateOneID(provider.ID)` 叠加 `Where(ssoprovider.TenantIDEQ(tenantID))`；`ent.IsNotFound` 与读校验同口径返回「提供方不存在」（不泄漏存在性）。
+2. `DeleteProvider` 事务内 `SSOIdentity.Delete()` 与 `SSOProvider.DeleteOneID()` 均叠加 `Where(TenantIDEQ(tenantID))`；`ent.IsNotFound` 同口径处理。
+
+测试并入既有 `handlers/auth/sso_service_test.go`（不新建 `_test.go`，遵守 C.6.4 棘轮）。与在途 3 个安全修复 PR 不同文件、不同域，merge-tree 0 冲突。
+
+### 51.6 测试报告（PASS / FAIL / BLOCKED / NOT_RUN）
+
+| 项 | 命令 | 结果 |
+|:--|:--|:--|
+| 红前置 | 两条回归测试（未修复代码） | FAIL 2/2（精确红在「期望 error 但 got nil」，拦截器真实 fired） |
+| 绿后置 | 四条测试（含两条存量租户隔离） | PASS 4/4 |
+| 反向验证 | 分别中和 Update / Delete 写谓词为恒真 `IDGT(0)`（保持可编译） | 各自精确红、另一条仍绿（判别力独立）；`cp`/`cmp` 逐字恢复 BYTE_IDENTICAL，哨兵 0 |
+| 域回归 | `go test ./handlers/auth/ -count=1` | PASS（4.075s） |
+| 守卫 | `go test ./internal/layering/ -count=1` | PASS（3.585s） |
+| 静态 | `gofumpt v0.7.0`（CI 同款） / `go vet ./handlers/auth/` / `git diff --check` | 净（首次 CI Lint 曾报 gofumpt drift：第三方 import `entgo.io/ent` 分组，已用 gofumpt -w 修复并单独 commit `e7035d4d6` 推送） |
+| 真实 PG / Playwright / 部署 | — | NOT_RUN（无 PG DSN 与部署授权，不伪造 E2E） |
+
+### 51.7 代码变更与未闭合
+
+- 代码：`handlers/auth/sso_provider_admin.go`；测试：`handlers/auth/sso_service_test.go`；文档：本 §51、`defect-backlog.md` QA-0392、Changie 分片 `cl-20261222-2fb5549b.yaml`。
+- 未闭合：另 5 组同族 P1（知识文章发布 / 资产写 / CMDB 保存视图 / 变更 PIR / OnCall 班次）按「一轮一切片」纪律留待后续；#390/#391/#374/#373/#372 人工审批合并（唯一交付瓶颈为审批非缺功能）；真实 PG 并发复验与 Playwright E2E 需部署授权；合并时注意 §49/§50/§51 与在途 PR 审计段的段末同锚点冲突（保留双方即可）。
+
+## 52. 全量现状审计 + QA-0393 通知偏好写路径 TOCTOU 跨租越权（V8.2 r162 · 自动化触发，基准 `origin/main@4298ec203`，2026-12-22 16:0x）
+
+### 52.1 开场真实状态（动手前必查，不读旧工作树）
+
+- 基准 `origin/main=4298ec203`（#392 QA-0392 SSO 写路径修复已合并；本地主树 1c23e2e56 落后 53 提交 + 他人 WIP，全程只读）；隔离树 `.worktrees/r162-audit-20261222`（分支 `fix/v8.2-r162-audit-20261222`），账本 `2026-12-22-r162-audit`。开工确认无 r162 孪生会话、无 r162 worktree/分支。
+- 开放 PR 13（10 dependabot + #391/#390/#374/#373/#372）、Issue 0。**交付级 P0=0**：main HEAD check-runs 21 success / 1 skipped（Go Security Scan 正常）/ 3 in_progress（CI 负载）/ 唯一 failure = Trivy Gate（非 required、依赖漏洞库时间驱动）；required checks 全绿。
+- 全量审计工具 `go run ./cmd/tenant-write-audit`：scanned roots = handlers + internal/services，findings=122、baseline=131、**new findings=2**（唯一基线外新增真实候选见 52.3）。
+
+### 52.2 九方向源码审计结论（区分推断与实证）
+
+| 方向 | 核验点 | 结论 |
+|:--|:--|:--|
+| 工单/工作流状态机 | `repository/ticket/repository_impl.go:286/374` Update 与 UpdateWithTxHook 均带 `TenantIDEQ + DeletedAtIsNil + VersionEQ` 乐观锁；同事务 hook 保 outbox | 在位 |
+| IAM/RBAC/多租户 | 敏感写路径带 `RequirePermission`；tenant 取 ctx；菜单单一真源；super_admin 通配语义展示（QA-0383） | 在位 |
+| 初始化/基线 | seeder checksum / fencing / ON CONFLICT 幂等；迁移走 SQL；`root_cause_analysis_service.go:379` 编号回填为同事务刚建行（审计工具误报） | 在位 |
+| CMDB/SLA/通知 | 统一 CI 类型 + 属性模板；`cmdb/repository_impl.go:199/324/956` 写均带 `TenantID(cs.TenantID)`；SLA business hours + exclude holidays + 时区；通知 MaxAttempts | 在位 |
+| AI Pipeline | 三道 Gate + 策略指纹重验 + principal 从 ctx；email_intake prompt injection 防护 + 合同可信校验 | 在位 |
+| 富化读面家族 | 15 例 + user_roles M2M（QA-0387）全覆盖；BPMN 审计留痕 actor 取 BPMNUserIDContextKey 认证本人 | 在位 |
+| 写路径 TOCTOU 家族 | group(#374)/approval_chain(#389)/approval_workflow(#390)/CI 边(#391)/SSO(#392) 已修；r161 遗留 5 组候选本轮逐一核验均安全（见 52.3） | 在位，但 **通知偏好域遗漏**（见 52.3） |
+| Ent 工程化 | 增量 schema 手写 DSL、迁移 SQL；生成守卫在位 | 在位 |
+| 前后端/测试/CI | required checks + GA Gate + Docs Gate 全绿；E2E 需部署授权（NOT_RUN，不伪造） | 在位 |
+
+**九方向无新的业务 P0。** 按 r101/r122/r128/r134/r147/r157/r161 判据不虚构 P0。
+
+### 52.3 真实 P0/P1 清单与修复依赖（含 r161 遗留 5 组候选的逐条排除）
+
+| 编号 | 级别 | 状态 | 依赖/归属 |
+|:--|:--|:--|:--|
+| 业务 P0 | — | 0 | 九方向回源码无干净未认领 P0 |
+| 交付级 P0 | — | 0 | main CI 0 required FAIL；瓶颈是 PR 人工审批，非缺功能 |
+| r161 遗留候选①知识文章发布 | P1 | 排除 | `handlers/knowledge/service.go:363` `s.repo.Update(ctx, a)` 基于已读实体，非裸主键写 |
+| r161 遗留候选②资产写 | P1 | 排除 | `handlers/asset/service.go` 全部 `assetEntity.Update()` 基于已读实体；`:50/62/74` 关联校验带 TenantIDEQ |
+| r161 遗留候选③CMDB 保存视图 | P1 | 排除 | `saved_view_service.go:144/220` 写均 `UpdateOne(view)`/`DeleteOne(view)` 基于已读实体，且前置 `Where(TenantID+CreatorID)` |
+| r161 遗留候选④变更 PIR | P1 | 排除 | `change/pir_service.go:245/297` `pir.Update()`/`DeleteOne(pir)` 基于已读实体，前置 `Where(ID+TenantID)` |
+| r161 遗留候选⑤OnCall 班次 | P1 | 排除 | `handlers/on_call/acknowledgement_service.go` 无裸主键写匹配 |
+| **QA-0393** | **P1（安全红线）** | **本轮新增并修复** | 审计工具唯一基线外新增真实候选；通知偏好写路径 TOCTOU；`preference_service.go` 未被任何在途 PR 或会话认领，干净 |
+
+**关键判据**：r161 声称遗留的 5 组候选经本轮回源码逐一核验**全部安全**（多为基于已读实体的 `Update()`/`DeleteOne(entity)`，非裸主键写家族）——如实记录，不虚构问题。本轮真正的干净候选来自审计工具新发现的通知偏好写路径。
+
+依赖关系：QA-0393 与 QA-0384/0389/0390/0391/0392 同一根因模式（先租户读校验 → 裸主键写）在不同域的出现，互不阻塞；与在途 13 个 PR 零文件交集，merge-tree 不冲突。
+
+### 52.4 QA-0393 问题复现 / 根因 / 影响范围
+
+- **复现（红前置，真实执行）**：新增 `TestCreateOrUpdatePreferenceWriteCarriesTenantScope`，用 `baseent.Interceptor` 拦截 `NotificationPreferenceQuery`，在其 Only 命中目标行后把该偏好搬到他租，精确模拟 TOCTOU 窗口。未修复代码 `An error is expected but got nil`（越权成功、HTTP 200）。
+- **具体位置**：`handlers/notification/preference_service.go:125` `createOrUpdatePreferenceWithClient` 更新分支 `UpdateOneID(existing.ID)`；真实入口 `router/common_system_routes.go:214` `POST /api/v1/notification-preferences`（`RequirePermission("notification","create")`）→ bulk 与单条共用同一实现。
+- **根因**：`Where(UserID+TenantID+EventType).Only(ctx)` 读校验通过，但后续 `UpdateOneID(existing.ID)` 无租户谓词；两步之间若行归属变化（跨租重装 / 历史脏边 / 并发写），本租请求即改写他租用户的通知偏好且 API 200。**强遗漏信号**：同函数读校验带 TenantID，同文件 `DeletePreference`/`ResetToDefaults` 均带 `Where(TenantID)`，唯独此处裸写。
+- **影响范围**：全部持 `notification:create` 的租户主体可借 TOCTOU 窗口改写他租用户的通知渠道开关（email/sms/inapp/push、frequency、timezone）。危害低于 SSO 账号接管，但仍属跨租户写越权红线。
+- **严重程度**：P1（跨租户写越权，租户隔离红线）。
+- **排除项**：`root_cause_analysis_service.go:379`（同事务刚建行回填编号，误报）；`ticket_notification_service.go:148`（刚 Create 的 notification.ID 立即标记 sent，无跨租语义）。
+
+### 52.5 修复方案与依赖关系（最小可行）
+
+零 Ent Schema / Migration / 路由 / 权限码 / API 契约 / 前端变更：
+1. `UpdateOneID(existing.ID)` 叠加 `Where(TenantID(tenantID), UserID(userID))`，与读校验同口径；`ent.IsNotFound` 归一为「通知偏好不存在」，不泄漏存在性。
+
+测试并入既有 `handlers/notification/preference_bulk_atomicity_test.go`（不新建 `_test.go`，遵守 C.6.4 棘轮）。
+
+### 52.6 测试报告（PASS / FAIL / BLOCKED / NOT_RUN）
+
+| 项 | 命令 | 结果 |
+|:--|:--|:--|
+| 红前置 | `TestCreateOrUpdatePreferenceWriteCarriesTenantScope`（未修复代码） | FAIL（精确红在「期望 error 但 got nil」，拦截器真实 fired） |
+| 绿后置 | 两条 QA-0393 用例（含同租正向对照） | PASS 2/2 |
+| 反向验证 | 中和写谓词为恒真 `IDGT(0)`（保持可编译） | TOCTOU 用例精确红、同租对照仍绿（判别力独立）；`cp`/`cmp` 逐字恢复 BYTE_IDENTICAL，哨兵 0 |
+| 域回归 | `go test ./handlers/notification/ -count=1` | PASS（1.143s） |
+| 守卫 | `go test ./internal/layering/ -count=1` | PASS（3.574s） |
+| 静态 | `gofumpt v0.7.0`（CI 同款） / `go vet ./handlers/notification/` | 净 |
+| 真实 PG / Playwright / 部署 | — | NOT_RUN（无 PG DSN 与部署授权，不伪造 E2E） |
+
+### 52.7 代码变更与未闭合
+
+- 代码：`handlers/notification/preference_service.go`；测试：`handlers/notification/preference_bulk_atomicity_test.go`；文档：本 §52、`defect-backlog.md` QA-0393、Changie 分片。
+- 未闭合：#391/#390/#374/#373/#372 及本轮新 PR 人工审批（唯一交付瓶颈为审批非缺功能）；真实 PG 并发复验与 Playwright E2E 需部署授权；合并时注意 §52 与在途 PR 审计段的段末同锚点冲突（保留双方即可）。
+
+## 53. 知识文章发布写路径 TOCTOU 跨租越权（V8.3 r163 · 自动化触发，基准 `origin/main@695f81061`，2026-12-22 19:1x）
+
+### 53.1 开场真实状态
+
+- 基准 `origin/main=695f81061`（r161 #392 SSO 与 r162 #393 通知偏好均已合并）；主树 1c23e2e56 落后 54+ 只读；隔离树 `.worktrees/r163-knowledge-publish-tenant`（分支 `fix/v8.3-r163-knowledge-publish-tenant`），账本 `2026-12-22-r163-knowledge-publish-tenant`。
+- 开工释放 r162-audit 的 docs 认领（其 PR #393 已合并进 main、两 commit 均为 main 祖先、无运行进程）。在途 PR #391/#390/#374/#373/#372 均不触及 `handlers/knowledge/`。
+- 交付级 P0=0、业务 P0=0（九方向判据延续 r161/r162 结论）。
+
+### 53.2 r162 §52 排除理由的核验与纠正
+
+r162 §52 将 r161 遗留候选①「知识文章发布」判为**排除**，理由是「`service.go:363 s.repo.Update(ctx, a)` 基于已读实体，非裸主键写」。该理由**只核验了在线更新（PUT）路径，遗漏了真正的发布指针路径**：
+
+- 真实靶子在 `handlers/knowledge/repository_impl.go` 的 `publishWithPointerTx`（:738 起）：读校验 `Query().Where(ID(id), TenantID(tenantID), DeletedAtIsNil).Only` 通过后，写用裸 `UpdateOneID(id)`（原 :753）**无租户谓词**——与 QA-0392 SSO `UpdateProvider` 完全同构。
+- 对照：同文件 `unpublishWithPointerTx`（撤回）**已带** `Where(TenantID, DeletedAtIsNil)`；`updateTx`/`TransitionReview`/`MarkReviewed`/`Delete` 亦均带谓词。**同文件一处钉谓词一处裸写 = 最强遗漏信号**（与 r157/r158/r159 判据一致）。
+
+### 53.3 QA-0394 真实调用链与攻击成立条件
+
+- **调用链**：`POST /api/v1/knowledge/articles/:id/publish`（`router/knowledge_routes.go:23`，`RequirePermission("knowledge","write")`）→ `handlers/knowledge/handler.go PublishArticle` → `service.SetArticlePublished`（`ensureArticleReadable` 读校验 + review_status=approved 门禁）→ `setPublishedWithVectorOutbox`（outbox 开启，默认路径）或 `repo.PublishWithPointer` → **`publishWithPointerTx`**（读校验带租户 → 裸 `UpdateOneID(id)` 写）。
+- **攻击成立条件**：持 `knowledge:write` 的本租主体对某 articleID 发起 publish；读校验通过后、写之前该行归属变化（跨租重装 / 历史脏数据 / 并发写）。此时裸写改写**他租**文章的 `is_published=true` 与 `published_version` 指针，API 返回 200。危害：他租知识被本租发布进 RAG 可见面（内容注入）；`published_version` 指针被改写 = 线上版本身份被劫持，审计「线上是哪一版」失真。
+- **严重程度**：P1 安全红线（跨租写越权 + RAG 可见面污染 + 版本身份劫持）。与 QA-0392/0393 同根因模式、不同文件，`repository_impl.go` 未被任何在途 PR 或活跃会话认领，干净。
+
+### 53.4 修复（最小可行）
+
+零 Schema / Migration / 路由 / 权限码 / API 契约 / 前端变更：`publishWithPointerTx` 的 `UpdateOneID(id)` 叠加 `Where(knowledgearticle.TenantID(tenantID), knowledgearticle.DeletedAtIsNil())`（与读校验完全同口径）；`ent.IsNotFound` 与读校验 `Only` 的 `NotFoundError` 同类型同口径返回，调用方 404 语义一致、不泄漏存在性。零新增测试文件（并入既有 `published_version_pointer_test.go`，C.6.4 棘轮不变）。
+
+### 53.5 测试报告
+
+| 项 | 命令/方式 | 结果 |
+|:--|:--|:--|
+| 红前置 | `TestPublishWriteCarriesTenantScope`（未修复代码，`baseent.Interceptor` 在读校验命中后把文章搬到他租） | FAIL（精确红「An error is expected but got nil」，`takeover.fired` 真实命中；同租对照 PASS） |
+| 绿后置 | 同两条 + `TestPublishSameTenantStillWorks` | PASS 2/2 |
+| 反向验证 | 中和写谓词为恒真 `IDGT(0)`（保持可编译） | TOCTOU 用例精确红、同租对照仍绿；`cp`+`cmp` 逐字恢复 BYTE_IDENTICAL、哨兵 0、二次正向 PASS |
+| 域回归 | `go test ./handlers/knowledge/ -count=1` | PASS（2.642s） |
+| 守卫 | `go test ./internal/layering/ -count=1` | PASS |
+| 静态 | `gofumpt -l` / `go vet ./handlers/knowledge/` / `check-repo-go-quality.sh --format-only` / `git diff --check` | 净 |
+| 真实 PG / Playwright / 部署 | — | NOT_RUN（无 DSN 与部署授权，不伪造 E2E） |
+
+**测试方法说明（可复用判据）**：`repo.PublishWithPointer` 与 `setPublishedWithVectorOutbox` 均在事务内，interceptor 的搬运 Save 用根 client 会撞 SQLite 事务锁（首轮红前置因此假红在「拦截器自身失败」而非「越权成功」）。改直调非事务核心 `publishWithPointerTx(ctx, client, …)`（与 interceptor 同用根 client）后得到有效红。TOCTOU 靶子是「读校验→裸写」窗口，与是否开事务无关；正常事务路径由 `TestPublishSameTenantStillWorks` 覆盖。
+
+### 53.6 代码变更与未闭合
+
+- 代码：`itsm-backend/handlers/knowledge/repository_impl.go`（+1 谓词行 +5 注释）；测试：`published_version_pointer_test.go`（+1 拦截器 +2 用例）；文档：本 §53、`defect-backlog.md` QA-0394、Changie 分片 `cl-20261222-27606466.yaml`。
+- 未闭合：另 4 组 r161 遗留候选（资产 / CMDB 保存视图 / 变更 PIR / OnCall）按「一轮一切片」留待后续，且**须按本轮判据回源码逐条核验 r162 的排除理由**（r162 对知识文章的排除即因只查了一条路径）；在途 5 PR 人工审批（瓶颈仍是审批非缺功能）；真实 PG 并发复验与 Playwright E2E 需部署授权。
+
+## 56. V7.2 收敛专项 r149：P0-A 超管权限数量列显示 0（基准 `origin/main@a4c5d570c`，2026-12-21）
+
+### 56.1 专项背景与审计基准
 - 任务书来自资料库《CloudMesh ITSM V7.2 产品功能收敛与核心能力正式化专项》（V7.1 协议继承，P0-A/B/C/D 优先，验收=真实业务闭环非报告篇幅）。
 - 基准 `origin/main@a4c5d570c`；开放 PR 2（#371 MERGEABLE 待审批、#372 CONFLICTING 审计文档）；Issue 0；账本无同日冲突认领。
 - 主树 HEAD `1c23e2e56` 落后 36 提交且含他人 WIP，全程只读；操作树 `.worktrees/r149-superadmin-perm`（新分支 `fix/v7.9-r149-superadmin-perm`）。
 
-### 45.2 P0 四方向真实现状（不虚构缺口）
+### 56.2 P0 四方向真实现状（不虚构缺口）
 | 方向 | 现状 | 依据 |
 |:--|:--|:--|
 | P0-A 超管权限显示 0 | **真实存在，本轮修复** | 前端 render `permissions?.length \|\| 0` vs 后端 super_admin 全局旁路（Login `["*"]`，DB 永不播种）——展示与生效语义背离 |
@@ -1568,23 +1936,24 @@ v1.6.73 当时的 PR #213 commit body 已写明「缺的只是『发版时重新
 
 按任务书「不虚构」与 r101/r122/r128/r134 判据，P0-A 是唯一「任务书点名 + 源码可复现 + 无在途修复」的干净 P1 级切片，选定为本轮纵向闭环。
 
-### 45.3 根因链（复现 → 根因 → 修复 → 回归）
+### 56.3 根因链（复现 → 根因 → 修复 → 回归）
 - **复现**：角色列表 super_admin 行「权限数量」= 0，而该账号实际持全量权限。
 - **根因**：后端 `userPermissions`（`auth/service.go`）对 super_admin 返回 `["*"]` 全局旁路；`role_permission_guard_test.go` 契约明确豁免其 DB 播种；`getRolePermissionsByIDs` 按 DB 查询正确返回空。缺陷纯在前端 render 把「DB 无行」渲染成「0 权限」。
 - **修复**：新增导出纯函数 `permissionCountDisplay(permissions, roleCode, t)`——super_admin 展示 i18n 键 `roles.wildcardPermission`（「全部权限（通配授权）/All Permissions (Wildcard Grant)」），其余角色真实计数。零后端变更（后端口径本就正确）。
 - **回归**：`role-permission-display.test.ts` 并入 3 断言（超管非 0 且命中 i18n / 英文不暴露 key / 其余角色真实计数）；**反向验证**：中和 `if (false && roleCode === 'super_admin')` → 2 例精确红（判别力确认）；恢复后 11/11 绿。
 
-### 45.4 验证矩阵（全部实跑）
+### 56.4 验证矩阵（全部实跑）
 | 项 | 命令 | 结果 |
 |:--|:--|:--|
 | 专项回归 | `npx jest role-permission-display --testTimeout=30000` | PASS 11/11 |
 | 反向验证 | 中和 super_admin 分支 | 2 例精确红 → 恢复 BYTE_IDENTICAL |
 | 类型 | `npm run type-check` | PASS（0 error） |
 | 组件规范 | `npm run lint:antd` | PASS（存量基线内 0 新增） |
-| 真实浏览器/多租户/部署 | — | NOT_RUN（纯前端展示层修复，验收见 §45.5 浏览器步骤） |
+| 真实浏览器/多租户/部署 | — | NOT_RUN（纯前端展示层修复，验收见 §56.5 浏览器步骤） |
 
-### 45.5 交付与未闭合
+### 56.5 交付与未闭合
 - 变更：前端 3 文件（page.tsx / 测试 / translations.ts）+ backlog QA-0383 + changie 分片 `cl-20261221-7a00941f.yaml` + 本审计节。零后端/schema/迁移/路由/权限码/API 变更。
 - 浏览器验收步骤（可操作）：以任意租户管理员登录 → 管理 → 角色管理 → super_admin 行权限数量列应显示「全部权限（通配授权）」而其他角色显示数字。
 - 未闭合：#371/#372 人工审批（交付瓶颈仍是审批非缺功能）；QA-0341/0353 产品拍板；P0-B/C/D 深度专项验收（本轮只核实在位性）。
 - 下一轮优先（≤3）：① P0-C BPMN「界面新建流程→发布→绑定→工单→待办→归档」全旅程 Playwright 实测（任务书 §7）；② P0-B 配置继承回归测试补齐（继承/恢复继承/非法覆盖/安全策略不可降级四象限）；③ #371/#372 审批跟进。
+

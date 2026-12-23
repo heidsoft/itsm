@@ -194,7 +194,12 @@ func (s *SSOService) UpdateProvider(ctx context.Context, tenantID, providerID in
 		return nil, fmt.Errorf("查询提供方失败")
 	}
 
-	update := s.client.SSOProvider.UpdateOneID(provider.ID)
+	// 主键写必须自带租户谓词：上面的 Query().Only 只是读校验，读与写之间
+	// 行归属可能变化（跨租重装 / 历史脏数据 / 并发写）。裸 UpdateOneID 会把
+	// 已迁到他租的提供方改掉—— issuer / client_secret 被改写等于劫持其 OIDC
+	// 登录（账号接管）。把租户谓词钉在 UPDATE 上，让归属漂移退化成 not-found。
+	update := s.client.SSOProvider.UpdateOneID(provider.ID).
+		Where(ssoprovider.TenantIDEQ(tenantID))
 	if req.Name != nil {
 		update = update.SetName(*req.Name)
 	}
@@ -277,6 +282,10 @@ func (s *SSOService) UpdateProvider(ctx context.Context, tenantID, providerID in
 
 	updated, err := update.Save(ctx)
 	if err != nil {
+		if ent.IsNotFound(err) {
+			// 与读校验同口径：不存在或读写之间归属变化，统一 404，不泄漏存在性。
+			return nil, fmt.Errorf("提供方不存在")
+		}
 		return nil, fmt.Errorf("更新提供方失败")
 	}
 	return toProviderResponse(updated), nil
@@ -299,10 +308,20 @@ func (s *SSOService) DeleteProvider(ctx context.Context, tenantID, providerID in
 		return fmt.Errorf("启动事务失败")
 	}
 	defer func() { _ = tx.Rollback() }()
-	if _, err := tx.SSOIdentity.Delete().Where(ssoidentity.ProviderIDEQ(provider.ID)).Exec(ctx); err != nil {
+	// 与 UpdateProvider 同口径：读校验与主键删之间行归属可变，所有写都把
+	// 租户谓词钉死，避免本租删除已迁到他租的提供方或其身份绑定。
+	if _, err := tx.SSOIdentity.Delete().Where(
+		ssoidentity.ProviderIDEQ(provider.ID),
+		ssoidentity.TenantIDEQ(tenantID),
+	).Exec(ctx); err != nil {
 		return fmt.Errorf("清理身份绑定失败")
 	}
-	if err := tx.SSOProvider.DeleteOneID(provider.ID).Exec(ctx); err != nil {
+	if err := tx.SSOProvider.DeleteOneID(provider.ID).
+		Where(ssoprovider.TenantIDEQ(tenantID)).Exec(ctx); err != nil {
+		if ent.IsNotFound(err) {
+			// 与读校验同口径：归属漂移退化成 not-found，不泄漏存在性。
+			return fmt.Errorf("提供方不存在")
+		}
 		return fmt.Errorf("删除提供方失败")
 	}
 	return tx.Commit()

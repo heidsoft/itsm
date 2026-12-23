@@ -7,8 +7,10 @@ import (
 	"testing"
 	"time"
 
+	baseent "entgo.io/ent"
 	"github.com/stretchr/testify/require"
 	"go.uber.org/zap"
+	"go.uber.org/zap/zaptest"
 
 	"itsm-backend/dto"
 	"itsm-backend/ent"
@@ -155,4 +157,116 @@ func TestBulkUpdatePreferences_UpdateFailureKeepsOldValue(t *testing.T) {
 			notificationpreference.EventType("ticket_created")).Only(ctx)
 	require.NoError(t, err)
 	require.True(t, fresh.EmailEnabled, "失败批次的更新必须回滚到旧值（初始为 true）")
+}
+
+// ==================== QA-0393：通知偏好写路径 TOCTOU 跨租越权 ====================
+
+// notificationPrefTenantTakeover 在第一次 NotificationPreferenceQuery 命中目标行后，
+// 把该偏好行搬到他租，精确模拟「租户校验读」与「主键写」之间的 TOCTOU 窗口。
+// 夹具在挂载拦截器前全部建好；拦截器只在被测调用期间触发一次。
+// 它不修改产品代码、不复制业务逻辑，只改变 DB 在两步之间的事实。
+type notificationPrefTenantTakeover struct {
+	client   *ent.Client
+	armed    bool
+	fired    bool
+	targetID int
+	toTenant int
+}
+
+func (i *notificationPrefTenantTakeover) Intercept() baseent.Interceptor {
+	return baseent.InterceptFunc(func(next baseent.Querier) baseent.Querier {
+		return baseent.QuerierFunc(func(ctx context.Context, q baseent.Query) (baseent.Value, error) {
+			value, err := next.Query(ctx, q)
+			if err != nil || !i.armed || i.fired {
+				return value, err
+			}
+			if _, ok := q.(*ent.NotificationPreferenceQuery); !ok {
+				return value, err
+			}
+			hit := false
+			switch v := value.(type) {
+			case *ent.NotificationPreference:
+				hit = v != nil && v.ID == i.targetID
+			case []*ent.NotificationPreference:
+				for _, p := range v {
+					if p != nil && p.ID == i.targetID {
+						hit = true
+					}
+				}
+			}
+			if !hit {
+				return value, err
+			}
+			i.fired = true
+			_, moveErr := i.client.NotificationPreference.UpdateOneID(i.targetID).
+				SetTenantID(i.toTenant).Save(ctx)
+			if moveErr != nil {
+				return value, moveErr
+			}
+			return value, nil
+		})
+	})
+}
+
+func newPreferenceWriteGuardFixture(t *testing.T) (*ent.Client, *preferenceService, int, int, int, int) {
+	t.Helper()
+	ctx := context.Background()
+	client := enttest.Open(t, "sqlite3",
+		fmt.Sprintf("file:notif_pref_write_guard_%d?mode=memory&cache=shared&_fk=1", time.Now().UnixNano()))
+	t.Cleanup(func() { _ = client.Close() })
+
+	tenantA := client.Tenant.Create().SetName("npg A").SetCode("npg-a").
+		SetDomain("npg-a.example.com").SetStatus("active").SaveX(ctx)
+	tenantB := client.Tenant.Create().SetName("npg B").SetCode("npg-b").
+		SetDomain("npg-b.example.com").SetStatus("active").SaveX(ctx)
+	userA := client.User.Create().
+		SetUsername("npg-owner-a").SetEmail("npg-a@example.com").SetName("Owner A").
+		SetPasswordHash("hash").SetRole("admin").SetActive(true).SetTenantID(tenantA.ID).SaveX(ctx)
+	pref := client.NotificationPreference.Create().
+		SetUserID(userA.ID).SetTenantID(tenantA.ID).SetEventType("ticket_created").
+		SetEmailEnabled(true).SetInAppEnabled(true).SetSmsEnabled(false).
+		SetPushEnabled(false).SetFrequency("immediate").SetTimezone("UTC").SaveX(ctx)
+	return client, NewPreferenceService(client, zaptest.NewLogger(t).Sugar()), userA.ID, pref.ID, tenantA.ID, tenantB.ID
+}
+
+// QA-0393：CreateOrUpdatePreference 的租户读校验与主键更新之间有窗口时，
+// 裸 UpdateOneID 会改写已迁到他租的通知偏好（本租 200 + 他租用户偏好被篡改）。
+func TestCreateOrUpdatePreferenceWriteCarriesTenantScope(t *testing.T) {
+	client, _, userA, prefID, tenantA, toTenant := newPreferenceWriteGuardFixture(t)
+	ctx := context.Background()
+
+	takeover := &notificationPrefTenantTakeover{client: client, targetID: prefID, toTenant: toTenant}
+	client.Intercept(takeover.Intercept())
+	armedSvc := NewPreferenceService(client, zaptest.NewLogger(t).Sugar())
+	takeover.armed = true
+
+	falseFlag := false
+	_, err := armedSvc.CreateOrUpdatePreference(ctx, userA, tenantA, &dto.NotificationPreferenceRequest{
+		EventType: "ticket_created", EmailEnabled: &falseFlag,
+	})
+	// 修复后：写带租户谓词，行已迁到他租 → 不匹配 → 拒绝。
+	require.Error(t, err, "读校验后归属已变，写必须重新按租户收窄并拒绝")
+	require.True(t, takeover.fired, "TOCTOU 拦截器必须真实触发，否则用例无判别力")
+
+	after, getErr := client.NotificationPreference.Get(ctx, prefID)
+	require.NoError(t, getErr)
+	require.Equal(t, toTenant, after.TenantID)
+	require.True(t, after.EmailEnabled, "他租偏好不得被本租请求改写")
+}
+
+// QA-0393 正向对照：无 TOCTOU（归属未变）时，本租用户的正常更新必须照常生效。
+func TestCreateOrUpdatePreferenceSameTenantStillWorks(t *testing.T) {
+	client, svc, userA, prefID, tenantA, _ := newPreferenceWriteGuardFixture(t)
+	ctx := context.Background()
+
+	falseFlag := false
+	resp, err := svc.CreateOrUpdatePreference(ctx, userA, tenantA, &dto.NotificationPreferenceRequest{
+		EventType: "ticket_created", EmailEnabled: &falseFlag,
+	})
+	require.NoError(t, err)
+	require.NotNil(t, resp)
+
+	after, getErr := client.NotificationPreference.Get(ctx, prefID)
+	require.NoError(t, getErr)
+	require.False(t, after.EmailEnabled, "同租正常更新必须生效")
 }

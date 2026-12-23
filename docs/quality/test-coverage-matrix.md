@@ -104,3 +104,72 @@
 | 逐字恢复 | `cp` + `cmp` vs FIXED 备份（两文件各一次） | BYTE_IDENTICAL，`RESTORE_CMP=0` |
 | 静态棘轮 | `go test ./internal/layering -run TestReadFaceEnrichment -count=1 -v` | PASS：Scanner 18/18、Exceptions、ScanBoundary、Ratchet 全绿；例外清单 retire 2 条旧指纹后仍绿 |
 | 判据口径 | 真实 ent + SQLite 内存库，`enttest.Open(...&_fk=1)`；先落 tenants A/B 行再建用户（user.tenant_id 是必填 FK）；不复制业务逻辑、不改产品代码 | 未执行 Playwright / 真实 PG / 场景 A–G（无部署授权） |
+
+## r152 执行记录（QA-0385 配置继承组织作用域与并发版本 CAS）
+
+> 隔离树 `.worktrees/r152-config-inherit-scope`，基线 `origin/main@7df5c9312`（未合并、未部署）。
+
+| 判据 | 命令/口径 | 结果 |
+|:---|:---|:---:|
+| 判别用例（修复前） | `go test ./handlers/bpmn -run 'Test(SetDomainConfig_RejectsForeignOrMissingOrgScope\|GetEffectiveDomainConfig_ExcludesForeignOrMissingOrgFromChain\|SetConfig_ConcurrentVersionAdvanceRetriesInsteadOfOverwriting\|SetConfig_ConcurrentCreateRetriesAsUpdate)' -count=1 -v` | FAIL：5 子例 HTTP 200/0（应为 400/4000）；链测试命中他租/悬空组织（`department:<B>`/`team:<B>`/`department:99999`）；版本 `expected 3 actual 2`；并发创建返回唯一约束错误。4 个既有作用域用例正控制 PASS |
+| 判别用例（修复后） | 同命令 + 既有 8 例 | PASS 9/9（含表驱动 4 子例）（0.740s） |
+| 反向注入 A（中和写入口组织校验） | `validateOrgScope` 调用改为 `error(nil)`，`MATCH_COUNT=1` 可编译 | 仅 5 子例 FAIL，判别力独立 |
+| 反向注入 B1（中和团队存在校验） | `if teamExists` → `if teamExists \|\| true` | 仅团队跨租断言 FAIL（`source=team:<B>`） |
+| 反向注入 B2（部门恢复先入链后查存在） | 把 `append` 移回查询前 | 仅部门断言 FAIL（`department:<B>` / `department:99999`） |
+| 反向注入 C（去掉版本 CAS） | 移除 `VersionEQ(existing.Version)` | 仅并发版本用例 FAIL（版本 2），并发创建仍 PASS |
+| 反向注入 D（去掉唯一索引重试） | 删除 `ent.IsConstraintError` 分支 | 仅并发创建用例 FAIL，并发版本仍 PASS |
+| 逐字恢复 | `cp` + `cmp` vs FIXED 备份 | BYTE_IDENTICAL，sha256 `e16313bbed0f088ebface423017cdee6e859a0aeecb0c54211b9a09e5be6d55f` |
+| 包级回归 | `go test ./handlers/bpmn ./internal/layering ./internal/services -count=1` | PASS（3.286s / 3.432s / 100.436s） |
+| 静态门禁 | `bash scripts/static-gates/check-repo-go-quality.sh` | PASS（gofumpt v0.7.0 / vet / build 两模块） |
+| docs-gate | `CHANGELOG_BASE_REF=origin/main bash scripts/docs-gate/run-all.sh --strict` | PASS 9/9（amend 补 PR 号前后各一次） |
+| 真实 PG 并发 / Playwright / 部署 | — | NOT_RUN（零 schema/路由/前端变更；enttest SQLite + 确定性拦截器覆盖并发与 TOCTOU） |
+
+## r153 执行记录（QA-0386 字段级来源解释 + 审批策略真实消费链路）
+
+> 隔离树 `.worktrees/r153-config-inherit-closure`，基线 `origin/main@7df5c9312` + QA-0385 分支 `4abe8fda1`（未合并、未部署）。
+
+| 判据 | 命令/口径 | 结果 |
+|:---|:---|:---:|
+| 字段来源契约（绿后置） | `go test ./handlers/bpmn -run 'Test(GetEffectiveDomainConfig\|SetDomainConfig\|SetConfig)' -count=1 -v` | PASS 18/18（含新增 6 个字段来源用例） |
+| 审批策略/创建链路（绿后置） | `go test ./internal/services -run 'TestApprovalPolicy\|TestTicketCreation_ConsumesApprovalPolicyEffectiveConfig\|TestApprovalService_TriggerApproval\|TestTriggerApproval' -count=1 -v` | PASS 9/9（含新增 6 个业务消费用例与表驱动 4 子例） |
+| 包级回归 | `go test ./handlers/bpmn ./internal/layering ./internal/services -count=1` | 见执行结果 |
+| 前端 API client 契约 | `npx jest src/lib/api/__tests__/domain-config-api.test.ts --runInBand` | PASS 11/11（新增 fieldSources 保留用例） |
+| 前端类型检查 | `npx tsc --noEmit` | PASS |
+| Swagger 契约 | `go run github.com/swaggo/swag/cmd/swag init -d . -g main.go -o docs --parseDependency --parseInternal` | docs 三件新增 endpoint 与 `dto.ConfigFieldSource`/`dto.ResolvedConfig` 定义（341 行纯新增） |
+| 静态门禁 | `bash scripts/static-gates/check-repo-go-quality.sh --with-swagger` | 见执行结果 |
+| docs-gate | `CHANGELOG_BASE_REF=origin/main bash scripts/docs-gate/run-all.sh --strict` | 见执行结果 |
+| 真实 PG 并发 / Playwright / 部署 | — | NOT_RUN（无可用 PG DSN 与部署授权；enttest SQLite + 真实生产 Service 入口覆盖业务闭环） |
+
+## r156 执行记录（QA-0388：审批策略硬失败 fail-closed + override 形状冲突来源解释）
+
+> 隔离树 `/private/tmp/itsm-r156-qa0388`，基线 `origin/main@95cdbdf3a`（#375/#386 已合入 main）。
+
+| 判据 | 命令/口径 | 结果 |
+|:---|:---|:---:|
+| 判别性用例（修复前） | `go test ./handlers/bpmn -run 'TestGetEffectiveDomainConfig_Override(ScalarReplacesObject\|ObjectReplacesScalar)MarksOverridden' -count=1`；`go test ./internal/services -run 'TestTicketCreation_RequireWithoutWorkflowFailsBeforePersisting\|TestApprovalPolicy_RequireWithoutWorkflowErrorIsSentinel' -count=1` | FAIL 4/4（精确红：`Overridden` 期望 true 实际 false；CreateTicket 期望 error 实际 nil；sentinel 不在错误链） |
+| 判别性用例（修复后） | 同上 | PASS 4/4 |
+| 反向验证 | 中和 override 判定回精确键 / `if false &&` 中和预检 / 去掉 `%w` 哨兵包装（保持可编译） | FAIL 4/4（判别力确认），`cp`+`cmp` 逐字恢复 BYTE_IDENTICAL |
+| 包级回归（二次） | `go test ./handlers/bpmn ./internal/services -count=1` | PASS（3.729s / 101.580s 与 102.507s） |
+| 静态门禁 | `go vet ./internal/services ./handlers/bpmn`、`go build ./...`、`gofumpt -l <改动文件>` | PASS（全净） |
+| 前端 / Swagger / schema | — | NOT_RUN / 不适用（零前端、零 API 契约、零 schema 变更） |
+| 真实 PG 并发 / Playwright / 部署 | — | NOT_RUN（无 PG DSN 与部署授权；enttest SQLite + 真实生产 Service 入口覆盖业务闭环，不冒充 PG/E2E） |
+
+- 业务闭环载体：`TestTicketCreation_RequireWithoutWorkflowFailsBeforePersisting` 走真实 `TicketService.CreateTicket`（含事务与通知入箱），断言事务边界无半完成工单，非 mock service / 未接线 helper。
+
+## r157 执行记录（QA-0389 审批链写路径 TOCTOU 跨租越权）
+
+- 基准：`origin/main@f8a0a40b7`；隔离树 `fix/v7.16-r157-audit-20261222`；零 schema / 迁移 / 路由 / 权限码 / API 契约 / 前端变更，零新增 `internal/services` 文件。
+- 判别性测试：`internal/services/approval_chain_service_test.go` 的 `TestUpdateApprovalChainWriteCarriesTenantScope` / `TestDeleteApprovalChainWriteCarriesTenantScope`，用 `baseent.Interceptor` 拦截 `ApprovalChainQuery` 的 `Only`/`Exist`，命中后把行搬到他租模拟 TOCTOU 窗口；断言 `require.True(t, takeover.fired)`（用例判别力）+ 写被拒 + 他租行未被改写/删除。
+
+| 判据 | 命令/口径 | 结果 |
+|:---|:---|:---:|
+| 判别性用例（修复前） | `go test ./internal/services -run 'TestUpdateApprovalChainWriteCarriesTenantScope\|TestDeleteApprovalChainWriteCarriesTenantScope' -count=1` | FAIL 2/2（精确红：`error expected but got nil`，拦截器真实 fired） |
+| 判别性用例（修复后） | 同上 | PASS 2/2 |
+| 反向验证 | 分别中和 Update/Delete 写谓词为恒真 `approvalchain.IDGT(0)`（保持可编译） | 各自精确红、另一条仍绿（判别力独立）；`cp`+`cmp` 逐字恢复 BYTE_IDENTICAL、哨兵 0 |
+| 域回归 | `go test ./internal/services -run ApprovalChain -count=1` | PASS（5.674s） |
+| 守卫 | `go test ./internal/layering -count=1` | PASS（3.487s） |
+| 静态门禁 | `gofmt -l`（改动文件）/ `go vet ./internal/services/` | 净 |
+| 产品门禁 | `gate-at-head.sh` | 0 FAIL / 0 WARN；棘轮基线不变（shared_services=388 / handlers_dirs=71 / frontend_pages=173） |
+| 真实 PG 并发 / Playwright / 部署 | — | NOT_RUN（无 DSN 与部署授权；enttest SQLite + 真实 Service 方法入口覆盖业务闭环，不冒充 PG/E2E） |
+
+- 业务闭环载体：两条回归测试走真实 `ApprovalChainService.UpdateApprovalChain` / `DeleteApprovalChain`（生产装配使用的方法），断言的是「他租行不被本租请求改写/删除」这一安全不变量，非 mock service / 未接线 helper。

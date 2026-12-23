@@ -1,0 +1,11 @@
+kind: Security
+body: |-
+    修复审批链写路径的跨租户 TOCTOU 越权：UpdateApprovalChain 与 DeleteApprovalChain 先以租户谓词读校验、再用裸主键写，读校验与写之间若行归属变化（跨租重装/历史脏数据/并发写），本租请求可改写或删除他租审批链且 API 返回 200。两处写均叠加当前租户谓词，未命中与「不存在」同口径返回，不泄漏存在性。零 schema/迁移/路由/权限码/API 契约/前端变更。
+time: 2026-12-22T10:35:00+08:00
+custom:
+    Breaking: "false"
+    Domain: "security"
+    ID: "cl-20261222-68d9ca32"
+    PR: "#389"
+    QA: "QA-0389"
+    Upgrade: ""

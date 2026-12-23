@@ -26,11 +26,36 @@ func IsValidInheritMode(mode string) bool {
 	}
 }
 
+// ConfigFieldSource 解释单个最终生效字段的来源。字段路径用 "." 连接嵌套对象
+// （例如 "sla.resolution"），数组/标量视为叶子字段。
+//
+// 语义约定：
+//   - SourceScope 是提供该字段的配置所在层级：global / tenant / department / team；
+//     只表示真实提供了最终值的层级，inherit 模式的记录或未包含该字段的 extend
+//     记录不会被记作来源。
+//   - Inherited 表示该字段来自比本次查询目标作用域更上层（父级）的配置；
+//     目标作用域自身提供的字段为 false。
+//   - Overridden 表示该字段覆盖了父级已有值；父级从未定义该字段时为 false。
+//   - InheritancePath 是从 global 到提供该字段层级为止的作用域标签链，
+//     标签格式与 ResolvedConfig.Source 一致（如 department:12）。
+type ConfigFieldSource struct {
+	Value           interface{} `json:"value"`
+	SourceScope     string      `json:"sourceScope"`
+	SourceConfigID  int         `json:"sourceConfigId"`
+	SourceVersion   int         `json:"sourceVersion"`
+	Inherited       bool        `json:"inherited"`
+	Overridden      bool        `json:"overridden"`
+	InheritancePath []string    `json:"inheritancePath"`
+}
+
 // ResolvedConfig represents a fully resolved configuration
 type ResolvedConfig struct {
 	Key         string                 `json:"key"`
 	Value       map[string]interface{} `json:"value"`
-	Source      string                 `json:"source"` // global, tenant, department, team
+	Source      string                 `json:"source"`
 	InheritMode string                 `json:"inheritMode"`
 	Version     int                    `json:"version"`
+	// FieldSources 是字段级来源解释（键为字段路径）。仅在确实解析到配置时返回；
+	// 既有字段全部保留，旧调用方无需改动。
+	FieldSources map[string]ConfigFieldSource `json:"fieldSources,omitempty"`
 }

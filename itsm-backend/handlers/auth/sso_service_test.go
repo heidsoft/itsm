@@ -7,6 +7,8 @@ import (
 	"testing"
 	"time"
 
+	baseent "entgo.io/ent"
+
 	"itsm-backend/dto"
 	"itsm-backend/ent"
 	"itsm-backend/ent/enttest"
@@ -460,4 +462,114 @@ func TestSSORejectsMismatchedTenantRecords(t *testing.T) {
 	require.NoError(t, f.states.Save(f.ctx, "wrong-scope", &SSOStateRecord{TenantID: other.ID, ProviderID: p.ID, Mode: "login"}, time.Minute))
 	_, err = f.service.Callback(f.ctx, p.Code, "invalid", "wrong-scope")
 	require.EqualError(t, err, "提供方不存在")
+}
+
+// ==================== QA-0392：SSO 提供方写路径租户收窄（TOCTOU 回归） ====================
+
+// ssoProviderTenantTakeover 在第一次 SSOProviderQuery 命中目标行（Only 返回实体）
+// 后，把该 provider 搬到他租，精确模拟「租户校验读」与「主键写」之间的 TOCTOU 窗口。
+// 夹具在挂载拦截器前全部建好；拦截器只在被测调用期间触发一次。它不修改产品代码、
+// 不复制业务逻辑，只改变 DB 在两步之间的事实。
+type ssoProviderTenantTakeover struct {
+	client   *ent.Client
+	armed    bool
+	fired    bool
+	targetID int
+	toTenant int
+}
+
+func (i *ssoProviderTenantTakeover) Intercept() baseent.Interceptor {
+	return baseent.InterceptFunc(func(next baseent.Querier) baseent.Querier {
+		return baseent.QuerierFunc(func(ctx context.Context, q baseent.Query) (baseent.Value, error) {
+			value, err := next.Query(ctx, q)
+			if err != nil || !i.armed || i.fired {
+				return value, err
+			}
+			if _, ok := q.(*ent.SSOProviderQuery); !ok {
+				return value, err
+			}
+			hit := false
+			switch v := value.(type) {
+			case *ent.SSOProvider:
+				hit = v != nil && v.ID == i.targetID
+			case []*ent.SSOProvider:
+				for _, p := range v {
+					if p != nil && p.ID == i.targetID {
+						hit = true
+					}
+				}
+			}
+			if !hit {
+				return value, err
+			}
+			i.fired = true
+			_, moveErr := i.client.SSOProvider.UpdateOneID(i.targetID).
+				SetTenantID(i.toTenant).Save(ctx)
+			if moveErr != nil {
+				return value, moveErr
+			}
+			return value, nil
+		})
+	})
+}
+
+func newSSOWriteGuardFixture(t *testing.T) (*ent.Client, *SSOService, int, int, int) {
+	t.Helper()
+	ctx := context.Background()
+	client := enttest.Open(t, "sqlite3",
+		fmt.Sprintf("file:sso_write_guard_%d?mode=memory&cache=shared&_fk=1", time.Now().UnixNano()))
+	t.Cleanup(func() { client.Close() })
+
+	tenantA := client.Tenant.Create().SetName("sso A").SetCode("sso-a").
+		SetDomain("sso-a.example.com").SetStatus("active").SaveX(ctx)
+	tenantB := client.Tenant.Create().SetName("sso B").SetCode("sso-b").
+		SetDomain("sso-b.example.com").SetStatus("active").SaveX(ctx)
+	provider := client.SSOProvider.Create().
+		SetTenantID(tenantA.ID).SetCode("guard-idp").SetName("Guard IDP").
+		SetProtocol("oidc").SetClientID("client-guard").SetClientSecretEncrypted("enc").
+		SetIssuer("https://idp.example.com/guard").
+		SetRedirectURI("https://itsm.example.com/callback").
+		SetEnabled(true).SaveX(ctx)
+	encryption := middleware.NewEncryptionService("test-encryption-key-16bytes")
+	svc := NewSSOService(client, "sso-test-secret", zaptest.NewLogger(t).Sugar(), encryption, NewSSOStateStore(nil))
+	return client, svc, provider.ID, tenantA.ID, tenantB.ID
+}
+
+// QA-0392：PUT /admin/sso/providers/:id 的租户读校验与主键更新之间有窗口时，
+// 裸 UpdateOneID 会改写已迁到他租的提供方（本租 200 + 他租 OIDC 配置被劫持）。
+func TestSSOUpdateProviderWriteCarriesTenantScope(t *testing.T) {
+	client, svc, providerID, tenantA, tenantB := newSSOWriteGuardFixture(t)
+	ctx := context.Background()
+	takeover := &ssoProviderTenantTakeover{client: client, targetID: providerID, toTenant: tenantB}
+	client.Intercept(takeover.Intercept())
+	takeover.armed = true
+
+	newIssuer := "https://evil.example.com/hijack"
+	_, err := svc.UpdateProvider(ctx, tenantA, providerID, &dto.SSOUpdateProviderRequest{Issuer: &newIssuer})
+
+	require.True(t, takeover.fired, "TOCTOU 拦截器必须真实命中读校验")
+	require.Error(t, err, "读写之间归属变化后，本租更新必须失败（写必须带租户谓词）")
+
+	moved := client.SSOProvider.GetX(ctx, providerID)
+	assert.Equal(t, tenantB, moved.TenantID, "他租提供方不得被本租改写")
+	assert.Equal(t, "https://idp.example.com/guard", moved.Issuer, "issuer 不得被劫持")
+}
+
+// QA-0392：DELETE /admin/sso/providers/:id 的租户读校验与主键删除之间有窗口时，
+// 裸 DeleteOneID + 裸 SSOIdentity.Delete(ProviderID) 会删除已迁到他租的提供方。
+func TestSSODeleteProviderWriteCarriesTenantScope(t *testing.T) {
+	client, svc, providerID, tenantA, tenantB := newSSOWriteGuardFixture(t)
+	ctx := context.Background()
+	takeover := &ssoProviderTenantTakeover{client: client, targetID: providerID, toTenant: tenantB}
+	client.Intercept(takeover.Intercept())
+	takeover.armed = true
+
+	err := svc.DeleteProvider(ctx, tenantA, providerID)
+
+	require.True(t, takeover.fired, "TOCTOU 拦截器必须真实命中读校验")
+	require.Error(t, err, "读写之间归属变化后，本租删除必须失败（写必须带租户谓词）")
+
+	moved, getErr := client.SSOProvider.Get(ctx, providerID)
+	require.NoError(t, getErr, "他租提供方不得被本租删除")
+	assert.Equal(t, tenantB, moved.TenantID)
 }

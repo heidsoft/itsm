@@ -2,6 +2,7 @@ package service
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"strconv"
@@ -24,9 +25,20 @@ import (
 // direct service and worker callers. Historical data requires explicit migration.
 var ErrLegacyApprovalRetired = errors.New("legacy approval submission is retired; use BPMN task decisions")
 
+// EffectiveConfigResolver 是审批策略消费的域配置解析窄契约。
+// 生产装配传入 *ConfigInheritanceService；未装配时审批保持既有流程解析行为。
+type EffectiveConfigResolver interface {
+	GetEffectiveConfig(
+		ctx context.Context,
+		tenantID, departmentID, teamID int,
+		configType, configKey string,
+	) (*dto.ResolvedConfig, error)
+}
+
 type ApprovalService struct {
-	client *ent.Client
-	logger *zap.SugaredLogger
+	client         *ent.Client
+	logger         *zap.SugaredLogger
+	configResolver EffectiveConfigResolver
 }
 
 func NewApprovalService(client *ent.Client, logger *zap.SugaredLogger) *ApprovalService {
@@ -34,6 +46,11 @@ func NewApprovalService(client *ent.Client, logger *zap.SugaredLogger) *Approval
 		client: client,
 		logger: logger,
 	}
+}
+
+// SetConfigResolver 注入统一域配置服务，供审批策略在运行时读取有效配置。
+func (s *ApprovalService) SetConfigResolver(resolver EffectiveConfigResolver) {
+	s.configResolver = resolver
 }
 
 func (s *ApprovalService) MigrateWorkflowToBPMN(ctx context.Context, workflowID, tenantID int, dryRun bool) (*LegacyApprovalMigrationResult, error) {
@@ -403,7 +420,36 @@ type ApprovalTriggerRequest struct {
 }
 
 // TriggerApproval 触发审批流程
+// PreflightApprovalRequirement 在工单持久化前做只读预检，复用 TriggerApproval 的
+// 策略评估（evaluateApprovalConfigPolicy）与流程解析（resolveApprovalWorkflow），
+// 作用域同样只取认证租户与业务对象在库内的可信归属，不信任调用方传入的组织 ID。
+//
+// 仅在「配置要求必须审批且解析不到可用流程」时返回 ErrApprovalRequiredWithoutWorkflow，
+// 使 CreateTicket 能在事务前 fail-closed，避免工单已落库、审批链路却静默缺失的半完成状态。
+// 配置读取失败、流程解析错误等仍一律放行，交由 TriggerApproval 按既有安全策略处理；
+// 这里不写审计，审计仍由真正执行的 TriggerApproval 记录一次，避免伪造决策记录。
+func (s *ApprovalService) PreflightApprovalRequirement(ctx context.Context, req *ApprovalTriggerRequest) error {
+	if s == nil || req == nil {
+		return nil
+	}
+	policy := s.evaluateApprovalConfigPolicy(ctx, req)
+	if policy.Decision != approvalPolicyDecisionRequireByConfig || policy.Field == nil {
+		return nil
+	}
+	workflow, _, err := s.resolveApprovalWorkflow(ctx, req.TicketType, req.Priority, req.TenantID)
+	if err != nil || workflow != nil {
+		return nil
+	}
+	return fmt.Errorf("%w: 域配置要求工单类型 %q 必须审批，但未找到可用审批流程（来源 %s v%d）",
+		ErrApprovalRequiredWithoutWorkflow,
+		req.TicketType, policy.Field.SourceScope, policy.Field.SourceVersion,
+	)
+}
+
 func (s *ApprovalService) TriggerApproval(ctx context.Context, req *ApprovalTriggerRequest) ([]*ent.ApprovalRecord, error) {
+	if req == nil {
+		return nil, fmt.Errorf("审批触发请求不能为空")
+	}
 	s.logger.Infow("Triggering approval", "ticket_number", req.TicketNumber, "ticket_type", req.TicketType, "priority", req.Priority)
 
 	// 以增强上下文丰富 req：动态审批人解析依赖部门/团队/项目 ID，
@@ -412,17 +458,56 @@ func (s *ApprovalService) TriggerApproval(ctx context.Context, req *ApprovalTrig
 		s.enrichApproverContext(ctx, req)
 	}
 
+	// 审批策略：通过统一域配置服务解析 approval_workflow / <ticketType> 的
+	// 有效配置（global → tenant → department → team），作用域只取认证租户与
+	// 业务对象（工单/申请人）在库内的可信归属，不信任调用方传入的任意组织 ID。
+	policy := s.evaluateApprovalConfigPolicy(ctx, req)
+	if policy.Decision == approvalPolicyDecisionSkipByConfig {
+		s.recordApprovalConfigPolicyAudit(ctx, req, policy)
+		s.logger.Infow("Approval skipped by domain config",
+			"ticket_id", req.TicketID,
+			"ticket_type", req.TicketType,
+			"source_scope", policy.Field.SourceScope,
+			"source_config_id", policy.Field.SourceConfigID,
+			"source_version", policy.Field.SourceVersion,
+		)
+		return []*ent.ApprovalRecord{}, nil
+	}
+
+	// 配置读取失败/非法时执行明确安全策略：不跳过审批、不读取跨租配置，
+	// 回退到既有租户内流程解析，并把失败原因写入审计。
+	if policy.Decision == approvalPolicyDecisionConfigReadError {
+		s.logger.Errorw("Approval policy config read failed; falling back to tenant-scoped workflow resolution",
+			"ticket_id", req.TicketID, "tenant_id", req.TenantID, "error", policy.Err)
+	} else if policy.Decision == approvalPolicyDecisionInvalidConfig {
+		s.logger.Warnw("Approval policy config invalid; falling back to tenant-scoped workflow resolution",
+			"ticket_id", req.TicketID, "tenant_id", req.TenantID, "reason", policy.Reason)
+	}
+
 	// ②/③ 解析审批的工单类型对应的流程：BPMN ProcessBinding 优先，未迁移类型回退旧 ApprovalWorkflow。
 	workflow, _, err := s.resolveApprovalWorkflow(ctx, req.TicketType, req.Priority, req.TenantID)
 	if err != nil {
 		s.logger.Warnw("Error resolving approval workflow", "error", err)
+		s.recordApprovalConfigPolicyAudit(ctx, req, policy)
 		return nil, nil
 	}
 
 	if workflow == nil {
+		if policy.Decision == approvalPolicyDecisionRequireByConfig {
+			policy.Decision = approvalPolicyDecisionRequireWithoutWorkflow
+			policy.Reason = "approval_required=true but no active approval workflow resolved"
+			s.recordApprovalConfigPolicyAudit(ctx, req, policy)
+			return nil, fmt.Errorf("%w: 域配置要求工单类型 %q 必须审批，但未找到可用审批流程（来源 %s v%d）",
+				ErrApprovalRequiredWithoutWorkflow,
+				req.TicketType, policy.Field.SourceScope, policy.Field.SourceVersion,
+			)
+		}
+		s.recordApprovalConfigPolicyAudit(ctx, req, policy)
 		s.logger.Info("No active approval workflow found, skipping approval")
 		return nil, nil
 	}
+
+	s.recordApprovalConfigPolicyAudit(ctx, req, policy)
 
 	// BPMN 流程实例由 ticket_service 的 CommandStartBPMN outbox 命令统一启动（businessKey=ticket:<id>），
 	// 审批中心 UI 已迁移到直接消费 GET /bpmn/tasks，ApprovalRecord 不再写入。
@@ -435,6 +520,220 @@ func (s *ApprovalService) TriggerApproval(ctx context.Context, req *ApprovalTrig
 	)
 
 	return []*ent.ApprovalRecord{}, nil
+}
+
+// 审批策略配置契约：configType=approval_workflow，configKey=工单类型（如 incident），
+// 配置值字段 approval_required(bool) 决定该作用域下该类型工单是否需要审批。
+const (
+	ApprovalPolicyConfigType    = "approval_workflow"
+	approvalPolicyRequiredField = "approval_required"
+)
+
+// ErrApprovalRequiredWithoutWorkflow 表示域配置要求必须审批，但解析不到可用审批流程。
+// 调用方用它区分「配置性硬失败」与「瞬时性失败」，避免静默跳过审批链路。
+var ErrApprovalRequiredWithoutWorkflow = errors.New("approval required but no active workflow")
+
+type approvalPolicyDecision string
+
+const (
+	approvalPolicyDecisionDefault                approvalPolicyDecision = "default_existing_workflow"
+	approvalPolicyDecisionSkipByConfig           approvalPolicyDecision = "skip_by_config"
+	approvalPolicyDecisionRequireByConfig        approvalPolicyDecision = "require_by_config"
+	approvalPolicyDecisionRequireWithoutWorkflow approvalPolicyDecision = "require_without_workflow"
+	approvalPolicyDecisionConfigReadError        approvalPolicyDecision = "config_read_error_fallback"
+	approvalPolicyDecisionInvalidConfig          approvalPolicyDecision = "invalid_config_fallback"
+)
+
+type approvalConfigPolicyResult struct {
+	Decision approvalPolicyDecision
+	Field    *dto.ConfigFieldSource
+	Resolved *dto.ResolvedConfig
+	Reason   string
+	Err      error
+}
+
+// evaluateApprovalConfigPolicy 读取审批策略有效配置并给出决策。
+// 任何失败都不跳过审批（fail-safe），原因交给调用方记日志与审计。
+func (s *ApprovalService) evaluateApprovalConfigPolicy(ctx context.Context, req *ApprovalTriggerRequest) approvalConfigPolicyResult {
+	if s == nil || s.configResolver == nil {
+		return approvalConfigPolicyResult{
+			Decision: approvalPolicyDecisionDefault,
+			Reason:   "config_resolver_not_wired",
+		}
+	}
+	if req.TenantID <= 0 {
+		return approvalConfigPolicyResult{
+			Decision: approvalPolicyDecisionDefault,
+			Reason:   "missing_tenant_context",
+		}
+	}
+	ticketType := strings.ToLower(strings.TrimSpace(req.TicketType))
+	if ticketType == "" {
+		return approvalConfigPolicyResult{
+			Decision: approvalPolicyDecisionDefault,
+			Reason:   "missing_ticket_type",
+		}
+	}
+
+	tenantID, departmentID, teamID := s.trustedApprovalConfigScope(ctx, req)
+	resolved, err := s.configResolver.GetEffectiveConfig(ctx, tenantID, departmentID, teamID, ApprovalPolicyConfigType, ticketType)
+	if err != nil {
+		if errors.Is(err, dto.ErrConfigNotFound) {
+			return approvalConfigPolicyResult{
+				Decision: approvalPolicyDecisionDefault,
+				Reason:   "no_config_matched",
+			}
+		}
+		return approvalConfigPolicyResult{
+			Decision: approvalPolicyDecisionConfigReadError,
+			Reason:   "config_read_error",
+			Err:      err,
+		}
+	}
+	if resolved == nil {
+		return approvalConfigPolicyResult{
+			Decision: approvalPolicyDecisionDefault,
+			Reason:   "no_config_matched",
+		}
+	}
+
+	field, ok := resolved.FieldSources[approvalPolicyRequiredField]
+	if !ok {
+		// 兼容自定义 resolver 未填充 FieldSources 的情况：只认最终值里的布尔字段，
+		// 但不伪造来源；真实 ConfigInheritanceService 始终填充 FieldSources。
+		raw, exists := resolved.Value[approvalPolicyRequiredField]
+		if !exists {
+			return approvalConfigPolicyResult{
+				Decision: approvalPolicyDecisionDefault,
+				Resolved: resolved,
+				Reason:   "approval_required_field_absent",
+			}
+		}
+		required, isBool := raw.(bool)
+		if !isBool {
+			return approvalConfigPolicyResult{
+				Decision: approvalPolicyDecisionInvalidConfig,
+				Resolved: resolved,
+				Reason:   "approval_required_not_bool",
+			}
+		}
+		field = dto.ConfigFieldSource{
+			Value:           required,
+			SourceScope:     scopeKind(resolved.Source),
+			SourceVersion:   resolved.Version,
+			InheritancePath: []string{resolved.Source},
+		}
+	}
+
+	required, isBool := field.Value.(bool)
+	if !isBool {
+		return approvalConfigPolicyResult{
+			Decision: approvalPolicyDecisionInvalidConfig,
+			Field:    &field,
+			Resolved: resolved,
+			Reason:   "approval_required_not_bool",
+		}
+	}
+
+	if !required {
+		return approvalConfigPolicyResult{
+			Decision: approvalPolicyDecisionSkipByConfig,
+			Field:    &field,
+			Resolved: resolved,
+			Reason:   "approval_required_false",
+		}
+	}
+	return approvalConfigPolicyResult{
+		Decision: approvalPolicyDecisionRequireByConfig,
+		Field:    &field,
+		Resolved: resolved,
+		Reason:   "approval_required_true",
+	}
+}
+
+// trustedApprovalConfigScope 从认证租户与业务对象记录解析配置作用域。
+// 部门只取工单/申请人在库内（同租户）的归属；团队没有可信业务字段，恒为 0，
+// 不采用调用方传入的 req.TeamID/req.DepartmentID。
+func (s *ApprovalService) trustedApprovalConfigScope(ctx context.Context, req *ApprovalTriggerRequest) (tenantID, departmentID, teamID int) {
+	tenantID = req.TenantID
+	if s.client == nil || tenantID <= 0 {
+		return tenantID, 0, 0
+	}
+	if req.TicketID > 0 {
+		t, err := s.client.Ticket.Query().
+			Where(
+				ticket.IDEQ(req.TicketID),
+				ticket.TenantIDEQ(tenantID),
+				ticket.DeletedAtIsNil(),
+			).
+			Only(ctx)
+		if err == nil && t != nil && t.DepartmentID > 0 {
+			departmentID = t.DepartmentID
+		}
+	}
+	if departmentID == 0 && req.RequesterID > 0 {
+		u, err := s.client.User.Query().
+			Where(user.IDEQ(req.RequesterID), user.TenantIDEQ(tenantID)).
+			Only(ctx)
+		if err == nil && u != nil && u.DepartmentID > 0 {
+			departmentID = u.DepartmentID
+		}
+	}
+	return tenantID, departmentID, 0
+}
+
+// recordApprovalConfigPolicyAudit 记录审批实际使用的配置来源与版本，供追溯。
+// 审计写入失败只告警，不改变审批决策。
+func (s *ApprovalService) recordApprovalConfigPolicyAudit(ctx context.Context, req *ApprovalTriggerRequest, result approvalConfigPolicyResult) {
+	if s == nil || s.client == nil || result.Reason == "config_resolver_not_wired" {
+		return
+	}
+	payload := map[string]interface{}{
+		"ticketId":   req.TicketID,
+		"ticketType": req.TicketType,
+		"configType": ApprovalPolicyConfigType,
+		"configKey":  strings.ToLower(strings.TrimSpace(req.TicketType)),
+		"decision":   string(result.Decision),
+		"reason":     result.Reason,
+		"tenantId":   req.TenantID,
+	}
+	if result.Field != nil {
+		payload["approvalRequired"] = result.Field.Value
+		payload["sourceScope"] = result.Field.SourceScope
+		payload["sourceConfigId"] = result.Field.SourceConfigID
+		payload["sourceVersion"] = result.Field.SourceVersion
+		payload["inherited"] = result.Field.Inherited
+		payload["overridden"] = result.Field.Overridden
+		payload["inheritancePath"] = result.Field.InheritancePath
+	}
+	if result.Resolved != nil {
+		payload["configSource"] = result.Resolved.Source
+		payload["configInheritMode"] = result.Resolved.InheritMode
+		payload["configVersion"] = result.Resolved.Version
+	}
+	if result.Err != nil {
+		payload["error"] = result.Err.Error()
+	}
+
+	bodyBytes, err := json.Marshal(payload)
+	if err != nil {
+		s.logger.Warnw("序列化审批配置策略审计失败", "error", err, "ticket_id", req.TicketID)
+		return
+	}
+	body := string(bodyBytes)
+	_, err = s.client.AuditLog.Create().
+		SetTenantID(req.TenantID).
+		SetUserID(0).
+		SetResource(fmt.Sprintf("ticket:%d", req.TicketID)).
+		SetAction("approval_config_evaluated").
+		SetPath(fmt.Sprintf("service://tickets/%d/approval-config-policy", req.TicketID)).
+		SetMethod("DOMAIN").
+		SetStatusCode(0).
+		SetNillableRequestBody(&body).
+		Save(ctx)
+	if err != nil {
+		s.logger.Warnw("记录审批配置策略审计失败", "error", err, "ticket_id", req.TicketID)
+	}
 }
 
 // resolveApprovalWorkflow 解析工单类型对应的审批工作流。

@@ -750,7 +750,13 @@ func publishWithPointerTx(ctx context.Context, client *ent.Client, id, tenantID 
 		return nil, fmt.Errorf("create publish snapshot: %w", err)
 	}
 
+	// 写必须带与读校验同口径的租户谓词：读校验通过后、写之前若行归属变化
+	// （跨租重装 / 历史脏数据 / 并发写），裸 UpdateOneID 会改写他租文章的
+	// is_published 与 published_version 指针且 API 返回 200——他租知识被
+	// 本租发布/撤回，线上版本身份被劫持。ent.IsNotFound 与读校验 Only 的
+	// NotFoundError 同类型同口径，调用方 404 语义一致，不泄漏存在性。
 	updated, err := client.KnowledgeArticle.UpdateOneID(id).
+		Where(knowledgearticle.TenantID(tenantID), knowledgearticle.DeletedAtIsNil()).
 		SetIsPublished(true).
 		SetPublishedVersion(version).
 		Save(ctx)

@@ -121,8 +121,16 @@ func (s *preferenceService) createOrUpdatePreferenceWithClient(
 	}
 
 	if existing != nil {
-		// 更新现有偏好
+		// 更新现有偏好。写必须与前面的租户读校验同口径：读校验（见上方
+		// UserID+TenantID+EventType 的 Only）与主键写之间存在 TOCTOU 窗口，
+		// 若该行在读后迁到他租（跨租重装/历史脏边/并发），裸 UpdateOneID
+		// 仍会命中并改写他租用户的偏好。叠加 TenantID+UserID 谓词让归属变化
+		// 时写不匹配；NotFound 归一为「偏好不存在」，不泄漏存在性（QA-0393）。
 		updated, err := client.NotificationPreference.UpdateOneID(existing.ID).
+			Where(
+				notificationpreference.TenantID(tenantID),
+				notificationpreference.UserID(userID),
+			).
 			SetEmailEnabled(emailEnabled).
 			SetSmsEnabled(smsEnabled).
 			SetInAppEnabled(inAppEnabled).
@@ -131,6 +139,9 @@ func (s *preferenceService) createOrUpdatePreferenceWithClient(
 			SetTimezone(timezone).
 			Save(ctx)
 		if err != nil {
+			if ent.IsNotFound(err) {
+				return nil, fmt.Errorf("通知偏好不存在")
+			}
 			return nil, fmt.Errorf("更新通知偏好失败: %w", err)
 		}
 		return s.toPreferenceResponse(updated), nil

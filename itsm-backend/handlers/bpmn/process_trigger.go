@@ -467,6 +467,18 @@ func (c *ProcessTriggerHandler) SetDomainConfig(ctx *gin.Context) {
 }
 
 // GetEffectiveDomainConfig 获取继承解析后的有效配置
+// @Summary 获取继承解析后的有效配置（含字段级来源解释）
+// @Description 按 global → tenant → department → team 继承链解析有效配置。既有字段 key/value/source/inheritMode/version 保持不变，新增 fieldSources 字段级来源解释（value/sourceScope/sourceConfigId/sourceVersion/inherited/overridden/inheritancePath）。全链路未命中时 data=null，并通过响应头 X-Config-Source-Scope: default、X-Config-Default-Source: builtin 声明使用调用方内置默认值。
+// @Tags BPMN-ProcessTrigger
+// @Produce json
+// @Param configType query string true "配置类型"
+// @Param configKey query string true "配置键"
+// @Param departmentId query int false "部门ID（仅本租户有效部门参与继承）"
+// @Param teamId query int false "团队ID（仅本租户有效团队参与继承）"
+// @Success 200 {object} common.Response{data=dto.ResolvedConfig}
+// @Failure 400 {object} common.Response
+// @Failure 401 {object} common.Response
+// @Router /api/v1/domain-configs/effective [get]
 func (c *ProcessTriggerHandler) GetEffectiveDomainConfig(ctx *gin.Context) {
 	tenantID, tenantOK := middleware.TenantIDOrUnauthorized(ctx)
 	if !tenantOK {
@@ -492,7 +504,11 @@ func (c *ProcessTriggerHandler) GetEffectiveDomainConfig(ctx *gin.Context) {
 	result, err := c.configService.GetEffectiveConfig(ctx.Request.Context(), tenantID, departmentID, teamID, configType, configKey)
 	if err != nil {
 		// 各继承层级均未命中配置是合法空结果，返回 data=null 而非 500。
+		// 为兼容既有契约不改响应体，用响应头明确默认值来源：
+		// 无任何层级配置时，运行时使用调用方（业务代码）内置默认值。
 		if errors.Is(err, dto.ErrConfigNotFound) {
+			ctx.Header("X-Config-Source-Scope", "default")
+			ctx.Header("X-Config-Default-Source", "builtin")
 			common.Success(ctx, nil)
 			return
 		}

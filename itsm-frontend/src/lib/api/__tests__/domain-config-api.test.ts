@@ -93,6 +93,30 @@ describe('DomainConfigApi', () => {
       const result = await DomainConfigApi.getEffective({ configType: 'sla', configKey: 'k' });
       expect(result).toEqual({ key: '', value: {}, source: '', inheritMode: '', version: 0 });
     });
+
+    it('should keep field-level source explanations', async () => {
+      const fieldSources = {
+        approval_required: {
+          value: true,
+          sourceScope: 'department',
+          sourceConfigId: 123,
+          sourceVersion: 4,
+          inherited: false,
+          overridden: true,
+          inheritancePath: ['global', 'tenant', 'department:9'],
+        },
+      };
+      mockGet.mockResolvedValue({
+        key: 'incident',
+        value: { approval_required: true },
+        source: 'department:9',
+        inheritMode: 'extend',
+        version: 4,
+        fieldSources,
+      });
+      const result = await DomainConfigApi.getEffective({ configType: 'approval_workflow', configKey: 'incident' });
+      expect(result?.fieldSources).toEqual(fieldSources);
+    });
   });
 
   describe('error propagation', () => {
