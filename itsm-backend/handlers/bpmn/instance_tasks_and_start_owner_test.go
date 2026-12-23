@@ -16,10 +16,10 @@ import (
 	"github.com/stretchr/testify/require"
 )
 
-// 2026-12-05 工作流域实测回归锁（W6）：
-// 手动「发起流程」创建实例时必须把发起人写进 triggered_by，
-// 否则首个用户任务 assignee 为空（待指派），任何角色都看不到，
-// 实例启动即成为无人可推进的空洞。
+// 2026-12-05 工作流域实测回归锁（W6）+ QA-0405（P0 职责分离）：
+// 手动「发起流程」创建实例时必须把发起人写进 triggered_by；
+// 但未声明 taskPurpose 的审批节点（Task_Approve）不得把发起人写成自己的审批人，
+// 须留待指派（业务侧按候选池/审批计划补人），避免提交人自批。
 func TestStartProcess_AssignsFirstTaskToStarter(t *testing.T) {
 	client := enttest.Open(t, "sqlite3", "file:bpmn_start_triggered_by?mode=memory&cache=shared&_fk=1")
 	t.Cleanup(func() { client.Close() })
@@ -44,8 +44,10 @@ func TestStartProcess_AssignsFirstTaskToStarter(t *testing.T) {
 	tasks := client.ProcessTask.Query().
 		Where(processtask.ProcessInstanceID(instance.ID)).AllX(ctx)
 	require.Len(t, tasks, 1, "首个用户任务必须创建")
-	assert.Equal(t, "7", tasks[0].Assignee,
-		"首个任务必须回落给发起人，而不是 assignee 为空的待指派黑洞")
+	assert.Empty(t, tasks[0].Assignee,
+		"QA-0405：未声明用途的审批节点不得回落给发起人自批")
+	assert.Equal(t, "unassigned", tasks[0].TaskVariables["assignmentState"])
+	assert.Equal(t, "no_approver_available", tasks[0].TaskVariables["assignmentReason"])
 }
 
 // 「试运行此版本」必须真正钉住版本：请求带 processVersion 时，实例必须指向
@@ -104,7 +106,7 @@ func TestStartProcess_AuthenticatedStarterIsImmutable(t *testing.T) {
 	assert.EqualValues(t, 7, instance.Variables["requester_id"])
 	assert.Equal(t, "ok", instance.Variables["note"])
 	task := client.ProcessTask.Query().Where(processtask.ProcessInstanceID(instance.ID)).OnlyX(ctx)
-	require.Equal(t, "7", task.Assignee)
+	require.Empty(t, task.Assignee, "QA-0405：审批节点不得回落给发起人，且不可变变量不得被伪造")
 	for _, path := range []string{"/process-instances/" + key + "/variables", "/tasks/" + task.TaskID + "/variables", "/tasks/" + task.TaskID + "/complete"} {
 		for _, field := range []string{"triggered_by", "requester_id"} {
 			status, env = doInstanceAction(t, r, http.MethodPut, "/api/v1/bpmn"+path, `{"variables":{"`+field+`":42,"note":"changed"}}`, "1")
@@ -130,8 +132,8 @@ func TestListInstanceTasks_ReturnsAllTasksRegardlessOfAssignee(t *testing.T) {
 	r := newTaskActorTestRouter(t, client, 7)
 	seedStartableDefinition(t, client, "instance-tasks", instanceStartWireBPMN)
 
-	status, env := doInstanceAction(t, newTaskActorTestRouter(t, client, 42), http.MethodPost, "/api/v1/bpmn/process-instances",
-		`{"processDefinitionKey":"instance-tasks","businessKey":"wf-tasks"}`, "1")
+	status, env := doInstanceAction(t, r, http.MethodPost, "/api/v1/bpmn/process-instances",
+		`{"processDefinitionKey":"instance-tasks","businessKey":"wf-tasks","variables":{"assignee_id":42}}`, "1")
 	require.Equal(t, http.StatusOK, status, "%v", env)
 	key, _ := env["data"].(map[string]interface{})["instanceId"].(string)
 	require.NotEmpty(t, key)
@@ -150,7 +152,7 @@ func TestListInstanceTasks_ReturnsAllTasksRegardlessOfAssignee(t *testing.T) {
 	require.Len(t, items, 1, "实例任务端点必须返回该实例的全部节点任务（含非本人受理）")
 	first := items[0].(map[string]interface{})
 	assert.Equal(t, "Task_Approve", first["taskDefinitionKey"])
-	assert.Equal(t, "42", first["assignee"], "受理人必须是任务真实归属人（发起人回落），不是调用者")
+	assert.Equal(t, "42", first["assignee"], "受理人必须是显式派单的真实归属人，不是调用者")
 	numeric := strconv.Itoa(client.ProcessInstance.Query().OnlyIDX(context.Background()))
 	for _, tenant := range []string{"1", "2"} {
 		status, env = doInstanceAction(t, r, http.MethodGet, "/api/v1/bpmn/process-instances/"+numeric+"/tasks?processInstanceKey=other", "", tenant)

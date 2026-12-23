@@ -1918,3 +1918,77 @@ r162 §52 将 r161 遗留候选①「知识文章发布」判为**排除**，理
 
 - 代码：`itsm-backend/handlers/knowledge/repository_impl.go`（+1 谓词行 +5 注释）；测试：`published_version_pointer_test.go`（+1 拦截器 +2 用例）；文档：本 §53、`defect-backlog.md` QA-0394、Changie 分片 `cl-20261222-27606466.yaml`。
 - 未闭合：另 4 组 r161 遗留候选（资产 / CMDB 保存视图 / 变更 PIR / OnCall）按「一轮一切片」留待后续，且**须按本轮判据回源码逐条核验 r162 的排除理由**（r162 对知识文章的排除即因只查了一条路径）；在途 5 PR 人工审批（瓶颈仍是审批非缺功能）；真实 PG 并发复验与 Playwright E2E 需部署授权。
+
+## 57. 全量现状审计 + QA-0405 BPMN 首个待办归属提交人（P0 职责分离）修复（V8.16 r176 · 自动化触发，基准 `origin/main@299a5e9ab`，2026-12-23）
+
+### 57.1 基线与交付状态
+
+- `origin/main=299a5e9ab`（r173 审计与 #394 合并后基线）；主树 `1c23e2e56` 落后 70+ 且带他人 WIP，全程只读。隔离树 `.worktrees/r176-audit-20261223`（分支 `fix/v8.16-r176-audit-20261223`），账本 `r176-audit-20261223`。
+- 开工开放 PR 20、Issue 0；main HEAD check-runs 27 success / 1 skipped（Go Security Scan 正常）/ 1 failure（`Trivy Gate (High and Critical)`，非 required、时间驱动，`http-cache-semantics@4.2.0` 命中 CVE-2026-93750，在途 #399 已修未合并；#400 修 `es-toolkit@1.45.1` GHSA-mc5p-3gj7-h877 未合并）。活跃认领仅 `r175-automation-write-validation`（5 项，避让）。
+- 与 r173 相同：`go run ./cmd/tenant-write-audit` 120 findings / 131 基线 / 仅 1 条同事务回填编号误报（`root_cause_analysis_service.go:379`），无新增跨租裸写。
+
+### 57.2 九方向真实代码审计结论（均在 `origin/main@299a5e9ab` 回源码核验）
+
+| 方向 | 证据（文件:位置） | 判定 |
+|:--|:--|:--|
+| Handler 直接操作 DB | `handlers/ticket/handler.go` 无 `client.` 调用；数据访问经 `repository_impl.go` | 符合分层 |
+| 业务逻辑分散 / 双实现 | `internal/services/ticket_service.go:1852`、`ticket_lifecycle_service.go:144` 仍存两份不可达 `EscalateTicket` 与硬编码 `1/2/3` 的 `getEscalationAssignee`（见 §P2-2） | 技术债，非 live |
+| 前端状态枚举一致性 | 工单/流程状态枚举由 API DTO 驱动，无独立状态机复刻 | 未见新增漂移 |
+| 权限仅前端 | 路由 `RequirePermission` + `rbac_precheck_gen.go` 由 `cmd/authz-gen` 同步；AI `ExecuteTool` 走 RBAC + 审批 Gate（`handlers/ai/handler.go:60-100`） | 服务端授权在位 |
+| 租户过滤重复 | `tenant-write-audit` 120/131 基线，无新增；历史 TOCTOU 家族已修 7 例（#374/#389/#390/#391/#392/#393/#394），剩余同族候选见 §57.3 | 见 P1 清单 |
+| 事务边界 / 状态一致性 | 工单审批 `ticket_workflow_service.go:704-760` 已把 BPMN 桥接 + 业务写入收进同一事务 CAS；**但起流首个待办归属错误**（P0-1） | **P0-1 本轮修复** |
+| Ent 生成 / 迁移 | `Makefile:281-294` 增量隔离暂存 + `--check` 漂移守卫；142 schema；迁移为手写 SQL，与 seed 分离 | 符合现状约束 |
+| 初始化 / 基线数据 | `internal/bootstrap/app.go` 按 checksum 幂等 seed（`app.go:1180`），fresh-install 门禁 success | 未见 P0 |
+| SLA / 通知 / CMDB / AI | `service/sla/engine.go` 支持 business hours + exclude holidays；通知 `MaxAttempts`；CMDB 统一 CI 类型与属性模板；AI 三道 Gate + principal 从认证上下文 | 无干净未认领 P0 |
+
+### 57.3 真实 P0/P1 问题清单（含复现、根因、影响、修复方案与回归方法）
+
+| ID | 严重度 | 文件路径与位置 | 复现 / 根因 / 影响 | 修复方案与回归测试 | 状态 |
+|:--|:--|:--|:--|:--|:--|
+| **QA-0405** | **P0** | `internal/services/bpmn_process_executor.go:1211-1215,1337-1354`；`ticket_workflow_service.go:2300-2312`；`bpmn_approval_bridge_service.go:90-113` | `POST /api/v1/tickets` 以 `end_user` 建单后，`GET /api/v1/bpmn/tasks?status=created` 返回自己工单的「任务分配」待办（`assignee=requester_id`）；`requester_id` 排在分派规则与 `assignee_id` 之前，且 `normalizeTaskPurpose("")` 默认 `work` 使 21 个模板中的 20 个审批节点也失效。违反 SoD、服务台队列为空、管理员规则被静默绕过（商业场景 A 跑不通） | 显式派单 `assignee_id` → 租户分派规则 → 仅显式声明 `taskPurpose` 才允许发起人兜底；未声明用途节点留 `unassigned(requester_self_assignment_filtered)`；审批用途复用 `inferredTaskPurposeFromNode`；接受/分配同步写 `assignee_id`。回归：4 条新用例 + 6 条既有断言按新语义校准 + 3 路反向中和 | **本轮修复（§57.5）** |
+| QA-0406 | P1 | `internal/services/ticket_workflow_service.go:831,840,963,971` | `ApproveTicket` 先 `getTicket(tenantID)` + `TicketApproval` 租户读校验，再在事务内裸 `UpdateOneID(req.TicketID).SetStatus("approved"/"rejected")`；与 QA-0384/0389/0390/0391/0392/0393/0394 同族 TOCTOU 写越权 | 四处写叠加 `ticket.TenantID(tenantID)` 与 `IsNotFound` 同口径；`baseent.Interceptor` 搬家复现 + 反向中和 | 未修（下一轮候选） |
+| QA-0407 | P1 | `handlers/ticket/repository_impl.go:574`（#397 已修）、`dto/ticket_dto.go:307` | `POST /tickets/:id/escalate` Swagger 承诺升优先级且 `reason` 必填，实现只改 `status=in_progress`；实测 priority 不动、SLA 档位不变 | #397 按 `low→medium→high→urgent→critical` 同 CAS 升一档；真实 HTTP+DB 复现已录 | **#397 在途，待审批** |
+| QA-0408 | P1 | `itsm-cli/package-lock.json`（#399）、`itsm-frontend/package-lock.json`（#400） | 时间驱动高危 CVE 使 `Trivy Gate`/`NPM Security Audit` 对每条 PR 真红，阻塞全部在途 PR 的 UNSTABLE→CLEAN | 锁文件定点升级，零业务代码；#399/#400 均已实测红→绿 | **在途，待审批** |
+| QA-0409 | P1 | `internal/services/ticket_service.go:2015-2026` | `first_response/resolved/closed` 活动日志 `user_id=0`，`assigned` 把受理人当操作者；历史页无法回答「谁解决的」 | 需先定事实来源（`audit_logs` 含真实 `user_id`）并评估 `resolved_by/closed_by` 持久语义 | 未修（需产品拍板） |
+| QA-0410 | P2 | `internal/bpmntemplates/bpmn/*.bpmn`（1/21 声明 `taskPurpose`） | 20 个模板未声明用途，是 P0-1 的放大因子；补声明需同时处理存量租户库已固化 XML | 独立批次 + 存量定义迁移策略，不与引擎改动混装 | 未修（依赖 P0-1） |
+
+### 57.4 修复依赖关系
+
+```
+#399 (http-cache-semantics) + #400 (es-toolkit) ──► 供应链门禁转绿、在途 PR 解 UNSTABLE
+        │
+        ▼
+#396 (QA-0388 分配规则复用 txc) ──► QA-0405 (本轮 P0-1，同 resolveTaskAssignment 区域，需按序合并)
+        │                                  │
+        ▼                                  ▼
+#397 (escalate 升优先级)          QA-0410 (21 模板补 taskPurpose + 存量迁移)
+QA-0406 (审批写路径 TOCTOU) ──► 与 #389/#390/#391 同静态守卫检测面
+QA-0409 (活动日志操作者) ──► 需先决定事实来源与 schema 扩展
+```
+
+**与 #396 的合并指引**：#396 把 `getDefaultAssignee` 签名改为 `(ctx, txc, instance, task)` 并改了 `resolveTaskAssignment` 中两处调用；本轮在 `resolveTaskAssignment` 新增显式派单分支与一处 `getDefaultAssignee` 调用。合并时保留双方语义：审批分支 + 非审批分支所有 `getDefaultAssignee` 调用统一传 `txc`（`txc==nil` 时 fail-closed），并保持 `assignee_id → assignment_rule → 显式用途 requester 兜底` 顺序。先合 #396 再 rebase 本 PR 可零手工解冲突。
+
+### 57.5 本轮修复（QA-0405 最小可行切片）
+
+- **代码**：`bpmn_process_executor.go` `resolveTaskAssignment` 重排优先级并新增 `declaredPurpose` 准入；`bpmn_approval_bridge_service.go` 抽出 `inferredTaskPurposeFromNode` 作为业务桥接与引擎共用的唯一用途推断判据；`ticket_workflow_service.go` `advanceTicketWorkflowSteer` 同事务 CAS 写 `assignee_id` 与 `requester_id`。
+- **测试**：新增 4 条判别用例（`bpmn_process_executor_assignment_test.go`）；按新语义校准 6 条把旧回退行为当基线的既有断言（`ticket_workflow_assign_steer_test.go`、`ticket_type_workflow_e2e_test.go`、`handlers/bpmn/instance_tasks_and_start_owner_test.go`），保留其原本保护的不变量（身份认证不可变、跨租读隔离、显式认领不可回收、实例任务全量返回）。
+- **零变更面**：零 schema / 迁移 / 路由 / 权限码 / API 契约 / 前端 / 新增生产文件（C.6.4 棘轮 388/71/173 不变）。
+
+### 57.6 测试与安全检查报告
+
+| 项 | 命令 / 方式 | 结果 |
+|:--|:--|:--|
+| 红前置 | 4 条新用例在未修复代码上运行 | **FAIL 4/4**（精确红：`requester_id` 抢占 `assignee_id`/规则/审批节点） |
+| 绿后置 | 同上 + 全部既有分派/推进用例 | **PASS** |
+| 反向验证 A | 中和 `inferredTaskPurposeFromNode` 推断 | 推断审批用例精确红；`cp`+`cmp` BYTE_IDENTICAL 恢复 |
+| 反向验证 B | 中和优先级顺序（ requester_id 插到最前） | 3 条新用例精确红；BYTE_IDENTICAL 恢复 |
+| 反向验证 C | 中和 `vars["assignee_id"] = steer` | 接单/分配归属 2 条精确红；BYTE_IDENTICAL 恢复 |
+| 域回归 | `go test ./internal/services/ ./handlers/ticket/ ./handlers/bpmn/ ./handlers/change/ ./handlers/release/ ./internal/layering/ -count=1` | **PASS**（详见验收报告） |
+| 静态 / 安全 | `gofumpt -l` / `go vet` / `git diff --check` / 暂存区敏感扫描 / `gate-at-head.sh` / `docs-gate` | 见本轮 PR 与日报 |
+| 真实 PG / Playwright / 部署 | — | **NOT_RUN**（无 DSN 与部署授权，不伪造 E2E） |
+
+### 57.7 未解决问题与下一轮建议
+
+1. 唯一交付瓶颈仍是 **PR 审批队列**（20 个开放 PR，含 #399/#400 供应链门禁与 #396/#397）；无干净未认领业务 P0，按「不虚构问题」原则本轮只切 QA-0405。
+2. 下一轮建议按依赖顺序：先合 #396 → 合 #399/#400 解门禁 → QA-0406 审批写路径 TOCTOU（可与 #390/#391 合并为静态守卫检测面）→ QA-0407 活动日志操作者（需产品拍板持久语义）。
+3. 商业场景 A–L 真实浏览器/PG E2E 仍 BLOCKED（需 prod 重建与授权），本轮未伪造通过结论。
