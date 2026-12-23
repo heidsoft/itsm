@@ -1,0 +1,11 @@
+kind: Docs
+body: |-
+    追加 V7.8 r147 全量现状审计章节：核验 main 分支全部 required checks 与 GA Gate 全绿（交付级 P0=0）、九方向业务源码回读无 P0、读面富化守卫例外清单全部候选逐条排除（无干净未认领 P0/P1），并给出 P0/P1 清单、修复依赖关系与下一轮建议。本轮零业务代码变更。
+time: 2026-12-21T14:05:00+08:00
+custom:
+    Breaking: "false"
+    Domain: "docs"
+    ID: "cl-20261221-3c6a94c3"
+    PR: "TBD"
+    QA: "N/A"
+    Upgrade: ""

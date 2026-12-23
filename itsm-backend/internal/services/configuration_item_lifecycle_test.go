@@ -2,9 +2,12 @@ package service
 
 import (
 	"context"
+	"fmt"
 	"strings"
 	"testing"
+	"time"
 
+	baseent "entgo.io/ent"
 	"itsm-backend/common"
 	"itsm-backend/dto"
 	"itsm-backend/ent"
@@ -471,4 +474,118 @@ func TestConfigurationItemService_BatchOnlineReportsMissingAttributePerCI(t *tes
 	got, err := client.ConfigurationItem.Get(ctx, filled.ID)
 	require.NoError(t, err)
 	require.Equal(t, common.CILifecycleStatusOnline, got.LifecycleStatus)
+}
+
+// ==================== QA-0391：CI 标签边写路径租户收窄（TOCTOU 回归） ====================
+
+// ciTagEdgeTenantTakeover 在第一次 ConfigurationItemQuery 命中目标 CI 后，
+// 把该 CI 搬到他租，精确模拟「租户校验读」与「裸主键边写」之间的 TOCTOU 窗口。
+// 夹具在挂载拦截器前建好；拦截器只在被测调用期间触发一次。
+// 它不修改产品代码、不复制业务逻辑，只改变 DB 在两步之间的事实。
+type ciTagEdgeTenantTakeover struct {
+	client   *ent.Client
+	armed    bool
+	fired    bool
+	targetID int
+	toTenant int
+}
+
+func (i *ciTagEdgeTenantTakeover) Intercept() baseent.Interceptor {
+	return baseent.InterceptFunc(func(next baseent.Querier) baseent.Querier {
+		return baseent.QuerierFunc(func(ctx context.Context, q baseent.Query) (baseent.Value, error) {
+			value, err := next.Query(ctx, q)
+			if err != nil || !i.armed || i.fired {
+				return value, err
+			}
+			if _, ok := q.(*ent.ConfigurationItemQuery); !ok {
+				return value, err
+			}
+			hit := false
+			switch v := value.(type) {
+			case *ent.ConfigurationItem:
+				hit = v != nil && v.ID == i.targetID
+			case []*ent.ConfigurationItem:
+				for _, ci := range v {
+					if ci != nil && ci.ID == i.targetID {
+						hit = true
+					}
+				}
+			}
+			if !hit {
+				return value, err
+			}
+			i.fired = true
+			_, moveErr := i.client.ConfigurationItem.UpdateOneID(i.targetID).
+				SetTenantID(i.toTenant).Save(ctx)
+			if moveErr != nil {
+				return value, moveErr
+			}
+			return value, nil
+		})
+	})
+}
+
+func newCITagEdgeGuardFixture(t *testing.T) (*ent.Client, *ConfigurationItemService, int, int, int, int, int) {
+	t.Helper()
+	ctx := context.Background()
+	client := enttest.Open(t, "sqlite3",
+		fmt.Sprintf("file:ci_tag_edge_guard_%d?mode=memory&cache=shared&_fk=1", time.Now().UnixNano()))
+	t.Cleanup(func() { client.Close() })
+
+	tenantA := client.Tenant.Create().SetName("ciA").SetCode("ci-a").
+		SetDomain("ci-a.example.com").SetStatus("active").SaveX(ctx)
+	tenantB := client.Tenant.Create().SetName("ciB").SetCode("ci-b").
+		SetDomain("ci-b.example.com").SetStatus("active").SaveX(ctx)
+	ciType := client.CIType.Create().SetName("Server").SetTenantID(tenantA.ID).SaveX(ctx)
+	ci := client.ConfigurationItem.Create().SetName("edge-target").
+		SetCiTypeID(ciType.ID).SetCiType("Server").SetStatus("active").
+		SetTenantID(tenantA.ID).SaveX(ctx)
+	tagA := client.CITag.Create().SetKey("env").SetValue("prod").
+		SetTenantID(tenantA.ID).SaveX(ctx)
+	history := NewCIHistoryService(client, zaptest.NewLogger(t).Sugar())
+	svc := NewConfigurationItemService(client, zaptest.NewLogger(t).Sugar(), history, NewCITagService(client, zaptest.NewLogger(t).Sugar()))
+	return client, svc, ci.ID, tagA.ID, tenantA.ID, tenantB.ID, ciType.ID
+}
+
+// QA-0391：POST /cmdb/cis/:id/tags 的租户读校验与裸 UpdateOneID 边写之间
+// 有窗口时，AddTagsToCI 会把本租标签挂到已迁到他租的 CI 上（API 成功 + 跨租边注入）。
+func TestAddTagsToCIWriteCarriesTenantScope(t *testing.T) {
+	client, svc, ciID, tagID, tenantA, tenantB, _ := newCITagEdgeGuardFixture(t)
+	ctx := context.Background()
+	takeover := &ciTagEdgeTenantTakeover{client: client, targetID: ciID, toTenant: tenantB}
+	client.Intercept(takeover.Intercept())
+	takeover.armed = true
+
+	_, err := svc.AddTagsToCI(ctx, ciID, tenantA, []int{tagID})
+	// 修复前：读校验通过（CI 属本租）→ 裸 UpdateOneID 成功 → err==nil（本用例红）。
+	// 修复后：写带租户谓词，CI 已迁他租 → NotFound → 拒绝。
+	require.Error(t, err, "读校验后归属已变，标签边写必须重新按租户收窄并拒绝")
+	require.True(t, takeover.fired, "TOCTOU 拦截器必须真实触发，否则用例无判别力")
+
+	after, getErr := client.ConfigurationItem.Get(ctx, ciID)
+	require.NoError(t, getErr)
+	require.Equal(t, tenantB, after.TenantID)
+	require.Empty(t, after.Edges.Tags, "他租 CI 不得被本租请求挂上标签")
+}
+
+// QA-0391 同族对照：正常路径（无归属漂移）挂标签必须成功，修复不得误伤。
+func TestAddTagsToCISameTenantStillSucceeds(t *testing.T) {
+	client, svc, ciID, tagID, tenantA, _, _ := newCITagEdgeGuardFixture(t)
+	ctx := context.Background()
+	defer client.Close()
+
+	resp, err := svc.AddTagsToCI(ctx, ciID, tenantA, []int{tagID})
+	require.NoError(t, err)
+	require.NotNil(t, resp)
+	require.Len(t, resp.Tags, 1, "同租挂标签必须成功且可读回")
+}
+
+// QA-0391 同族对照：跨租直挂（CI 一开始就属于他租）必须被读校验拒绝。
+func TestAddTagsToCICrossTenantDenied(t *testing.T) {
+	client, svc, ciID, tagID, _, tenantB, _ := newCITagEdgeGuardFixture(t)
+	ctx := context.Background()
+	defer client.Close()
+
+	_, err := svc.AddTagsToCI(ctx, ciID, tenantB, []int{tagID})
+	require.Error(t, err, "CI 属他租时，读校验必须直接拒绝")
 }

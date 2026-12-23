@@ -19,6 +19,19 @@
 > §r130 与 PR #344 的 §r131，以及 main 的 r126 节。三个 PR 的共有节逐字相同
 > （交叉验证：共有节内容差异为 0），恢复内容不引入任何新结论。
 
+## QA-0384 — 审批组四条写路径按主键裸写跨租改写/销毁他租组（P1，P0-04 写路径租户谓词缺失）
+
+- **严重程度**：P1（P0-04 租户数据边界；读校验通过后按全局主键 UPDATE/DELETE，读与写之间行归属变化时本租请求可改写/删除他租组、往他租组挂成员或移除他租组成员）。
+- **影响范围**：`itsm-backend/handlers/group/service.go` 的四条写路径——`UpdateGroup`（PUT `/api/v1/groups/:id`）、`DeleteGroup`（DELETE `/api/v1/groups/:id`）、`AddUserToGroup`（POST `/api/v1/groups/:id/members`）、`RemoveUserFromGroup`（DELETE `/api/v1/groups/:id/members`）。四者都先按 `ID + TenantID` 做读校验，随后用 `UpdateOneID`/`DeleteOneID` 按全局主键写。
+- **复现步骤**：① 建租户 A/B 与 A 租用户；② 在 A 下建审批组；③ 在读校验与写之间把组行迁到 B 租（ent Query 拦截器在首次 `GroupQuery` 命中后执行 `SetTenantID(B)`，确定性复现 TOCTOU）；④ 以 A 租调用四条写路径 → 修复前全部返回 nil（HTTP 200），B 租组的描述被改写 / 组被删除 / 成员被增删。
+- **根因**：读校验与写语句分离，写侧没有租户谓词。与 QA-0376（change_review 评审组成员写路径）同族，是读面富化家族（QA-0346…QA-0382）之外独立的**写路径越权面**。
+- **额外发现（ent 语义）**：`UpdateOneID(...).Where(tenant).AddMembers(u)` 的**纯边更新**不会执行带谓词的 UPDATE——ent `sqlgraph.updater.node` 在 `update.Empty()` 时跳过谓词直接改边；因此边写路径必须同时写一个字段（`SetUpdatedAt`）让带租户谓词的 UPDATE 真实执行。反向探针 E（仅保留 `Where`、去掉 `SetUpdatedAt`）仍为假绿，已纳入证据。
+- **涉及代码**：仅 `itsm-backend/handlers/group/service.go`（四处写语句）+ 新增 `handlers/group/write_path_tenant_guard_test.go`（5 例）+ `internal/layering/testdata/user_enrichment_exceptions.tsv` 行号指纹 1 行（新增 `time` import 使 `ListGroups WithMembers` 由 `75:3` 移至 `76:3`）。零 schema / 迁移 / 路由 / 权限码 / API 契约 / 前端变更；C.6.4 产物面 388 不变。
+- **修复**：四条写语句把 `group.TenantIDEQ(tenantID)` 钉在 UPDATE/DELETE 上；写侧未命中（`ent.IsNotFound`）返回与读校验相同的「组不存在或无权访问」，不新增状态码；边写路径叠加 `SetUpdatedAt(time.Now())`。
+- **回归用例**：`TestUpdateGroupWriteCarriesTenantScope`、`TestDeleteGroupWriteCarriesTenantScope`、`TestAddUserToGroupWriteCarriesTenantScope`、`TestRemoveUserFromGroupWriteCarriesTenantScope`（ent Query 拦截器确定性制造 TOCTOU + 断言他租行外部事实未变）、`TestGroupWritesSameTenantStillSucceed`（本租正控制，防「一律拒绝」式伪修复）。
+- **验收证据**：修复前 4 例精确红（`An error is expected but got nil`）、正控制绿；反向注入 A/B/C/D 各只摘一处写侧谓词（`MATCH_COUNT=1` 可编译）→ 各自仅对应负例红、其余绿（判别力独立）；探针 E（仅摘 `SetUpdatedAt` 保留 `Where`）红；`cp`+`cmp` 逐字恢复 `BYTE_IDENTICAL`（SHA256 `5720da3ae50233ebd2f76f9d924bbb28ac1be74b51aa45dfb01cbf0829384b14`）；`go test ./handlers/group ./internal/layering -count=1` PASS；`check-repo-go-quality.sh` PASS（gofumpt v0.7.0 / vet / build）。详见测试矩阵 r151 节与 `output/v7.11-r151-commercial-quality-report.md`。
+- **未闭合**：两租户 IDOR 全矩阵、真实 PG 并发、Playwright E2E 未执行；Gate 4 仅补审批组写路径单点。
+
 ## QA-0381 — BPMN 候选审批组跨租成员泄漏（P1，P0-01 工作流待办归属 + P0-04 租户隔离）
 
 - **严重程度**：P1（流程可发布、任务可创建，但候选审批人可落到他租账号；不直接篡改工单状态，故非 P0）。
@@ -1019,6 +1032,19 @@ fix(incident): keep business recovery confirmation retryable)
 - **验证**：红前置精确红 → 绿后置 PASS → 反向验证（中和谓词为 `user.IDGT(0)`）精确红、恢复后 PASS → common/layering 全套件 PASS → 守卫例外清单 3 行同步（指纹取自守卫实际输出）。
 - **影响**：只外泄身份标签，不篡改数据、不越权操作；与 QA-0380/0381 同族第 15 例。建议把 O2M 裸边纳入守卫检测面（后续独立切片）。
 
+## QA-0383 — 角色列表「权限数量」列把超管通配授权显示为 0（P1，P0-A 权限/租户/菜单）
+
+- **严重程度**：P1（P0-A 展示层缺陷：管理员误判超管无权限，进而在角色页给 super_admin 手工加码「补救」，制造与全局旁路并存的第二套口径；不涉及越权本身）。
+- **影响范围**：`itsm-frontend/src/app/(main)/admin/roles/page.tsx` 角色列表「权限数量」列。`GetRole`/`ListRoles` 后端行为正确（按 DB `role_permissions` 计数返回空数组），缺陷纯在展示口径。
+- **复现步骤**：① 以租户管理员登录打开「管理 → 角色管理」；② 观察 `super_admin` 行「权限数量」列 → 修复前显示 `0`；③ 同一账号实际持有全量权限（登录会话返回 `["*"]`）——展示与生效语义背离。
+- **根因**：`super_admin` 在后端是全局旁路：登录/SSO 签发返回 `["*"]`（`auth/service.go userPermissions`），DB `role_permissions` 从不为其播种权限码行（`pkg/seeder/role_permission_guard_test.go` 契约豁免）。前端 render 直接 `permissions?.length || 0`，把「DB 无权限码行」误读为「无权限」。
+- **涉及代码**：仅前端 `roles/page.tsx`（新增 `permissionCountDisplay` 纯函数 + 列 render 改造）+ `role-permission-display.test.ts`（3 个新断言并入既有文件）+ `translations.ts`（zh/en 各 1 键 `roles.wildcardPermission`）。零后端/schema/迁移/路由/权限码变更。
+- **修复**：权限数量单元格按角色 code 分流——`super_admin` 展示通配语义文案「全部权限（通配授权）」（如实展示全局旁路，不伪造计数）；其余角色展示真实 `role_permissions` 计数。函数为导出纯函数（单一事实源，详情弹窗/未来消费方复用）。
+- **回归用例**：`permissionCountDisplay` describe 块 3 例——超管不显示 0 且命中 i18n 键、英文字典不暴露 key、其余角色/缺 code 角色按真实计数。
+- **验收证据**：修复前现象=render 恒 0（无断言锁）；本 PR 前置红（中和 `if (false && roleCode === 'super_admin')` 后 2 例精确红，判别力来自本修复）；绿后置 jest 11/11 PASS（含既有 8 例无回归）；`cp`+`cmp` 逐字恢复 BYTE_IDENTICAL；`npm run type-check` 净；`npm run lint:antd` 净（存量基线内 0 新增）。
+- **未闭合**：真实浏览器多租户验收（NOT_RUN，本轮未部署）；后端 `GetRole` 详情接口若未来新增「有效权限」语义需同步该口径（当前后端口径一致，无需变更）。
+
+
 ## QA-0385 — 配置继承未校验组织归属且并发保存覆盖版本（P1，P0-C 配置继承）
 
 - **状态**：FIXED（待 PR 人工审查；V7.12 r152，基准 `origin/main@7df5c9312`）。
@@ -1082,6 +1108,22 @@ fix(incident): keep business recovery confirmation retryable)
 - **回归用例**：`internal/services/approval_service_test.go` 并入既有文件（不新建 `_test.go`）：`TestDeleteApprovalWorkflowWriteCarriesTenantScope`（TOCTOU 越权）、`TestDeleteApprovalWorkflowSameTenantStillDeletes`（正向不误伤）、`TestDeleteApprovalWorkflowCrossTenantDenied`（跨租直删拒绝）。
 - **验收证据**：红前置 1/1 FAIL（精确红）+ 对照 2/2 PASS → 绿后置 3/3 PASS；反向验证（中和写谓词为恒真 `approvalworkflow.IDGT(0)` 保持可编译）TOCTOU 用例精确红、对照仍绿，`cp`+`cmp` 逐字恢复 BYTE_IDENTICAL、哨兵 0；域回归、vet/gofmt、门禁、C.9、敏感扫描见本轮审计 §49。
 - **未闭合**：真实 PostgreSQL 并发复验与 Playwright E2E 未执行（无 DSN / 部署授权，明确 NOT_RUN）；QA-0384/#374 等历史安全修复仍待人工审批合并（唯一交付瓶颈为审批非缺功能）。
+
+## QA-0391 — CMDB CI 标签/关联边写路径 TOCTOU 跨租越权（P1，V8.0 r159 · 用户确认启动）
+
+- **状态**：FIXED（待 PR 人工审查；基准 `origin/main@1a5931c9e`；未合并、未部署）。
+- **来源**：V8.0 专项第一轮（用户 2026-12-22 确认「是的」启动）。首选切片（knowledge_service/user_service 横切）核验为**全部已收窄**（如实记录未命中），按同族判据横切扩大到 CMDB 域后命中。与 QA-0384(group)/QA-0389(approval_chain)/QA-0390(approval_workflow) 同根因不同文件。
+- **严重程度**：P1（跨租户边注入，租户隔离红线）。
+- **影响范围**（三个真实写点，均有生产 HTTP 入口）：
+  1. `internal/services/configuration_item_service.go` `AddTagsToCI`（挂标签边）：入口 `POST /api/v1/cmdb/cis/:id/tags`（`cmdb write`）。
+  2. 同文件 `RemoveTagsFromCI`（摘标签边）：入口 `DELETE /api/v1/cmdb/cis/:id/tags`。
+  3. `internal/services/ticketassociationservice.go` `SetConfigurationItems` 清旧边：入口 `POST /api/v1/alerts/sources/:source/ingest`（`alert write`）→ alertpromotion promoter → 工单 CI 关联重建。
+- **复现**：`baseent.Interceptor` 拦截 `ConfigurationItemQuery`，读校验命中后把 CI 搬到他租；修复前三条路径均成功（`Tags added to CI successfully` 日志 + err==nil），本租请求把标签/工单关联写进他租 CI。`TestAddTagsToCIWriteCarriesTenantScope` / `TestSetConfigurationItemsClearEdgeCarriesTenantScope` 精确红。
+- **根因**：三处均「先租户谓词读校验（First/All）→ 裸 `UpdateOneID` 边写」。读校验与写入之间行归属可变（跨租重装/历史脏数据/并发写）时越权。`ticketassociationservice.go` 同文件 393 行 `linkUpdateMutation` 注释已明文要求写路径钉租户谓词——清旧边恰好违反同文件自身规范（同类操作不对称强遗漏信号）。
+- **修复**：三处写叠加 `Where(configurationitem.TenantIDEQ(...))`，`ent.IsNotFound` 与读校验同口径返回 not-found（不泄漏存在性）。零 schema/迁移/路由/权限码/API 契约/前端变更；零新增 `internal/services` 文件。
+- **回归用例**：并入既有测试文件（不新建 `_test.go`，C.6.4 棘轮不变）——`configuration_item_lifecycle_test.go` 3 条（TOCTOU + 同租正向 + 跨租拒绝）、`ticketassociationservice_test.go` 1 条（清边 TOCTOU）。
+- **验收证据**：红前置 2 条 TOCTOU 精确红 + 对照 2 条绿 → 绿后置 4/4 PASS → 反向验证（中和为恒真 `configurationitem.IDGT(0)` 保持可编译）TOCTOU 精确红 → `cp`+`cmp` 逐字恢复 BYTE_IDENTICAL、哨兵 0；全量 `internal/services` 套件、vet/gofmt、门禁见审计 §50。
+- **未闭合**：真实 PostgreSQL 并发复验与 Playwright E2E 未执行（无部署授权，标 BLOCKED/NOT_RUN）；#390 及历史安全 PR 仍待人工审批（瓶颈仍是审批非缺功能）。
 
 ## QA-0392 — SSO 提供方写路径 TOCTOU 跨租越权 / OIDC 登录劫持（P1 安全红线，V8.1 r161 · 自动化触发）
 
