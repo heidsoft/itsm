@@ -16,9 +16,11 @@ import (
 	"itsm-backend/ent/enttest"
 	"itsm-backend/ent/slastate"
 	"itsm-backend/ent/ticket"
+	"itsm-backend/ent/ticketapproval"
 	"itsm-backend/ent/ticketworkflowrecord"
 	"itsm-backend/service/sla"
 
+	baseent "entgo.io/ent"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 	"go.uber.org/zap/zaptest"
@@ -811,4 +813,191 @@ func TestTicketWorkflowService_ReopenTicket_ClearsResolutionTimestamps(t *testin
 		"重开后 resolved_at 必须清空（实际=%v），否则 SLA 解决耗时与报表仍按旧解决时间计算", fresh.ResolvedAt)
 	assert.True(t, fresh.ClosedAt == nil || fresh.ClosedAt.IsZero(),
 		"重开后 closed_at 必须清空（实际=%v），与生命周期规范路径一致", fresh.ClosedAt)
+}
+
+// ==================== QA-0406 审批写路径 TOCTOU 跨租越权回归 ====================
+
+// ticketApprovalTenantTakeover 在「读校验通过 → 事务内写工单状态」之间把工单行
+// 搬到租户 B，模拟 TOCTOU 窗口内的行归属漂移。若写路径未钉租户谓词，审批人仍能
+// 改写他租工单状态且 API 200。
+type ticketApprovalTenantTakeover struct {
+	client   *ent.Client
+	armed    bool
+	fired    bool
+	targetID int
+	toTenant int
+}
+
+func (i *ticketApprovalTenantTakeover) Intercept() baseent.Interceptor {
+	return baseent.InterceptFunc(func(next baseent.Querier) baseent.Querier {
+		return baseent.QuerierFunc(func(ctx context.Context, q baseent.Query) (baseent.Value, error) {
+			value, err := next.Query(ctx, q)
+			if err != nil || !i.armed || i.fired {
+				return value, err
+			}
+			if _, ok := q.(*ent.TicketApprovalQuery); !ok {
+				return value, err
+			}
+			// Ent 的 Only() 经由 All() 执行查询，拦截器收到的是 []*TicketApproval。
+			hit := false
+			switch v := value.(type) {
+			case []*ent.TicketApproval:
+				for _, a := range v {
+					if a != nil && a.TicketID == i.targetID {
+						hit = true
+					}
+				}
+			case *ent.TicketApproval:
+				hit = v != nil && v.TicketID == i.targetID
+			}
+			if hit {
+				i.fired = true
+				_, moveErr := i.client.Ticket.UpdateOneID(i.targetID).
+					SetTenantID(i.toTenant).Save(ctx)
+				if moveErr != nil {
+					return value, moveErr
+				}
+			}
+			return value, err
+		})
+	})
+}
+
+func newTicketApprovalWriteGuardFixture(t *testing.T, suffix string) (
+	*ent.Client, *TicketWorkflowService, context.Context, int, int, int, *ent.Ticket, *ent.TicketApproval,
+) {
+	t.Helper()
+	client := enttest.Open(t, "sqlite3",
+		fmt.Sprintf("file:ticket_approval_write_guard_%s_%d?mode=memory&cache=shared&_fk=1", suffix, time.Now().UnixNano()))
+	t.Cleanup(func() { client.Close() })
+	ctx := context.Background()
+
+	tenantA, err := createTicketWorkflowTestTenant(ctx, client, "A-"+suffix+"-"+fmt.Sprint(time.Now().UnixNano()))
+	require.NoError(t, err)
+	tenantB, err := createTicketWorkflowTestTenant(ctx, client, "B-"+suffix+"-"+fmt.Sprint(time.Now().UnixNano()))
+	require.NoError(t, err)
+	var requester, approver *ent.User
+	requester, err = createTicketWorkflowTestUser(ctx, client, tenantA.ID, "req-"+suffix)
+	require.NoError(t, err)
+	approver, err = createTicketWorkflowTestUser(ctx, client, tenantA.ID, "apr-"+suffix)
+	require.NoError(t, err)
+
+	tk, err := createTicketWorkflowTestTicket(ctx, client, tenantA.ID, requester.ID, "pending")
+	require.NoError(t, err)
+	approval, err := client.TicketApproval.Create().
+		SetTicketID(tk.ID).
+		SetLevel(1).
+		SetLevelName("一级审批").
+		SetApproverID(approver.ID).
+		SetStatus(string(dto.ApprovalStatusPending)).
+		SetTenantID(tenantA.ID).
+		Save(ctx)
+	require.NoError(t, err)
+
+	svc := NewTicketWorkflowService(client, zaptest.NewLogger(t).Sugar())
+	return client, svc, ctx, tenantA.ID, tenantB.ID, approver.ID, tk, approval
+}
+
+// TestTicketApprovalWritePaths_TenantTakeover 覆盖 ApproveTicket 的四条工单状态写路径：
+// approveTicketLegacy(approve/reject) 与 updateTicketStatusFromBPMN(approve/reject)。
+// 不变式：读校验带 TenantIDEQ 后，同一事务内的工单状态写必须同样钉租户谓词，
+// 且行归属变化时按 not-found 掩码，不得泄漏存在性或改写他租工单。
+func TestTicketApprovalWritePaths_TenantTakeover(t *testing.T) {
+	cases := []struct {
+		name       string
+		action     string
+		bpmnStatus bool
+		wantStatus string
+	}{
+		{"legacy_approve", "approve", false, "approved"},
+		{"legacy_reject", "reject", false, "rejected"},
+		{"bpmn_first_approve", "approve", true, "approved"},
+		{"bpmn_first_reject", "reject", true, "rejected"},
+	}
+
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			client, svc, ctx, tenantA, tenantB, approverID, tk, approval := newTicketApprovalWriteGuardFixture(t, tc.name)
+			t.Setenv("ITSM_APPROVAL_BPMN_FIRST", "")
+			req := &dto.ApproveTicketRequest{
+				TicketID:   tk.ID,
+				ApprovalID: approval.ID,
+				Action:     tc.action,
+				Comment:    tc.name,
+			}
+
+			takeover := &ticketApprovalTenantTakeover{
+				client:   client,
+				armed:    true,
+				targetID: tk.ID,
+				toTenant: tenantB,
+			}
+			client.Intercept(takeover.Intercept())
+
+			var err error
+			if tc.bpmnStatus {
+				// BPMN 优先路径的 ApproveTicket 要求先有可操作的流程待办；
+				// 这里直接驱动其工单状态写阶段，读校验由真实 TicketApproval 查询承担。
+				svc.approvalBridge = NewBPMNApprovalBridge(client, zaptest.NewLogger(t).Sugar())
+				_, qErr := client.TicketApproval.Query().
+					Where(ticketapproval.ID(approval.ID), ticketapproval.TenantID(tenantA)).Only(ctx)
+				require.NoError(t, qErr)
+				err = svc.updateTicketStatusFromBPMN(ctx, client, req, tenantA)
+			} else {
+				err = svc.ApproveTicket(ctx, req, approverID, tenantA)
+			}
+
+			require.True(t, takeover.fired, "TOCTOU 拦截器必须真正触发，否则用例无判别力")
+			require.Error(t, err, "行归属已漂移至他租，写路径必须拒绝且按 not-found 掩码")
+			var bizErr *common.BusinessError
+			require.ErrorAs(t, err, &bizErr)
+			assert.Equal(t, common.NotFoundCode, bizErr.Code, "对外口径应为 not-found，不得泄露目标存在性")
+
+			fresh, gErr := client.Ticket.Get(ctx, tk.ID)
+			require.NoError(t, gErr)
+			assert.Equal(t, tenantB, fresh.TenantID, "行归属应保持为租户 B")
+			assert.Equal(t, "pending", fresh.Status, "他租工单状态不得被本租审批改写")
+		})
+	}
+}
+
+// TestTicketApprovalWritePaths_SameTenantSuccess 写谓词收窄后，同租审批仍须正常改写工单状态。
+func TestTicketApprovalWritePaths_SameTenantSuccess(t *testing.T) {
+	cases := []struct {
+		name       string
+		action     string
+		bpmnStatus bool
+		wantStatus string
+	}{
+		{"legacy_approve", "approve", false, "approved"},
+		{"legacy_reject", "reject", false, "rejected"},
+		{"bpmn_first_approve", "approve", true, "approved"},
+		{"bpmn_first_reject", "reject", true, "rejected"},
+	}
+
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			client, svc, ctx, tenantA, _, approverID, tk, approval := newTicketApprovalWriteGuardFixture(t, tc.name)
+			t.Setenv("ITSM_APPROVAL_BPMN_FIRST", "")
+			req := &dto.ApproveTicketRequest{
+				TicketID:   tk.ID,
+				ApprovalID: approval.ID,
+				Action:     tc.action,
+				Comment:    tc.name,
+			}
+
+			var err error
+			if tc.bpmnStatus {
+				svc.approvalBridge = NewBPMNApprovalBridge(client, zaptest.NewLogger(t).Sugar())
+				err = svc.updateTicketStatusFromBPMN(ctx, client, req, tenantA)
+			} else {
+				err = svc.ApproveTicket(ctx, req, approverID, tenantA)
+			}
+			require.NoError(t, err)
+
+			fresh, gErr := client.Ticket.Get(ctx, tk.ID)
+			require.NoError(t, gErr)
+			assert.Equal(t, tc.wantStatus, fresh.Status)
+		})
+	}
 }
