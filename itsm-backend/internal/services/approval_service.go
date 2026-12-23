@@ -174,9 +174,17 @@ func (s *ApprovalService) DeleteWorkflow(ctx context.Context, id int, tenantID i
 		return fmt.Errorf("failed to query workflow: %w", err)
 	}
 
-	// 删除
-	err = s.client.ApprovalWorkflow.DeleteOneID(id).Exec(ctx)
+	// 删除：必须在写路径上再次叠加租户谓词，闭合「读校验」与「主键删除」之间的 TOCTOU 窗口。
+	// 历史脏数据 / 并发写 / 跨租重装可使行在两步之间归属变化；裸 DeleteOneID 会销毁他租工作流。
+	// 与 QA-0384（group）/ QA-0389（approval_chain）同族修法。
+	err = s.client.ApprovalWorkflow.DeleteOneID(id).
+		Where(approvalworkflow.TenantIDEQ(tenantID)).
+		Exec(ctx)
 	if err != nil {
+		// 与读校验同口径返回「不存在」，避免通过错误差异泄漏他租工作流存在性。
+		if ent.IsNotFound(err) {
+			return fmt.Errorf("workflow not found")
+		}
 		s.logger.Errorw("Failed to delete approval workflow", "error", err)
 		return fmt.Errorf("failed to delete approval workflow: %w", err)
 	}
