@@ -10,12 +10,12 @@ import (
 	"github.com/stretchr/testify/require"
 )
 
-// 2026-12-05 多租户实测回归锁（缺陷 #8/#11 链）：
-// 管理员给「任务分配」节点分配处理人时，该任务由发起人回落持有
-// （ticket_service.go 起流写入 requester_id → resolveTaskAssignment 回退成独占
-// assignee），旧实现按认领校验直接 403「该任务已被他人认领」，分配被死锁。
-// 修复后：assign 动作回收回落归属（CAS 改派给新处理人），并以系统推进完成该
-// 待办；后续活跃待办必须落在新处理人名下（requester_id 变量被引导到 assignee）。
+// 2026-12-05 多租户实测回归锁（缺陷 #8/#11 链）+ QA-0405（P0 职责分离）：
+// 旧行为下「任务分配」节点由发起人回落持有（requester_id → 独占 assignee），
+// 管理员分配时按认领校验直接 403「该任务已被他人认领」，且提交人看到自己工单的
+// 待办。QA-0405 修复后首个待办为 unassigned（服务台队列），assign 动作对
+// 无人认领任务走系统推进；后续活跃待办必须落在新处理人名下（assignee_id /
+// requester_id 变量被引导到处理人）。
 func TestAssignTicketReclaimsRequesterFallbackTask(t *testing.T) {
 	f := newTicketWorkflowAdvanceFixture(t)
 
@@ -63,9 +63,10 @@ func TestAssignTicketReclaimsRequesterFallbackTask(t *testing.T) {
 		All(f.ctx)
 	require.NoError(t, err)
 	require.Len(t, pending, 1)
-	require.Equal(t, strconv.Itoa(requester.ID), pending[0].Assignee,
-		"前置基线：任务分配节点必须由发起人回落持有（复现生产形态）")
-	require.Equal(t, "requester_id", pending[0].TaskVariables["assignmentSource"])
+	require.Empty(t, pending[0].Assignee,
+		"QA-0405：未声明 taskPurpose 的任务分配节点不得回落给发起人，须留待服务台认领")
+	require.Equal(t, "none", pending[0].TaskVariables["assignmentSource"])
+	require.Equal(t, "requester_self_assignment_filtered", pending[0].TaskVariables["assignmentReason"])
 
 	// 管理员执行分配（actor=admin，目标=agent）。旧实现此处返回 403。
 	err = advanceTicketWorkflowSteer(f.ctx, f.client, f.logger, f.tenantID, admin.ID, tk.ID,
@@ -87,6 +88,8 @@ func TestAssignTicketReclaimsRequesterFallbackTask(t *testing.T) {
 	require.NoError(t, err)
 	assert.Equal(t, float64(agent.ID), vars.Variables["requester_id"],
 		"requester_id 变量必须引导到新处理人（待办认领维度，非 ticket.requester_id）")
+	assert.Equal(t, float64(agent.ID), vars.Variables["assignee_id"],
+		"assignee_id 变量必须同步引导到新处理人，供显式派单优先判据使用")
 }
 
 // 反向锁：被用户显式认领（assigned_by 非空）的任务不受分配动作回收，
@@ -129,13 +132,15 @@ func TestAssignTicketDoesNotStealExplicitlyClaimedTask(t *testing.T) {
 		First(f.ctx)
 	require.NoError(t, err)
 
-	// 模拟「用户主动认领」：assigned_by 记录认领操作者，来源不再是纯回落。
+	// 模拟「用户主动认领」：显式写入任务受理人 + assigned_by，来源不再是回落/待指派。
 	tv := pending.TaskVariables
 	tv["assigned_by"] = admin.ID
 	saved, err := f.client.ProcessTask.UpdateOneID(pending.ID).
+		SetAssignee(strconv.Itoa(holder.ID)).
 		SetTaskVariables(tv).
 		Save(f.ctx)
 	require.NoError(t, err)
+	require.Equal(t, strconv.Itoa(holder.ID), saved.Assignee)
 	require.Equal(t, float64(admin.ID), saved.TaskVariables["assigned_by"])
 
 	err = advanceTicketWorkflowSteer(f.ctx, f.client, f.logger, f.tenantID, admin.ID, tk.ID,
