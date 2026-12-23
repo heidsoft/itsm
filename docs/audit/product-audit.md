@@ -2045,3 +2045,76 @@ r162 §52 将 r161 遗留候选①「知识文章发布」判为**排除**，理
 - 下一轮建议：①合并 #399 + 本 PR 后复核 main 的 Security Scan 全绿终态；②将「先租户读校验→写（含实体对象 `UpdateOne`/`DeleteOne`）必须钉租户谓词」纳入 `tenant-write-audit` 检测面，一次覆盖 QA-0403/0404 之外的未来回归；③在获得授权后做场景 A–L 的真实 PG + Playwright 验收。
 
 - **PR #400 head CI 实读（`794d4831a`）**：关键目标 `NPM Security Audit` = **success**（红→绿实证）；`Docs Gate (C.6 hard)` / `Script Guard Tests` / `Go Vulnerability Check` / `pnpm Lockfile Guard` / `Secret Detection` / `Version Truth` 均 success；唯一 failure = `Trivy Gate (High and Critical)`（main 基线既有红，由在途 #399 处理，非本 PR 引入）；`Frontend`/`Lint`/`GA Gate` 在 CI 负载队列中，不预判结论。
+
+## 58. 全量现状审计 + QA-0411 CLI 锁文件 es-toolkit 高危代码注入阻断 Trivy Gate（V8.19 r179 · 自动化触发，基准 `origin/main@64b493f1b`，2026-12-23）
+
+### 58.1 开场真实状态（Inspect）
+
+- 基准 `origin/main = 64b493f1b`（已合并 #399 `http-cache-semantics`、#400 前端 `es-toolkit`、#390 审批工作流写路径）；主树 `1c23e2e56` 落后 70+ 且含他人 WIP，全程只读；隔离树 `.worktrees/r179-audit-20261223`（分支 `fix/v8.19-r179-audit-20261223`），账本 `r179-audit-20261223`。
+- 开放 PR 18（10 dependabot + #401/#398/#397/#396/#395/#391/#374/#373/#372），开放 Issue 0；并行活跃会话 `r177-bpmn-assignee-tenant`、`r178-ticket-priority-vocab`、`r168-qa0386-pg-closure` 各自认领避让。
+- `origin/main@64b493f1b` 分支保护 required 四项（`Lint`/`Build`/`Test`/`Frontend`）与核心门禁（Docs Gate C.6 / API Contract / Swagger Freshness / Secret Detection / Version Truth / NPM Security Audit / Go Vulnerability Check）逐项实读均 success。
+- **唯一真实 red**：`Security Scan / Trivy Gate (High and Critical)`（run `51261995375` / job `158346056834`）FAILURE。日志实读：`Total: 1 (HIGH: 1, CRITICAL: 0)`，`es-toolkit 1.45.1 → 1.53.1`，`CVE-2026-144776`，即 GHSA-mc5p-3gj7-h877 高危代码注入。`.trivyignore` 仅豁免 `CVE-2026-48779`（ws 误报）。这不是历史遗留描述：**#400 只修了 `itsm-frontend/package-lock.json`，同源漏洞仍留在 `itsm-cli/package-lock.json`**。
+
+### 58.2 九方向回源码审计与真实 P0/P1 清单（不虚构 P0）
+
+| 方向 | 回源码核验点 | 结论 |
+|:--|:--|:--|
+| 工单/工作流状态机 | `handlers/ticket/service.go:297` `applyUpdate` → `TxTicketLifecycleUpdater`；`handlers/ticket/contracts.go:75` 同事务完整字段集 + 客户端 version CAS | 在位，无新增 P0 |
+| IAM/RBAC/多租户 | `go run ./cmd/tenant-write-audit`：119 findings / 131 基线 / 1 条同事务回填误报（`root_cause_analysis_service.go:379`）；另手工横切 `UpdateOneID`/`DeleteOneID` 93 处 | 无干净未认领新增越权 P0 |
+| 初始化/基线幂等 | `internal/initialization/engine.go` checksum + fence | 在位 |
+| SLA 工作日历 | `internal/services/sla_policy_service.go:40/58/159/291` BusinessHours / ExcludeHolidays / 窗口提取 | 在位 |
+| 通知可靠性 | `handlers/notification/delivery_handler.go:302` MaxAttempts | 在位 |
+| CMDB 统一 CI | `handlers/cmdb/` + 统一 ConfigurationItem / 属性模板 | 在位 |
+| AI 三道 Gate | `handlers/ai/handler.go:60` ExecuteTool 按角色过滤工具 + 写工具审批 | 在位 |
+| Ent 工程化 | 142 schema、增量生成、`Ent generated code drift` success | 在位 |
+| 前端状态/权限 | 菜单基线与权限码守卫在位 | 在位 |
+
+**真实 P0/P1 清单与修复依赖关系**：
+
+| 编号 | 级别 | 问题 | 位置 | 依赖 / 状态 |
+|:--|:--|:--|:--|:--|
+| **QA-0411** | **P0 供应链交付门禁**（HIGH CVE） | `es-toolkit@1.45.1` `compat.template` 代码注入（CVE-2026-144776 / GHSA-mc5p-3gj7-h877），令 main 与每条 PR 的 `Trivy Gate` 真实 FAIL | `itsm-cli/package-lock.json:310-313` | **本轮唯一纵向切片**；与 #400（前端锁文件）互补、零冲突 |
+| QA-0405 | P0 职责分离（BPMN 首个待办归属提交人） | `bpmn_process_executor.go:1337` 分配优先级错误 | `internal/services/` | 在途 **#401**，待人工审批；本轮不重复 |
+| QA-0407 / QA-0408 | P1 BPMN 流程变量裸写入 | 分配节点写他租/停用处理人、升级动作写词表外优先级 | `service/bpmn/ticket_handler.go` | 并行会话 r177 / r178 在途，本轮避让 |
+| QA-0384/0389/0390/0391/0392/0393/0394 | P1 写路径 TOCTOU 家族（7 例） | 先租户读校验→裸主键写 | 各域 service/repository | 已合并或在途 #391/#374，等待人工审批 |
+| QA-0409 / 模板 taskPurpose | P2 观察项 | 活动日志操作者归因、21 个老模板缺显式 taskPurpose（桥接层有语义推断兜底） | `internal/services/ticket_service.go:1963`、`internal/bpmntemplates/` | 不阻断商业交付，留待后续切片 |
+
+**核心判断**：业务交付级 required P0 = 0（不虚构业务 P0）；当前对商业交付影响最大的**可复现 P0** 是残留于 CLI 锁文件的高危代码注入，它使 `Trivy Gate` 在 main 与全部 PR 上持续红灯。按「一轮一个纵向切片」选中 QA-0411。
+
+### 58.3 QA-0411 复现 / 根因 / 影响范围
+
+- **复现方式**：`cd itsm-cli && npm audit --registry=https://registry.npmjs.org --omit=dev --audit-level=high` 退出码 1，报 `es-toolkit >=1.26.0 <1.53.1 / Severity: high / GHSA-mc5p-3gj7-h877`；CI 侧 `Trivy Gate (High and Critical)` 同步 FAIL，`Total: 1 (HIGH: 1)`。
+- **具体位置**：`itsm-cli/package-lock.json:310-313` `node_modules/es-toolkit`（`1.45.1`，resolved npmmirror）；上游 `@inklint/...` 声明 `es-toolkit: ^1.39.10`（`package-lock.json:438`）。
+- **根因**：#400 仅升级前端锁文件，CLI 锁文件独立钉死旧版 `1.45.1`；`compat.template` 将攻击者可控的 options 编译为可执行源码（三处注入点）。时间驱动 CVE，非本轮提交引入。
+- **影响范围**：`itsm-cli` 依赖树（Trivy `fs` 全仓扫描 `scan-ref: '.'`，不看 dev/prod）；`Trivy Gate` 对 main 及全部 PR 红灯，阻塞商业化安全交付门禁。
+- **严重程度**：P0（供应链安全 + 交付门禁阻断）。
+- **不重复范围**：#399 已处理 `itsm-cli/package-lock.json` 的 `http-cache-semantics@4.2.0`；#400 已处理前端锁文件；本轮只改 CLI 锁文件 `es-toolkit` 三行，与两者零行交集。
+
+### 58.4 修复方案与依赖关系（最小可行）
+
+零 `package.json` / 业务代码 / API / Schema / Migration / 路由 / 权限码变更：仅将 `itsm-cli/package-lock.json` 中 `es-toolkit` 的 `version` / `resolved` / `integrity` 三行升到 `1.53.1`（满足上游 `^1.39.10`；npmmirror 与 npmjs 官方源 integrity 一致 `sha512-VhMc6IXmexu8iYFfL2aaAww6IvJTdHlqBLruLoEUs33YD4IcP5DdZcLOybMsMmmLsiy1c8PsiLsrM0DdIuuRUA==`）。
+
+### 58.5 测试报告（PASS / FAIL / BLOCKED / NOT_RUN）
+
+| 项 | 命令 | 结果 |
+|:--|:--|:--|
+| 红前置 | `cd itsm-cli && npm audit --registry=https://registry.npmjs.org --omit=dev --audit-level=high` | **FAIL**（1 high，GHSA-mc5p-3gj7-h877）；CI Trivy Gate 同步 FAIL |
+| 绿后置 | 同命令（修复至 `1.53.1`） | **PASS**（退出码 0，`found 0 vulnerabilities`） |
+| 全新安装 | `npm ci --legacy-peer-deps --no-audit --ignore-scripts` + `require('es-toolkit/package.json').version` | **PASS**（解析 `1.53.1`，integrity 校验通过） |
+| CLI 类型/构建 | `npm run typecheck`、`npm run build`、`test -f dist/index.js` | **PASS** |
+| CLI 测试套件 | `npm test`（build + `node --test tests/*.test.mjs`） | **PASS**（108/108，0 fail） |
+| 门禁 | `bash scripts/parallel/gate-at-head.sh`、`bash scripts/docs-gate/run-all.sh` | 提交前实跑记录见 PR 描述 |
+| Trivy Gate 远端复验 | GitHub Actions `Trivy Gate (High and Critical)` | **NOT_RUN**（本轮本地无 trivy 二进制；PR head CI 实读后回填） |
+| 真实 PG / Playwright E2E / 部署 | — | **NOT_RUN**（零业务变更、无 DSN 与部署授权，不伪造） |
+
+### 58.6 安全检查与数据库兼容性
+
+- 敏感信息扫描：变更仅含锁文件三行与文档，无凭据/令牌/私钥；`git diff --check` 净。
+- 供应链：升级在 semver 范围内，零新增依赖；`npm ci` integrity 校验通过。
+- 数据库兼容性：**无影响**（零 schema / 迁移 / SQL / 初始化数据变更；无回滚数据风险，回滚点 `64b493f1b`）。
+
+### 58.7 代码变更、PR、未解决问题与下一轮建议
+
+- 变更：`itsm-cli/package-lock.json`（3 行）、`docs/audit/product-audit.md` §58、`docs/quality/defect-backlog.md` QA-0411、`.changes/unreleased/cl-20261223-0411f0a9.yaml`。
+- 未闭合：#401/#398/#397/#396/#395/#391/#374/#373/#372 人工审批（唯一交付瓶颈仍是审批非缺功能）；QA-0409 活动日志操作者与老模板 taskPurpose 属 P2；真实 PG 并发复验与 Playwright 场景验收需部署授权。
+- 下一轮建议：①本 PR 合并后复核 main 的 `Trivy Gate` 终态转绿（全仓供应链门禁闭环）；②合并 #401 后按序处理 #396 rebase，再推进 r177/r178 的 BPMN 流程变量写入收口；③将「先租户读校验→裸主键写」纳入静态守卫检测面，一次覆盖未来回归。
