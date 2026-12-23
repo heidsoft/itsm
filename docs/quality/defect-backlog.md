@@ -1172,3 +1172,14 @@ fix(incident): keep business recovery confirmation retryable)
 - **修复**：仅锁文件 3 行（version / resolved / integrity）升级到 `1.53.1`（满足原 `^1.39.3` 范围，`package.json` 零变更）；npmmirror 与 npmjs 官方源 integrity 一致（sha512-VhMc6IXme…）。
 - **验收证据**：`npm audit --omit=dev --audit-level=high` 退出码 0（剩 3 个 moderate，非 high）；`npm ci --legacy-peer-deps` 退出码 0 且解析 `es-toolkit@1.53.1`；`npm run type-check`、`npm run lint:antd` 均 0；前端全量 jest 与门禁结果见 audit §54.5。
 - **未闭合**：`next <=15.5.28`、`semver`、`terser` 的 3 个 moderate 暂不处理（非 high、需主版本/上游升级评估）；main 的 Trivy Gate 修复在途 #399；真实部署与 Playwright E2E 需人工授权，明确 NOT_RUN。
+
+## QA-0411 — CLI 锁文件 es-toolkit 高危代码注入阻断 Trivy Gate（P0 供应链交付门禁，V8.19 r179 · 自动化触发）
+
+- **状态**：FIXED（待 PR 人工审查；基准 `origin/main@64b493f1b`；未合并、未部署）。
+- **来源**：#400 只升级了 `itsm-frontend/package-lock.json` 的 `es-toolkit`，main HEAD `Trivy Gate (High and Critical)` 仍真实 FAIL（job `158346056834`），日志指向 `es-toolkit 1.45.1 / CVE-2026-144776 / HIGH`；全仓仅剩 `itsm-cli/package-lock.json` 未修。
+- **严重程度**：P0 商业交付供应链阻断（HIGH 代码注入 + main 与全部 PR 的 Trivy Gate 红灯）。
+- **影响范围**：`itsm-cli/package-lock.json:310-313` `node_modules/es-toolkit@1.45.1`；`.github/workflows/security.yml:95-109` 以 `scan-type: fs`、`scan-ref: '.'` 扫描全仓锁文件，`compat.template` 会把攻击者可控 options 编译为可执行源码（GHSA-mc5p-3gj7-h877）。
+- **复现**：`cd itsm-cli && npm audit --registry=https://registry.npmjs.org --omit=dev --audit-level=high` 退出码 1，报 `es-toolkit >=1.26.0 <1.53.1` HIGH；CI Trivy Gate 同步 `Total: 1 (HIGH: 1, CRITICAL: 0)`。
+- **修复**：仅锁文件 3 行（version / resolved / integrity）升级到 `1.53.1`（满足上游 `^1.39.10`，package.json 零变更）；npmmirror 与 npmjs 官方源 integrity 一致。
+- **验收证据**：`npm audit --omit=dev --audit-level=high` 退出码 0（`found 0 vulnerabilities`）；`npm ci --legacy-peer-deps --no-audit --ignore-scripts` 解析 `1.53.1`；`npm run typecheck`、`npm run build` 净；`npm test` 108/108 PASS；零 schema/迁移/业务代码变更。
+- **未闭合**：PR #402 head（`ff3e2183e`）`Security Scan` run `51263716907` 实读 `Trivy Gate (High and Critical)` = **success**（红→绿实证）；真实部署与 Playwright E2E 需人工授权，明确 NOT_RUN。

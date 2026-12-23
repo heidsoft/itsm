@@ -487,11 +487,13 @@ func (s *TicketService) CreateTicket(ctx context.Context, req *dto.CreateTicketR
 	if s.slaSvc != nil {
 		var slaResult *SLADeadlineResult
 		var err error
+		definitionID := 0
 		if configuredType != nil && configuredType.SLAEnabled && configuredType.DefaultSLAID != 0 {
-			slaResult, err = s.slaSvc.CalculateSLADeadlineByDefinition(ctx, tenantID, int(configuredType.DefaultSLAID))
-		} else {
-			slaResult, err = s.slaSvc.CalculateSLADeadlineFromRequest(ctx, tenantID, string(tkt.Type), string(tkt.Priority))
+			definitionID = int(configuredType.DefaultSLAID)
 		}
+		// QA-0387：统一入口消费域配置继承；作用域由 TicketSLAService 从库内工单归属解析，
+		// 不信任调用方传入的组织 ID。绑定定义仅在域配置未命中时作为回退。
+		slaResult, err = s.slaSvc.CalculateSLADeadlineForTicket(ctx, tenantID, tkt.ID, 0, 0, definitionID, string(tkt.Type), string(tkt.Priority))
 		if err != nil {
 			s.logger.Warnw("Failed to calculate SLA", "error", err)
 		} else {
