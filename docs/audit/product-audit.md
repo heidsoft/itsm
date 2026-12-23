@@ -1997,3 +1997,5 @@ r162 §52 将 r161 遗留候选①「知识文章发布」判为**排除**，理
 - 变更：`itsm-frontend/package-lock.json`（3 行）、`docs/audit/product-audit.md` §54、`docs/quality/defect-backlog.md` QA-0404、`.changes/unreleased/cl-20261223-84fbb1ec.yaml`。
 - 未闭合：#399（Trivy Gate）与 #390/#391/#374/#373/#372/#395–#398 人工审批（瓶颈仍是审批非缺功能）；3 个 moderate 依赖漏洞；QA-0404 观察项「实体对象写是否必须钉租户谓词」需架构统一；真实 PG 并发复验与 Playwright E2E 需部署授权。
 - 下一轮建议：①合并 #399 + 本 PR 后复核 main 的 Security Scan 全绿终态；②将「先租户读校验→写（含实体对象 `UpdateOne`/`DeleteOne`）必须钉租户谓词」纳入 `tenant-write-audit` 检测面，一次覆盖 QA-0403/0404 之外的未来回归；③在获得授权后做场景 A–L 的真实 PG + Playwright 验收。
+
+- **PR #400 head CI 实读（`794d4831a`）**：关键目标 `NPM Security Audit` = **success**（红→绿实证）；`Docs Gate (C.6 hard)` / `Script Guard Tests` / `Go Vulnerability Check` / `pnpm Lockfile Guard` / `Secret Detection` / `Version Truth` 均 success；唯一 failure = `Trivy Gate (High and Critical)`（main 基线既有红，由在途 #399 处理，非本 PR 引入）；`Frontend`/`Lint`/`GA Gate` 在 CI 负载队列中，不预判结论。
