@@ -1070,6 +1070,19 @@ fix(incident): keep business recovery confirmation retryable)
 - **验收证据**：红前置 2/2 FAIL → 绿后置 2/2 PASS；两路反向验证（中和写谓词为恒真 `approvalchain.IDGT(0)` 保持可编译）各自精确红、另一条仍绿（判别力独立），`cp`+`cmp` 逐字恢复 BYTE_IDENTICAL、哨兵 0；`go test ./internal/services -run ApprovalChain` PASS、`./internal/layering` PASS、vet/gofmt 净、`gate-at-head` 0 FAIL/0 WARN（388/71/173 基线一致）。
 - **未闭合**：真实 PostgreSQL 并发复验与 Playwright E2E 未执行（无 DSN / 部署授权，明确 NOT_RUN）；QA-0384/#374 仍待人工审批合并（唯一交付瓶颈为审批非缺功能）。
 
+## QA-0390 — 审批工作流删除写路径 TOCTOU 跨租越权（P1，V7.17 r158 · 自动化触发）
+
+- **状态**：FIXED（待 PR 人工审查；基准 `origin/main@1a5931c9e`；未合并、未部署）。
+- **来源**：本轮九方向审计，按「同一业务动作的多条路径必须对称」横切写路径时发现；与 QA-0384（group）/ QA-0389（approval_chain）**同根因模式、不同文件**，`approval_service.go` 未被任何在途 PR 或会话认领，为干净未认领缺陷。
+- **严重程度**：P1（跨租户写越权，租户隔离红线；审批工作流控制工单审批流转，删除可致审批流程被破坏/绕过）。
+- **影响范围**：`itsm-backend/internal/services/approval_service.go` 的 `DeleteWorkflow`；真实入口 `handlers/approval/routes.go:109`（`DELETE /api/v1/approval-workflows/:id`），经 `router/ticket_routes.go:218/228` 装配并带 `RequirePermission("approval","write")`。
+- **复现**：用 `baseent.Interceptor` 拦截 `ApprovalWorkflowQuery`，在 `Only` 命中目标行后把该工作流搬到他租，模拟租户读校验与主键删除之间的 TOCTOU 窗口；修复前 `DeleteWorkflow` 返回 nil（他租工作流被本租请求删除），`TestDeleteApprovalWorkflowWriteCarriesTenantScope` 精确红（「error expected but got nil」，拦截器真实 fired）。
+- **根因**：`Query().Where(IDEQ, TenantIDEQ).Only(ctx)` 读校验通过，但后续 `DeleteOneID(id)` 无租户谓词；两步之间行归属可变（跨租重装 / 历史脏数据 / 并发写），使本租请求删除他租审批工作流且 API 返回 200。同文件的 `UpdateWorkflow` 已用 `Update().Where(IDEQ, TenantIDEQ)` 收窄，唯独 Delete 遗漏（同类操作不对称）。
+- **修复**：`DeleteOneID(id)` 叠加 `Where(approvalworkflow.TenantIDEQ(tenantID))`；`ent.IsNotFound` 与读校验同口径返回「workflow not found」（不泄漏存在性）。零 schema / 迁移 / 路由 / 权限码 / API 契约 / 前端变更；零新增 `internal/services` 文件（C.6.4 棘轮不变）。
+- **回归用例**：`internal/services/approval_service_test.go` 并入既有文件（不新建 `_test.go`）：`TestDeleteApprovalWorkflowWriteCarriesTenantScope`（TOCTOU 越权）、`TestDeleteApprovalWorkflowSameTenantStillDeletes`（正向不误伤）、`TestDeleteApprovalWorkflowCrossTenantDenied`（跨租直删拒绝）。
+- **验收证据**：红前置 1/1 FAIL（精确红）+ 对照 2/2 PASS → 绿后置 3/3 PASS；反向验证（中和写谓词为恒真 `approvalworkflow.IDGT(0)` 保持可编译）TOCTOU 用例精确红、对照仍绿，`cp`+`cmp` 逐字恢复 BYTE_IDENTICAL、哨兵 0；域回归、vet/gofmt、门禁、C.9、敏感扫描见本轮审计 §49。
+- **未闭合**：真实 PostgreSQL 并发复验与 Playwright E2E 未执行（无 DSN / 部署授权，明确 NOT_RUN）；QA-0384/#374 等历史安全修复仍待人工审批合并（唯一交付瓶颈为审批非缺功能）。
+
 ## QA-0391 — CMDB CI 标签/关联边写路径 TOCTOU 跨租越权（P1，V8.0 r159 · 用户确认启动）
 
 - **状态**：FIXED（待 PR 人工审查；基准 `origin/main@1a5931c9e`；未合并、未部署）。
@@ -1122,3 +1135,14 @@ fix(incident): keep business recovery confirmation retryable)
 - **验收证据**：红前置 1/1 FAIL（精确红，拦截器 fired，同租对照 PASS）→ 绿后置 2/2 PASS → 反向中和 `IDGT(0)` 精确红/同租对照绿 → `cp`+`cmp` 逐字恢复 BYTE_IDENTICAL、哨兵 0、二次正向 PASS；`go test ./handlers/knowledge -count=1` PASS（2.642s）、`./internal/layering` PASS、gofumpt/vet/format/diff-check 净。
 - **测试方法判据**：`repo.PublishWithPointer`/`setPublishedWithVectorOutbox` 均在事务内，interceptor 搬运用根 client 会撞 SQLite 事务锁（首轮假红在「拦截器自身失败」）；改直调非事务核心 `publishWithPointerTx(ctx, client, …)` 后得到有效红。TOCTOU 靶子与是否开事务无关；事务路径由 `TestPublishSameTenantStillWorks` 覆盖。
 - **未闭合**：真实 PostgreSQL 并发复验与 Playwright E2E 未执行（无 DSN / 部署授权，明确 NOT_RUN）；另 4 组 r161 遗留候选（资产 / CMDB 保存视图 / 变更 PIR / OnCall）留待后续，须回源码逐条核验 r162 排除理由；在途 5 PR 待人工审批合并。
+
+## QA-0404 — 前端生产依赖 es-toolkit 高危代码注入阻断 NPM Security Audit（P0 供应链交付门禁，V8.12 r173 · 自动化触发）
+
+- **状态**：FIXED（待 PR 人工审查；基准 `origin/main@299a5e9ab`；未合并、未部署）。
+- **来源**：本轮全量审计 `main` HEAD check-runs 与 `NPM Security Audit` 实际日志（`.github/workflows/security.yml:149-167`）。时间驱动的新披露 CVE，非本轮代码提交引入；与在途 #399（Trivy Gate / `http-cache-semantics@4.2.0`）同属供应链门禁红，但不同包、不同锁文件、互不冲突。
+- **严重程度**：P0 商业交付供应链阻断（HIGH 代码注入 + 每条在途 PR 的安全审计门禁失败）。
+- **影响范围**：`itsm-frontend/package-lock.json` 的 `node_modules/es-toolkit@1.45.1`（经 `@ant-design/charts` 等 `^1.39.3` 传递引入，生产依赖）；`npm audit --omit=dev --audit-level=high` 报 `es-toolkit >=1.26.0 <1.53.1` HIGH / GHSA-mc5p-3gj7-h877（`compat` `template` 将攻击者可控的 options 编译为可执行源码，三处注入点）。
+- **复现**：`cd itsm-frontend && npm audit --registry=https://registry.npmjs.org --omit=dev --audit-level=high` 退出码 1，报告明确指向 `es-toolkit@1.45.1`。
+- **修复**：仅锁文件 3 行（version / resolved / integrity）升级到 `1.53.1`（满足原 `^1.39.3` 范围，`package.json` 零变更）；npmmirror 与 npmjs 官方源 integrity 一致（sha512-VhMc6IXme…）。
+- **验收证据**：`npm audit --omit=dev --audit-level=high` 退出码 0（剩 3 个 moderate，非 high）；`npm ci --legacy-peer-deps` 退出码 0 且解析 `es-toolkit@1.53.1`；`npm run type-check`、`npm run lint:antd` 均 0；前端全量 jest 与门禁结果见 audit §54.5。
+- **未闭合**：`next <=15.5.28`、`semver`、`terser` 的 3 个 moderate 暂不处理（非 high、需主版本/上游升级评估）；main 的 Trivy Gate 修复在途 #399；真实部署与 Playwright E2E 需人工授权，明确 NOT_RUN。
