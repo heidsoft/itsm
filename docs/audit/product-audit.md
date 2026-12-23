@@ -2363,3 +2363,8 @@ QA-0409 (活动日志操作者) ──► 需先决定事实来源与 schema 扩
 - PR：**#401**（`fix/v8.16-r176-audit-20261223`，合并提交快进推送后 `MERGEABLE`）；未合并、未部署、未打 tag、未执行迁移。
 - 未解决问题：#401/#402 及 #398/#397/#396/#395 人工审批仍是唯一交付瓶颈；QA-0406 与写路径静态守卫扩面留待下一轮；商业场景 A–L E2E BLOCKED（需部署授权）。
 - 下一轮建议：①优先审批合并 #401（业务 P0）与 #402（供应链 P0）；②随后解除 #402 段末冲突使 main `Trivy Gate` 转绿；③以 QA-0406 为起点把「先租户读校验→裸主键写」纳入静态守卫；④获得授权后执行场景 A 全链路真实 PG + Playwright 验收。
+
+### 60.7 PR #401 合并提交 CI 归因（`b84ff204a`）
+
+- 推送后 `gh pr view 401` 实读：`MERGEABLE` / `base=main` / 与 main `merge-tree` 0 冲突；CI 逐项进行中（14 in_progress / 1 queued / 8 success / 1 skipped / 1 failure），不预判未结束项。
+- 唯一 failure = `Trivy Gate (High and Critical)`（run `51284050007` / job `158418484031`），日志实读 `Total: 1 (HIGH: 1, CRITICAL: 0)`、`es-toolkit 1.45.1 → 1.53.1`、`CVE-2026-144776`，与 `main@85f5c510e` 的 job `158387976955` 完全同源（QA-0411 / 在途 #402），**非本 PR 引入**；本 PR 零依赖与锁文件变更。
