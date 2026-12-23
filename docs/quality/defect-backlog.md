@@ -1140,4 +1140,4 @@ fix(incident): keep business recovery confirmation retryable)
 - **复现**：`cd itsm-cli && npm audit --registry=https://registry.npmjs.org --omit=dev --audit-level=high` 退出码 1，报 `es-toolkit >=1.26.0 <1.53.1` HIGH；CI Trivy Gate 同步 `Total: 1 (HIGH: 1, CRITICAL: 0)`。
 - **修复**：仅锁文件 3 行（version / resolved / integrity）升级到 `1.53.1`（满足上游 `^1.39.10`，package.json 零变更）；npmmirror 与 npmjs 官方源 integrity 一致。
 - **验收证据**：`npm audit --omit=dev --audit-level=high` 退出码 0（`found 0 vulnerabilities`）；`npm ci --legacy-peer-deps --no-audit --ignore-scripts` 解析 `1.53.1`；`npm run typecheck`、`npm run build` 净；`npm test` 108/108 PASS；零 schema/迁移/业务代码变更。
-- **未闭合**：本地无 trivy 二进制，Trivy Gate 远端转绿以 PR head CI 实读为准；真实部署与 Playwright E2E 需人工授权，明确 NOT_RUN。
+- **未闭合**：PR #402 head（`ff3e2183e`）`Security Scan` run `51263716907` 实读 `Trivy Gate (High and Critical)` = **success**（红→绿实证）；真实部署与 Playwright E2E 需人工授权，明确 NOT_RUN。

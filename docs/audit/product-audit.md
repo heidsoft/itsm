@@ -2104,7 +2104,7 @@ r162 §52 将 r161 遗留候选①「知识文章发布」判为**排除**，理
 | CLI 类型/构建 | `npm run typecheck`、`npm run build`、`test -f dist/index.js` | **PASS** |
 | CLI 测试套件 | `npm test`（build + `node --test tests/*.test.mjs`） | **PASS**（108/108，0 fail） |
 | 门禁 | `bash scripts/parallel/gate-at-head.sh`、`bash scripts/docs-gate/run-all.sh` | 提交前实跑记录见 PR 描述 |
-| Trivy Gate 远端复验 | GitHub Actions `Trivy Gate (High and Critical)` | **NOT_RUN**（本轮本地无 trivy 二进制；PR head CI 实读后回填） |
+| Trivy Gate 远端复验 | GitHub Actions `Security Scan`（run `51263716907`，head `ff3e2183e`） | **PASS**（`Trivy Gate (High and Critical)` = **success**，红→绿实证；同 run 的 `NPM Security Audit` / `Go Vulnerability Check` / `Secret Detection` / `pnpm Lockfile Guard` 均 success，`Go Security Scan` 正常 skipped） |
 | 真实 PG / Playwright E2E / 部署 | — | **NOT_RUN**（零业务变更、无 DSN 与部署授权，不伪造） |
 
 ### 58.6 安全检查与数据库兼容性
