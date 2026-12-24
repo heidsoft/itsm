@@ -455,6 +455,15 @@ func TestBPMNApprovalBridge_BuiltinClaimScope(t *testing.T) {
 				return tx.Commit()
 			}
 
+			if tc.domain == "change" {
+				// SubmitChange 首先走专用评估入口。用独立事务回滚，保留下面对通用入口的覆盖。
+				tx, err := client.Tx(ctx)
+				require.NoError(t, err)
+				n, err := bridge.AdvanceBusinessWorkTaskWithClient(ctx, tx.Client(), tenant, requester, tc.domain, 1, nil)
+				require.NoError(t, tx.Rollback())
+				require.NoError(t, err)
+				require.Equal(t, 1, n)
+			}
 			// 不变量 1：发起人（创建者）借业务操作推进前置作业必须成功 —— GA E2E 依赖。
 			// 认领痕迹（assignmentSource=business_action）在随后的 CompleteTaskWithClient
 			// 中被引擎按完成态重写，故只断言推进结果本身。

@@ -80,7 +80,13 @@ func isPreApprovalEvaluationTask(task *ent.ProcessTask) bool {
 	if task == nil {
 		return false
 	}
+	if purpose, _ := task.TaskVariables["taskPurpose"].(string); purpose != "" && purpose != "work" {
+		return false
+	}
 	haystack := strings.ToLower(task.TaskDefinitionKey + " " + task.TaskName)
+	if strings.Contains(haystack, "approv") || strings.Contains(haystack, "审批") || strings.Contains(haystack, "cab") {
+		return false
+	}
 	for _, marker := range preApprovalEvaluationMarkers {
 		if strings.Contains(haystack, marker) {
 			return true
@@ -620,6 +626,9 @@ func (b *BPMNApprovalBridge) AdvanceBusinessWorkTaskWithClient(ctx context.Conte
 		return 0, nil
 	}
 
+	if err := claimBuiltinWork(ctx, txc, workTask, businessType, tenantID, actorUserID); err != nil {
+		return 0, err
+	}
 	workflowCtx := context.WithValue(ctx, bpmn.BPMNTenantIDContextKey, tenantID)
 	workflowCtx = context.WithValue(workflowCtx, bpmn.BPMNUserIDContextKey, actorUserID)
 	workflowCtx = withBusinessApprovalTrust(workflowCtx)

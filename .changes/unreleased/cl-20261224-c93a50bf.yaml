@@ -1,0 +1,10 @@
+kind: Fixed
+body: 变更提交仅完成前置评估，避免内置评估无人认领导致拒绝提交，并保留独立审批待办。
+time: 2026-12-24T20:11:00+08:00
+custom:
+    Breaking: "false"
+    Domain: workflow
+    ID: cl-20261224-c93a50bf
+    PR: TBD
+    QA: N/A
+    Upgrade: ""
