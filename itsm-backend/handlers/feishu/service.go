@@ -12,6 +12,7 @@ import (
 	"itsm-backend/ent/feishuticketsync"
 	entTicket "itsm-backend/ent/ticket"
 	"itsm-backend/ent/user"
+	repoTicket "itsm-backend/repository/ticket"
 
 	"go.uber.org/zap"
 )
@@ -216,6 +217,11 @@ func (s *FeishuSyncService) updateTicketFromFeishuTask(ctx context.Context, tx *
 	if err != nil {
 		return nil, fmt.Errorf("query ticket for feishu sync: %w", err)
 	}
+	// 挂起守卫（与 repository/ticket 同源）：飞书反向同步会写 status/version，
+	// 挂起态下必须整笔拒绝，否则外部事件能绕过「流程挂起=冻结工单」。
+	if err := repoTicket.LockTicketProcessTx(ctx, tx.Client(), tenantID, ticketID); err != nil {
+		return nil, err
+	}
 	update := tx.Ticket.UpdateOneID(ticketID).
 		Where(entTicket.TenantID(tenantID)).
 		SetVersion(current.Version + 1)
@@ -296,6 +302,13 @@ func (s *FeishuSyncService) markTaskDeleted(ctx context.Context, tenantID int, t
 			_ = tx.Rollback()
 		}
 	}()
+
+	// 挂起守卫（与 repository/ticket 同源）：飞书任务删除会把工单置 closed，
+	// 挂起态下必须先拒绝，避免外部事件绕过挂起直接关单。
+	if err := repoTicket.LockTicketProcessTx(ctx, tx.Client(), tenantID, syncRecord.TicketID); err != nil {
+		_ = s.markSyncFailed(ctx, syncRecord, err)
+		return nil, err
+	}
 
 	ticket, err := tx.Ticket.UpdateOneID(syncRecord.TicketID).
 		Where(entTicket.TenantID(tenantID)).

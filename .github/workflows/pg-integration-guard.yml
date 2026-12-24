@@ -51,6 +51,7 @@ on:
       - 'itsm-backend/migration/**'
       - 'itsm-backend/internal/initialization/**'
       - 'itsm-backend/internal/services/**'
+      - 'itsm-backend/repository/ticket/**'
       - 'itsm-backend/handlers/incident/**'
       - 'itsm-backend/handlers/learning/**'
       - 'itsm-backend/handlers/service_request/**'
@@ -67,6 +68,7 @@ on:
       - 'itsm-backend/migration/**'
       - 'itsm-backend/internal/initialization/**'
       - 'itsm-backend/internal/services/**'
+      - 'itsm-backend/repository/ticket/**'
       - 'itsm-backend/handlers/incident/**'
       - 'itsm-backend/handlers/learning/**'
       - 'itsm-backend/handlers/service_request/**'
@@ -195,7 +197,7 @@ jobs:
           go test ./handlers/learning/ -count=1 -timeout 10m -v \
             -run 'TestPGIntegration|TestTwoTenantWorkerActions_Postgres|TestTwoTenantApprovalActions_Postgres|TestTwoTenantReadsAndLists_Postgres'
           go test ./internal/services/ -count=1 -timeout 10m -v \
-            -run 'TestCITicketLinkTenantPostgres|TestTicketWorkflowResolve|TestTaskActorUsernameCollision_Postgres|TestTaskObjectAuth_TenantScope_Postgres'
+            -run 'TestCITicketLinkTenantPostgres|TestTicketWorkflowResolve|TestTicketSuspensionPostgres|TestTicketSuspensionRestPostgres|TestTicketSuspensionRestPostgresConcurrent|TestTaskActorUsernameCollision_Postgres|TestTaskObjectAuth_TenantScope_Postgres'
           go test ./service/bpmn/ -count=1 -timeout 10m -v \
             -run 'TestPostgresBPMNSRCreateReplayIdempotent'
           # 值班确认回执（QA-0303）：四态状态机闭集 + 幂等唯一键 + 乐观锁 CAS +
@@ -259,7 +261,7 @@ jobs:
             "./handlers/learning/ ./internal/services/ ./service/bpmn/" \
             "./handlers/on_call/ ./integration/"; do
             go test $batch -count=1 -timeout 20m -v \
-              -run 'TestDuplicateIndexPairs|TestEnsureIndexConvergence|TestApplyMigration_EmbeddedTxControl|TestInitializationTestDatabaseGuard|TestPostgresSQLStore|TestPostgresEngine|TestUpsertDefinition_PostgreSQLDialect|TestPostgres_Pool1_IncidentCreateBindsSLAWithoutDeadlock|TestPostgres_PoolSaturation_ConcurrentIncidentCreatesDoNotExhaustPool|TestPostgres_IdempotencyUniqueConstraint|TestPGIntegration|TestTwoTenantWorkerActions_Postgres|TestTwoTenantApprovalActions_Postgres|TestTwoTenantReadsAndLists_Postgres|TestCITicketLinkTenantPostgres|TestTicketWorkflowResolve|TestPostgresBPMNSRCreateReplayIdempotent|TestTaskActorUsernameCollision_Postgres|TestTaskObjectAuth_TenantScope_Postgres|TestAckStatusMachine|TestAckRepository_Postgres|TestAckService_Postgres|TestAckConcurrentDecide_Postgres|TestAckAuditSink_Postgres|TestAckDispatcher_Postgres|TestQA0386_' \
+              -run 'TestDuplicateIndexPairs|TestEnsureIndexConvergence|TestApplyMigration_EmbeddedTxControl|TestInitializationTestDatabaseGuard|TestPostgresSQLStore|TestPostgresEngine|TestUpsertDefinition_PostgreSQLDialect|TestPostgres_Pool1_IncidentCreateBindsSLAWithoutDeadlock|TestPostgres_PoolSaturation_ConcurrentIncidentCreatesDoNotExhaustPool|TestPostgres_IdempotencyUniqueConstraint|TestPGIntegration|TestTwoTenantWorkerActions_Postgres|TestTwoTenantApprovalActions_Postgres|TestTwoTenantReadsAndLists_Postgres|TestCITicketLinkTenantPostgres|TestTicketWorkflowResolve|TestTicketSuspensionPostgres|TestTicketSuspensionRestPostgres|TestTicketSuspensionRestPostgresConcurrent|TestPostgresBPMNSRCreateReplayIdempotent|TestTaskActorUsernameCollision_Postgres|TestTaskObjectAuth_TenantScope_Postgres|TestAckStatusMachine|TestAckRepository_Postgres|TestAckService_Postgres|TestAckConcurrentDecide_Postgres|TestAckAuditSink_Postgres|TestAckDispatcher_Postgres|TestQA0386_' \
               2>&1 | tee -a "$output_file" || true
           done
           grep -E '^(--- (PASS|FAIL|SKIP)|ok|FAIL|PASS)' "$output_file" | head -80

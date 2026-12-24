@@ -29,8 +29,6 @@ import (
 	"itsm-backend/service/bpmn"
 	"itsm-backend/service/sla"
 
-	"entgo.io/ent/dialect"
-	"entgo.io/ent/dialect/sql"
 	"go.uber.org/zap"
 )
 
@@ -118,31 +116,11 @@ func (s *TicketWorkflowService) recordWorkflowReopenSLA(ctx context.Context, tx 
 	return s.slaStore.ReopenInTx(ctx, tx, tenantID, "ticket", ticketID)
 }
 
-// lockTicketProcess 在业务事务中锁定与审批桥相同的最新实例。
-// 挂起更新先提交时读取挂起态，工单先获得锁时挂起等待工单事务结束。
-// 无实例的普通工单、终态实例仍走原有业务规则。
+// lockTicketProcess 委托事务层的唯一挂起守卫（repository/ticket.LockTicketProcessTx）。
+// 工单 workflow 服务与 handlers/ticket 的仓储写路径共用同一份判定与锁顺序，
+// 避免各写一套挂起检查导致口径漂移。
 func lockTicketProcess(ctx context.Context, client *ent.Client, tenantID, ticketID int) error {
-	instance, err := client.ProcessInstance.Query().Where(
-		processinstance.TenantID(tenantID), processinstance.BusinessKey(fmt.Sprintf("ticket:%d", ticketID)),
-		func(sel *sql.Selector) {
-			if sel.Dialect() == dialect.Postgres {
-				sel.ForUpdate()
-			}
-		},
-	).Order(ent.Desc(processinstance.FieldStartTime), ent.Desc(processinstance.FieldID)).First(ctx)
-	if ent.IsNotFound(err) {
-		return nil
-	}
-	if err != nil {
-		return fmt.Errorf("锁定关联流程失败: %w", err)
-	}
-	if instance.Status == "suspended" {
-		return common.NewBusinessError(common.ConflictCode, "关联流程已挂起，请先恢复流程再操作工单", "")
-	}
-	if instance.ProcessInstanceID == "" || normalizeBpmnStatus(instance.Status) == "not_started" {
-		return common.NewBusinessError(common.ConflictCode, "关联流程实例异常，请联系流程管理员", "")
-	}
-	return nil
+	return repoTicket.LockTicketProcessTx(ctx, client, tenantID, ticketID)
 }
 
 // AcceptTicket 接单（事务保护，保证工单状态更新与流转记录的原子性）
@@ -2533,6 +2511,13 @@ func terminateTicketWorkflowTx(
 
 	now := time.Now()
 	for _, instance := range instances {
+		// 挂起态下关闭默认拒绝：终止式关闭会作废在途流程，与「挂起=暂停工作」
+		// 语义冲突。上层事务守卫 LockTicketProcessTx 已先行拦截，这里做纵深防御，
+		// 覆盖直接调用终止器的装配路径。
+		if instance.Status == "suspended" {
+			return common.NewBusinessError(common.ConflictCode,
+				"关联流程已挂起，请先恢复流程再关闭工单", "")
+		}
 		pendingTasks, err := txc.ProcessTask.Query().
 			Where(
 				processtask.ProcessInstanceID(instance.ID),

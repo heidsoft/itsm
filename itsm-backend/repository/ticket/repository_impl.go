@@ -283,7 +283,22 @@ func (r *EntRepository) Update(ctx context.Context, id int, params *UpdateParams
 		return nil, common.NewVersionConflictError("工单", id, params.Version, current.Version)
 	}
 
-	builder := r.Client().Ticket.UpdateOneID(id).
+	// 事务层统一锁定工单关联的流程实例并校验挂起：所有 handlers/ticket 的
+	// 生命周期写（resolve / close / PUT status / PUT /:id / 分配 / 升级 …
+	// 经本方法或 UpdateWithTxHook 收敛）共用这一处，避免逐个 handler 打补丁。
+	// 锁顺序恒为「流程实例行 → 工单行」，与 SuspendProcess / 终止器一致，不成环。
+	// 引擎自身回写（txClient.Ticket.UpdateOneID）与 SLA 监控（sla_states）不经过
+	// 本方法，因此不会被误拦。
+	tx, err := r.Client().Tx(ctx)
+	if err != nil {
+		return nil, fmt.Errorf("begin ticket update transaction: %w", err)
+	}
+	defer tx.Rollback()
+	if err := LockTicketProcessTx(ctx, tx.Client(), tenantID, id); err != nil {
+		return nil, err
+	}
+
+	builder := tx.Client().Ticket.UpdateOneID(id).
 		Where(ticket.TenantIDEQ(tenantID), ticket.DeletedAtIsNil(), ticket.VersionEQ(params.Version)).
 		SetVersion(current.Version + 1) // 版本号递增
 
@@ -340,7 +355,7 @@ func (r *EntRepository) Update(ctx context.Context, id int, params *UpdateParams
 			// 重读区分两者：仍存在且满足租户过滤 → 类型化版本冲突(409)；
 			// 已消失/软删 → 归一为 "ticket not found"，让 handler 映射 404，
 			// 不允许以裸字符串落进 500 兜底。
-			latest, lerr := r.Client().Ticket.Query().
+			latest, lerr := tx.Client().Ticket.Query().
 				Where(ticket.IDEQ(id), ticket.TenantIDEQ(tenantID), ticket.DeletedAtIsNil()).
 				Only(ctx)
 			if lerr == nil {
@@ -351,6 +366,9 @@ func (r *EntRepository) Update(ctx context.Context, id int, params *UpdateParams
 		return nil, fmt.Errorf("update ticket: %w", err)
 	}
 
+	if err := tx.Commit(); err != nil {
+		return nil, fmt.Errorf("commit ticket update: %w", err)
+	}
 	return toDomainModel(entity), nil
 }
 
@@ -363,6 +381,12 @@ func (r *EntRepository) UpdateWithTxHook(ctx context.Context, id int, params *Up
 		return nil, fmt.Errorf("begin ticket update transaction: %w", err)
 	}
 	defer tx.Rollback()
+
+	// 与 Update 同一处事务层守卫：先锁流程实例行再写工单行，挂起时整事务回滚，
+	// hook（SLA 收口 / 流程终止 / 流转记录）绝不会在挂起态下执行。
+	if err := LockTicketProcessTx(ctx, tx.Client(), tenantID, id); err != nil {
+		return nil, err
+	}
 
 	currentEntity, err := tx.Ticket.Query().Where(ticket.IDEQ(id), ticket.TenantIDEQ(tenantID), ticket.DeletedAtIsNil()).Only(ctx)
 	if err != nil {

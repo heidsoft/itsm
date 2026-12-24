@@ -397,3 +397,89 @@ func TestBPMNApprovalBridge_BuiltinLifecycleClaim(t *testing.T) {
 		})
 	}
 }
+
+// P0-3 职责分离审查结论（2026-12-24 裁决，取代此前的申请人 403 守卫）：
+// claimBuiltinWork 的入口门禁（taskPurpose==""、节点白名单、内置 XML 比对）保证它
+// 只认领非审批前置作业。两条不变量：
+//  1. 发起人可借业务操作推进自己单据的前置作业 —— #408 已合并的业务必需路径，
+//     GA E2E（创建者推进问题/变更）依赖它；拦这里会把创建者锁死在自己单据外。
+//  2. 声明了 taskPurpose 的审批类任务被入口门禁排除，绝不被业务操作认领 ——
+//     审批自审由各域 handler 独立拦截（change excludeUserID / service_request 403 /
+//     knowledge 作者回避 / release 409），不依赖本函数。
+func TestBPMNApprovalBridge_BuiltinClaimScope(t *testing.T) {
+	for _, tc := range []struct{ domain, key, node string }{
+		{"problem", "problem_management_flow", "Activity_Record"},
+		{"change", "change_normal_flow", "Activity_Assessment"},
+	} {
+		t.Run(tc.domain, func(t *testing.T) {
+			ctx := context.Background()
+			client := newApprovalBridgeTestClient(t, "scope_"+tc.domain)
+			tenant, requester := setupBridgeTenantAndActor(t, client, tc.domain)
+
+			id, taskID := createBridgeProcessFixture(t, client, tenant, "scope", tc.domain+":1", requester)
+			xml, err := bpmntemplates.FS().ReadFile("bpmn/" + tc.key + ".bpmn")
+			require.NoError(t, err)
+			instance := client.ProcessInstance.GetX(ctx, id)
+			require.NoError(t, client.ProcessDefinition.UpdateOneID(instance.ProcessDefinitionID).SetKey(tc.key).SetBpmnXML(xml).Exec(ctx))
+			// 与生产起流一致：problem/change 的 triggered_by 即创建人（申请人）。
+			require.NoError(t, client.ProcessInstance.UpdateOneID(id).
+				SetProcessDefinitionKey(tc.key).
+				SetCurrentActivityID(tc.node).
+				SetVariables(map[string]interface{}{
+					"business_type": tc.domain,
+					"business_id":   "1",
+					"business_key":  tc.domain + ":1",
+					"triggered_by":  strconv.Itoa(requester),
+				}).
+				Exec(ctx))
+			require.NoError(t, client.ProcessTask.UpdateOneID(taskID).
+				SetTaskDefinitionKey(tc.node).
+				SetProcessDefinitionKey(tc.key).
+				SetTaskName("作业").
+				SetStatus("created").
+				ClearAssignee().
+				SetTaskVariables(map[string]interface{}{"assignmentReason": "requester_self_assignment_filtered", "assignmentSource": "none", "taskPurpose": ""}).
+				Exec(ctx))
+
+			bridge := NewBPMNApprovalBridge(client, zaptest.NewLogger(t).Sugar())
+			advance := func(actor int) error {
+				tx, txErr := client.Tx(ctx)
+				require.NoError(t, txErr)
+				defer tx.Rollback()
+				handled, advErr := bridge.AdvanceBusinessWorkflowWithClient(ctx, tx.Client(), tenant, actor, tc.domain, 1, nil, 1)
+				if advErr != nil {
+					return advErr
+				}
+				require.True(t, handled)
+				return tx.Commit()
+			}
+
+			// 不变量 1：发起人（创建者）借业务操作推进前置作业必须成功 —— GA E2E 依赖。
+			// 认领痕迹（assignmentSource=business_action）在随后的 CompleteTaskWithClient
+			// 中被引擎按完成态重写，故只断言推进结果本身。
+			require.NoError(t, advance(requester))
+			done := client.ProcessTask.GetX(ctx, taskID)
+			require.Equal(t, "completed", done.Status)
+			require.Equal(t, strconv.Itoa(requester), done.Assignee)
+
+			// 不变量 2：声明 taskPurpose 的审批类任务被 claimBuiltinWork 入口门禁排除，
+			// 业务操作不得把它认领到任何人名下（审批自审由各域 handler 拦）。
+			approvalTask, err := client.ProcessTask.Create().
+				SetTaskID("APPROVE-SCOPE-" + tc.domain).
+				SetProcessInstanceID(id).
+				SetTaskDefinitionKey("Activity_Approve").
+				SetProcessDefinitionKey(tc.key).
+				SetTaskName("审批").
+				SetStatus("created").
+				SetTenantID(tenant).
+				SetTaskVariables(map[string]interface{}{"assignmentReason": "requester_self_assignment_filtered", "assignmentSource": "none", "taskPurpose": "approval"}).
+				Save(ctx)
+			require.NoError(t, err)
+			require.NoError(t, claimBuiltinWork(ctx, client, approvalTask, tc.domain, tenant, requester))
+			fresh := client.ProcessTask.GetX(ctx, approvalTask.ID)
+			require.Equal(t, "none", fresh.TaskVariables["assignmentSource"], "审批类任务不得被业务操作认领")
+			require.Empty(t, fresh.Assignee)
+			require.Equal(t, "created", fresh.Status)
+		})
+	}
+}

@@ -368,6 +368,12 @@ func claimBuiltinWork(ctx context.Context, client *ent.Client, task *ent.Process
 	if err != nil {
 		return fmt.Errorf("核对流程当前节点失败: %w", err)
 	}
+	// P0-3 职责分离审查结论（2026-12-24 裁决）：本函数的入口门禁（taskPurpose==""、
+	// 节点白名单、内置 XML 比对）保证它只认领非审批前置作业，审批决策类任务进不来；
+	// 审批自审由各域独立拦截（change excludeUserID、service_request 403、knowledge
+	// 作者回避、release 409），不依赖此处。发起人借业务操作推进自己单据的前置作业
+	// 是 #408 已合并并经 GA E2E 验证的业务必需路径（创建者必须能推进自己的问题/变更），
+	// 在此拦申请人会阻断该路径（E2E 两条 403）。因此不设申请人拦截。
 	def, err := client.ProcessDefinition.Query().Where(processdefinition.ID(inst.ProcessDefinitionID), processdefinition.TenantID(tenantID), processdefinition.Key(key)).Only(ctx)
 	if err != nil {
 		return fmt.Errorf("核对作业流程定义失败: %w", err)
