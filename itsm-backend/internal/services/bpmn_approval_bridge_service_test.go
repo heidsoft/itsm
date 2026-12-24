@@ -398,31 +398,25 @@ func TestBPMNApprovalBridge_BuiltinLifecycleClaim(t *testing.T) {
 	}
 }
 
-// P0-3 职责分离：assignmentReason=requester_self_assignment_filtered 表示该作业已按
-// 回避规则从申请人待办中滤出，只能由服务台/管理员认领。申请人本人不得借业务推进
-// （claimBuiltinWork 的认领窗口）把滤掉的作业认领回自己名下，否则回避规则形同虚设；
-// 非申请人的服务台操作人仍可正常认领推进，证明拦截是定向的而非全面禁用。
-func TestBPMNApprovalBridge_BuiltinClaimSeparationOfDuties(t *testing.T) {
+// P0-3 职责分离审查结论（2026-12-24 裁决，取代此前的申请人 403 守卫）：
+// claimBuiltinWork 的入口门禁（taskPurpose==""、节点白名单、内置 XML 比对）保证它
+// 只认领非审批前置作业。两条不变量：
+//  1. 发起人可借业务操作推进自己单据的前置作业 —— #408 已合并的业务必需路径，
+//     GA E2E（创建者推进问题/变更）依赖它；拦这里会把创建者锁死在自己单据外。
+//  2. 声明了 taskPurpose 的审批类任务被入口门禁排除，绝不被业务操作认领 ——
+//     审批自审由各域 handler 独立拦截（change excludeUserID / service_request 403 /
+//     knowledge 作者回避 / release 409），不依赖本函数。
+func TestBPMNApprovalBridge_BuiltinClaimScope(t *testing.T) {
 	for _, tc := range []struct{ domain, key, node string }{
 		{"problem", "problem_management_flow", "Activity_Record"},
 		{"change", "change_normal_flow", "Activity_Assessment"},
 	} {
 		t.Run(tc.domain, func(t *testing.T) {
 			ctx := context.Background()
-			client := newApprovalBridgeTestClient(t, "sod_"+tc.domain)
+			client := newApprovalBridgeTestClient(t, "scope_"+tc.domain)
 			tenant, requester := setupBridgeTenantAndActor(t, client, tc.domain)
-			agent, err := client.User.Create().
-				SetUsername("sod-agent-" + tc.domain).
-				SetEmail("sod-agent-" + tc.domain + "@example.com").
-				SetName("SOD Agent " + tc.domain).
-				SetPasswordHash("hash").
-				SetRole("agent").
-				SetActive(true).
-				SetTenantID(tenant).
-				Save(ctx)
-			require.NoError(t, err)
 
-			id, taskID := createBridgeProcessFixture(t, client, tenant, "sod", tc.domain+":1", requester)
+			id, taskID := createBridgeProcessFixture(t, client, tenant, "scope", tc.domain+":1", requester)
 			xml, err := bpmntemplates.FS().ReadFile("bpmn/" + tc.key + ".bpmn")
 			require.NoError(t, err)
 			instance := client.ProcessInstance.GetX(ctx, id)
@@ -460,20 +454,32 @@ func TestBPMNApprovalBridge_BuiltinClaimSeparationOfDuties(t *testing.T) {
 				return tx.Commit()
 			}
 
-			// 申请人借业务操作推进：必须被职责分离守卫拒绝，七不变里任务态不变。
-			err = advance(requester)
-			require.ErrorContains(t, err, "回避规则")
-			blocked := client.ProcessTask.GetX(ctx, taskID)
-			require.Equal(t, "created", blocked.Status)
-			require.Empty(t, blocked.Assignee)
-			require.Equal(t, "requester_self_assignment_filtered", blocked.TaskVariables["assignmentReason"])
-			require.Equal(t, "none", blocked.TaskVariables["assignmentSource"])
-
-			// 非申请人的服务台操作人仍可认领推进（定向拦截，不是全面禁用）。
-			require.NoError(t, advance(agent.ID))
+			// 不变量 1：发起人（创建者）借业务操作推进前置作业必须成功 —— GA E2E 依赖。
+			// 认领痕迹（assignmentSource=business_action）在随后的 CompleteTaskWithClient
+			// 中被引擎按完成态重写，故只断言推进结果本身。
+			require.NoError(t, advance(requester))
 			done := client.ProcessTask.GetX(ctx, taskID)
 			require.Equal(t, "completed", done.Status)
-			require.Equal(t, strconv.Itoa(agent.ID), done.Assignee)
+			require.Equal(t, strconv.Itoa(requester), done.Assignee)
+
+			// 不变量 2：声明 taskPurpose 的审批类任务被 claimBuiltinWork 入口门禁排除，
+			// 业务操作不得把它认领到任何人名下（审批自审由各域 handler 拦）。
+			approvalTask, err := client.ProcessTask.Create().
+				SetTaskID("APPROVE-SCOPE-" + tc.domain).
+				SetProcessInstanceID(id).
+				SetTaskDefinitionKey("Activity_Approve").
+				SetProcessDefinitionKey(tc.key).
+				SetTaskName("审批").
+				SetStatus("created").
+				SetTenantID(tenant).
+				SetTaskVariables(map[string]interface{}{"assignmentReason": "requester_self_assignment_filtered", "assignmentSource": "none", "taskPurpose": "approval"}).
+				Save(ctx)
+			require.NoError(t, err)
+			require.NoError(t, claimBuiltinWork(ctx, client, approvalTask, tc.domain, tenant, requester))
+			fresh := client.ProcessTask.GetX(ctx, approvalTask.ID)
+			require.Equal(t, "none", fresh.TaskVariables["assignmentSource"], "审批类任务不得被业务操作认领")
+			require.Empty(t, fresh.Assignee)
+			require.Equal(t, "created", fresh.Status)
 		})
 	}
 }
