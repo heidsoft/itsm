@@ -3,6 +3,7 @@ package service
 import (
 	"context"
 	"database/sql"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"os"
@@ -10,13 +11,20 @@ import (
 	"testing"
 	"time"
 
+	"bytes"
+	"github.com/gin-gonic/gin"
 	"itsm-backend/common"
 	"itsm-backend/dto"
 	"itsm-backend/ent"
 	"itsm-backend/ent/enttest"
 	"itsm-backend/ent/processinstance"
 	"itsm-backend/ent/processtask"
+	ticketHandler "itsm-backend/handlers/ticket"
+	"itsm-backend/middleware"
+	repoTicket "itsm-backend/repository/ticket"
 	"itsm-backend/service/bpmn"
+	"net/http"
+	"net/http/httptest"
 
 	_ "github.com/mattn/go-sqlite3"
 	"github.com/stretchr/testify/assert"
@@ -389,4 +397,206 @@ func TestTicketSuspensionPostgres(t *testing.T) {
 			}
 		})
 	}
+}
+
+// TestTicketSuspensionRestPostgres 用真实 HTTP + 真实 PostgreSQL 复现「流程已挂起但
+// REST 写路径仍可推进工单」。修复前这些请求返回 200 并把工单状态改掉；修复后必须
+// 409 且七不变（状态/版本/责任人/SLA/流转记录/成功审计/流程任务）。
+//
+// 走完整链路：httptest HTTP → gin 路由 → handlers/ticket.Handler → Service →
+// handlers/ticket.EntRepository → repository/ticket.EntRepository → PostgreSQL。
+func TestTicketSuspensionRestPostgres(t *testing.T) {
+	ctx, client := newCILinkPostgresSchema(t)
+	logger := zaptest.NewLogger(t).Sugar()
+	tenantID, actorID := setupBridgeTenantAndActor(t, client, "susp-rest")
+	otherTenantID, otherActorID := setupBridgeTenantAndActor(t, client, "susp-rest-b")
+
+	newCase := func(t *testing.T, tag string, status string) (*ent.Ticket, int) {
+		t.Helper()
+		tk, err := client.Ticket.Create().SetTitle("挂起 REST 回归 " + tag).
+			SetDescription("流程挂起期间不得推进工单").SetStatus(status).
+			SetType("incident").SetPriority("medium").SetTicketNumber("TKT-SUSP-REST-" + tag).
+			SetRequesterID(actorID).SetTenantID(tenantID).SetVersion(1).Save(ctx)
+		require.NoError(t, err)
+		instanceID, _ := createBridgeProcessFixture(t, client, tenantID, "susp-rest-"+tag,
+			fmt.Sprintf("ticket:%d", tk.ID), actorID)
+		require.NoError(t, client.ProcessInstance.UpdateOneID(instanceID).
+			SetStatus("suspended").SetSuspendedReason("等待维护窗口").Exec(ctx))
+		return tk, instanceID
+	}
+
+	// 七不变快照：工单整行 + 流程待办整行 + SLA/流转记录/审计计数。
+	type snapshot struct {
+		ticket, task, sla, records, audits string
+	}
+	snap := func(t *testing.T, tk *ent.Ticket) snapshot {
+		t.Helper()
+		cur := client.Ticket.GetX(ctx, tk.ID)
+		tasks := client.ProcessTask.Query().AllX(ctx)
+		taskStr := ""
+		for _, task := range tasks {
+			taskStr += task.String() + "\n"
+		}
+		slas := client.SLAState.Query().AllX(ctx)
+		slaStr := ""
+		for _, s := range slas {
+			slaStr += s.String() + "\n"
+		}
+		return snapshot{
+			ticket:  cur.String(),
+			task:    taskStr,
+			sla:     slaStr,
+			records: fmt.Sprint(client.TicketWorkflowRecord.Query().CountX(ctx)),
+			audits:  fmt.Sprint(client.AuditLog.Query().CountX(ctx)),
+		}
+	}
+
+	newRouter := func(tenant, actor int) *gin.Engine {
+		gin.SetMode(gin.TestMode)
+		repoImpl := repoTicket.NewEntRepository(client, logger)
+		ticketRepo := ticketHandler.NewEntRepository(repoImpl, client)
+		svc := ticketHandler.NewService(ticketRepo, nil, nil, logger)
+		h := ticketHandler.NewHandler(svc)
+		r := gin.New()
+		r.Use(func(c *gin.Context) {
+			c.Set(middleware.TenantContextKey, &middleware.TenantContext{TenantID: tenant})
+			c.Set("tenant_id", tenant)
+			c.Set("user_id", actor)
+			c.Set("role", "admin")
+			c.Next()
+		})
+		r.POST("/api/v1/tickets/:id/resolve", h.ResolveTicket)
+		r.POST("/api/v1/tickets/:id/close", h.CloseTicket)
+		r.PUT("/api/v1/tickets/:id/status", h.UpdateTicketStatus)
+		return r
+	}
+
+	do := func(t *testing.T, r *gin.Engine, method, path string, body map[string]interface{}) *httptest.ResponseRecorder {
+		t.Helper()
+		var buf bytes.Buffer
+		if body != nil {
+			require.NoError(t, json.NewEncoder(&buf).Encode(body))
+		}
+		req := httptest.NewRequest(method, path, &buf)
+		req.Header.Set("Content-Type", "application/json")
+		w := httptest.NewRecorder()
+		r.ServeHTTP(w, req)
+		return w
+	}
+
+	assertRejected := func(t *testing.T, w *httptest.ResponseRecorder, tag string) {
+		t.Helper()
+		var resp common.Response
+		require.NoError(t, json.Unmarshal(w.Body.Bytes(), &resp))
+		require.NotEqual(t, common.SuccessCode, resp.Code,
+			"%s 挂起期间必须拒绝，实际 code=%d body=%s", tag, resp.Code, w.Body.String())
+		require.Equal(t, http.StatusConflict, w.Code, "%s 应返回 409，实际 %d body=%s", tag, w.Code, w.Body.String())
+	}
+
+	for _, tc := range []struct {
+		tag, status, method, path string
+		body                      map[string]interface{}
+	}{
+		{"resolve", "in_progress", http.MethodPost, "/api/v1/tickets/%d/resolve", map[string]interface{}{"resolution": "挂起期间不得解决"}},
+		{"close", "resolved", http.MethodPost, "/api/v1/tickets/%d/close", map[string]interface{}{"closeReason": "挂起期间不得关闭"}},
+		{"put_status", "in_progress", http.MethodPut, "/api/v1/tickets/%d/status", map[string]interface{}{"status": "resolved"}},
+	} {
+		t.Run(tc.tag, func(t *testing.T) {
+			tk, instanceID := newCase(t, tc.tag, tc.status)
+			before := snap(t, tk)
+			r := newRouter(tenantID, actorID)
+			w := do(t, r, tc.method, fmt.Sprintf(tc.path, tk.ID), tc.body)
+			assertRejected(t, w, tc.tag)
+			require.Equal(t, before, snap(t, tk), "%s 挂起期间七不变被破坏", tc.tag)
+
+			// 跨租户：别的租户的操作者即便带上合法上下文，也不得改动本租户工单。
+			wCross := do(t, newRouter(otherTenantID, otherActorID), tc.method,
+				fmt.Sprintf(tc.path, tk.ID), tc.body)
+			require.Equal(t, before, snap(t, tk), "%s 跨租户请求产生副作用", tc.tag)
+			require.NotEqual(t, common.SuccessCode, mustResponseCode(t, wCross))
+
+			// 恢复后同样的业务动作必须成功（证明拒绝来自挂起而非其他守卫）。
+			require.NoError(t, client.ProcessInstance.UpdateOneID(instanceID).SetStatus("running").Exec(ctx))
+			wAfter := do(t, r, tc.method, fmt.Sprintf(tc.path, tk.ID), tc.body)
+			require.Equal(t, common.SuccessCode, mustResponseCode(t, wAfter),
+				"%s 恢复后应成功，body=%s", tc.tag, wAfter.Body.String())
+			require.NotEqual(t, before.ticket, client.Ticket.GetX(ctx, tk.ID).String(),
+				"%s 恢复后工单状态应真的改变", tc.tag)
+		})
+	}
+}
+
+func mustResponseCode(t *testing.T, w *httptest.ResponseRecorder) int {
+	t.Helper()
+	var resp common.Response
+	require.NoError(t, json.Unmarshal(w.Body.Bytes(), &resp))
+	return resp.Code
+}
+
+// TestTicketSuspensionRestPostgresConcurrent 真实 PG 并发挂起：挂起更新先持有未提交的
+// 实例行锁，REST 写路径必须排在同一行锁之后，再观察到已提交的挂起态并拒绝。
+// 与 TestTicketSuspensionPostgres 同一判据（pg_stat_activity 观测到 Lock 等待）。
+func TestTicketSuspensionRestPostgresConcurrent(t *testing.T) {
+	ctx, client := newCILinkPostgresSchema(t)
+	logger := zaptest.NewLogger(t).Sugar()
+	tenantID, actorID := setupBridgeTenantAndActor(t, client, "susp-rest-conc")
+
+	tk, err := client.Ticket.Create().SetTitle("挂起 REST 并发回归").
+		SetDescription("挂起与业务写必须串行").SetStatus("in_progress").
+		SetType("incident").SetPriority("medium").SetTicketNumber("TKT-SUSP-REST-CONC").
+		SetRequesterID(actorID).SetTenantID(tenantID).SetVersion(1).Save(ctx)
+	require.NoError(t, err)
+	instanceID, taskID := createBridgeProcessFixture(t, client, tenantID, "susp-rest-conc",
+		fmt.Sprintf("ticket:%d", tk.ID), actorID)
+
+	repoImpl := repoTicket.NewEntRepository(client, logger)
+	ticketRepo := ticketHandler.NewEntRepository(repoImpl, client)
+	svc := ticketHandler.NewService(ticketRepo, nil, nil, logger)
+	h := ticketHandler.NewHandler(svc)
+	gin.SetMode(gin.TestMode)
+	r := gin.New()
+	r.Use(func(c *gin.Context) {
+		c.Set(middleware.TenantContextKey, &middleware.TenantContext{TenantID: tenantID})
+		c.Set("tenant_id", tenantID)
+		c.Set("user_id", actorID)
+		c.Set("role", "admin")
+		c.Next()
+	})
+	r.POST("/api/v1/tickets/:id/resolve", h.ResolveTicket)
+
+	before := client.Ticket.GetX(ctx, tk.ID)
+	taskBefore := client.ProcessTask.GetX(ctx, taskID).String()
+
+	tx, err := client.Tx(ctx)
+	require.NoError(t, err)
+	defer tx.Rollback()
+	actorCtx := context.WithValue(context.WithValue(ctx, bpmn.BPMNTenantIDContextKey, tenantID), bpmn.BPMNUserIDContextKey, actorID)
+	engine := NewCustomProcessEngine(tx.Client(), logger).(*CustomProcessEngine)
+	require.NoError(t, engine.SuspendProcess(actorCtx, fmt.Sprint(instanceID), "并发挂起"))
+
+	db, err := sql.Open("postgres", os.Getenv("ITSM_CI_LINK_TEST_DSN"))
+	require.NoError(t, err)
+	defer db.Close()
+
+	done := make(chan *httptest.ResponseRecorder, 1)
+	go func() {
+		var buf bytes.Buffer
+		_ = json.NewEncoder(&buf).Encode(map[string]interface{}{"resolution": "并发写"})
+		req := httptest.NewRequest(http.MethodPost, fmt.Sprintf("/api/v1/tickets/%d/resolve", tk.ID), &buf)
+		req.Header.Set("Content-Type", "application/json")
+		w := httptest.NewRecorder()
+		r.ServeHTTP(w, req)
+		done <- w
+	}()
+	require.Eventually(t, func() bool {
+		var blocked bool
+		err := db.QueryRowContext(ctx, `SELECT EXISTS(SELECT 1 FROM pg_stat_activity WHERE datname=current_database() AND wait_event_type='Lock' AND query ILIKE '%process_instances%FOR UPDATE%')`).Scan(&blocked)
+		return err == nil && blocked
+	}, 10*time.Second, 25*time.Millisecond, "REST 写路径必须在实例行锁上排队")
+	require.NoError(t, tx.Commit())
+	w := <-done
+	require.Equal(t, http.StatusConflict, w.Code, "提交挂起后 REST 写必须被拒绝，body=%s", w.Body.String())
+	require.Equal(t, before.String(), client.Ticket.GetX(ctx, tk.ID).String())
+	require.Equal(t, taskBefore, client.ProcessTask.GetX(ctx, taskID).String())
+	require.Zero(t, client.TicketWorkflowRecord.Query().CountX(ctx))
 }

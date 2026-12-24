@@ -397,3 +397,83 @@ func TestBPMNApprovalBridge_BuiltinLifecycleClaim(t *testing.T) {
 		})
 	}
 }
+
+// P0-3 职责分离：assignmentReason=requester_self_assignment_filtered 表示该作业已按
+// 回避规则从申请人待办中滤出，只能由服务台/管理员认领。申请人本人不得借业务推进
+// （claimBuiltinWork 的认领窗口）把滤掉的作业认领回自己名下，否则回避规则形同虚设；
+// 非申请人的服务台操作人仍可正常认领推进，证明拦截是定向的而非全面禁用。
+func TestBPMNApprovalBridge_BuiltinClaimSeparationOfDuties(t *testing.T) {
+	for _, tc := range []struct{ domain, key, node string }{
+		{"problem", "problem_management_flow", "Activity_Record"},
+		{"change", "change_normal_flow", "Activity_Assessment"},
+	} {
+		t.Run(tc.domain, func(t *testing.T) {
+			ctx := context.Background()
+			client := newApprovalBridgeTestClient(t, "sod_"+tc.domain)
+			tenant, requester := setupBridgeTenantAndActor(t, client, tc.domain)
+			agent, err := client.User.Create().
+				SetUsername("sod-agent-" + tc.domain).
+				SetEmail("sod-agent-" + tc.domain + "@example.com").
+				SetName("SOD Agent " + tc.domain).
+				SetPasswordHash("hash").
+				SetRole("agent").
+				SetActive(true).
+				SetTenantID(tenant).
+				Save(ctx)
+			require.NoError(t, err)
+
+			id, taskID := createBridgeProcessFixture(t, client, tenant, "sod", tc.domain+":1", requester)
+			xml, err := bpmntemplates.FS().ReadFile("bpmn/" + tc.key + ".bpmn")
+			require.NoError(t, err)
+			instance := client.ProcessInstance.GetX(ctx, id)
+			require.NoError(t, client.ProcessDefinition.UpdateOneID(instance.ProcessDefinitionID).SetKey(tc.key).SetBpmnXML(xml).Exec(ctx))
+			// 与生产起流一致：problem/change 的 triggered_by 即创建人（申请人）。
+			require.NoError(t, client.ProcessInstance.UpdateOneID(id).
+				SetProcessDefinitionKey(tc.key).
+				SetCurrentActivityID(tc.node).
+				SetVariables(map[string]interface{}{
+					"business_type": tc.domain,
+					"business_id":   "1",
+					"business_key":  tc.domain + ":1",
+					"triggered_by":  strconv.Itoa(requester),
+				}).
+				Exec(ctx))
+			require.NoError(t, client.ProcessTask.UpdateOneID(taskID).
+				SetTaskDefinitionKey(tc.node).
+				SetProcessDefinitionKey(tc.key).
+				SetTaskName("作业").
+				SetStatus("created").
+				ClearAssignee().
+				SetTaskVariables(map[string]interface{}{"assignmentReason": "requester_self_assignment_filtered", "assignmentSource": "none", "taskPurpose": ""}).
+				Exec(ctx))
+
+			bridge := NewBPMNApprovalBridge(client, zaptest.NewLogger(t).Sugar())
+			advance := func(actor int) error {
+				tx, txErr := client.Tx(ctx)
+				require.NoError(t, txErr)
+				defer tx.Rollback()
+				handled, advErr := bridge.AdvanceBusinessWorkflowWithClient(ctx, tx.Client(), tenant, actor, tc.domain, 1, nil, 1)
+				if advErr != nil {
+					return advErr
+				}
+				require.True(t, handled)
+				return tx.Commit()
+			}
+
+			// 申请人借业务操作推进：必须被职责分离守卫拒绝，七不变里任务态不变。
+			err = advance(requester)
+			require.ErrorContains(t, err, "回避规则")
+			blocked := client.ProcessTask.GetX(ctx, taskID)
+			require.Equal(t, "created", blocked.Status)
+			require.Empty(t, blocked.Assignee)
+			require.Equal(t, "requester_self_assignment_filtered", blocked.TaskVariables["assignmentReason"])
+			require.Equal(t, "none", blocked.TaskVariables["assignmentSource"])
+
+			// 非申请人的服务台操作人仍可认领推进（定向拦截，不是全面禁用）。
+			require.NoError(t, advance(agent.ID))
+			done := client.ProcessTask.GetX(ctx, taskID)
+			require.Equal(t, "completed", done.Status)
+			require.Equal(t, strconv.Itoa(agent.ID), done.Assignee)
+		})
+	}
+}

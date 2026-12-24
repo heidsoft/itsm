@@ -368,6 +368,16 @@ func claimBuiltinWork(ctx context.Context, client *ent.Client, task *ent.Process
 	if err != nil {
 		return fmt.Errorf("核对流程当前节点失败: %w", err)
 	}
+	// P0-3 职责分离：assignmentReason=requester_self_assignment_filtered 说明该作业
+	// 已按回避规则从申请人待办中滤出，只能由服务台/管理员认领。申请人本人不得借
+	// 业务推进的认领窗口把滤掉的作业认领回自己名下，否则回避规则形同虚设。
+	// 与 resolveTaskAssignment 的滤出对象同源：requester_id 优先，其次 triggered_by。
+	for _, variableKey := range []string{"requester_id", "triggered_by"} {
+		if owner := variableUserID(inst, variableKey); owner != "" && owner == strconv.Itoa(actorID) {
+			return common.NewBusinessError(common.ForbiddenErrorCode,
+				"该作业已按回避规则从申请人待办中过滤，不能由申请人本人认领，请由服务台或管理员处理", "")
+		}
+	}
 	def, err := client.ProcessDefinition.Query().Where(processdefinition.ID(inst.ProcessDefinitionID), processdefinition.TenantID(tenantID), processdefinition.Key(key)).Only(ctx)
 	if err != nil {
 		return fmt.Errorf("核对作业流程定义失败: %w", err)

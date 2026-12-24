@@ -5,7 +5,9 @@ import (
 	"errors"
 	"fmt"
 	"testing"
+	"time"
 
+	feishuConn "itsm-backend/connector/builtin/feishu"
 	"itsm-backend/ent"
 	"itsm-backend/ent/enttest"
 	"itsm-backend/ent/feishuticketsync"
@@ -203,4 +205,91 @@ func TestTerminateWorkflowTxForwardsTxClient(t *testing.T) {
 	require.NoError(t, svc.terminateWorkflowTx(context.Background(), tx.Client(), tenantID, ticketID))
 	require.Equal(t, 1, term.calls)
 	require.NotNil(t, term.lastTx, "必须透传事务 client；传 nil 会让流程终止跑在事务外")
+}
+
+// TestFeishuSyncRejectsWritesWhileProcessSuspended 锁住飞书反向同步的挂起守卫。
+//
+// 飞书侧事件（任务更新/删除）由外部触发，不经过 IT 侧权限与状态机入口：
+// 挂起态下 updateTicketFromFeishuTask（写 status/version）与 markTaskDeleted
+// （置 closed）必须整笔拒绝——工单状态与版本不变、终止器不被调用；
+// 恢复流程后同样操作成功。守卫与 repository/ticket.LockTicketProcessTx 同源。
+func TestFeishuSyncRejectsWritesWhileProcessSuspended(t *testing.T) {
+	client, svc, taskGUID, tenantID, ticketID := newCloseTestFixture(t, "suspended")
+	ctx := context.Background()
+
+	// 关联 running 流程实例（businessKey 与生产约定一致：ticket:<id>）。
+	// 实例有到流程定义的外键，必须先建 definition（连同其 deployment）。
+	deployment, err := client.ProcessDeployment.Create().
+		SetDeploymentID("DEP-fs-susp").
+		SetDeploymentName("feishu suspension guard").
+		SetDeploymentTime(time.Now()).
+		SetDeployedBy("test").
+		SetIsActive(true).
+		SetTenantID(tenantID).
+		Save(ctx)
+	require.NoError(t, err)
+	def, err := client.ProcessDefinition.Create().
+		SetKey("ticket_general_flow").
+		SetName("Ticket General Flow").
+		SetVersion("1").
+		SetIsLatest(true).
+		SetBpmnXML([]byte("<bpmn:definitions/>")).
+		SetDeploymentID(deployment.ID).
+		SetDeployedAt(time.Now()).
+		SetTenantID(tenantID).
+		Save(ctx)
+	require.NoError(t, err)
+	inst, err := client.ProcessInstance.Create().
+		SetProcessInstanceID("PI-fs-susp").
+		SetProcessDefinitionKey("ticket_general_flow").
+		SetProcessDefinitionID(def.ID).
+		SetBusinessKey(fmt.Sprintf("ticket:%d", ticketID)).
+		SetStatus("running").
+		SetVariables(map[string]interface{}{}).
+		SetTenantID(tenantID).
+		Save(ctx)
+	require.NoError(t, err)
+
+	term := &recordingTerminator{}
+	svc.SetWorkflowTerminator(term)
+
+	before, err := client.Ticket.Get(ctx, ticketID)
+	require.NoError(t, err)
+
+	// 挂起流程
+	require.NoError(t, client.ProcessInstance.UpdateOneID(inst.ID).SetStatus("suspended").Exec(ctx))
+
+	// 1) 飞书任务删除关单：挂起态必须拒绝，且不得触发流程终止
+	_, err = svc.markTaskDeleted(ctx, tenantID, taskGUID)
+	require.ErrorContains(t, err, "挂起")
+	require.Zero(t, term.calls, "挂起态下不得触发流程终止")
+
+	// 2) 飞书任务反向同步（写 title/priority/status/version）：同一守卫拒绝
+	tx, txErr := client.Tx(ctx)
+	require.NoError(t, txErr)
+	_, err = svc.updateTicketFromFeishuTask(ctx, tx, tenantID, ticketID, &feishuConn.FeishuTask{
+		GUID:      taskGUID,
+		Name:      "挂起态改名尝试",
+		Status:    "completed",
+		Completed: true,
+	})
+	require.ErrorContains(t, err, "挂起")
+	require.NoError(t, tx.Rollback())
+
+	// 七不变中的工单态：状态与版本都不得变化
+	after, err := client.Ticket.Get(ctx, ticketID)
+	require.NoError(t, err)
+	require.Equal(t, before.Status, after.Status, "挂起态飞书同步不得改工单状态")
+	require.Equal(t, before.Version, after.Version, "挂起态飞书同步不得改工单版本")
+
+	// 3) 恢复流程后：同样操作成功
+	require.NoError(t, client.ProcessInstance.UpdateOneID(inst.ID).SetStatus("running").Exec(ctx))
+	resp, err := svc.markTaskDeleted(ctx, tenantID, taskGUID)
+	require.NoError(t, err)
+	require.NotNil(t, resp)
+	require.Equal(t, 1, term.calls, "恢复后飞书删任务必须正常触发流程终止")
+
+	closed, err := client.Ticket.Get(ctx, ticketID)
+	require.NoError(t, err)
+	require.Equal(t, "closed", closed.Status, "恢复后飞书删任务应正常关单")
 }
