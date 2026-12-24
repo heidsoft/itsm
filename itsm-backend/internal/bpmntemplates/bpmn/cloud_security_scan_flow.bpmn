@@ -1,6 +1,6 @@
 <?xml version="1.0" encoding="UTF-8"?>
 <definitions xmlns="http://www.omg.org/spec/BPMN/20100524/MODEL" xmlns:bpmndi="http://www.omg.org/spec/BPMN/20100524/DI" xmlns:dc="http://www.omg.org/spec/DD/20100524/DC" xmlns:di="http://www.omg.org/spec/DD/20100524/DI" xmlns:camunda="http://camunda.org/schema/1.0/bpmn" id="Definitions_CloudSecurity" targetNamespace="http://bpmn.io/schema/bpmn" exporter="ITSM Platform" exporterVersion="1.0">
-  <process id="cloud_security_scan" name="云安全扫描与漏洞修复流程" isExecutable="true" camunda:versionTag="1.0">
+  <process id="cloud_security_scan" name="云安全扫描与漏洞修复流程" isExecutable="true" camunda:versionTag="1.1">
     <documentation>云环境安全扫描、漏洞修复、合规检查流程</documentation>
 
     <!-- 开始事件 -->
@@ -18,6 +18,7 @@
     <serviceTask id="Task_AutoScan" name="自动安全扫描" camunda:type="external" camunda:topic="security-scan">
       <extensionElements>
         <metaData name="service_task_type">generic_task</metaData>
+        <metaData name="action">cloud_security_scan</metaData>
       </extensionElements>
       <incoming>Flow_2</incoming>
       <outgoing>Flow_3</outgoing>

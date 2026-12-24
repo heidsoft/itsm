@@ -345,6 +345,7 @@ func TestTicketServiceTaskHandler_AssignTicket(t *testing.T) {
 				assert.NoError(t, err)
 				assert.NotNil(t, result)
 				assert.True(t, result.Success)
+				assert.Equal(t, true, result.OutputVars["assign_success"], "ticket_assignment_flow 网关依赖 assign_success=true")
 
 				// 验证工单已被分配
 				updatedTicket, err := client.Ticket.Get(ctx, tt.ticketID)

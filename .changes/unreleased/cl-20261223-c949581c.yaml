@@ -1,0 +1,10 @@
+kind: Fixed
+body: 修复 BPMN generic_task 忽略 action 且恒返回成功的缺陷（QA-0413）：建立 generic_task 动作白名单与真实执行器注册契约，未注册或未实现动作一律显式拒绝且不产生副作用；首个纵向切片 complete_service 复用服务请求租户隔离查询、终态守卫与乐观锁 CAS，将服务请求推进到 delivered 并落库 completed_at/completion_note，回传结构化流程输出变量（service_request_id/status/completed/idempotent），重放幂等、终态不可复活、失败不推进流程；同时将 generic_task 缺失 action 纳入部署期 lint error、未实现动作给 warning 明示。零 schema/迁移/路由/权限码/API 契约/前端变更。
+time: 2026-12-23T22:50:51.386095+08:00
+custom:
+    Breaking: "false"
+    Domain: workflow
+    ID: cl-20261223-c949581c
+    PR: TBD
+    QA: QA-0413
+    Upgrade: ""

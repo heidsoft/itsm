@@ -130,13 +130,16 @@ func (h *WebhookHandler) Execute(ctx context.Context, task *ent.ProcessTask, var
 	case "send_notification":
 		return h.sendWebhookNotification(ctx, variables)
 	default:
-		return h.callWebhook(ctx, variables)
+		return nil, serviceTaskActionError("webhook_task", task, action, webhookServiceTaskActions)
 	}
 }
 
+// webhookServiceTaskActions 是 webhook_task 支持的全部动作，供错误信息与 Validate 共用。
+var webhookServiceTaskActions = []string{"call_webhook", "send_notification"}
+
 // Validate 验证配置
 func (h *WebhookHandler) Validate(ctx context.Context, config map[string]interface{}) error {
-	return nil
+	return validateServiceTaskAction("webhook_task", config, webhookServiceTaskActions)
 }
 
 // callWebhook 调用Webhook

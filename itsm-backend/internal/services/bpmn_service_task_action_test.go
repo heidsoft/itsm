@@ -1,9 +1,23 @@
 package service
 
 import (
+	"context"
+	"fmt"
 	"path/filepath"
 	"strings"
 	"testing"
+
+	domainServiceRequest "itsm-backend/domain/servicerequest"
+	"itsm-backend/ent"
+	"itsm-backend/ent/enttest"
+	"itsm-backend/ent/operationalcommand"
+	"itsm-backend/internal/commandbus"
+	bpmnhandler "itsm-backend/service/bpmn"
+
+	_ "github.com/mattn/go-sqlite3"
+	"github.com/stretchr/testify/assert"
+	"github.com/stretchr/testify/require"
+	"go.uber.org/zap/zaptest"
 )
 
 // 本文件守护「serviceTask 的 action 从 BPMN 定义走到 handler」这条链路。
@@ -77,6 +91,33 @@ func TestServiceTaskAction_ParsedFromBuiltinTemplates(t *testing.T) {
 				if !strings.Contains(text, "name=\"action\">"+st.Action+"<") {
 					t.Errorf("%s: serviceTask %s 的 action=%q 在模板中找不到对应声明（解析串位）",
 						name, st.ID, st.Action)
+				}
+				// action 必须属于该 handler 的实际支持集，否则运行期必落 default 死信。
+				// generic_task 的动作集注册表独立于 serviceTaskActionCatalog（后者只覆盖
+				// 六个按 handler 分发动作的 handler），必须分别取，否则会把 generic_task
+				// 的合法动作误判为「无支持集」。
+				var allowed []string
+				if st.ServiceTaskType == "generic_task" {
+					allowed = bpmnhandler.SupportedGenericTaskActions()
+				} else {
+					allowed = bpmnhandler.SupportedServiceTaskActions()[st.ServiceTaskType]
+				}
+				actionSupported := false
+				for _, a := range allowed {
+					if a == st.Action {
+						actionSupported = true
+						break
+					}
+				}
+				if !actionSupported {
+					// generic_task 的未实现动作是「已知的待补齐切片」，运行期显式拒绝而非伪造成功，
+					// 部署期以 warning 暴露；存量 21 个内置模板仍有 30 个此类节点，
+					// 不能按「必须全部已实现」阻断模板门禁。
+					if st.ServiceTaskType == "generic_task" {
+						continue
+					}
+					t.Errorf("%s: serviceTask %s（%s）handler=%s 不支持 action=%q（可选值 [%s]）",
+						name, st.ID, st.Name, st.ServiceTaskType, st.Action, strings.Join(allowed, ", "))
 				}
 			}
 		}
@@ -188,16 +229,136 @@ func TestBPMNLint_ServiceTaskMissingActionIsError(t *testing.T) {
 		}
 	}
 
-	// generic_task 不读 action，漏写也不该报这条（cloud_security_scan_flow 即此形态）
+	// QA-0413：generic_task 已收敛为 action 白名单 + 真实执行器契约，
+	// 漏写 action 同样必须在部署期报 error，避免运行期静默伪造成功。
 	generic := strings.Replace(missing, "incident_task", "generic_task", 1)
 	result3, err := svc.LintBPMNXML([]byte(generic))
 	if err != nil {
 		t.Fatalf("解析失败: %v", err)
 	}
+	foundGeneric := false
 	for _, issue := range result3.Issues {
 		if issue.Category == "tasks" && issue.Severity == "error" && issue.ElementID == "ST1" {
-			t.Errorf("generic_task 不依赖 action，不应报 error: %s", issue.Message)
+			foundGeneric = true
 		}
+	}
+	if !foundGeneric {
+		t.Fatalf("generic_task 未声明 action 必须报 error，实际 issues: %+v", result3.Issues)
+	}
+
+	// 已声明但尚未实现的 generic_task 动作：部署期给 warning 明示，不阻断既有模板。
+	unimplemented := strings.Replace(generic,
+		`<bpmn:metaData name="service_task_type">generic_task</bpmn:metaData>`,
+		`<bpmn:metaData name="service_task_type">generic_task</bpmn:metaData>
+        <bpmn:metaData name="action">staging_deploy</bpmn:metaData>`, 1)
+	result4, err := svc.LintBPMNXML([]byte(unimplemented))
+	if err != nil {
+		t.Fatalf("解析失败: %v", err)
+	}
+	foundWarn := false
+	for _, issue := range result4.Issues {
+		if issue.Category == "tasks" && issue.Severity == "warning" && issue.ElementID == "ST1" &&
+			strings.Contains(issue.Message, "staging_deploy") && strings.Contains(issue.Message, "尚未实现") {
+			foundWarn = true
+		}
+	}
+	if !foundWarn {
+		t.Fatalf("未实现 generic_task 动作应报 warning 明示，实际 issues: %+v", result4.Issues)
+	}
+}
+
+// TestBPMNLint_ServiceTaskUnsupportedActionIsError 验证部署期门禁：
+// 声明了 action 但 handler 不支持（如旧版内置模板 incident_task/auto_assign）必须是 error。
+func TestBPMNLint_ServiceTaskUnsupportedActionIsError(t *testing.T) {
+	makeXML := func(handlerType, action string) string {
+		return `<?xml version="1.0" encoding="UTF-8"?>
+<bpmn:definitions xmlns:bpmn="http://www.omg.org/spec/BPMN/20100524/MODEL"
+                  targetNamespace="http://test">
+  <bpmn:process id="p_action_unsupported" name="不支持action" isExecutable="true">
+    <bpmn:startEvent id="S1"/>
+    <bpmn:serviceTask id="ST1" name="动作校验" implementation="##WebService">
+      <bpmn:extensionElements>
+        <bpmn:metaData name="service_task_type">` + handlerType + `</bpmn:metaData>
+        <bpmn:metaData name="action">` + action + `</bpmn:metaData>
+      </bpmn:extensionElements>
+    </bpmn:serviceTask>
+    <bpmn:endEvent id="E1"/>
+    <bpmn:sequenceFlow id="F1" sourceRef="S1" targetRef="ST1"/>
+    <bpmn:sequenceFlow id="F2" sourceRef="ST1" targetRef="E1"/>
+  </bpmn:process>
+</bpmn:definitions>`
+	}
+
+	svc := NewBPMNLintService()
+	cases := []struct {
+		name        string
+		handlerType string
+		action      string
+		wantError   bool
+	}{
+		{"incident 不支持 auto_assign", "incident_task", "auto_assign", true},
+		{"ticket 不支持 auto_assign", "ticket_task", "auto_assign", true},
+		{"ticket 不支持 sla_warning", "ticket_task", "sla_warning", true},
+		{"incident 支持 assign_incident", "incident_task", "assign_incident", false},
+		{"ticket 支持 notify_handler", "ticket_task", "notify_handler", false},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			result, err := svc.LintBPMNXML([]byte(makeXML(tc.handlerType, tc.action)))
+			if err != nil {
+				t.Fatalf("解析失败: %v", err)
+			}
+			found := false
+			for _, issue := range result.Issues {
+				if issue.Category == "tasks" && issue.Severity == "error" && issue.ElementID == "ST1" {
+					found = true
+					break
+				}
+			}
+			if found != tc.wantError {
+				t.Fatalf("wantError=%v，实际 issues: %+v", tc.wantError, result.Issues)
+			}
+		})
+	}
+}
+
+// TestBPMNLint_GenericTaskWithActionWarns 验证 generic_task 声明的 action 会被忽略
+// 这一事实在部署期可见（warning 而非 error：内置模板仍有大量 generic_task 待接真 handler）。
+func TestBPMNLint_GenericTaskWithActionWarns(t *testing.T) {
+	xml := `<?xml version="1.0" encoding="UTF-8"?>
+<bpmn:definitions xmlns:bpmn="http://www.omg.org/spec/BPMN/20100524/MODEL"
+                  targetNamespace="http://test">
+  <bpmn:process id="p_generic" name="通用任务" isExecutable="true">
+    <bpmn:startEvent id="S1"/>
+    <bpmn:serviceTask id="ST1" name="部署" implementation="##WebService">
+      <bpmn:extensionElements>
+        <bpmn:metaData name="service_task_type">generic_task</bpmn:metaData>
+        <bpmn:metaData name="action">staging_deploy</bpmn:metaData>
+      </bpmn:extensionElements>
+    </bpmn:serviceTask>
+    <bpmn:endEvent id="E1"/>
+    <bpmn:sequenceFlow id="F1" sourceRef="S1" targetRef="ST1"/>
+    <bpmn:sequenceFlow id="F2" sourceRef="ST1" targetRef="E1"/>
+  </bpmn:process>
+</bpmn:definitions>`
+
+	svc := NewBPMNLintService()
+	result, err := svc.LintBPMNXML([]byte(xml))
+	if err != nil {
+		t.Fatalf("解析失败: %v", err)
+	}
+	if result.HasErrors {
+		t.Fatalf("generic_task 不应报 error（历史模板兼容），issues=%+v", result.Issues)
+	}
+	found := false
+	for _, issue := range result.Issues {
+		if issue.Category == "tasks" && issue.Severity == "warning" && issue.ElementID == "ST1" {
+			found = true
+			break
+		}
+	}
+	if !found {
+		t.Fatalf("generic_task 声明 action 时应产生 tasks warning，实际 issues=%+v", result.Issues)
 	}
 }
 
@@ -350,4 +511,154 @@ func TestServiceTaskAction_BusinessTypeCaseInsensitive(t *testing.T) {
 	if got, _ := variableInt(variables["incident_id"]); got != 16 {
 		t.Fatalf("大小写/空白未归一，incident_id = %v", variables["incident_id"])
 	}
+}
+
+// TestBPMNGenericTask_CompleteServiceEndToEnd 是 QA-0413 的端到端集成回归：
+// 真实 BPMN 解析 → 服务任务命令 → generic_task 注册表 → complete_service
+// 真实写库 → 输出变量回写流程实例 → 流程推进到 completed。
+func TestBPMNGenericTask_CompleteServiceEndToEnd(t *testing.T) {
+	client := enttest.Open(t, "sqlite3", testDSN())
+	t.Cleanup(func() { _ = client.Close() })
+	ctx := context.Background()
+	const tenantID = 88
+	workflowCtx := context.WithValue(ctx, bpmnhandler.BPMNTenantIDContextKey, tenantID)
+
+	sr, err := client.ServiceRequest.Create().
+		SetTenantID(tenantID).
+		SetCatalogID(1).
+		SetRequesterID(10).
+		SetTitle("generic_task 端到端完成").
+		SetStatus(domainServiceRequest.StatusSubmitted).
+		SetCurrentLevel(1).
+		SetTotalLevels(1).
+		Save(ctx)
+	require.NoError(t, err)
+
+	engine := setupGenericTaskFlow(t, client, tenantID, "genericCompleteFlow", "complete_service")
+	instance, err := engine.StartProcess(workflowCtx, "genericCompleteFlow", fmt.Sprintf("service_request:%d", sr.ID),
+		map[string]interface{}{
+			"request_id":      sr.ID,
+			"completion_note": "端到端交付验收",
+		})
+	require.NoError(t, err)
+
+	cmd := findServiceTaskCommand(t, client, tenantID, instance.ID)
+	claimed := claimServiceTaskLease(t, ctx, client, cmd, "worker-generic-complete", 1)
+	require.NoError(t, engine.HandleBPMNServiceTaskCommand(workflowCtx, claimed))
+
+	completed, err := client.ProcessInstance.Get(ctx, instance.ID)
+	require.NoError(t, err)
+	assert.Equal(t, "completed", completed.Status, "服务任务成功后流程必须推进到结束")
+	assert.EqualValues(t, sr.ID, completed.Variables["service_request_id"])
+	assert.Equal(t, domainServiceRequest.StatusDelivered, completed.Variables["service_request_status"])
+	assert.Equal(t, true, completed.Variables["service_request_completed"])
+	assert.Equal(t, false, completed.Variables["service_request_idempotent"])
+
+	stored, err := client.ServiceRequest.Get(ctx, sr.ID)
+	require.NoError(t, err)
+	assert.Equal(t, domainServiceRequest.StatusDelivered, stored.Status)
+	require.NotNil(t, stored.CompletedAt)
+	assert.Equal(t, "端到端交付验收", stored.CompletionNote)
+	assert.Equal(t, 2, stored.Version)
+}
+
+// TestBPMNGenericTask_UnimplementedActionFailsWithoutAdvancingFlow 验证失败闭环：
+// 未实现 action 必须显式失败，流程不推进、实例变量不写入伪造成功结果、SR 不变。
+func TestBPMNGenericTask_UnimplementedActionFailsWithoutAdvancingFlow(t *testing.T) {
+	client := enttest.Open(t, "sqlite3", testDSN())
+	t.Cleanup(func() { _ = client.Close() })
+	ctx := context.Background()
+	const tenantID = 89
+	workflowCtx := context.WithValue(ctx, bpmnhandler.BPMNTenantIDContextKey, tenantID)
+
+	sr, err := client.ServiceRequest.Create().
+		SetTenantID(tenantID).
+		SetCatalogID(1).
+		SetRequesterID(10).
+		SetTitle("generic_task 未实现动作失败关闭").
+		SetStatus(domainServiceRequest.StatusSubmitted).
+		SetCurrentLevel(1).
+		SetTotalLevels(1).
+		Save(ctx)
+	require.NoError(t, err)
+
+	engine := setupGenericTaskFlow(t, client, tenantID, "genericUnsupportedFlow", "notify_rejection")
+	instance, err := engine.StartProcess(workflowCtx, "genericUnsupportedFlow", fmt.Sprintf("service_request:%d", sr.ID),
+		map[string]interface{}{
+			"request_id":      sr.ID,
+			"completion_note": "不得生效",
+		})
+	require.NoError(t, err)
+
+	cmd := findServiceTaskCommand(t, client, tenantID, instance.ID)
+	claimed := claimServiceTaskLease(t, ctx, client, cmd, "worker-generic-unsupported", 1)
+	err = engine.HandleBPMNServiceTaskCommand(workflowCtx, claimed)
+	require.Error(t, err)
+	assert.Contains(t, err.Error(), "notify_rejection")
+	assert.Contains(t, err.Error(), "尚未实现")
+
+	running, err := client.ProcessInstance.Get(ctx, instance.ID)
+	require.NoError(t, err)
+	assert.NotEqual(t, "completed", running.Status, "动作失败不得推进流程到结束")
+	assert.NotContains(t, running.Variables, "service_request_completed")
+	assert.NotContains(t, running.Variables, "service_request_status")
+	assert.NotContains(t, running.Variables, "_serviceTaskCompletedOccurrences")
+
+	stored, err := client.ServiceRequest.Get(ctx, sr.ID)
+	require.NoError(t, err)
+	assert.Equal(t, domainServiceRequest.StatusSubmitted, stored.Status)
+	assert.True(t, stored.CompletedAt.IsZero())
+	assert.Equal(t, 1, stored.Version)
+}
+
+const genericTaskFlowBPMN = `<?xml version="1.0" encoding="UTF-8"?>
+<bpmn:definitions xmlns:bpmn="http://www.omg.org/spec/BPMN/20100524/MODEL"
+                  targetNamespace="http://test">
+  <bpmn:process id="%s" name="generic task flow" isExecutable="true">
+    <bpmn:startEvent id="StartEvent_1"/>
+    <bpmn:serviceTask id="Activity_Complete" name="通用业务动作" implementation="##WebService">
+      <bpmn:extensionElements>
+        <bpmn:metaData name="service_task_type">generic_task</bpmn:metaData>
+        <bpmn:metaData name="action">%s</bpmn:metaData>
+      </bpmn:extensionElements>
+    </bpmn:serviceTask>
+    <bpmn:endEvent id="EndEvent_1"/>
+    <bpmn:sequenceFlow id="Flow_1" sourceRef="StartEvent_1" targetRef="Activity_Complete"/>
+    <bpmn:sequenceFlow id="Flow_2" sourceRef="Activity_Complete" targetRef="EndEvent_1"/>
+  </bpmn:process>
+</bpmn:definitions>`
+
+func setupGenericTaskFlow(t *testing.T, client *ent.Client, tenantID int, processKey, action string) *CustomProcessEngine {
+	t.Helper()
+	ctx := context.Background()
+	xml := fmt.Sprintf(genericTaskFlowBPMN, processKey, action)
+	deployment, err := client.ProcessDeployment.Create().
+		SetDeploymentID("DEP-" + processKey).
+		SetDeploymentName(processKey).
+		SetTenantID(tenantID).
+		Save(ctx)
+	require.NoError(t, err)
+	_, err = client.ProcessDefinition.Create().
+		SetKey(processKey).
+		SetName(processKey).
+		SetBpmnXML([]byte(xml)).
+		SetDeploymentID(deployment.ID).
+		SetTenantID(tenantID).
+		SetIsActive(true).
+		SetIsLatest(true).
+		Save(ctx)
+	require.NoError(t, err)
+	return NewCustomProcessEngine(client, zaptest.NewLogger(t).Sugar()).(*CustomProcessEngine)
+}
+
+func findServiceTaskCommand(t *testing.T, client *ent.Client, tenantID, instanceID int) *ent.OperationalCommand {
+	t.Helper()
+	ctx := context.Background()
+	cmd, err := client.OperationalCommand.Query().Where(
+		operationalcommand.TenantIDEQ(tenantID),
+		operationalcommand.CommandTypeEQ(commandbus.CommandExecuteBPMNServiceTask),
+		operationalcommand.AggregateIDEQ(instanceID),
+	).Only(ctx)
+	require.NoError(t, err)
+	return cmd
 }

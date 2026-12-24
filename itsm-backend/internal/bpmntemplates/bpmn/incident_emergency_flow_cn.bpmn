@@ -14,7 +14,7 @@
   <bpmn:process id="incident_emergency_flow_cn" name="紧急故障响应流程(国内企业版)" isExecutable="true">
     <bpmn:extensionElements>
       <bpmn:metaData name="category">incident</bpmn:metaData>
-      <bpmn:metaData name="version">2.0.0</bpmn:metaData>
+      <bpmn:metaData name="version">2.0.1</bpmn:metaData>
       <bpmn:metaData name="description">国内企业ITSM紧急故障响应流程，包含快速响应、多级升级机制</bpmn:metaData>
       <bpmn:metaData name="enterprise_type">cn_enterprise</bpmn:metaData>
     </bpmn:extensionElements>
@@ -45,7 +45,7 @@
     <bpmn:serviceTask id="Activity_AutoAssign_P0" name="自动分派" implementation="##WebService">
       <bpmn:extensionElements>
         <bpmn:metaData name="service_task_type">incident_task</bpmn:metaData>
-        <bpmn:metaData name="action">auto_assign</bpmn:metaData>
+        <bpmn:metaData name="action">assign_incident</bpmn:metaData>
         <bpmn:metaData name="assign_rule">round_robin</bpmn:metaData>
         <bpmn:metaData name="target_role">agent</bpmn:metaData>
         <bpmn:metaData name="timeout_seconds">30</bpmn:metaData>
@@ -92,7 +92,7 @@
     <bpmn:serviceTask id="Activity_AutoEscalate_L2" name="自动升级L2">
       <bpmn:extensionElements>
         <bpmn:metaData name="service_task_type">incident_task</bpmn:metaData>
-        <bpmn:metaData name="action">escalate_to_l2</bpmn:metaData>
+        <bpmn:metaData name="action">escalate_incident</bpmn:metaData>
         <bpmn:metaData name="notify_roles">technician,manager</bpmn:metaData>
         <bpmn:metaData name="timeout_minutes">5</bpmn:metaData>
       </bpmn:extensionElements>
@@ -133,7 +133,7 @@
     <bpmn:serviceTask id="Activity_EscalateL3" name="升级L3专家">
       <bpmn:extensionElements>
         <bpmn:metaData name="service_task_type">incident_task</bpmn:metaData>
-        <bpmn:metaData name="action">escalate_to_l3</bpmn:metaData>
+        <bpmn:metaData name="action">escalate_incident</bpmn:metaData>
         <bpmn:metaData name="notify_roles">it_admin</bpmn:metaData>
         <bpmn:metaData name="timeout_minutes">5</bpmn:metaData>
         <bpmn:metaData name="urgency">critical</bpmn:metaData>
@@ -175,7 +175,7 @@
     <bpmn:serviceTask id="Activity_MajorIncidentEscalate" name="重大事件升级">
       <bpmn:extensionElements>
         <bpmn:metaData name="service_task_type">incident_task</bpmn:metaData>
-        <bpmn:metaData name="action">major_incident_escalate</bpmn:metaData>
+        <bpmn:metaData name="action">escalate_incident</bpmn:metaData>
         <bpmn:metaData name="notify_roles">it_admin,security_admin</bpmn:metaData>
         <bpmn:metaData name="timeout_minutes">10</bpmn:metaData>
         <bpmn:metaData name="create_war_room">true</bpmn:metaData>

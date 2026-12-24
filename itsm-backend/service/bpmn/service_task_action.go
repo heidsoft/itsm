@@ -8,8 +8,9 @@ import (
 	"itsm-backend/ent"
 )
 
-// 本文件收敛「服务任务动作（variables.action）」的校验与报错，
-// 供 incident/ticket/change 三个 ServiceTaskHandler 共用。
+// 本文件收敛「服务任务动作（variables.action）」的校验、报错与唯一动作白名单，
+// 供 incident/ticket/change/service_request/notification/webhook 六个
+// ServiceTaskHandler 与部署期 BPMN lint 共用。
 //
 // 背景（2026-10-18 功能点验证缺陷 P1-6）：
 //   三个 handler 的 Execute 都从 variables["action"] 取动作，取不到就是空串，
@@ -54,6 +55,36 @@ func serviceTaskActionError(handlerType string, task *ent.ProcessTask, action st
 		"未知的服务任务动作 %q（handler=%s, %s）：可选值 [%s]",
 		action, handlerType, where, strings.Join(sorted, ", "),
 	)
+}
+
+// serviceTaskActionCatalog 是「Execute 依赖 variables["action"]」的 handler 动作白名单
+// 唯一事实源：运行期 handler 的 Validate/Execute 与部署期 BPMN lint 都从这里读取。
+// 新增/删除动作时只改这一处（以及对应 handler 的 switch），避免 lint 放行 handler
+// 不支持的动作、部署后运行时才落入 default 分支重试 8 次进 dead_letter。
+var serviceTaskActionCatalog = map[string][]string{
+	"incident_task":        incidentServiceTaskActions,
+	"ticket_task":          ticketServiceTaskActions,
+	"change_task":          changeServiceTaskActions,
+	"service_request_task": serviceRequestServiceTaskActions,
+	"notification_task":    notificationServiceTaskActions,
+	"webhook_task":         webhookServiceTaskActions,
+}
+
+// SupportedServiceTaskActions 返回按 service_task_type 索引的动作白名单副本。
+// 返回副本防止调用方修改全局白名单。
+func SupportedServiceTaskActions() map[string][]string {
+	out := make(map[string][]string, len(serviceTaskActionCatalog))
+	for taskType, actions := range serviceTaskActionCatalog {
+		out[taskType] = append([]string(nil), actions...)
+	}
+	return out
+}
+
+// IsActionBasedServiceTaskType 报告该 service_task_type 是否是依赖
+// variables["action"] 的 handler（必须声明 action 且在 SupportedServiceTaskActions 中）。
+func IsActionBasedServiceTaskType(taskType string) bool {
+	_, ok := serviceTaskActionCatalog[taskType]
+	return ok
 }
 
 // validateServiceTaskAction 校验 config 里的 action 是否在允许集合内。

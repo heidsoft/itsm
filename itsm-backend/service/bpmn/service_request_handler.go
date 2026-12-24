@@ -47,7 +47,13 @@ var bpmnTerminalSRStates = []string{
 // 被并发推进到终态时同样失败关闭（CAS 语义）。租户谓词与读时 getRequestByIDWithTenant
 // 同口径，构成双层隔离。
 func (h *ServiceRequestServiceTaskHandler) writableSRUpdate(id, tenantID int) *ent.ServiceRequestUpdateOne {
-	return h.client.ServiceRequest.UpdateOneID(id).
+	return writableSRUpdateFor(h.client, id, tenantID)
+}
+
+// writableSRUpdateFor 与 writableSRUpdate 同口径，供 generic_task 等复用同一份
+// 终态守卫 + 租户谓词 + 乐观锁更新构造，避免第二套写入语义。
+func writableSRUpdateFor(client *ent.Client, id, tenantID int) *ent.ServiceRequestUpdateOne {
+	return client.ServiceRequest.UpdateOneID(id).
 		Where(
 			servicerequest.TenantID(tenantID),
 			servicerequest.StatusNotIn(bpmnTerminalSRStates...),
@@ -135,13 +141,19 @@ func (h *ServiceRequestServiceTaskHandler) Execute(ctx context.Context, task *en
 	case "cancel_request":
 		return h.cancelRequest(ctx, variables)
 	default:
-		return nil, fmt.Errorf("未知的服务任务动作: %s", action)
+		return nil, serviceTaskActionError("service_request_task", task, action, serviceRequestServiceTaskActions)
 	}
+}
+
+// serviceRequestServiceTaskActions 是 service_request_task 支持的全部动作，供错误信息与 Validate 共用。
+var serviceRequestServiceTaskActions = []string{
+	"create_request", "update_request", "approve_request", "reject_request",
+	"assign_request", "provision_resource", "complete_request", "cancel_request",
 }
 
 // Validate 验证配置
 func (h *ServiceRequestServiceTaskHandler) Validate(ctx context.Context, config map[string]interface{}) error {
-	return nil
+	return validateServiceTaskAction("service_request_task", config, serviceRequestServiceTaskActions)
 }
 
 // getRequestByIDWithTenant 按 ID + TenantID 查询，找不到或不属于该租户均返回错误。

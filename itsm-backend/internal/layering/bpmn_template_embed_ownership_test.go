@@ -57,7 +57,16 @@ var bteMigratedTemplates = []string{
 // 命名、设计器中文化、批量审批）改写 7 个模板内容但漏同步本锚点。复核确认
 // 为已提交的合法产品变更（非本地漂移、无模板增删、仍 21 个），且 service/pkg/
 // 磁盘三源摘要一致仅常量滞后，按锚点纪律补账 046aafd3... → 52123ac1...。
-const bteMigratedDigest = "52123ac129db0c4d83d34f26e0f576c965c8a4684f348b0fb3626c2b08983fb8"
+//
+// 2026-12-22 r165：incident_emergency_flow_cn（2.0.0→2.0.1）与
+// ticket_assignment_flow（1.0.0→1.0.1）把不受 handler 支持的 service_task
+// action 改为真实动作，并给 ticket_assignment_flow 的两个排他网关补显式
+// default 流，避免变量缺失时悬挂。
+// 2026-12-23（QA-0413 / R166）：cloud_security_scan_flow.bpmn 的
+// generic_task 节点 Task_AutoScan 补齐显式 <metaData name="action">
+// （cloud_security_scan），并把模板 camunda:versionTag 1.0 → 1.1。
+// 两批变更模板数量仍为 21 个、集合未变，按锚点纪律同步到合并后的实际摘要。
+const bteMigratedDigest = "900daf011064de4d4b21ededf50821733afb5b2112690c8b8c5b83ec2e9165e0"
 
 func bteReadBackend(t *testing.T, parts ...string) string {
 	t.Helper()
