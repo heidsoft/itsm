@@ -1,0 +1,10 @@
+kind: Fixed
+body: CMDB 属性定义写入同事务投影回 CI 类型属性模板：经 /cmdb/attributes 配置的属性在 CI 类型页「属性模板」列、属性模板编辑器与建项表单中可见，停用/删除同步移除（QA-0414）。
+time: 2026-12-24T23:05:00+08:00
+custom:
+    Breaking: "false"
+    Domain: cmdb
+    ID: cl-20261224-b12033df
+    PR: '#414'
+    QA: QA-0414
+    Upgrade: ""

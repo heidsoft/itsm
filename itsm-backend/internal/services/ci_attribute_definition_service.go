@@ -2,10 +2,12 @@ package service
 
 import (
 	"context"
+	"encoding/json"
 	"fmt"
 	"math"
 	"reflect"
 	"sort"
+	"strings"
 
 	"itsm-backend/common"
 	"itsm-backend/dto"
@@ -45,7 +47,14 @@ func (s *CIAttributeDefinitionService) CreateCIAttributeDefinition(ctx context.C
 		return nil, err
 	}
 
-	attr, err := s.client.CIAttributeDefinition.Create().
+	tx, err := s.client.Tx(ctx)
+	if err != nil {
+		return nil, fmt.Errorf("failed to begin transaction: %w", err)
+	}
+	defer func() { _ = tx.Rollback() }()
+	txc := tx.Client()
+
+	attr, err := txc.CIAttributeDefinition.Create().
 		SetName(req.Name).
 		SetDisplayName(req.DisplayName).
 		SetDescription(req.Description).
@@ -67,6 +76,14 @@ func (s *CIAttributeDefinitionService) CreateCIAttributeDefinition(ctx context.C
 	if err != nil {
 		s.logger.Errorw("Failed to create CI attribute definition", "error", err, "tenant_id", tenantID, "name", req.Name)
 		return nil, fmt.Errorf("failed to create CI attribute definition: %w", err)
+	}
+	if err := syncCITypeAttributeSchemaTx(ctx, txc, req.CiTypeID, tenantID); err != nil {
+		s.logger.Errorw("Failed to sync CI type attribute schema", "error", err, "tenant_id", tenantID, "ci_type_id", req.CiTypeID)
+		return nil, fmt.Errorf("failed to sync CI type attribute schema: %w", err)
+	}
+	if err := tx.Commit(); err != nil {
+		s.logger.Errorw("Failed to commit CI attribute definition", "error", err, "tenant_id", tenantID, "name", req.Name)
+		return nil, fmt.Errorf("failed to commit CI attribute definition: %w", err)
 	}
 
 	s.logger.Infow("CI attribute definition created successfully", "attr_id", attr.ID, "tenant_id", tenantID, "name", attr.Name)
@@ -158,7 +175,14 @@ func (s *CIAttributeDefinitionService) resolveTypeChain(ctx context.Context, ciT
 
 // UpdateCIAttributeDefinition 更新CI属性定义
 func (s *CIAttributeDefinitionService) UpdateCIAttributeDefinition(ctx context.Context, id, tenantID int, req *dto.UpdateCIAttributeDefinitionRequest) (*dto.CIAttributeDefinitionResponse, error) {
-	current, err := s.client.CIAttributeDefinition.Query().Where(ciattributedefinition.IDEQ(id), ciattributedefinition.TenantIDEQ(tenantID)).Only(ctx)
+	tx, err := s.client.Tx(ctx)
+	if err != nil {
+		return nil, fmt.Errorf("failed to begin transaction: %w", err)
+	}
+	defer func() { _ = tx.Rollback() }()
+	txc := tx.Client()
+
+	current, err := txc.CIAttributeDefinition.Query().Where(ciattributedefinition.IDEQ(id), ciattributedefinition.TenantIDEQ(tenantID)).Only(ctx)
 	if err != nil {
 		return nil, err
 	}
@@ -176,7 +200,7 @@ func (s *CIAttributeDefinitionService) UpdateCIAttributeDefinition(ctx context.C
 		return nil, err
 	}
 
-	update := s.client.CIAttributeDefinition.UpdateOneID(id).
+	update := txc.CIAttributeDefinition.UpdateOneID(id).
 		Where(ciattributedefinition.TenantIDEQ(tenantID))
 
 	if req.DisplayName != nil {
@@ -230,6 +254,14 @@ func (s *CIAttributeDefinitionService) UpdateCIAttributeDefinition(ctx context.C
 		s.logger.Errorw("Failed to update CI attribute definition", "error", err, "attr_id", id)
 		return nil, fmt.Errorf("failed to update CI attribute definition: %w", err)
 	}
+	if err := syncCITypeAttributeSchemaTx(ctx, txc, current.CiTypeID, tenantID); err != nil {
+		s.logger.Errorw("Failed to sync CI type attribute schema", "error", err, "tenant_id", tenantID, "ci_type_id", current.CiTypeID)
+		return nil, fmt.Errorf("failed to sync CI type attribute schema: %w", err)
+	}
+	if err := tx.Commit(); err != nil {
+		s.logger.Errorw("Failed to commit CI attribute definition update", "error", err, "attr_id", id)
+		return nil, fmt.Errorf("failed to commit CI attribute definition update: %w", err)
+	}
 
 	s.logger.Infow("CI attribute definition updated successfully", "attr_id", attr.ID, "tenant_id", tenantID)
 	return dto.ToCIAttributeDefinitionResponse(attr), nil
@@ -237,15 +269,195 @@ func (s *CIAttributeDefinitionService) UpdateCIAttributeDefinition(ctx context.C
 
 // DeleteCIAttributeDefinition 删除CI属性定义
 func (s *CIAttributeDefinitionService) DeleteCIAttributeDefinition(ctx context.Context, id, tenantID int) error {
-	err := s.client.CIAttributeDefinition.DeleteOneID(id).
+	tx, err := s.client.Tx(ctx)
+	if err != nil {
+		return fmt.Errorf("failed to begin transaction: %w", err)
+	}
+	defer func() { _ = tx.Rollback() }()
+	txc := tx.Client()
+
+	current, err := txc.CIAttributeDefinition.Query().Where(ciattributedefinition.IDEQ(id), ciattributedefinition.TenantIDEQ(tenantID)).Only(ctx)
+	if err != nil {
+		if !ent.IsNotFound(err) {
+			s.logger.Errorw("Failed to load CI attribute definition before delete", "error", err, "attr_id", id)
+			return fmt.Errorf("failed to load CI attribute definition: %w", err)
+		}
+		return err
+	}
+
+	err = txc.CIAttributeDefinition.DeleteOneID(id).
 		Where(ciattributedefinition.TenantIDEQ(tenantID)).
 		Exec(ctx)
 	if err != nil {
 		s.logger.Errorw("Failed to delete CI attribute definition", "error", err, "attr_id", id)
 		return fmt.Errorf("failed to delete CI attribute definition: %w", err)
 	}
+	if err := syncCITypeAttributeSchemaTx(ctx, txc, current.CiTypeID, tenantID, current.Name); err != nil {
+		s.logger.Errorw("Failed to sync CI type attribute schema", "error", err, "tenant_id", tenantID, "ci_type_id", current.CiTypeID)
+		return fmt.Errorf("failed to sync CI type attribute schema: %w", err)
+	}
+	if err := tx.Commit(); err != nil {
+		s.logger.Errorw("Failed to commit CI attribute definition delete", "error", err, "attr_id", id)
+		return fmt.Errorf("failed to commit CI attribute definition delete: %w", err)
+	}
 
 	s.logger.Infow("CI attribute definition deleted successfully", "attr_id", id, "tenant_id", tenantID)
+	return nil
+}
+
+// ciAttributeSchemaField 是 ci_types.attribute_schema.fields 的字段投影。
+// 字段名与类型词表是前端属性模板编辑器 / 建项表单 / CI 类型页「属性模板」列的既有契约
+// （itsm-frontend/src/app/(main)/admin/cmdb-types/attributeSchemaUtils.ts），不得在此发明新类型。
+type ciAttributeSchemaField struct {
+	Key         string   `json:"key"`
+	Label       string   `json:"label"`
+	Type        string   `json:"type"`
+	Options     []string `json:"options,omitempty"`
+	Required    bool     `json:"required"`
+	Placeholder string   `json:"placeholder,omitempty"`
+}
+
+// attributeSchemaType 把属性定义 dataType 映射为 attribute_schema 字段类型词表。
+func attributeSchemaType(definitionType string) string {
+	switch strings.ToLower(strings.TrimSpace(definitionType)) {
+	case "enum":
+		return "select"
+	case "int", "integer", "float", "number":
+		return "number"
+	case "bool", "boolean":
+		return "boolean"
+	case "date", "datetime":
+		return "date"
+	default:
+		return "string"
+	}
+}
+
+// projectCIAttributeDefinition 将一条生效的属性定义投影为 attribute_schema 字段。
+func projectCIAttributeDefinition(def *ent.CIAttributeDefinition) ciAttributeSchemaField {
+	field := ciAttributeSchemaField{
+		Key:         def.Name,
+		Label:       def.DisplayName,
+		Type:        attributeSchemaType(def.Type),
+		Required:    def.Required,
+		Placeholder: def.Placeholder,
+	}
+	if field.Label == "" {
+		field.Label = def.Name
+	}
+	if field.Type == "select" {
+		options := append([]string(nil), def.EnumValues...)
+		if len(options) == 0 {
+			if rules, err := parseValidationRules(def.ValidationRules); err == nil {
+				options = stringListFromRule(rules, "enum_values")
+			}
+		}
+		if len(options) == 0 {
+			// 前端契约要求 select 必须带非空 options；缺枚举的脏定义退化为文本字段，
+			// 不生成编辑器会拒绝加载的模板。
+			field.Type = "string"
+		} else {
+			field.Options = options
+		}
+	}
+	return field
+}
+
+// mergeCITypeAttributeSchema 生成新的 attribute_schema 文本：
+// 既有模板里不是由属性定义投影而来的字段（如内置种子模板 / 租户在类型页手工维护的字段）原样保留，
+// 与属性定义同名的字段以定义投影为准（不产生重复字段）；其余顶层键保持不变。
+func mergeCITypeAttributeSchema(existing string, definitionNames map[string]struct{}, projected []ciAttributeSchemaField) string {
+	merged := make(map[string]interface{})
+	fields := make([]interface{}, 0, len(projected))
+	if strings.TrimSpace(existing) != "" {
+		var parsed map[string]interface{}
+		if err := json.Unmarshal([]byte(existing), &parsed); err == nil && parsed != nil {
+			for key, value := range parsed {
+				merged[key] = value
+			}
+			if rawFields, ok := parsed["fields"].([]interface{}); ok {
+				for _, raw := range rawFields {
+					field, ok := raw.(map[string]interface{})
+					if !ok {
+						continue
+					}
+					key, _ := field["key"].(string)
+					if key == "" {
+						key, _ = field["name"].(string)
+					}
+					if _, overridden := definitionNames[key]; overridden {
+						continue
+					}
+					fields = append(fields, field)
+				}
+			}
+		}
+	}
+	for _, field := range projected {
+		fields = append(fields, field)
+	}
+	delete(merged, "fields")
+	if len(fields) > 0 {
+		merged["fields"] = fields
+	} else if len(merged) == 0 {
+		return ""
+	}
+	encoded, err := json.Marshal(merged)
+	if err != nil {
+		return existing
+	}
+	return string(encoded)
+}
+
+// syncCITypeAttributeSchemaTx 把该 CI 类型当前生效的属性定义投影回 ci_types.attribute_schema。
+//
+// 属性定义（ci_attribute_definitions）是 CI 校验的唯一事实源；attribute_schema 是前端属性模板
+// 编辑器、建项表单与 CI 类型页「属性模板」列消费的投影。定义变更必须在同一事务内重算投影，
+// 否则出现「API 已配置且校验生效，类型页仍显示未配置、建项表单不渲染字段」的双轨分叉（QA-0414）。
+//
+// removedNames 是本次事务内刚被删除的定义名：删除后库里已无该行，必须显式传入，
+// 否则它会被误当成「非定义投影的手工字段」继续留在模板里。
+func syncCITypeAttributeSchemaTx(ctx context.Context, client *ent.Client, ciTypeID, tenantID int, removedNames ...string) error {
+	ciType, err := client.CIType.Query().
+		Where(citype.IDEQ(ciTypeID), citype.TenantIDEQ(tenantID)).
+		Only(ctx)
+	if err != nil {
+		return fmt.Errorf("load CI type for attribute schema sync: %w", err)
+	}
+	// 含已停用定义：它们曾经投影进模板，必须从既有模板里被替换掉，不能当手工字段保留。
+	allDefs, err := client.CIAttributeDefinition.Query().
+		Where(
+			ciattributedefinition.CiTypeIDEQ(ciTypeID),
+			ciattributedefinition.TenantIDEQ(tenantID),
+		).
+		Order(ent.Asc(ciattributedefinition.FieldDisplayOrder), ent.Asc(ciattributedefinition.FieldName)).
+		All(ctx)
+	if err != nil {
+		return fmt.Errorf("load CI attribute definitions for schema sync: %w", err)
+	}
+
+	definitionNames := make(map[string]struct{}, len(allDefs)+len(removedNames))
+	for _, name := range removedNames {
+		definitionNames[name] = struct{}{}
+	}
+	projected := make([]ciAttributeSchemaField, 0, len(allDefs))
+	for _, def := range allDefs {
+		definitionNames[def.Name] = struct{}{}
+		if !def.IsActive {
+			continue
+		}
+		projected = append(projected, projectCIAttributeDefinition(def))
+	}
+	next := mergeCITypeAttributeSchema(ciType.AttributeSchema, definitionNames, projected)
+	if next == ciType.AttributeSchema {
+		return nil
+	}
+	if _, err := client.CIType.UpdateOneID(ciTypeID).
+		Where(citype.TenantIDEQ(tenantID)).
+		SetAttributeSchema(next).
+		Save(ctx); err != nil {
+		return fmt.Errorf("update CI type attribute schema: %w", err)
+	}
 	return nil
 }
 

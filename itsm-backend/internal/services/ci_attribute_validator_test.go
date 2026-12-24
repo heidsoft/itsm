@@ -2,6 +2,7 @@ package service
 
 import (
 	"context"
+	"encoding/json"
 	"fmt"
 	"strings"
 	"testing"
@@ -449,5 +450,201 @@ func TestAttributeDefinitionAuditRuleStructure(t *testing.T) {
 	}
 	if _, err := normalizeAttributeValue(&ent.CIAttributeDefinition{Type: "string", ValidationRules: `{"pattern":"a.*"}`}, "prefix a.* suffix"); err != nil {
 		t.Fatal("pattern must keep literal substring semantics", err)
+	}
+}
+
+// readCITypeSchemaFields 读取 CI 类型当前落库的 attribute_schema 字段数组（前端类型页/建项表单消费面）。
+func readCITypeSchemaFields(t *testing.T, client *ent.Client, ciTypeID int) []map[string]interface{} {
+	t.Helper()
+	ct, err := client.CIType.Get(context.Background(), ciTypeID)
+	if err != nil {
+		t.Fatalf("get ci type %d: %v", ciTypeID, err)
+	}
+	if strings.TrimSpace(ct.AttributeSchema) == "" {
+		return nil
+	}
+	var parsed struct {
+		Fields []map[string]interface{} `json:"fields"`
+	}
+	if err := json.Unmarshal([]byte(ct.AttributeSchema), &parsed); err != nil {
+		t.Fatalf("attribute_schema 不是合法 JSON: %q (%v)", ct.AttributeSchema, err)
+	}
+	return parsed.Fields
+}
+
+func schemaFieldByKey(fields []map[string]interface{}, key string) map[string]interface{} {
+	for _, field := range fields {
+		if field["key"] == key {
+			return field
+		}
+	}
+	return nil
+}
+
+// TestAttributeDefinitionWritesProjectIntoCITypeSchema 覆盖 QA-0414：
+// 经 /api/v1/cmdb/attributes（CIAttributeDefinitionService）维护的属性定义是 CI 校验的唯一事实源，
+// 创建/更新/停用/删除后必须同事务投影回 ci_types.attribute_schema，
+// 否则 CI 类型页「属性模板」列仍显示「未配置」、建项表单也不渲染这些字段。
+func TestAttributeDefinitionWritesProjectIntoCITypeSchema(t *testing.T) {
+	client := enttest.Open(t, "sqlite3", "file:attr_schema_projection?mode=memory&cache=shared&_fk=1")
+	defer client.Close()
+	ctx := context.Background()
+	tenant, err := createCMDBTestTenant(ctx, client, "投影租户", "attr-projection", "projection.example.com")
+	if err != nil {
+		t.Fatal(err)
+	}
+	typ, err := createTestCIType(ctx, client, tenant.ID, "qa_svc")
+	if err != nil {
+		t.Fatal(err)
+	}
+	svc := NewCIAttributeDefinitionService(client, zaptest.NewLogger(t).Sugar())
+
+	create := func(req *dto.CreateCIAttributeDefinitionRequest) *dto.CIAttributeDefinitionResponse {
+		t.Helper()
+		req.CiTypeID = typ.ID
+		res, err := svc.CreateCIAttributeDefinition(ctx, req, tenant.ID)
+		if err != nil {
+			t.Fatalf("create definition %s: %v", req.Name, err)
+		}
+		return res
+	}
+	create(&dto.CreateCIAttributeDefinitionRequest{
+		Name: "tier", DisplayName: "服务层级", Type: "string", Required: true,
+		ValidationRules: `{"min_length":3,"max_length":12}`, DisplayOrder: 1,
+	})
+	create(&dto.CreateCIAttributeDefinitionRequest{
+		Name: "port", DisplayName: "服务端口", Type: "integer", Required: true,
+		ValidationRules: `{"min":1,"max":65535}`, DisplayOrder: 2,
+	})
+	create(&dto.CreateCIAttributeDefinitionRequest{
+		Name: "env", DisplayName: "环境", Type: "enum", Required: false,
+		EnumValues: []string{"prod", "staging"}, DisplayOrder: 3,
+	})
+
+	fields := readCITypeSchemaFields(t, client, typ.ID)
+	if len(fields) != 3 {
+		t.Fatalf("attribute_schema fields = %d (%v), want 3 projected from definitions", len(fields), fields)
+	}
+	if fields[0]["key"] != "tier" || fields[0]["type"] != "string" || fields[0]["label"] != "服务层级" || fields[0]["required"] != true {
+		t.Fatalf("tier projection mismatch: %#v", fields[0])
+	}
+	if fields[1]["key"] != "port" || fields[1]["type"] != "number" || fields[1]["required"] != true {
+		t.Fatalf("integer definition must project to number: %#v", fields[1])
+	}
+	envField := schemaFieldByKey(fields, "env")
+	if envField == nil || envField["type"] != "select" {
+		t.Fatalf("enum definition must project to select: %#v", envField)
+	}
+	options, ok := envField["options"].([]interface{})
+	if !ok || len(options) != 2 || options[0] != "prod" || options[1] != "staging" {
+		t.Fatalf("enum options mismatch: %#v", envField["options"])
+	}
+
+	// 更新：必填/显示名/提示/枚举选项都要重新投影
+	required := false
+	displayName := "服务等级"
+	placeholder := "如 L1"
+	// 通过列表接口拿到定义 ID（保持与生产同路径）
+	defs, err := svc.ListCIAttributeDefinitionsByCITypeID(ctx, typ.ID, tenant.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	ids := map[string]int{}
+	for _, d := range defs {
+		ids[d.Name] = d.ID
+	}
+	if _, err := svc.UpdateCIAttributeDefinition(ctx, ids["tier"], tenant.ID, &dto.UpdateCIAttributeDefinitionRequest{
+		Required: &required, DisplayName: &displayName, Placeholder: &placeholder,
+	}); err != nil {
+		t.Fatal(err)
+	}
+	newEnums := []string{"prod", "staging", "dev"}
+	if _, err := svc.UpdateCIAttributeDefinition(ctx, ids["env"], tenant.ID, &dto.UpdateCIAttributeDefinitionRequest{EnumValues: &newEnums}); err != nil {
+		t.Fatal(err)
+	}
+	fields = readCITypeSchemaFields(t, client, typ.ID)
+	tierField := schemaFieldByKey(fields, "tier")
+	if tierField == nil || tierField["required"] != false || tierField["label"] != "服务等级" || tierField["placeholder"] != "如 L1" {
+		t.Fatalf("updated definition not reprojected: %#v", tierField)
+	}
+	envField = schemaFieldByKey(fields, "env")
+	options, _ = envField["options"].([]interface{})
+	if len(options) != 3 || options[2] != "dev" {
+		t.Fatalf("updated enum options not reprojected: %#v", envField["options"])
+	}
+
+	// 停用：字段从模板投影中移除（校验侧同样只看 active 定义）
+	inactive := false
+	if _, err := svc.UpdateCIAttributeDefinition(ctx, ids["port"], tenant.ID, &dto.UpdateCIAttributeDefinitionRequest{IsActive: &inactive}); err != nil {
+		t.Fatal(err)
+	}
+	fields = readCITypeSchemaFields(t, client, typ.ID)
+	if len(fields) != 2 || schemaFieldByKey(fields, "port") != nil {
+		t.Fatalf("inactive definition still projected: %#v", fields)
+	}
+
+	// 删除：字段移除；删到最后一个后模板回到空（类型页显示「未配置」）
+	if err := svc.DeleteCIAttributeDefinition(ctx, ids["env"], tenant.ID); err != nil {
+		t.Fatal(err)
+	}
+	fields = readCITypeSchemaFields(t, client, typ.ID)
+	if len(fields) != 1 || schemaFieldByKey(fields, "tier") == nil {
+		t.Fatalf("deleted definition still projected: %#v", fields)
+	}
+	if err := svc.DeleteCIAttributeDefinition(ctx, ids["tier"], tenant.ID); err != nil {
+		t.Fatal(err)
+	}
+	if fields = readCITypeSchemaFields(t, client, typ.ID); len(fields) != 0 {
+		t.Fatalf("schema must be cleared after last definition removed: %#v", fields)
+	}
+}
+
+// TestAttributeDefinitionProjectionKeepsSchemaOnlyFields 守护投影不是「整段覆盖」：
+// 类型页/种子模板里手工维护、且没有同名属性定义的字段必须保留；同名时以属性定义为准，避免重复字段。
+func TestAttributeDefinitionProjectionKeepsSchemaOnlyFields(t *testing.T) {
+	client := enttest.Open(t, "sqlite3", "file:attr_schema_preserve?mode=memory&cache=shared&_fk=1")
+	defer client.Close()
+	ctx := context.Background()
+	tenant, err := createCMDBTestTenant(ctx, client, "保留租户", "attr-preserve", "preserve.example.com")
+	if err != nil {
+		t.Fatal(err)
+	}
+	typ, err := createTestCIType(ctx, client, tenant.ID, "business_service")
+	if err != nil {
+		t.Fatal(err)
+	}
+	existing := `{"fields":[{"key":"service_owner","label":"服务负责人","type":"string","required":true},{"key":"tier","label":"旧标签","type":"string","required":false}]}`
+	if _, err := client.CIType.UpdateOneID(typ.ID).SetAttributeSchema(existing).Save(ctx); err != nil {
+		t.Fatal(err)
+	}
+	svc := NewCIAttributeDefinitionService(client, zaptest.NewLogger(t).Sugar())
+	created, err := svc.CreateCIAttributeDefinition(ctx, &dto.CreateCIAttributeDefinitionRequest{
+		Name: "tier", DisplayName: "服务等级", Type: "enum", Required: true,
+		EnumValues: []string{"L1", "L2"}, CiTypeID: typ.ID,
+	}, tenant.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	fields := readCITypeSchemaFields(t, client, typ.ID)
+	if len(fields) != 2 {
+		t.Fatalf("schema fields = %d (%#v), want preserved service_owner + projected tier", len(fields), fields)
+	}
+	legacy := schemaFieldByKey(fields, "service_owner")
+	if legacy == nil || legacy["label"] != "服务负责人" || legacy["type"] != "string" {
+		t.Fatalf("schema-only field lost or rewritten: %#v", legacy)
+	}
+	tier := schemaFieldByKey(fields, "tier")
+	if tier == nil || tier["label"] != "服务等级" || tier["type"] != "select" || tier["required"] != true {
+		t.Fatalf("same-key schema field must follow the definition: %#v", tier)
+	}
+
+	// 删除定义后只移除它投影的字段，手工字段仍在
+	if err := svc.DeleteCIAttributeDefinition(ctx, created.ID, tenant.ID); err != nil {
+		t.Fatal(err)
+	}
+	fields = readCITypeSchemaFields(t, client, typ.ID)
+	if len(fields) != 1 || schemaFieldByKey(fields, "service_owner") == nil {
+		t.Fatalf("schema-only field must survive definition deletion: %#v", fields)
 	}
 }
