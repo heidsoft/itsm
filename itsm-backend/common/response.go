@@ -411,6 +411,8 @@ func RespondError(c *gin.Context, err error, fallbackMsg string) {
 //     409→4090、422→4220、其余→5001），文案取 AppError.Message。
 //  2. *BusinessError：原样业务码与文案（incident/approval 域哨兵错误模式）。
 //  3. *VersionConflictError：ConflictCode(4090)，文案取自带的版本说明。
+//  4. *ent.NotFoundError：NotFoundCode(4004)。
+//  5. ent 唯一约束冲突：ConflictCode(4090)，固定安全文案（不含驱动细节）。
 //
 // ok=false 表示未分类（驱动层错误、第三方错误等），调用方必须按内部错误处理，
 // 且不得透出原始错误字符串。
@@ -437,7 +439,32 @@ func classifyError(err error) (code int, safeMsg string, ok bool) {
 	if errors.As(err, &notFound) {
 		return NotFoundCode, "资源不存在或已被删除", true
 	}
+	// 5. ent 唯一约束冲突（QA-0358）：重复创建/并发写入撞唯一索引是客户端可修复的
+	//    资源冲突，返回 409 而不是 500 毛刺。只认 ent 包装过的约束错误 + 唯一冲突
+	//    关键词：外键/非空等其它约束违规仍按内部错误处理（不把服务端缺陷伪装成
+	//    客户端冲突），裸 errors.New 驱动文本也不在此列（继续按内部错误处理）。
+	//    不回显 err.Error()：驱动层消息会带表名/索引名。
+	if ent.IsConstraintError(err) && isUniqueConstraintViolation(err) {
+		return ConflictCode, "资源已存在或与现有记录冲突，请检查唯一字段后重试", true
+	}
 	return InternalErrorCode, "", false
+}
+
+// isUniqueConstraintViolation 判断 ent 约束错误是否属于唯一键冲突。
+// PostgreSQL 优先用结构化 SQLSTATE 23505；其余方言按驱动文案识别
+// （SQLite "UNIQUE constraint failed"、PostgreSQL/Ent "duplicate key"）。
+// 仅在 ent.IsConstraintError 为真时调用，因此外键/非空违规会被排除。
+func isUniqueConstraintViolation(err error) bool {
+	type sqlStater interface{ SQLState() string }
+	var stater sqlStater
+	if errors.As(err, &stater) && stater.SQLState() == "23505" {
+		return true
+	}
+	msg := strings.ToLower(err.Error())
+	return strings.Contains(msg, "23505") ||
+		strings.Contains(msg, "duplicate key") ||
+		strings.Contains(msg, "unique constraint failed") ||
+		strings.Contains(msg, "duplicate entry")
 }
 
 // writeClassified 是 FailWithErr 与 RespondError 共用的落点：把已分类的业务码写成响应。
