@@ -21,4 +21,4 @@ internal/services/ticket_assignment_smart_service.go:205:36 *TicketAssignmentSma
 internal/services/ticket_notification_service.go:160:37 *TicketNotificationService.SendNotification Get c69f27777bf491f8fe44dcf3	ticket	历史通知收件人解析，需按事件租户限制；违规邮件随 #357 清退
 internal/services/ticket_notification_service.go:752:23 *TicketNotificationService.NotifyChangeApprovalRequiredTx Get 63ba4da434733b1c1f0e529d	ticket	历史通知收件人解析，需按事件租户限制；违规邮件随 #357 清退
 internal/services/ticket_notification_service.go:794:23 *TicketNotificationService.NotifyChangeApprovalDecidedTx Get e827ffb3675989f71fc95b6f	ticket	历史通知收件人解析，需按事件租户限制；违规邮件随 #357 清退
-internal/services/ticket_workflow_service.go:1475:29 *TicketWorkflowService.CanUserAccessTicket Get c69f27777bf491f8fe44dcf3	ticket	存量工单权限与分派校验，待核对工单和主体同租
+internal/services/ticket_workflow_service.go:1539:29 *TicketWorkflowService.CanUserAccessTicket Get c69f27777bf491f8fe44dcf3	ticket	存量工单权限与分派校验，待核对工单和主体同租
