@@ -1,17 +1,19 @@
 package service
 
 import (
+	"bytes"
 	"context"
 	"database/sql"
 	"encoding/json"
 	"errors"
 	"fmt"
+	"net/http"
+	"net/http/httptest"
 	"os"
 	"strconv"
 	"testing"
 	"time"
 
-	"bytes"
 	"github.com/gin-gonic/gin"
 	"itsm-backend/common"
 	"itsm-backend/dto"
@@ -23,8 +25,6 @@ import (
 	"itsm-backend/middleware"
 	repoTicket "itsm-backend/repository/ticket"
 	"itsm-backend/service/bpmn"
-	"net/http"
-	"net/http/httptest"
 
 	_ "github.com/mattn/go-sqlite3"
 	"github.com/stretchr/testify/assert"
