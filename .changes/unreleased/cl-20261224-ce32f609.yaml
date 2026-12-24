@@ -1,0 +1,10 @@
+kind: Fixed
+body: 流程发布、激活与回滚前拒绝尚未实现的通用服务任务动作，草稿保留诊断提示。
+time: 2026-12-24T19:35:00+08:00
+custom:
+    Breaking: "false"
+    Domain: workflow
+    ID: cl-20261224-ce32f609
+    PR: TBD
+    QA: N/A
+    Upgrade: ""

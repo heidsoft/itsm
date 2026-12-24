@@ -1,0 +1,10 @@
+kind: Fixed
+body: 工单撤回（POST /api/v1/tickets/workflow/withdraw）在把工单置为 cancelled 终态时，同一事务内终止关联的 BPMN 流程实例并把遗留待办（含在途审批待办）置为 cancelled：此前撤回只改工单行，实例仍 running、待办常驻「我的待办」，而 cancelled 是终态、再也无法经关闭路径收口，形成「工单已撤回、流程仍运行」的永久分叉。撤回不代签审批（审批待办只作废、不置 completed），关闭路径的审批节点保护保持不变；挂起流程仍拒绝撤回。零 schema/迁移/路由/权限码/API 契约/前端变更。
+time: 2026-12-25T01:00:00+08:00
+custom:
+    Breaking: "false"
+    Domain: ticket
+    ID: cl-20261224-c2ffc5f6
+    PR: "#416"
+    QA: QA-0415
+    Upgrade: ""

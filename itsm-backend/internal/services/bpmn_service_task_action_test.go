@@ -342,6 +342,16 @@ func TestBPMNLint_GenericTaskWithActionWarns(t *testing.T) {
   </bpmn:process>
 </bpmn:definitions>`
 
+	engine, ctx, tid := lifecycleTestSetup(t, "generic-publish")
+	id := createTestProcessDefinition(t, engine.client, tid, "generic-draft", xml)
+	engine.client.ProcessDefinition.UpdateOneID(id).SetIsActive(false).ExecX(ctx)
+	publish := func(content string) error {
+		_, err := engine.ProcessDefinitionService().PublishProcessDefinition(ctx, "generic-draft", "1.0", &UpdateProcessDefinitionRequest{BPMNXML: content})
+		return err
+	}
+	require.ErrorContains(t, publish(xml), "staging_deploy")
+	require.False(t, engine.client.ProcessDefinition.GetX(ctx, id).IsActive)
+	require.NoError(t, publish(strings.Replace(xml, "staging_deploy", "complete_service", 1)))
 	svc := NewBPMNLintService()
 	result, err := svc.LintBPMNXML([]byte(xml))
 	if err != nil {
