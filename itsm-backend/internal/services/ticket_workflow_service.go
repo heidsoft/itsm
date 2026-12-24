@@ -29,6 +29,8 @@ import (
 	"itsm-backend/service/bpmn"
 	"itsm-backend/service/sla"
 
+	"entgo.io/ent/dialect"
+	"entgo.io/ent/dialect/sql"
 	"go.uber.org/zap"
 )
 
@@ -116,6 +118,33 @@ func (s *TicketWorkflowService) recordWorkflowReopenSLA(ctx context.Context, tx 
 	return s.slaStore.ReopenInTx(ctx, tx, tenantID, "ticket", ticketID)
 }
 
+// lockTicketProcess 在业务事务中锁定与审批桥相同的最新实例。
+// 挂起更新先提交时读取挂起态，工单先获得锁时挂起等待工单事务结束。
+// 无实例的普通工单、终态实例仍走原有业务规则。
+func lockTicketProcess(ctx context.Context, client *ent.Client, tenantID, ticketID int) error {
+	instance, err := client.ProcessInstance.Query().Where(
+		processinstance.TenantID(tenantID), processinstance.BusinessKey(fmt.Sprintf("ticket:%d", ticketID)),
+		func(sel *sql.Selector) {
+			if sel.Dialect() == dialect.Postgres {
+				sel.ForUpdate()
+			}
+		},
+	).Order(ent.Desc(processinstance.FieldStartTime), ent.Desc(processinstance.FieldID)).First(ctx)
+	if ent.IsNotFound(err) {
+		return nil
+	}
+	if err != nil {
+		return fmt.Errorf("锁定关联流程失败: %w", err)
+	}
+	if instance.Status == "suspended" {
+		return common.NewBusinessError(common.ConflictCode, "关联流程已挂起，请先恢复流程再操作工单", "")
+	}
+	if instance.ProcessInstanceID == "" || normalizeBpmnStatus(instance.Status) == "not_started" {
+		return common.NewBusinessError(common.ConflictCode, "关联流程实例异常，请联系流程管理员", "")
+	}
+	return nil
+}
+
 // AcceptTicket 接单（事务保护，保证工单状态更新与流转记录的原子性）
 func (s *TicketWorkflowService) AcceptTicket(ctx context.Context, req *dto.AcceptTicketRequest, userID, tenantID int) error {
 	s.logger.Infow("Accepting ticket", "ticket_id", req.TicketID, "user_id", userID)
@@ -151,6 +180,10 @@ func (s *TicketWorkflowService) AcceptTicket(ctx context.Context, req *dto.Accep
 	}()
 
 	txClient := tx.Client()
+	txErr = lockTicketProcess(ctx, txClient, tenantID, tk.ID)
+	if txErr != nil {
+		return txErr
+	}
 
 	// 更新工单状态和分配人
 	// first_response_at 是「首次响应」的权威时间戳，只在第一次接单时落戳，
@@ -239,6 +272,10 @@ func (s *TicketWorkflowService) RejectTicket(ctx context.Context, req *dto.Rejec
 	}()
 
 	txClient := tx.Client()
+	txErr = lockTicketProcess(ctx, txClient, tenantID, tk.ID)
+	if txErr != nil {
+		return txErr
+	}
 	txErr = s.checkTicketRejectionOwner(ctx, txClient, tk.ID, userID, tenantID)
 	if txErr != nil {
 		return txErr
@@ -358,6 +395,10 @@ func (s *TicketWorkflowService) WithdrawTicket(ctx context.Context, req *dto.Wit
 	}()
 
 	txClient := tx.Client()
+	txErr = lockTicketProcess(ctx, txClient, tenantID, tk.ID)
+	if txErr != nil {
+		return txErr
+	}
 
 	// 更新工单状态（CAS：租户 + 版本条件更新，防止并发覆盖）
 	_, err = txClient.Ticket.UpdateOneID(req.TicketID).
@@ -425,6 +466,10 @@ func (s *TicketWorkflowService) ForwardTicket(ctx context.Context, req *dto.Forw
 	}()
 
 	txClient := tx.Client()
+	txErr = lockTicketProcess(ctx, txClient, tenantID, tk.ID)
+	if txErr != nil {
+		return txErr
+	}
 
 	// 转移所有权时按租户 + 版本条件更新，防止并发覆盖
 	if req.TransferOwnership {
@@ -684,13 +729,24 @@ func (s *TicketWorkflowService) approveTicketBPMNFirst(
 	approvalLevel int,
 	newApprovalStatus string,
 ) error {
-	// 委派只需重分配 BPMN 任务，不涉及事务性状态写入，在事务外执行。
+	tx, err := s.client.Tx(ctx)
+	if err != nil {
+		return fmt.Errorf("开启事务失败: %w", err)
+	}
+	var txErr error
+	defer tx.Rollback()
+	txClient := tx.Client()
+	txErr = lockTicketProcess(ctx, txClient, tenantID, tk.ID)
+	if txErr != nil {
+		return txErr
+	}
+
 	bpmnHandled := false
 	if req.Action == "delegate" {
 		if s.approvalBridge == nil {
 			return bpmnBridgeUnavailable()
 		}
-		handled, bridgeErr := s.approvalBridge.DelegateBusinessApprovalTask(
+		handled, bridgeErr := NewBPMNApprovalBridge(txClient, s.logger).DelegateBusinessApprovalTask(
 			ctx, tenantID, userID, string(dto.BusinessTypeTicket), req.TicketID, *req.DelegateToUserID,
 		)
 		if bridgeErr != nil {
@@ -701,18 +757,6 @@ func (s *TicketWorkflowService) approveTicketBPMNFirst(
 		}
 		bpmnHandled = handled
 	}
-
-	tx, err := s.client.Tx(ctx)
-	if err != nil {
-		return fmt.Errorf("开启事务失败: %w", err)
-	}
-	var txErr error
-	defer func() {
-		if txErr != nil {
-			tx.Rollback()
-		}
-	}()
-	txClient := tx.Client()
 
 	// approve/reject 在事务内完成 BPMN 任务，保证流程状态与业务状态原子性。
 	if req.Action == "approve" || req.Action == "reject" {
@@ -769,14 +813,26 @@ func (s *TicketWorkflowService) approveTicketLegacy(
 	approvalLevel int,
 	newApprovalStatus string,
 ) error {
+	tx, err := s.client.Tx(ctx)
+	if err != nil {
+		return fmt.Errorf("开启事务失败: %w", err)
+	}
+	var txErr error
+	defer tx.Rollback()
+
+	txClient := tx.Client()
+	txErr = lockTicketProcess(ctx, txClient, tenantID, tk.ID)
+	if txErr != nil {
+		return txErr
+	}
+
 	bpmnHandled := false
-	// 委派只重分配 BPMN 任务，不涉及事务性业务写入，与 BPMNFirst 一致在事务外执行。
 	if req.Action == "delegate" {
 		if s.approvalBridge == nil {
 			s.logger.Warnw("BPMN 审批桥接未接线，工单委派回退审批链",
 				"ticket_id", req.TicketID, "tenant_id", tenantID)
 		} else {
-			handled, bridgeErr := s.approvalBridge.DelegateBusinessApprovalTask(
+			handled, bridgeErr := NewBPMNApprovalBridge(txClient, s.logger).DelegateBusinessApprovalTask(
 				ctx, tenantID, userID, string(dto.BusinessTypeTicket), req.TicketID, *req.DelegateToUserID,
 			)
 			if bridgeErr != nil {
@@ -785,19 +841,6 @@ func (s *TicketWorkflowService) approveTicketLegacy(
 			bpmnHandled = handled
 		}
 	}
-
-	tx, err := s.client.Tx(ctx)
-	if err != nil {
-		return fmt.Errorf("开启事务失败: %w", err)
-	}
-	var txErr error
-	defer func() {
-		if txErr != nil {
-			tx.Rollback()
-		}
-	}()
-
-	txClient := tx.Client()
 
 	// 审批决策与业务写入同一事务（此前 bridge 在事务外先完成流程任务、
 	// 之后才开业务事务，中途失败会让流程状态与工单状态永久分叉）。
@@ -1050,6 +1093,10 @@ func (s *TicketWorkflowService) ResolveTicket(ctx context.Context, req *dto.Reso
 	}()
 
 	txClient := tx.Client()
+	txErr = lockTicketProcess(ctx, txClient, tenantID, tk.ID)
+	if txErr != nil {
+		return txErr
+	}
 
 	// 更新工单状态（CAS：租户 + 版本条件更新，防止并发覆盖与 TOCTOU）
 	_, err = txClient.Ticket.UpdateOneID(req.TicketID).
@@ -1139,6 +1186,10 @@ func (s *TicketWorkflowService) CloseTicket(ctx context.Context, req *dto.CloseT
 	}()
 
 	txClient := tx.Client()
+	txErr = lockTicketProcess(ctx, txClient, tenantID, tk.ID)
+	if txErr != nil {
+		return txErr
+	}
 
 	// 更新工单状态（CAS：租户 + 版本条件更新，防止并发覆盖与 TOCTOU）
 	_, err = txClient.Ticket.UpdateOneID(req.TicketID).
@@ -1213,6 +1264,10 @@ func (s *TicketWorkflowService) ReopenTicket(ctx context.Context, req *dto.Reope
 	}()
 
 	txClient := tx.Client()
+	txErr = lockTicketProcess(ctx, txClient, tenantID, tk.ID)
+	if txErr != nil {
+		return txErr
+	}
 
 	// 更新工单状态（CAS：租户 + 版本条件更新，防止并发覆盖与 TOCTOU）。
 	// 重开意味着解决结论失效，必须在同一 CAS 更新里清掉 resolved_at/closed_at：
@@ -1386,6 +1441,15 @@ func (s *TicketWorkflowService) GetTicketWorkflowState(ctx context.Context, tick
 			"error", bpmnErr, "ticket_id", ticketID, "tenant_id", tenantID)
 	} else {
 		state.BpmnProcessState = bpmnState
+		if bpmnState.BpmnStatus == "suspended" {
+			state.CanAccept, state.CanResolve, state.CanClose = false, false, false
+			state.CanApprove, state.CanForward, state.CanWithdraw, state.CanReject = false, false, false, false
+			state.PendingApprovalID = nil
+			state.AvailableActions = []dto.TicketWorkflowAction{}
+			if state.CanCC {
+				state.AvailableActions = append(state.AvailableActions, dto.WorkflowActionCC)
+			}
+		}
 	}
 
 	return state, nil
@@ -1535,13 +1599,13 @@ func (s *TicketWorkflowService) enrichBpmnProcessState(ctx context.Context, tk *
 
 	businessKey := fmt.Sprintf("ticket:%d", tk.ID)
 
-	// 查找关联流程实例（优先 running，其次任意状态）。不存在 → not_started。
+	// 与写入检查一致，按启动时间和主键取最新实例。
 	instance, err := s.client.ProcessInstance.Query().
 		Where(
 			processinstance.BusinessKey(businessKey),
 			processinstance.TenantID(tenantID),
 		).
-		Order(ent.Desc(processinstance.FieldStartTime)).
+		Order(ent.Desc(processinstance.FieldStartTime), ent.Desc(processinstance.FieldID)).
 		First(ctx)
 	if err != nil {
 		if ent.IsNotFound(err) {
@@ -1576,6 +1640,9 @@ func (s *TicketWorkflowService) enrichBpmnProcessState(ctx context.Context, tk *
 		EndedAt:               nullableTimePtr(instance.EndTime),
 	}
 
+	if state.BpmnStatus == "suspended" {
+		state.SuspendedReason = instance.SuspendedReason
+	}
 	// 终态不计算 current/next，仅返回实例元信息。
 	if state.BpmnStatus != "running" && state.BpmnStatus != "suspended" {
 		// 即使是终态，仍拉历史供详情页回溯。
@@ -2545,6 +2612,9 @@ func (s *TicketService) AssignTicketWithWorkflowAdvance(
 
 	updated, err := updater.UpdateWithTxHook(ctx, ticketID, params, tenantID,
 		func(tx *ent.Tx, updatedTicket *repoTicket.Ticket) error {
+			if err := lockTicketProcess(ctx, tx.Client(), tenantID, ticketID); err != nil {
+				return err
+			}
 			// 飞书同步是 best-effort 副作用，入箱失败不回滚主流程（与原实现一致）。
 			if s.sideEffectOutboxEnabled {
 				if _, err := commandbus.EnqueueTx(ctx, tx, commandbus.EnqueueRequest{

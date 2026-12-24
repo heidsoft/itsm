@@ -2,10 +2,13 @@ package service
 
 import (
 	"context"
+	"database/sql"
 	"errors"
 	"fmt"
+	"os"
 	"strconv"
 	"testing"
+	"time"
 
 	"itsm-backend/common"
 	"itsm-backend/dto"
@@ -276,4 +279,114 @@ func TestAcceptTicketDoesNotOverrideClaimedTask(t *testing.T) {
 	unchanged, err := f.client.Ticket.Get(f.ctx, tk.ID)
 	require.NoError(t, err)
 	assert.Equal(t, "new", unchanged.Status, "桥接失败时业务写入必须整体回滚")
+}
+
+func TestTicketSuspensionStopsWorkUntilResume(t *testing.T) {
+	f := newTicketWorkflowAdvanceFixture(t)
+	tk := f.createTicket(t, "TKT-SUSPEND")
+	i := f.startProcess(t, "ticket_advance_e2e", tk.ID)
+	accept := func() error {
+		return f.workflowSvc.AcceptTicket(f.ctx, &dto.AcceptTicketRequest{TicketID: tk.ID}, f.actorID, f.tenantID)
+	}
+	resolve := func() error {
+		return f.workflowSvc.ResolveTicket(f.ctx, &dto.ResolveTicketRequest{TicketID: tk.ID, Resolution: "设备已恢复"}, f.actorID, f.tenantID)
+	}
+	for _, act := range []func() error{accept, resolve} {
+		require.NoError(t, f.engine.SuspendProcess(f.actorCtx, i.ProcessInstanceID, "等待维护窗口"))
+		before := f.client.Ticket.GetX(f.ctx, tk.ID)
+		tasks := f.client.ProcessTask.Query().CountX(f.ctx)
+		records := f.client.TicketWorkflowRecord.Query().CountX(f.ctx)
+		require.ErrorContains(t, act(), "挂起")
+		after := f.client.Ticket.GetX(f.ctx, tk.ID)
+		require.Equal(t, before.String(), after.String())
+		require.Equal(t, tasks, f.client.ProcessTask.Query().CountX(f.ctx))
+		require.Equal(t, records, f.client.TicketWorkflowRecord.Query().CountX(f.ctx))
+		state, err := f.workflowSvc.GetTicketWorkflowStateV2(f.ctx, tk.ID, f.actorID, f.tenantID)
+		require.NoError(t, err)
+		require.False(t, state.CanAccept || state.CanResolve || state.CanApprove)
+		require.NotContains(t, state.AvailableActions, dto.WorkflowActionAccept)
+		require.NotContains(t, state.AvailableActions, dto.WorkflowActionResolve)
+		require.NoError(t, f.engine.ResumeProcess(f.actorCtx, i.ProcessInstanceID))
+		require.NoError(t, act())
+	}
+}
+
+func TestTicketSuspensionTerminalAndInvalidReferences(t *testing.T) {
+	for _, status := range []string{"completed", "terminated", "invalid"} {
+		t.Run(status, func(t *testing.T) {
+			client := newApprovalBridgeTestClient(t, "terminal_"+status)
+			tenantID, actorID := setupBridgeTenantAndActor(t, client, status)
+			tk, approval := createBridgeTestTicketWithApproval(t, client, tenantID, actorID, status)
+			id, taskID := createBridgeProcessFixture(t, client, tenantID, status, fmt.Sprintf("ticket:%d", tk.ID), actorID)
+			ctx := context.Background()
+			require.NoError(t, client.ProcessInstance.UpdateOneID(id).SetStatus(status).Exec(ctx))
+			svc := NewTicketWorkflowService(client, zaptest.NewLogger(t).Sugar())
+			req := &dto.ApproveTicketRequest{TicketID: tk.ID, ApprovalID: approval.ID, Action: "approve"}
+			require.Error(t, svc.ApproveTicket(ctx, req, actorID, tenantID+1))
+			before := client.ProcessTask.GetX(ctx, taskID).String()
+			require.Error(t, svc.ApproveTicket(ctx, req, actorID, tenantID))
+			require.Equal(t, before, client.ProcessTask.GetX(ctx, taskID).String())
+			require.Equal(t, "pending", client.TicketApproval.GetX(ctx, approval.ID).Status)
+			require.Zero(t, client.ProcessApprovalDecision.Query().CountX(ctx))
+		})
+	}
+}
+
+// Hold a real suspension uncommitted. The ticket writer must queue on the
+// instance row, then observe the committed suspension before any business write.
+func TestTicketSuspensionPostgres(t *testing.T) {
+	for _, action := range []string{"accept", "approve"} {
+		t.Run(action, func(t *testing.T) {
+			ctx, client := newCILinkPostgresSchema(t)
+			tenantID, actorID := setupBridgeTenantAndActor(t, client, "race")
+			log := zaptest.NewLogger(t).Sugar()
+			svc := NewTicketWorkflowService(client, log)
+			var tk *ent.Ticket
+			var run func() error
+			var instanceID int
+			if action == "approve" {
+				var approval *ent.TicketApproval
+				tk, approval = createBridgeTestTicketWithApproval(t, client, tenantID, actorID, "race")
+				instanceID, _ = createBridgeProcessFixture(t, client, tenantID, "race", fmt.Sprintf("ticket:%d", tk.ID), actorID)
+				run = func() error {
+					return svc.ApproveTicket(ctx, &dto.ApproveTicketRequest{TicketID: tk.ID, ApprovalID: approval.ID, Action: "approve"}, actorID, tenantID)
+				}
+			} else {
+				f := ticketWorkflowAdvanceFixture{ctx: ctx, client: client, tenantID: tenantID, actorID: actorID}
+				tk = f.createTicket(t, "TKT-RACE")
+				instanceID, _ = createBridgeProcessFixture(t, client, tenantID, "race", fmt.Sprintf("ticket:%d", tk.ID), actorID)
+				run = func() error {
+					return svc.AcceptTicket(ctx, &dto.AcceptTicketRequest{TicketID: tk.ID}, actorID, tenantID)
+				}
+			}
+			require.NoError(t, client.ProcessInstance.UpdateOneID(instanceID).SetCurrentActivityID("Approval_1").Exec(ctx))
+			before := client.Ticket.GetX(ctx, tk.ID)
+			task := client.ProcessTask.Query().OnlyX(ctx)
+			tx, err := client.Tx(ctx)
+			require.NoError(t, err)
+			defer tx.Rollback()
+			actorCtx := context.WithValue(context.WithValue(ctx, bpmn.BPMNTenantIDContextKey, tenantID), bpmn.BPMNUserIDContextKey, actorID)
+			engine := NewCustomProcessEngine(tx.Client(), log).(*CustomProcessEngine)
+			require.NoError(t, engine.SuspendProcess(actorCtx, fmt.Sprint(instanceID), "等待维护"))
+			db, err := sql.Open("postgres", os.Getenv("ITSM_CI_LINK_TEST_DSN"))
+			require.NoError(t, err)
+			defer db.Close()
+			done := make(chan error, 1)
+			go func() { done <- run() }()
+			require.Eventually(t, func() bool {
+				var blocked bool
+				err := db.QueryRowContext(ctx, `SELECT EXISTS(SELECT 1 FROM pg_stat_activity WHERE datname=current_database() AND wait_event_type='Lock' AND query ILIKE '%process_instances%FOR UPDATE%')`).Scan(&blocked)
+				return err == nil && blocked
+			}, 10*time.Second, 25*time.Millisecond)
+			require.NoError(t, tx.Commit())
+			require.ErrorContains(t, <-done, "挂起")
+			require.Equal(t, before.String(), client.Ticket.GetX(ctx, tk.ID).String())
+			require.Equal(t, task.String(), client.ProcessTask.Query().OnlyX(ctx).String())
+			require.Zero(t, client.TicketWorkflowRecord.Query().CountX(ctx))
+			require.Zero(t, client.ProcessApprovalDecision.Query().CountX(ctx))
+			if action == "approve" {
+				require.Equal(t, "pending", client.TicketApproval.Query().OnlyX(ctx).Status)
+			}
+		})
+	}
 }

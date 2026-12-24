@@ -1,0 +1,10 @@
+kind: Fixed
+body: 工单关联流程挂起时暂停接单、解决和审批，详情页展示挂起原因和恢复入口，恢复后可刷新操作。
+time: 2026-12-24T08:12:00+08:00
+custom:
+    Breaking: "false"
+    Domain: ticket
+    ID: cl-20261224-ea4000f1
+    PR: TBD
+    QA: N/A
+    Upgrade: ""
