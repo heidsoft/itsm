@@ -563,7 +563,9 @@ func parseSemver(v string) (int, int, int) {
 // Validation helpers
 
 func validateActivatableBPMNXML(bpmnXML string) error {
-	result, err := NewBPMNLintService().LintBPMNXML([]byte(bpmnXML))
+	lint := NewBPMNLintService()
+	lint.publishing = true
+	result, err := lint.LintBPMNXML([]byte(bpmnXML))
 	if err != nil {
 		// lint 失败通常是 XML 解析错误（调用方输入问题）。本函数的调用面
 		// （Update/Publish/SetActive）直接把返回值交给 RespondError，必须带

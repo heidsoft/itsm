@@ -17,7 +17,8 @@ import (
 //
 // 规则分级：error = 部署后引擎无法正确执行；warning = 可执行但有质量风险。
 type BPMNLintService struct {
-	parser *BPMNParser
+	parser     *BPMNParser
+	publishing bool
 }
 
 // NewBPMNLintService 创建 Lint 服务（与部署服务共用同一 parser 实现）
@@ -297,13 +298,14 @@ func (s *BPMNLintService) lintProcess(process *BPMNProcess, result *dto.BPMNLint
 						display(st.Name, st.ID), st.ServiceTaskType),
 				})
 			} else if st.ServiceTaskType == "generic_task" {
-				// generic_task 的已实现动作由它自己的注册表给出。未实现的 action 在运行期
-				// 会显式拒绝执行（不再伪造成功），但既有内置模板仍有 30 个节点引用未实现
-				// 动作，必须继续可部署，因此这里保持 warning——把「必然失败」显式暴露给
-				// 设计者/运维，而不是让整个模板门禁变红阻断存量部署。
+				// 草稿和历史模板仍能诊断，发布与激活前必须确认执行器已注册。
 				if !bpmnhandler.IsGenericTaskActionImplemented(action) {
+					severity := "warning"
+					if s.publishing {
+						severity = "error"
+					}
 					result.Issues = append(result.Issues, &dto.BPMNLintIssue{
-						Severity: "warning", Category: "tasks",
+						Severity: severity, Category: "tasks",
 						ElementID: st.ID, ElementName: st.Name,
 						Message: fmt.Sprintf("服务任务 %s 的 generic_task 动作 %q 尚未实现：运行时会显式拒绝执行（不会推进流程）；"+
 							"当前已实现动作 [%s]",
