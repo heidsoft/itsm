@@ -29,10 +29,14 @@ func NewBPMNLintService() *BPMNLintService {
 // 不再在 lint 侧另立一份清单（两份清单一旦分叉，lint 就会放行 handler 不支持的动作，
 // 部署后才在运行期落入 default 分支重试 8 次进 dead_letter）。
 //
-// 不在此列的：generic_task（忽略 action，恒返回成功）、approval_task、cc_task、
-// approval_chain_task（走各自的任务语义，不看 action）。
+// generic_task 单独处理：它按 QA-0413 收敛为 action 白名单 + 真实执行器契约，
+// 但动作集注册表独立于 serviceTaskActionCatalog（后者只覆盖六个按 handler 分发
+// 动作的 handler）。因此这里在派生结果上补一个 generic_task，而不是复制整份清单。
+//
+// 不在此列的：approval_task、cc_task、approval_chain_task（走各自的任务语义，
+// 不看 action）。
 var actionRequiringServiceTaskTypes = func() map[string]bool {
-	m := make(map[string]bool)
+	m := map[string]bool{"generic_task": true}
 	for taskType := range bpmnhandler.SupportedServiceTaskActions() {
 		m[taskType] = true
 	}
@@ -292,6 +296,21 @@ func (s *BPMNLintService) lintProcess(process *BPMNProcess, result *dto.BPMNLint
 						"请加 <metaData name=\"action\">动作名</metaData>（或 camunda:inputParameter），否则运行时必然死信",
 						display(st.Name, st.ID), st.ServiceTaskType),
 				})
+			} else if st.ServiceTaskType == "generic_task" {
+				// generic_task 的已实现动作由它自己的注册表给出。未实现的 action 在运行期
+				// 会显式拒绝执行（不再伪造成功），但既有内置模板仍有 30 个节点引用未实现
+				// 动作，必须继续可部署，因此这里保持 warning——把「必然失败」显式暴露给
+				// 设计者/运维，而不是让整个模板门禁变红阻断存量部署。
+				if !bpmnhandler.IsGenericTaskActionImplemented(action) {
+					result.Issues = append(result.Issues, &dto.BPMNLintIssue{
+						Severity: "warning", Category: "tasks",
+						ElementID: st.ID, ElementName: st.Name,
+						Message: fmt.Sprintf("服务任务 %s 的 generic_task 动作 %q 尚未实现：运行时会显式拒绝执行（不会推进流程）；"+
+							"当前已实现动作 [%s]",
+							display(st.Name, st.ID), action,
+							strings.Join(bpmnhandler.SupportedGenericTaskActions(), ", ")),
+					})
+				}
 			} else if allowed, ok := bpmnhandler.SupportedServiceTaskActions()[st.ServiceTaskType]; ok && !containsString(allowed, action) {
 				result.Issues = append(result.Issues, &dto.BPMNLintIssue{
 					Severity: "error", Category: "tasks",
@@ -303,19 +322,6 @@ func (s *BPMNLintService) lintProcess(process *BPMNProcess, result *dto.BPMNLint
 			}
 		}
 
-		// generic_task 的 Execute 忽略 action 且恒返回成功：即使模板声明了
-		// action（如 release_approval_flow_cn 的 staging_deploy），也不会有任何
-		// 业务副作用。这里是 warning 而不是 error（现有内置模板大量使用该形态，
-		// 尚未逐个实现真 handler），但必须让设计者/运维看见「这一步是空转」。
-		if st.ServiceTaskType == "generic_task" && strings.TrimSpace(st.Action) != "" {
-			result.Issues = append(result.Issues, &dto.BPMNLintIssue{
-				Severity: "warning", Category: "tasks",
-				ElementID: st.ID, ElementName: st.Name,
-				Message: fmt.Sprintf("服务任务 %s 使用 generic_task，声明的 action=%q 会被忽略且恒返回成功（不会产生业务副作用）；"+
-					"如需真实执行请改用具体 handler",
-					display(st.Name, st.ID), strings.TrimSpace(st.Action)),
-			})
-		}
 	}
 
 	// --- 规则组 8：审批节点能力可执行性---
