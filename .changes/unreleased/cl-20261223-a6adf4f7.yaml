@@ -1,0 +1,10 @@
+kind: Security
+body: 工单审批写路径钉租户谓词，阻断 TOCTOU 跨租状态篡改：审批通过/驳回四条状态写统一叠加租户谓词与软删过滤，跨租写入返回不存在而不泄漏目标存在性 (QA-0406)。
+time: 2026-12-23T21:54:02.161522+08:00
+custom:
+    Breaking: "false"
+    Domain: security
+    ID: cl-20261223-a6adf4f7
+    PR: '#403'
+    QA: QA-0406
+    Upgrade: ""
