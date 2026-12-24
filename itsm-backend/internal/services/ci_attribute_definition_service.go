@@ -15,6 +15,8 @@ import (
 	"itsm-backend/ent/ciattributedefinition"
 	"itsm-backend/ent/citype"
 
+	"entgo.io/ent/dialect"
+	entsql "entgo.io/ent/dialect/sql"
 	"go.uber.org/zap"
 )
 
@@ -418,8 +420,15 @@ func mergeCITypeAttributeSchema(existing string, definitionNames map[string]stru
 // removedNames 是本次事务内刚被删除的定义名：删除后库里已无该行，必须显式传入，
 // 否则它会被误当成「非定义投影的手工字段」继续留在模板里。
 func syncCITypeAttributeSchemaTx(ctx context.Context, client *ent.Client, ciTypeID, tenantID int, removedNames ...string) error {
+	// 先写单条定义，再锁所属类型，最后单独查询定义集合。READ COMMITTED
+	// 下等待者在下一条语句看到前一事务的提交。NO KEY UPDATE 与插入定义时
+	// 外键检查持有的 KEY SHARE 兼容，避免两个创建事务相互等待锁升级。
 	ciType, err := client.CIType.Query().
-		Where(citype.IDEQ(ciTypeID), citype.TenantIDEQ(tenantID)).
+		Where(citype.IDEQ(ciTypeID), citype.TenantIDEQ(tenantID), func(sel *entsql.Selector) {
+			if sel.Dialect() == dialect.Postgres {
+				sel.For(entsql.LockNoKeyUpdate)
+			}
+		}).
 		Only(ctx)
 	if err != nil {
 		return fmt.Errorf("load CI type for attribute schema sync: %w", err)

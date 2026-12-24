@@ -2,16 +2,24 @@ package service
 
 import (
 	"context"
+	"database/sql"
 	"encoding/json"
 	"fmt"
+	"os"
 	"strings"
 	"testing"
+	"time"
 
 	"itsm-backend/dto"
 	"itsm-backend/ent"
 	"itsm-backend/ent/enttest"
 
+	"entgo.io/ent/dialect"
+	entsql "entgo.io/ent/dialect/sql"
+	_ "github.com/lib/pq"
 	_ "github.com/mattn/go-sqlite3"
+	"github.com/stretchr/testify/assert"
+	"github.com/stretchr/testify/require"
 	"go.uber.org/zap/zaptest"
 )
 
@@ -647,4 +655,116 @@ func TestAttributeDefinitionProjectionKeepsSchemaOnlyFields(t *testing.T) {
 	if len(fields) != 1 || schemaFieldByKey(fields, "service_owner") == nil {
 		t.Fatalf("schema-only field must survive definition deletion: %#v", fields)
 	}
+}
+
+// Run against a dedicated empty PostgreSQL database named itsm_qa414_pg.
+func TestAttributeProjectionPostgres(t *testing.T) {
+	dsn := os.Getenv("ITSM_QA414_DSN")
+	if dsn == "" {
+		t.Skip("set ITSM_QA414_DSN for the PostgreSQL projection gate")
+	}
+	db, err := sql.Open("postgres", dsn)
+	require.NoError(t, err)
+	defer db.Close()
+	ctx, cancel := context.WithTimeout(context.Background(), 60*time.Second)
+	defer cancel()
+	var name, level string
+	require.NoError(t, db.QueryRowContext(ctx, "SELECT current_database(), current_setting('transaction_isolation')").Scan(&name, &level))
+	require.Equal(t, "itsm_qa414_pg", name)
+	require.Equal(t, "read committed", level)
+	client := ent.NewClient(ent.Driver(entsql.OpenDB(dialect.Postgres, db)))
+	defer client.Close()
+	require.NoError(t, client.Schema.Create(ctx))
+	suffix := fmt.Sprintf("qa%d", time.Now().UnixNano())
+	tenant, err := createCMDBTestTenant(ctx, client, suffix, suffix, suffix+".example.org")
+	require.NoError(t, err)
+	other, err := createCMDBTestTenant(ctx, client, suffix+"b", suffix+"b", suffix+"b.example.org")
+	require.NoError(t, err)
+	typ, err := createTestCIType(ctx, client, tenant.ID, suffix)
+	require.NoError(t, err)
+	require.NoError(t, client.CIType.UpdateOne(typ).SetAttributeSchema(`{"fields":[{"key":"manual"},{"key":"seed"}]}`).Exec(ctx))
+	svc := NewCIAttributeDefinitionService(client, zaptest.NewLogger(t).Sugar())
+	create := func(key string, tid int) (*dto.CIAttributeDefinitionResponse, error) {
+		return svc.CreateCIAttributeDefinition(ctx, &dto.CreateCIAttributeDefinitionRequest{CiTypeID: typ.ID, Name: key, DisplayName: key, Type: "string"}, tid)
+	}
+	fields := func() []map[string]interface{} { return readCITypeSchemaFields(t, client, typ.ID) }
+	keys := func(want ...string) {
+		t.Helper()
+		var got []string
+		for _, f := range fields() {
+			got = append(got, f["key"].(string))
+		}
+		assert.Equal(t, append([]string{"manual", "seed"}, want...), got)
+	}
+	// Hold the parent row without blocking FK key-share checks. Release only
+	// after observing each writer queued on a lock, in the requested order.
+	race := func(first, second func() error) {
+		t.Helper()
+		gate, err := db.BeginTx(ctx, nil)
+		require.NoError(t, err)
+		defer gate.Rollback()
+		var id int
+		require.NoError(t, gate.QueryRowContext(ctx, "SELECT id FROM ci_types WHERE id=$1 AND tenant_id=$2 FOR NO KEY UPDATE", typ.ID, tenant.ID).Scan(&id))
+		done := make(chan error, 2)
+		for i, write := range []func() error{first, second} {
+			go func() { done <- write() }()
+			require.Eventually(t, func() bool {
+				var n int
+				err := db.QueryRowContext(ctx, `SELECT count(*) FROM pg_stat_activity WHERE datname=current_database() AND wait_event_type='Lock' AND query LIKE '%ci_types%' AND cardinality(pg_blocking_pids(pid))>0`).Scan(&n)
+				return err == nil && n == i+1
+			}, 5*time.Second, 10*time.Millisecond)
+		}
+		require.NoError(t, gate.Commit())
+		require.NoError(t, <-done)
+		require.NoError(t, <-done)
+	}
+	a, err := create("alpha", tenant.ID)
+	require.NoError(t, err)
+	keys("alpha")
+	enabled := false
+	toggle := func(tid int) error {
+		_, err := svc.UpdateCIAttributeDefinition(ctx, a.ID, tid, &dto.UpdateCIAttributeDefinitionRequest{IsActive: &enabled})
+		return err
+	}
+	_, err = create("foreign", other.ID)
+	require.Error(t, err)
+	require.Error(t, toggle(other.ID))
+	require.Error(t, svc.DeleteCIAttributeDefinition(ctx, a.ID, other.ID))
+	keys("alpha")
+	require.NoError(t, toggle(tenant.ID))
+	keys()
+	enabled = true
+	require.NoError(t, toggle(tenant.ID))
+	keys("alpha")
+	// Freeze this fixture's projection so all three writes must roll back.
+	constraint := fmt.Sprintf("qa414_%d", typ.ID)
+	_, err = db.ExecContext(ctx, fmt.Sprintf(`ALTER TABLE ci_types ADD CONSTRAINT %s CHECK (id <> %d OR
+ (attribute_schema LIKE '%%alpha%%' AND attribute_schema NOT LIKE '%%rollback_key%%'))`, constraint, typ.ID))
+	require.NoError(t, err)
+	_, err = create("rollback_key", tenant.ID)
+	require.ErrorContains(t, err, constraint)
+	enabled = false
+	require.ErrorContains(t, toggle(tenant.ID), constraint)
+	require.ErrorContains(t, svc.DeleteCIAttributeDefinition(ctx, a.ID, tenant.ID), constraint)
+	_, err = db.ExecContext(ctx, "ALTER TABLE ci_types DROP CONSTRAINT "+constraint)
+	require.NoError(t, err)
+	var count int
+	require.NoError(t, db.QueryRowContext(ctx, "SELECT count(*) FROM ci_attribute_definitions WHERE ci_type_id=$1 AND tenant_id=$2", typ.ID, tenant.ID).Scan(&count))
+	require.Equal(t, 1, count)
+	saved, err := svc.GetCIAttributeDefinitionByID(ctx, a.ID, tenant.ID)
+	require.NoError(t, err)
+	require.NotNil(t, saved)
+	require.True(t, saved.IsActive)
+	keys("alpha")
+	b, err := create("beta", tenant.ID)
+	require.NoError(t, err)
+	label := "changed"
+	race(func() error { return svc.DeleteCIAttributeDefinition(ctx, b.ID, tenant.ID) }, func() error {
+		_, err := svc.UpdateCIAttributeDefinition(ctx, a.ID, tenant.ID, &dto.UpdateCIAttributeDefinitionRequest{DisplayName: &label})
+		return err
+	})
+	keys("alpha")
+	require.Equal(t, label, schemaFieldByKey(fields(), "alpha")["label"])
+	race(func() error { _, err := create("delta", tenant.ID); return err }, func() error { _, err := create("gamma", tenant.ID); return err })
+	keys("alpha", "delta", "gamma")
 }
