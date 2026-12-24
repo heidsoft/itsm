@@ -4,6 +4,8 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
+
+	bpmnhandler "itsm-backend/service/bpmn"
 )
 
 // 本文件守护「serviceTask 的 action 从 BPMN 定义走到 handler」这条链路。
@@ -77,6 +79,19 @@ func TestServiceTaskAction_ParsedFromBuiltinTemplates(t *testing.T) {
 				if !strings.Contains(text, "name=\"action\">"+st.Action+"<") {
 					t.Errorf("%s: serviceTask %s 的 action=%q 在模板中找不到对应声明（解析串位）",
 						name, st.ID, st.Action)
+				}
+				// action 必须属于该 handler 的实际支持集，否则运行期必落 default 死信
+				allowed := bpmnhandler.SupportedServiceTaskActions()[st.ServiceTaskType]
+				actionSupported := false
+				for _, a := range allowed {
+					if a == st.Action {
+						actionSupported = true
+						break
+					}
+				}
+				if !actionSupported {
+					t.Errorf("%s: serviceTask %s（%s）handler=%s 不支持 action=%q（可选值 [%s]）",
+						name, st.ID, st.Name, st.ServiceTaskType, st.Action, strings.Join(allowed, ", "))
 				}
 			}
 		}
@@ -198,6 +213,101 @@ func TestBPMNLint_ServiceTaskMissingActionIsError(t *testing.T) {
 		if issue.Category == "tasks" && issue.Severity == "error" && issue.ElementID == "ST1" {
 			t.Errorf("generic_task 不依赖 action，不应报 error: %s", issue.Message)
 		}
+	}
+}
+
+// TestBPMNLint_ServiceTaskUnsupportedActionIsError 验证部署期门禁：
+// 声明了 action 但 handler 不支持（如旧版内置模板 incident_task/auto_assign）必须是 error。
+func TestBPMNLint_ServiceTaskUnsupportedActionIsError(t *testing.T) {
+	makeXML := func(handlerType, action string) string {
+		return `<?xml version="1.0" encoding="UTF-8"?>
+<bpmn:definitions xmlns:bpmn="http://www.omg.org/spec/BPMN/20100524/MODEL"
+                  targetNamespace="http://test">
+  <bpmn:process id="p_action_unsupported" name="不支持action" isExecutable="true">
+    <bpmn:startEvent id="S1"/>
+    <bpmn:serviceTask id="ST1" name="动作校验" implementation="##WebService">
+      <bpmn:extensionElements>
+        <bpmn:metaData name="service_task_type">` + handlerType + `</bpmn:metaData>
+        <bpmn:metaData name="action">` + action + `</bpmn:metaData>
+      </bpmn:extensionElements>
+    </bpmn:serviceTask>
+    <bpmn:endEvent id="E1"/>
+    <bpmn:sequenceFlow id="F1" sourceRef="S1" targetRef="ST1"/>
+    <bpmn:sequenceFlow id="F2" sourceRef="ST1" targetRef="E1"/>
+  </bpmn:process>
+</bpmn:definitions>`
+	}
+
+	svc := NewBPMNLintService()
+	cases := []struct {
+		name        string
+		handlerType string
+		action      string
+		wantError   bool
+	}{
+		{"incident 不支持 auto_assign", "incident_task", "auto_assign", true},
+		{"ticket 不支持 auto_assign", "ticket_task", "auto_assign", true},
+		{"ticket 不支持 sla_warning", "ticket_task", "sla_warning", true},
+		{"incident 支持 assign_incident", "incident_task", "assign_incident", false},
+		{"ticket 支持 notify_handler", "ticket_task", "notify_handler", false},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			result, err := svc.LintBPMNXML([]byte(makeXML(tc.handlerType, tc.action)))
+			if err != nil {
+				t.Fatalf("解析失败: %v", err)
+			}
+			found := false
+			for _, issue := range result.Issues {
+				if issue.Category == "tasks" && issue.Severity == "error" && issue.ElementID == "ST1" {
+					found = true
+					break
+				}
+			}
+			if found != tc.wantError {
+				t.Fatalf("wantError=%v，实际 issues: %+v", tc.wantError, result.Issues)
+			}
+		})
+	}
+}
+
+// TestBPMNLint_GenericTaskWithActionWarns 验证 generic_task 声明的 action 会被忽略
+// 这一事实在部署期可见（warning 而非 error：内置模板仍有大量 generic_task 待接真 handler）。
+func TestBPMNLint_GenericTaskWithActionWarns(t *testing.T) {
+	xml := `<?xml version="1.0" encoding="UTF-8"?>
+<bpmn:definitions xmlns:bpmn="http://www.omg.org/spec/BPMN/20100524/MODEL"
+                  targetNamespace="http://test">
+  <bpmn:process id="p_generic" name="通用任务" isExecutable="true">
+    <bpmn:startEvent id="S1"/>
+    <bpmn:serviceTask id="ST1" name="部署" implementation="##WebService">
+      <bpmn:extensionElements>
+        <bpmn:metaData name="service_task_type">generic_task</bpmn:metaData>
+        <bpmn:metaData name="action">staging_deploy</bpmn:metaData>
+      </bpmn:extensionElements>
+    </bpmn:serviceTask>
+    <bpmn:endEvent id="E1"/>
+    <bpmn:sequenceFlow id="F1" sourceRef="S1" targetRef="ST1"/>
+    <bpmn:sequenceFlow id="F2" sourceRef="ST1" targetRef="E1"/>
+  </bpmn:process>
+</bpmn:definitions>`
+
+	svc := NewBPMNLintService()
+	result, err := svc.LintBPMNXML([]byte(xml))
+	if err != nil {
+		t.Fatalf("解析失败: %v", err)
+	}
+	if result.HasErrors {
+		t.Fatalf("generic_task 不应报 error（历史模板兼容），issues=%+v", result.Issues)
+	}
+	found := false
+	for _, issue := range result.Issues {
+		if issue.Category == "tasks" && issue.Severity == "warning" && issue.ElementID == "ST1" {
+			found = true
+			break
+		}
+	}
+	if !found {
+		t.Fatalf("generic_task 声明 action 时应产生 tasks warning，实际 issues=%+v", result.Issues)
 	}
 }
 

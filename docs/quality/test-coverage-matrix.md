@@ -242,3 +242,19 @@
 | 文档/产品门禁 | `DOCS_GATE_ARGS=--strict make docs-gate`、`bash scripts/parallel/gate-at-head.sh` | 见执行记录 |
 | CI 接线 | `.github/workflows/pg-integration-guard.yml` | 新增 `ITSM_QA0386_CONFIG_DSN` / `itsm_init_test_config_inherit` / `go test ./integration/ -run 'TestQA0386_'` 并纳入 SKIP 统计 |
 | Playwright E2E / 部署 | — | NOT_RUN（无部署授权与前端变更，不伪造 E2E） |
+
+## r183 / r165 执行记录（QA-0412 内置 BPMN 模板 service task 动作失配与 lint 放行修复）
+
+> 隔离树 `/private/tmp/itsm-r165-commercial-audit`，分支 `fix/v8.5-r165-commercial-audit`，基线 `origin/main@9961890a6`；零 schema / 迁移 / 路由 / 权限码 / API 契约 / 前端变更。
+
+| 判据 | 命令/口径 | 结果 |
+|:---|:---|:---:|
+| 内置模板门禁（修复后） | `go test ./internal/services -run '^TestBuiltinTemplates_Gate$' -count=1 -v` | PASS（21 个模板，0 error） |
+| 未知动作 lint 判别 | `TestBPMNLint_ServiceTaskUnsupportedActionIsError`（3 组非法 action） + 反向中和 `!containsString(allowed, action)` | 修复后 PASS；中和后精确 FAIL 3/3，逐字恢复后 PASS |
+| generic_task 空转告警 | `TestBPMNLint_GenericTaskWithActionWarns` | PASS |
+| handler 未知动作 | `TestNotificationHandler_UnknownAction` / `TestWebhookHandler_UnknownAction` / `TestServiceTaskActionCatalog_MatchesHandlers` | PASS |
+| 派单网关输出 | `TestTicketServiceTaskHandler_AssignTicket`（反向中和移除 `OutputVars` 精确 FAIL 2 子例后恢复） | PASS |
+| 通知默认文案 | `TestTicketNotify_DefaultContentWhenOmitted` | PASS |
+| 包级回归 | `go test ./service/bpmn/ ./internal/services/ ./internal/layering/ -count=1` | PASS（5.525s / 95.870s / 3.656s） |
+| 静态门禁 | `go vet ./service/bpmn/ ./internal/services/ ./internal/layering/`、`go build ./...`、`git diff --check` | PASS |
+| 真实 PG / Playwright E2E / 部署 | — | NOT_RUN（无 DSN 与部署授权，如实标注） |

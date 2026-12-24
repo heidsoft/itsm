@@ -260,6 +260,9 @@ func (h *TicketServiceTaskHandler) notifyRequester(ctx context.Context, task *en
 	if ticketEntity.RequesterID <= 0 {
 		return h.notifyFailure(fmt.Errorf("工单 %d 未关联请求人", ticketID), "notify_requester", ticketID)
 	}
+	if strings.TrimSpace(content) == "" {
+		content = fmt.Sprintf("您的工单 %s (#%s) 有新进展", ticketEntity.Title, ticketEntity.TicketNumber)
+	}
 
 	enqueued, err := h.notifyTicketRecipients(ctx, task, variables, ticketEntity,
 		[]int{ticketEntity.RequesterID}, channel, notificationType, content, "notify_requester")
@@ -302,6 +305,9 @@ func (h *TicketServiceTaskHandler) notifyHandler(ctx context.Context, task *ent.
 
 	if ticketEntity.AssigneeID <= 0 {
 		return h.notifyFailure(fmt.Errorf("工单 %d 未分配处理人", ticketID), "notify_handler", ticketID)
+	}
+	if strings.TrimSpace(content) == "" {
+		content = fmt.Sprintf("您有一个待处理工单：%s (#%s)", ticketEntity.Title, ticketEntity.TicketNumber)
 	}
 
 	enqueued, err := h.notifyTicketRecipients(ctx, task, variables, ticketEntity,
@@ -433,6 +439,11 @@ func (h *TicketServiceTaskHandler) assignTicket(ctx context.Context, task *ent.P
 	return &dto.ServiceTaskResult{
 		Success: true,
 		Message: fmt.Sprintf("工单 %d 已分配给用户 %d", ticketID, assigneeID),
+		// 内置 ticket_assignment_flow 的 Gateway_AssignResult 依据该变量路由；
+		// 成功时显式写入，避免网关因变量缺失而悬挂到手动分配分支。
+		OutputVars: map[string]interface{}{
+			"assign_success": true,
+		},
 	}, nil
 }
 
