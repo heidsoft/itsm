@@ -13,7 +13,7 @@
  *
  * - not_started：工单存在但尚未关联任何运行中的 BPMN 流程实例（降级 UI）。
  * - running：流程进行中；currentActivity* 有值。
- * - suspended：流程被挂起（暂未触发生产路径）。
+ * - suspended：流程被挂起。
  * - completed / terminated：终态；currentActivity* 省略，nextActivities 为空。
  */
 export type BpmnStatus =
@@ -96,13 +96,14 @@ export interface BpmnHistoryItem {
  * - 'not_started' → 显示降级 Alert
  * - 'running'     → 渲染 current / next / history 三段
  * - 'completed' / 'terminated' → 显示终态 Tag，仅展示 history
- * - 'suspended'   → 保留扩展（暂未在生产触发）
+ * - 'suspended'   → 已挂起，展示原因
  */
 export interface BpmnProcessState {
   processInstanceId: string;
   processDefinitionKey: string;
   processDefinitionName: string;
   bpmnStatus: BpmnStatus;
+  suspendedReason?: string;
   currentActivityId?: string;
   currentActivityName?: string;
   currentActivityType?: BpmnActivityType;

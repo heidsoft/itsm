@@ -244,3 +244,16 @@ describe('TicketDetail 流程动作门控', () => {
     );
   });
 });
+
+it('挂起时显示原因，刷新后按服务端动作恢复接单', async () => {
+  mockTryGetWorkflowState.mockResolvedValueOnce({
+    ticketId: 17,
+    availableActions: [],
+    bpmnProcessState: { bpmnStatus: 'suspended', suspendedReason: '等待维护窗口' },
+  });
+  await renderDetail(['accept']);
+  expect(await screen.findByText(/等待维护窗口/)).toBeInTheDocument();
+  expect(screen.queryByRole('button', { name: /接\s*单/ })).toBeNull();
+  fireEvent.click(screen.getByRole('button', { name: '刷新流程状态' }));
+  expect(await screen.findByRole('button', { name: /接\s*单/ })).toBeInTheDocument();
+});

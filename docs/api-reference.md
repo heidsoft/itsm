@@ -601,7 +601,7 @@ Content-Type: application/json
 
 ### 工单流转操作
 
-`GET /tickets/{id}/workflow/state` 和 `GET /tickets/{id}/workflow/state-v2` 需要 `ticket:read`。仅当本人是当前级别的待审人且非申请人时，响应的 `data` 才包含整数 `pendingApprovalId`。同级有多条本人待审记录时返回 ID 最小的一条。操作前还须检查 `availableActions` 和 `ticket:approve` 权限。
+`GET /tickets/{id}/workflow/state` 和 `GET /tickets/{id}/workflow/state-v2` 需要 `ticket:read`。仅当本人是当前级别的待审人且非申请人时，响应的 `data` 才包含整数 `pendingApprovalId`。同级有多条本人待审记录时返回 ID 最小的一条。操作前还须检查 `availableActions` 和 `ticket:approve` 权限。关联流程挂起时，`bpmnProcessState.bpmnStatus` 为 `suspended`，可选字段 `suspendedReason` 表示原因。此时暂停流转和审批，写入返回 HTTP 409（4090）。恢复后重新读取可用动作。
 
 通过或驳回当前审批均可提交到 `POST /tickets/workflow/approve`，请求体包含 `ticketId`、`approvalId`（取自 `pendingApprovalId`）、`action`（`approve` 或 `reject`）和 `comment`。工单已驳回、关闭或取消，前级仍在待审，或并发写入时记录已变更，返回 HTTP 409。客户端应刷新状态，禁止通过直接修改工单状态替代审批。
 

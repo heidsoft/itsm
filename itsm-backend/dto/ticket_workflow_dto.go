@@ -115,6 +115,7 @@ type TicketWorkflowState struct {
 //   - nextActivities 由 outgoing sequence flows 解析得到，对网关节点按 isGateway=true 标记。
 //   - history 按 BPMN 引擎 process_tasks 排序输出，包含人/服务节点的实际处理结果。
 type BpmnProcessState struct {
+	SuspendedReason       string             `json:"suspendedReason,omitempty"`
 	ProcessInstanceID     string             `json:"processInstanceId"`
 	ProcessDefinitionKey  string             `json:"processDefinitionKey"`
 	ProcessDefinitionName string             `json:"processDefinitionName"`

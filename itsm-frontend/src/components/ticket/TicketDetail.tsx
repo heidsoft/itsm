@@ -1013,6 +1013,30 @@ const TicketDetail: React.FC<{ id?: string }> = ({ id: propId }) => {
             </Card>
           )}
 
+          {workflowState?.bpmnProcessState?.bpmnStatus === 'suspended' && (
+            <Alert
+              type="warning"
+              showIcon
+              title="关联流程已挂起"
+              description={
+                <Space orientation="vertical">
+                  <span>{workflowState.bpmnProcessState.suspendedReason || '未填写挂起原因'}</span>
+                  {hasPermission(PERM.bpmn.write) ? (
+                    <Link href="/workflow/instances">
+                      前往流程实例管理恢复流程（{workflowState.bpmnProcessState.processInstanceId}）
+                    </Link>
+                  ) : (
+                    <span>请联系流程管理员恢复流程。</span>
+                  )}
+                </Space>
+              }
+              action={
+                <Button size="small" onClick={() => setWorkflowActionSeq(value => value + 1)}>
+                  刷新流程状态
+                </Button>
+              }
+            />
+          )}
           {workflowState === null && !isTicketFinal &&
             (canAcceptTicket || canResolveTicket || canCloseTicket || hasPermission(PERM.ticket.approve)) && (
               <Alert

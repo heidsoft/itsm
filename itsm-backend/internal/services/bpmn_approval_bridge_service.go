@@ -1,15 +1,19 @@
 package service
 
 import (
+	"bytes"
 	"context"
 	"fmt"
 	"strconv"
 	"strings"
+	"time"
 
 	"itsm-backend/common"
 	"itsm-backend/ent"
+	"itsm-backend/ent/processdefinition"
 	"itsm-backend/ent/processinstance"
 	"itsm-backend/ent/processtask"
+	"itsm-backend/internal/bpmntemplates"
 	"itsm-backend/service/bpmn"
 
 	"go.uber.org/zap"
@@ -332,6 +336,65 @@ func (b *BPMNApprovalBridge) AdvanceBusinessWorkflowWithClient(ctx context.Conte
 	return b.advanceBusinessWorkflow(ctx, txc, tenantID, actorUserID, businessType, businessID, variables, maxSteps, true)
 }
 
+// claimBuiltinWork 只认领内置模板中由业务操作直接完成的前置作业。
+// 对比实例绑定版本的 XML，避免仅凭节点名把自定义审批视作作业。
+// 业务域已经校验操作人权限，认领后引擎仍按任务归属执行常规鉴权。
+func claimBuiltinWork(ctx context.Context, client *ent.Client, task *ent.ProcessTask, domain string, tenantID, actorID int) error {
+	if actorID <= 0 || task.Status != "created" || task.Assignee != "" || task.CandidateUsers != "" || task.CandidateGroups != "" ||
+		task.TaskVariables["assignmentReason"] != "requester_self_assignment_filtered" || task.TaskVariables["assignmentSource"] != "none" || task.TaskVariables["taskPurpose"] != "" {
+		return nil
+	}
+	var key string
+	switch domain {
+	case "problem":
+		switch task.TaskDefinitionKey {
+		case "Activity_Record", "Activity_Classify", "Activity_Investigate":
+			key = "problem_management_flow"
+		default:
+			return nil
+		}
+	case "change":
+		if task.TaskDefinitionKey != "Activity_Assessment" {
+			return nil
+		}
+		key = "change_normal_flow"
+	default:
+		return nil
+	}
+	if task.ProcessDefinitionKey != key {
+		return nil
+	}
+	inst, err := client.ProcessInstance.Query().Where(processinstance.ID(task.ProcessInstanceID), processinstance.TenantID(tenantID), processinstance.Status("running"), processinstance.CurrentActivityID(task.TaskDefinitionKey)).Only(ctx)
+	if err != nil {
+		return fmt.Errorf("核对流程当前节点失败: %w", err)
+	}
+	def, err := client.ProcessDefinition.Query().Where(processdefinition.ID(inst.ProcessDefinitionID), processdefinition.TenantID(tenantID), processdefinition.Key(key)).Only(ctx)
+	if err != nil {
+		return fmt.Errorf("核对作业流程定义失败: %w", err)
+	}
+	xml, err := bpmntemplates.FS().ReadFile("bpmn/" + key + ".bpmn")
+	if err != nil {
+		return err
+	}
+	if !bytes.Equal(def.BpmnXML, xml) {
+		return nil
+	}
+	task.TaskVariables["assignmentSource"] = "business_action"
+	task.TaskVariables["assignmentState"] = "assigned"
+	delete(task.TaskVariables, "assignmentReason")
+	n, err := client.ProcessTask.Update().Where(processtask.ID(task.ID), processtask.TenantID(tenantID),
+		processtask.Status("created"), processtask.UpdatedAt(task.UpdatedAt),
+		processtask.Or(processtask.AssigneeIsNil(), processtask.Assignee(""))).
+		SetAssignee(strconv.Itoa(actorID)).SetAssignedTime(time.Now()).SetTaskVariables(task.TaskVariables).Save(ctx)
+	if err != nil {
+		return fmt.Errorf("认领业务作业失败: %w", err)
+	}
+	if n != 1 {
+		return common.NewBusinessError(common.ConflictCode, "作业已变化，请刷新后重试", "")
+	}
+	return nil
+}
+
 func (b *BPMNApprovalBridge) advanceBusinessWorkflow(ctx context.Context, client *ent.Client, tenantID, actorUserID int, businessType string, businessID int, variables map[string]interface{}, maxSteps int, reuseTransaction bool) (bool, error) {
 	if tenantID <= 0 || businessID <= 0 || maxSteps <= 0 {
 		return false, nil
@@ -348,6 +411,11 @@ func (b *BPMNApprovalBridge) advanceBusinessWorkflow(ctx context.Context, client
 		}
 		task := lookup.task
 
+		if reuseTransaction {
+			if err := claimBuiltinWork(ctx, client, task, businessType, tenantID, actorUserID); err != nil {
+				return handled, err
+			}
+		}
 		workflowCtx := context.WithValue(ctx, bpmn.BPMNTenantIDContextKey, tenantID)
 		workflowCtx = context.WithValue(workflowCtx, bpmn.BPMNUserIDContextKey, actorUserID)
 		// 作业节点同样可能因「triggered_by 回落」被认领给创建人；推进作业不是审批签名，

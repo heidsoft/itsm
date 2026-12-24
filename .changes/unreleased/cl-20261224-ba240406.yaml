@@ -1,0 +1,10 @@
+kind: Fixed
+body: 修复内置问题调查、解决、关闭及普通变更提交在后台起流后因前置作业无人认领而被拒绝的问题，保留已指派任务与审批节点的归属校验。
+time: 2026-12-24T08:17:00+08:00
+custom:
+    Breaking: "false"
+    Domain: workflow
+    ID: cl-20261224-ba240406
+    PR: TBD
+    QA: N/A
+    Upgrade: ""
