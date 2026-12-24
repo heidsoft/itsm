@@ -387,19 +387,30 @@ func problemWorkflowRequest(ctx context.Context, c *ent.Client, logger *zap.Suga
 		return nil, err
 	}
 	const key = "problem_management_flow"
-	if route.ProcessDefinitionKey != key || route.ApprovalChainID != "" || route.ProcessDefinitionVersion != "1.0.0" || len(route.Overrides) != 1 {
+	if route.ProcessDefinitionKey != key || route.ApprovalChainID != "" {
 		return req, nil
 	}
 	binding, err := c.ProcessBinding.Query().Where(processbinding.TenantID(item.TenantID), processbinding.ID(route.MatchedRuleID)).Only(ctx)
 	if err != nil {
 		return nil, err
 	}
-	if binding.IsDefault || binding.Priority != 10 || binding.ProcessVersion != 1 || binding.Category != "" || binding.BusinessSubType != "" || binding.Scenario != "" || binding.TeamID != 0 || binding.DepartmentID != 0 || len(binding.Conditions) > 0 || binding.SLAPolicyID != "" {
+	// 清单初始化使用默认优先级，不写版本覆盖。服务启动会按版本创建绑定，
+	// 再次初始化时还会清除原绑定的 is_default，不能用该标志识别审批要求。
+	manifest := binding.Priority == 0 && len(binding.Overrides) == 0
+	bootstrap := binding.Priority == 10 && len(binding.Overrides) == 1 && route.ProcessDefinitionVersion == "1.0.0"
+	if (!manifest && !bootstrap) || binding.ProcessVersion != 1 || binding.Category != "" ||
+		binding.BusinessSubType != "" || binding.Scenario != "" || binding.TeamID != 0 ||
+		binding.DepartmentID != 0 || len(binding.Conditions) > 0 || binding.SLAPolicyID != "" {
 		return req, nil
 	}
-	def, err := c.ProcessDefinition.Query().Where(processdefinition.TenantID(item.TenantID), processdefinition.Key(key), processdefinition.Version(route.ProcessDefinitionVersion), processdefinition.IsLatest(true), processdefinition.IsActive(true)).Only(ctx)
+	def, err := c.ProcessDefinition.Query().Where(
+		processdefinition.TenantID(item.TenantID), processdefinition.Key(key),
+		processdefinition.IsLatest(true), processdefinition.IsActive(true)).Only(ctx)
 	if err != nil {
 		return nil, err
+	}
+	if def.Version != "1.0.0" {
+		return req, nil
 	}
 	original, err := bpmnTemplates.ReadFile("bpmn/" + key + ".bpmn")
 	if err != nil {

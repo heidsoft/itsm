@@ -12,6 +12,7 @@ import (
 	"itsm-backend/ent/enttest"
 	"itsm-backend/ent/processtask"
 	"itsm-backend/internal/bpmntemplates"
+	"itsm-backend/migration"
 
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
@@ -500,8 +501,23 @@ func TestOrdinaryProblemWorker(t *testing.T) {
 	require.NoError(t, err)
 	def := c.ProcessDefinition.Query().OnlyX(ctx)
 	c.ProcessDefinition.UpdateOne(def).SetBpmnXML(xml).SetVersion("1.0.0").SetIsActive(true).SetIsLatest(true).ExecX(ctx)
-	binding := c.ProcessBinding.Create().SetTenantID(tid).SetBusinessType("problem").SetProcessDefinitionKey(key).
-		SetIsActive(true).SetIsDefault(false).SetPriority(10).SetProcessVersion(1).SetOverrides(map[string]interface{}{"processDefinitionVersion": "1.0.0"}).SaveX(ctx)
+	// Ent 测试库不包含生产迁移的部分唯一索引，补齐后才能验证重复初始化。
+	tx, err := c.Tx(ctx)
+	require.NoError(t, err)
+	_, err = tx.ExecContext(ctx, migration.GetMigrationSQL("013_enforce_active_process_binding_route_key"))
+	require.NoError(t, err)
+	require.NoError(t, tx.Commit())
+	bindings := NewProcessBindingService(c)
+	require.NoError(t, bindings.InitDefaultBindings(ctx, tid))
+	binding := c.ProcessBinding.Query().OnlyX(ctx)
+	require.True(t, binding.IsDefault)
+	require.NoError(t, h.Handle(ctx, cmd))
+	require.Empty(t, trigger.reqs, "首次启动的默认问题绑定不能触发审批模板")
+	require.NoError(t, bindings.InitDefaultBindings(ctx, tid))
+	require.False(t, c.ProcessBinding.Query().OnlyX(ctx).IsDefault)
+	require.NoError(t, h.Handle(ctx, cmd))
+	require.Empty(t, trigger.reqs)
+	c.ProcessBinding.UpdateOne(binding).SetPriority(0).SetOverrides(map[string]interface{}{}).ExecX(ctx)
 	require.NoError(t, h.Handle(ctx, cmd))
 	require.Empty(t, trigger.reqs)
 	c.ProcessBinding.UpdateOne(binding).SetApprovalChainID("explicit").ExecX(ctx)
