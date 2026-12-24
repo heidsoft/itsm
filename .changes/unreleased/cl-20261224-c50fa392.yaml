@@ -1,0 +1,10 @@
+kind: Fixed
+body: 我的待办按 username 形式 assignee 命中：BPMN 静态 assignee 写用户名时，列表层与执行层语义对齐，审批人可见并可完成自己的待办；负责人显示名按当前租户解析，不泄漏他租同名用户
+time: 2026-12-24T09:34:34.044871+08:00
+custom:
+    Breaking: "false"
+    Domain: workflow
+    ID: cl-20261224-c50fa392
+    PR: TBD
+    QA: N/A
+    Upgrade: ""

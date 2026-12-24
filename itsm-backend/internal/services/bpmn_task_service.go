@@ -270,6 +270,25 @@ func (s *bpmnTaskService) ListUserTasks(ctx context.Context, req *ListUserTasksR
 			username := strings.TrimSpace(u.Username)
 			if username != "" && username != userIDStr {
 				orPreds = append(orPreds, csvTokenEQ(processtask.FieldCandidateUsers, username))
+				// assignee 同样可能存 username：BPMN 静态 assignee 在设计器里写
+				// 用户名（r150 场景A 实测 assignee="r150_approver"），执行层
+				// authorizeTaskActorWithClient 的 matches() 放行 username，列表却
+				// 只按数字 ID 匹配 → 审批人执行得了却永远看不到自己的待办。
+				//
+				// 跨租户口径与执行层 usernameUsable 对齐：任务租户内存在同名用户
+				// 时按歧义跳过，防止 MSP 委托操作人列到别人的任务。
+				if u.TenantID == tenantID {
+					orPreds = append(orPreds, processtask.Assignee(username))
+				} else {
+					collision, cErr := s.client.User.Query().
+						Where(user.TenantIDEQ(tenantID), user.UsernameEQ(username)).
+						Exist(ctx)
+					if cErr == nil && !collision {
+						orPreds = append(orPreds, processtask.Assignee(username))
+					} else if cErr != nil {
+						s.logger.Warnw("校验 assignee 用户名歧义失败，跳过用户名匹配", "error", cErr, "userID", req.UserID)
+					}
+				}
 			}
 			email := strings.TrimSpace(u.Email)
 			if email != "" && email != userIDStr && email != username {
@@ -371,10 +390,20 @@ func (s *bpmnTaskService) ListUserTaskViews(ctx context.Context, req *ListUserTa
 	// 显示「1」这类裸 ID。这里一次性按去重后的 ID 查用户，避免 N+1。
 	assigneeIDs := make([]int, 0, len(responses))
 	seenAssignee := make(map[int]bool, len(responses))
+	// 非数字 assignee 是 BPMN 静态 username 写法（assignee="zhangsan"），同样
+	// 要解析显示名，否则审批中心「负责人」列空白（与列表匹配修复同源）。
+	assigneeNames := make([]string, 0, len(responses))
+	seenAssigneeName := make(map[string]bool, len(responses))
 	for _, resp := range responses {
-		if id, err := strconv.Atoi(strings.TrimSpace(resp.Assignee)); err == nil && id > 0 && !seenAssignee[id] {
+		raw := strings.TrimSpace(resp.Assignee)
+		if id, err := strconv.Atoi(raw); err == nil && id > 0 && !seenAssignee[id] {
 			seenAssignee[id] = true
 			assigneeIDs = append(assigneeIDs, id)
+			continue
+		}
+		if raw != "" && raw != "0" && !seenAssigneeName[raw] {
+			seenAssigneeName[raw] = true
+			assigneeNames = append(assigneeNames, raw)
 		}
 	}
 	if len(assigneeIDs) > 0 {
@@ -400,6 +429,31 @@ func (s *bpmnTaskService) ListUserTaskViews(ctx context.Context, req *ListUserTa
 		for _, resp := range responses {
 			if id, err := strconv.Atoi(strings.TrimSpace(resp.Assignee)); err == nil {
 				resp.AssigneeName = nameByID[id]
+			}
+		}
+	}
+	if len(assigneeNames) > 0 {
+		// username 形式按当前租户解析：username 只在租户内唯一，跨租户同名
+		// 不能顶替显示（与执行层 usernameUsable 的歧义口径一致）。
+		users, err := s.client.User.Query().
+			Where(user.TenantIDEQ(req.TenantID), user.UsernameIn(assigneeNames...)).
+			Select(user.FieldID, user.FieldName, user.FieldUsername).
+			All(ctx)
+		if err != nil {
+			return nil, 0, fmt.Errorf("加载任务负责人失败: %w", err)
+		}
+		nameByUsername := make(map[string]string, len(users))
+		for _, u := range users {
+			if u.Name != "" {
+				nameByUsername[u.Username] = u.Name
+			} else {
+				nameByUsername[u.Username] = u.Username
+			}
+		}
+		for _, resp := range responses {
+			raw := strings.TrimSpace(resp.Assignee)
+			if _, err := strconv.Atoi(raw); err != nil && resp.AssigneeName == "" {
+				resp.AssigneeName = nameByUsername[raw]
 			}
 		}
 	}
