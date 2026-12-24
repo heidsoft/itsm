@@ -11,6 +11,7 @@ import (
 	"itsm-backend/ent"
 	"itsm-backend/ent/enttest"
 	"itsm-backend/ent/processtask"
+	"itsm-backend/internal/bpmntemplates"
 
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
@@ -355,4 +356,44 @@ func TestBPMNApprovalBridge_DelegateUnauthorizedActorFailsClosed(t *testing.T) {
 	require.NoError(t, err)
 	assert.Equal(t, "assigned", task.Status)
 	assert.Equal(t, strconv.Itoa(actorID+1000), task.Assignee)
+}
+
+func TestBPMNApprovalBridge_BuiltinLifecycleClaim(t *testing.T) {
+	for _, tc := range []struct{ domain, key, node string }{
+		{"problem", "problem_management_flow", "Activity_Record"},
+		{"change", "change_normal_flow", "Activity_Assessment"},
+	} {
+		t.Run(tc.domain, func(t *testing.T) {
+			ctx := context.Background()
+			client := newApprovalBridgeTestClient(t, "builtin_"+tc.domain)
+			tenant, actor := setupBridgeTenantAndActor(t, client, tc.domain)
+			id, taskID := createBridgeProcessFixture(t, client, tenant, "work", tc.domain+":1", actor)
+			xml, err := bpmntemplates.FS().ReadFile("bpmn/" + tc.key + ".bpmn")
+			require.NoError(t, err)
+			instance := client.ProcessInstance.GetX(ctx, id)
+			require.NoError(t, client.ProcessDefinition.UpdateOneID(instance.ProcessDefinitionID).SetKey(tc.key).SetBpmnXML(xml).Exec(ctx))
+			require.NoError(t, client.ProcessInstance.UpdateOneID(id).SetProcessDefinitionKey(tc.key).SetCurrentActivityID(tc.node).Exec(ctx))
+			require.NoError(t, client.ProcessTask.UpdateOneID(taskID).SetTaskDefinitionKey(tc.node).SetProcessDefinitionKey(tc.key).SetTaskName("作业").SetStatus("created").ClearAssignee().SetTaskVariables(map[string]interface{}{"assignmentReason": "requester_self_assignment_filtered", "assignmentSource": "none", "taskPurpose": ""}).Exec(ctx))
+			bridge := NewBPMNApprovalBridge(client, zaptest.NewLogger(t).Sugar())
+			advance := func() error {
+				tx, err := client.Tx(ctx)
+				require.NoError(t, err)
+				defer tx.Rollback()
+				handled, err := bridge.AdvanceBusinessWorkflowWithClient(ctx, tx.Client(), tenant, actor, tc.domain, 1, nil, 1)
+				if err != nil {
+					return err
+				}
+				require.True(t, handled)
+				return tx.Commit()
+			}
+			require.NoError(t, client.ProcessTask.UpdateOneID(taskID).SetCandidateUsers("999").Exec(ctx))
+			require.Error(t, advance())
+			require.NoError(t, client.ProcessTask.UpdateOneID(taskID).SetCandidateUsers("").Exec(ctx))
+			require.NoError(t, advance())
+			done := client.ProcessTask.GetX(ctx, taskID)
+			require.Equal(t, "completed", done.Status)
+			require.Equal(t, strconv.Itoa(actor), done.Assignee)
+			require.Zero(t, client.ProcessApprovalDecision.Query().CountX(ctx))
+		})
+	}
 }
