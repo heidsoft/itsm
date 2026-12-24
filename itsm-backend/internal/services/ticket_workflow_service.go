@@ -405,6 +405,18 @@ func (s *TicketWorkflowService) WithdrawTicket(ctx context.Context, req *dto.Wit
 		return txErr
 	}
 
+	// 撤回是业务终态（cancelled 与 closed 同为终态），必须与「终止关联流程实例 +
+	// 作废遗留待办」同事务：旧实现只改工单行，实例仍 running、待办常驻「我的待办」，
+	// 且 cancelled 是终态、再也无法经关闭路径收口，形成 F1 同款永久分叉。
+	// 与关闭不同：撤回是申请人收回自己的请求，未完成的审批待办随请求一并作废
+	// （置 cancelled，不是 completed，不产生任何审批结论，不构成代签/绕过审批），
+	// 因此不受「停在审批节点即 409」的关闭保护阻断。
+	if err := terminateTicketWorkflowTxWithPolicy(ctx, txClient, s.logger, tenantID, userID,
+		req.TicketID, req.Reason, true); err != nil {
+		txErr = err
+		return txErr
+	}
+
 	txErr = tx.Commit()
 	if txErr != nil {
 		return fmt.Errorf("提交撤回事务失败: %w", txErr)
@@ -2480,16 +2492,31 @@ func (s *TicketWorkflowService) TerminateTicketWorkflowTx(
 	return terminateTicketWorkflowTx(ctx, txc, s.logger, tenantID, actorUserID, ticketID, reason)
 }
 
-// 三态：
+// 三态（关闭/终止路径，cancelApprovalTasks=false）：
 //   - 无运行中实例 → nil（幂等，兼容未绑定流程的存量工单）；
 //   - 存在未完成的审批节点待办 → 409 fail-closed，绝不代签或绕过职责分离；
 //   - 其余 → 终止实例 + 取消遗留待办；失败原样上抛，外层事务整体回滚。
+//
+// cancelApprovalTasks=true 只用于「申请人撤回」：撤回把工单置 cancelled 终态，
+// 待办只作废（cancelled）不代签（completed），不产生审批结论，因此允许一并取消
+// 审批节点待办；关闭路径保持审批保护不变。
 func terminateTicketWorkflowTx(
 	ctx context.Context,
 	txc *ent.Client,
 	logger *zap.SugaredLogger,
 	tenantID, actorUserID, ticketID int,
 	reason string,
+) error {
+	return terminateTicketWorkflowTxWithPolicy(ctx, txc, logger, tenantID, actorUserID, ticketID, reason, false)
+}
+
+func terminateTicketWorkflowTxWithPolicy(
+	ctx context.Context,
+	txc *ent.Client,
+	logger *zap.SugaredLogger,
+	tenantID, actorUserID, ticketID int,
+	reason string,
+	cancelApprovalTasks bool,
 ) error {
 	if txc == nil || tenantID <= 0 || ticketID <= 0 {
 		return nil
@@ -2530,12 +2557,15 @@ func terminateTicketWorkflowTx(
 			return fmt.Errorf("查询工单流程遗留待办失败: %w", err)
 		}
 		// 关闭动作不能顺手取消审批签名：那等于业务侧绕过审批人作废在途审批。
-		// 与 advanceTicketWorkflowTx 的审批保护保持同一口径。
-		for _, task := range pendingTasks {
-			if ticketWorkflowApprovalNode(task) {
-				return common.NewBusinessError(common.ConflictCode,
-					"流程当前停在审批节点，请先完成流程审批后再关闭工单",
-					fmt.Sprintf("ticketId=%d taskId=%s", ticketID, task.TaskID))
+		// 与 advanceTicketWorkflowTx 的审批保护保持同一口径；撤回是申请人收回
+		// 自己的请求（终态 cancelled、不产生审批结论），按调用方策略放行。
+		if !cancelApprovalTasks {
+			for _, task := range pendingTasks {
+				if ticketWorkflowApprovalNode(task) {
+					return common.NewBusinessError(common.ConflictCode,
+						"流程当前停在审批节点，请先完成流程审批后再关闭工单",
+						fmt.Sprintf("ticketId=%d taskId=%s", ticketID, task.TaskID))
+				}
 			}
 		}
 
@@ -2553,7 +2583,7 @@ func terminateTicketWorkflowTx(
 			SetStatus("cancelled").SetCompletedTime(now).Save(ctx); err != nil {
 			return fmt.Errorf("取消工单流程遗留待办失败: %w", err)
 		}
-		logger.Infow("关闭工单已同事务终止BPMN流程实例",
+		logger.Infow("工单终态已同事务终止BPMN流程实例",
 			"ticket_id", ticketID, "tenant_id", tenantID,
 			"process_instance_id", instance.ProcessInstanceID,
 			"cancelled_tasks", len(pendingTasks), "actor_user_id", actorUserID,
