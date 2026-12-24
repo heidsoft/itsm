@@ -1,0 +1,10 @@
+kind: Fixed
+body: 普通问题按表单闭环，防止关闭后补起流程。显式流程必须处理待办，关闭表单不能代签审批。
+time: 2026-12-24T19:30:00+08:00
+custom:
+    Breaking: "false"
+    Domain: workflow
+    ID: cl-20261224-9ba67014
+    PR: TBD
+    QA: N/A
+    Upgrade: ""

@@ -1,6 +1,7 @@
 package service
 
 import (
+	"bytes"
 	"context"
 	"fmt"
 	"strconv"
@@ -13,6 +14,7 @@ import (
 	"itsm-backend/ent/department"
 	"itsm-backend/ent/incident"
 	"itsm-backend/ent/problem"
+	"itsm-backend/ent/processbinding"
 	"itsm-backend/ent/processdefinition"
 	"itsm-backend/ent/processinstance"
 	"itsm-backend/ent/release"
@@ -136,21 +138,12 @@ func (h *WorkflowStartCommandHandler) Handle(ctx context.Context, cmd *ent.Opera
 		if err != nil {
 			return fmt.Errorf("load problem for workflow: %w", err)
 		}
-		// 与 ticket/change 分支同一保护：租户可能停用或从未部署内置模板，
-		// 直接拿硬编码 key 起流会让 workflow.start 反复重试后进死信。
-		// 显式校验并给出可操作错误，而不是伪装成起流成功。
-		processKey, err := h.pickExistingDefinition(ctx, cmd.TenantID, "problem_management_flow")
-		if err != nil {
-			return err
+		if item.Status == "closed" {
+			return nil
 		}
-		req = &dto.ProcessTriggerRequest{
-			BusinessType: dto.BusinessTypeProblem, BusinessID: item.ID, ProcessDefinitionKey: processKey,
-			Variables: map[string]interface{}{
-				"problem_id": item.ID, "title": item.Title, "description": item.Description,
-				"priority": item.Priority, "status": item.Status, "category": item.Category,
-				"root_cause": item.RootCause, "impact": item.Impact, "created_by": item.CreatedBy,
-			},
-			TriggeredBy: fmt.Sprintf("%d", item.CreatedBy), TriggeredAt: time.Now(), TenantID: cmd.TenantID,
+		req, err = problemWorkflowRequest(ctx, h.client, h.logger, item)
+		if err != nil || req == nil {
+			return err
 		}
 	case "change":
 		ch, err := h.client.Change.Query().Where(change.IDEQ(cmd.AggregateID), change.TenantIDEQ(cmd.TenantID)).Only(ctx)
@@ -372,4 +365,48 @@ func (h *WorkflowStartCommandHandler) pickExistingDefinition(ctx context.Context
 			"请确认内置模板已部署（启动日志 bpmn-template-bootstrap-deploy），或为该业务类型配置 process_bindings",
 		tenantID, candidates,
 	)
+}
+
+// 普通问题通过表单闭环。只识别原始安装绑定和逐字节匹配的内置定义，
+// 自定义绑定、审批链和修改后的模板仍交给路由服务按指定版本启动。
+func problemWorkflowRequest(ctx context.Context, c *ent.Client, logger *zap.SugaredLogger, item *ent.Problem) (*dto.ProcessTriggerRequest, error) {
+	req := &dto.ProcessTriggerRequest{
+		BusinessType: dto.BusinessTypeProblem, BusinessID: item.ID, Category: item.Category,
+		Variables: map[string]interface{}{
+			"problem_id": item.ID, "title": item.Title, "description": item.Description,
+			"priority": item.Priority, "status": item.Status, "category": item.Category,
+			"root_cause": item.RootCause, "impact": item.Impact, "created_by": item.CreatedBy,
+		},
+		TriggeredBy: fmt.Sprintf("%d", item.CreatedBy), TriggeredAt: time.Now(), TenantID: item.TenantID,
+	}
+
+	route, err := NewProcessRoutingService(c, logger).FindBestRoute(ctx, &RoutingContext{
+		BusinessType: "problem", TenantID: item.TenantID, Category: item.Category, Variables: req.Variables,
+	})
+	if err != nil || route == nil {
+		return nil, err
+	}
+	const key = "problem_management_flow"
+	if route.ProcessDefinitionKey != key || route.ApprovalChainID != "" || route.ProcessDefinitionVersion != "1.0.0" || len(route.Overrides) != 1 {
+		return req, nil
+	}
+	binding, err := c.ProcessBinding.Query().Where(processbinding.TenantID(item.TenantID), processbinding.ID(route.MatchedRuleID)).Only(ctx)
+	if err != nil {
+		return nil, err
+	}
+	if binding.IsDefault || binding.Priority != 10 || binding.ProcessVersion != 1 || binding.Category != "" || binding.BusinessSubType != "" || binding.Scenario != "" || binding.TeamID != 0 || binding.DepartmentID != 0 || len(binding.Conditions) > 0 || binding.SLAPolicyID != "" {
+		return req, nil
+	}
+	def, err := c.ProcessDefinition.Query().Where(processdefinition.TenantID(item.TenantID), processdefinition.Key(key), processdefinition.Version(route.ProcessDefinitionVersion), processdefinition.IsLatest(true), processdefinition.IsActive(true)).Only(ctx)
+	if err != nil {
+		return nil, err
+	}
+	original, err := bpmnTemplates.ReadFile("bpmn/" + key + ".bpmn")
+	if err != nil {
+		return nil, err
+	}
+	if def.ApprovalConfig != nil || !bytes.Equal(original, def.BpmnXML) {
+		return req, nil
+	}
+	return nil, nil
 }

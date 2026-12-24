@@ -483,3 +483,38 @@ func TestBPMNApprovalBridge_BuiltinClaimScope(t *testing.T) {
 		})
 	}
 }
+
+func TestOrdinaryProblemWorker(t *testing.T) {
+	ctx := context.Background()
+	c := newApprovalBridgeTestClient(t, "ordinary-problem")
+	tid, actor := setupBridgeTenantAndActor(t, c, "ordinary")
+	item := c.Problem.Create().SetProblemNumber("PR-001").SetTitle("普通问题").SetCreatedBy(actor).SetTenantID(tid).SaveX(ctx)
+	cmd := &ent.OperationalCommand{TenantID: tid, AggregateType: "problem", AggregateID: item.ID}
+	trigger := &fakeWorkflowTrigger{}
+	logger := zaptest.NewLogger(t).Sugar()
+	h := NewWorkflowStartCommandHandler(c, trigger, nil, logger)
+	require.NoError(t, h.Handle(ctx, cmd))
+	const key = "problem_management_flow"
+	createDeployedDefinition(t, ctx, c, tid, key)
+	xml, err := bpmntemplates.FS().ReadFile("bpmn/" + key + ".bpmn")
+	require.NoError(t, err)
+	def := c.ProcessDefinition.Query().OnlyX(ctx)
+	c.ProcessDefinition.UpdateOne(def).SetBpmnXML(xml).SetVersion("1.0.0").SetIsActive(true).SetIsLatest(true).ExecX(ctx)
+	binding := c.ProcessBinding.Create().SetTenantID(tid).SetBusinessType("problem").SetProcessDefinitionKey(key).
+		SetIsActive(true).SetIsDefault(false).SetPriority(10).SetProcessVersion(1).SetOverrides(map[string]interface{}{"processDefinitionVersion": "1.0.0"}).SaveX(ctx)
+	require.NoError(t, h.Handle(ctx, cmd))
+	require.Empty(t, trigger.reqs)
+	c.ProcessBinding.UpdateOne(binding).SetApprovalChainID("explicit").ExecX(ctx)
+	bridge := NewBPMNApprovalBridge(c, logger)
+	_, err = bridge.AdvanceBusinessWorkflowWithClient(ctx, c, tid, actor, "problem", item.ID, map[string]interface{}{"problemAction": "closed"}, 1)
+	require.ErrorContains(t, err, "尚未启动")
+	require.NoError(t, h.Handle(ctx, cmd))
+	require.Len(t, trigger.reqs, 1)
+	c.ProcessBinding.UpdateOne(binding).SetApprovalChainID("").ExecX(ctx)
+	c.ProcessDefinition.UpdateOne(def).SetBpmnXML([]byte("<definitions/>")).ExecX(ctx)
+	require.NoError(t, h.Handle(ctx, cmd))
+	require.Len(t, trigger.reqs, 2)
+	c.Problem.UpdateOne(item).SetStatus("closed").ExecX(ctx)
+	require.NoError(t, h.Handle(ctx, cmd))
+	require.Len(t, trigger.reqs, 2)
+}

@@ -111,6 +111,13 @@ func TestCloseProblem_BridgesBPMNTask(t *testing.T) {
 		fmt.Sprintf("problem:%d", p.ID), user.ID)
 
 	_, err = svc.CloseProblem(ctx, tenant.ID, p.ID, user.ID, "admin", "agent")
+	require.Error(t, err, "即使本人是审批人，关闭表单也不能代签")
+	require.Equal(t, "resolved", client.Problem.GetX(ctx, p.ID).Status)
+	require.Equal(t, "assigned", client.ProcessTask.GetX(ctx, taskID).Status)
+	require.Zero(t, client.ProcessAuditLog.Query().CountX(ctx))
+	// 同一处理人执行明确标为作业的任务时，仍须原子完成并记录审计。
+	client.ProcessTask.UpdateOneID(taskID).SetTaskVariables(map[string]interface{}{"taskPurpose": "work"}).ExecX(ctx)
+	_, err = svc.CloseProblem(ctx, tenant.ID, p.ID, user.ID, "admin", "agent")
 	require.NoError(t, err)
 
 	// 流程任务已完成（桥接生效）
