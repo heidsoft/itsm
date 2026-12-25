@@ -1228,3 +1228,37 @@ fix(incident): keep business recovery confirmation retryable)
 普通变更提交时刷新独立评估候选人。评估人须为同租户活跃用户，具有变更审批权限且不是创建人。评估人从审批中心领取并完成评估，评审人从变更单审批。没有合格候选人时，管理员需为其他用户配置变更审批权限。起流命令尚未完成时禁止直接审批。问题登记、分类、调查保留原路径。
 
 本轮只读盘点本地历史记录，无存量改写。历史已完成任务由业务负责人核对审计记录并决定是否复评。待主干复验，详见测试矩阵 QA-0418。
+
+## QA-0419 — 业务终态与异步 workflow.start 并发提交仍补建流程实例（P0 异步业务一致性，V10.1 · 基准 `origin/main@afd48a573`）
+
+- **状态**：FIXED（PR #420 已合并 `b9aac9df7`；未部署）。
+- **严重程度**：P0（业务终态与流程实例分叉，产生非法活跃待办）。
+- **影响范围**：`itsm-backend/internal/services/workflow_start_command_handler.go`（`WorkflowStartCommandHandler.Handle` → `TriggerProcess` / `CustomProcessEngine.StartProcessWithVersion`）；ticket / service_request / problem 三类业务终态。
+- **复现**：`TestWorkflowStart_TerminalCommitDuringConsumption_BlockedAtInstanceCreation` 在真实 `enttest` + `ProcessTriggerService` + `CustomProcessEngine` + `WorkflowStartCommandHandler.Handle` 链路中，于消费侧读取 `new` 工单快照后由查询拦截器同步提交 `closed`；修复前 FAIL（`Should be zero, but was 1`，业务已关闭仍补建 1 条 `ProcessInstance`）。
+- **根因**：终态闸只在 `Handle` 快速路径校验一次，而 `ProcessInstance.Create` 在另一事务内执行，两者之间缺少与实例创建同事务的权威终态重验（TOCTOU）。
+- **修复**：抽出 `terminalBusinessStart` 作为唯一终态谓词（ticket `closed/cancelled`、service_request `delivered/cancelled/rejected`、problem `closed`）；在 `ProcessInstance.Create` 上挂事务级守卫 `registerTerminalWorkflowStartGuard`，仅拦截 `OpCreate` 并用事务内 client 重验终态，命中 `errTerminalBusinessWorkflow` 由 `Handle` 按过期命令幂等丢弃；`sync.Map` 按 `*ent.Client` 只注册一次。零 schema / 迁移 / 路由 / 权限码 / API 契约 / 前端变更。
+- **验收证据**：红前置 FAIL（1 条实例）→ 绿后置 PASS（零实例/零待办、非终态正向闭环、同步屏障并发、引擎内部回写不误拦）；反向中和可编译精确红 + `cp`+`cmp` 逐字恢复 `BYTE_IDENTICAL`；既有 QA-0417 与路由回归 11 子例 PASS；包级 `go test ./internal/services ./internal/layering -count=1` PASS（111.708s / 3.930s）；静态与门禁 PASS；详见 `docs/quality/test-coverage-matrix.md` r103。
+- **未闭合**：真实 PostgreSQL 下两事务并发锁序、生产容器浏览器验收 NOT_RUN；真实部署/发布 BLOCKED（无授权）。
+
+## QA-0420 — incident / change / release 终态后迟到 workflow.start 仍补建流程实例（P0 异步业务一致性，V10.2 · 基准 `origin/main@b9aac9df7`）
+
+- **状态**：FIXED（PR #421 已合并 `f6103a902`；未部署）。
+- **严重程度**：P0（六域异步业务事务一致性缺口，终态记录仍可能出现 `running` 实例与遗留待办）。
+- **影响范围**：`itsm-backend/internal/services/workflow_start_command_handler.go` 的 `terminalBusinessStart` 与 `registerTerminalWorkflowStartGuard`；`incident`（`closed`/`cancelled`）、`change`（`rejected`/`cancelled`/`closed`/`completed`/`rolled_back`）、`release`（`completed`/`cancelled`/`rolled_back`）终态。
+- **复现**：`TestWorkflowStart_RemainingAggregatesTerminalStatusSkipsLateCommand` 在部署可执行 Start→End BPMN 的隔离租户中，消费 `incident status=closed` 的迟到 `workflow.start`；修复前 FAIL（`Should be zero, but was 1`，补建 1 条 `ProcessInstance`）。同步屏障用例在消费侧读后立即提交 `release completed`，修复前同样可补建实例。
+- **根因**：#420 的单一终态谓词仅覆盖 ticket / service_request / problem，`incident` / `change` / `release` 在 `Handle` 快速路径与 `ProcessInstance.Create` 事务级守卫两处均被放行；三域均在创建同事务投递 `workflow.start`，延迟或并发消费可绕过终态。
+- **修复**：仅扩展 `terminalBusinessStart` 单一谓词，按现有状态机终态补齐三域集合，所有查询保留 `TenantIDEQ`，事务级守卫自动继承；不新增机制。零 schema / 迁移 / 路由 / 权限码 / API 契约 / 前端变更，零新增 `_test.go`。
+- **验收证据**：红前置 FAIL（1 条实例）→ 绿后置 PASS（三域 10 个终态全部丢弃、重放幂等、跨租户拒绝、零遗留待办、三域非终态正向推进至 `completed`、并发同步屏障被拦截）；反向中和（三 case 改为 `*_disabled`）精确红 + `cp`+`cmp` 逐字恢复 `BYTE_IDENTICAL`；包级 `go test ./internal/services ./internal/layering -count=1` PASS（103.365s / 3.959s）；静态/门禁 PASS；详见 `docs/quality/test-coverage-matrix.md` r104。
+- **未闭合**：真实 PostgreSQL 三域并发事务锁序、生产容器浏览器验收 NOT_RUN；真实部署/发布 BLOCKED（无授权）。
+
+## QA-0422 — incident_task 服务任务绕过事件状态机并复活终态事件（P0 流程闭环/业务一致性，V10.3 · 基准 `origin/main@f6103a902`）
+
+- **状态**：FIXED（PR #422 已合并 `11f11ef4b`；未部署）。
+- **来源**：P0「服务任务内置模板逐个验证真实业务后置条件」；复核内置 `incident_emergency_flow.bpmn` / `incident_emergency_flow_cn.bpmn` 的 `assign_incident` / `escalate_incident` 服务任务与 `service/bpmn/incident_handler.go` 全部 `incident_task` 动作。
+- **严重程度**：P0（已关闭/已取消事件可被内置/已运行流程服务任务复活；非法状态迁移、跨租/停用处理人与并发静默覆盖会破坏业务事实）。
+- **影响范围**：`itsm-backend/service/bpmn/incident_handler.go` 的 `assign_incident` / `escalate_incident` / `resolve_incident` / `close_incident` / `update_incident` / `acknowledge_incident` / `categorize_incident` 及公共读取/更新路径；新增回归 `itsm-backend/service/bpmn/incident_handler_transition_test.go`；变更分片 `.changes/unreleased/cl-20261225-d1aafcae.yaml`。
+- **根因**：所有动作先按 ID 读取（未过滤软删除），随后用 `UpdateOneID().Save` 直接写状态/字段：未调用 `common.IsValidIncidentStatusTransition`，`closed`/`cancelled` 可被改写为 `assigned`/`escalated`/`resolved`/`closed`/`triaged`/`acknowledged`；`update_incident` 接受任意状态字符串并可绕过专用生命周期直接写 `resolved`/`closed` 或从 `resolved` 改状态；`assign_incident` 不校验处理人存在、同租户且启用；写入无条件、不递增 `version`，并发时静默覆盖。
+- **修复**：新增 `getWritableIncidentByIDWithTenant`（租户 + 软删除 + 终态 `closed`/`cancelled` 拒绝）与 `validateIncidentStatusTransition` / `updateIncidentWithCAS`；所有状态写入统一走 `common.IsValidIncidentStatusTransition` / `common.StatusValueAllowed`；分配/升级/分类对非法目标迁移保留原状态（字段更新主后置条件仍生效，绝不改坏状态机）；升级级别必须严格递增且 `resolved` 禁止服务任务升级；通用更新禁止直接写 `resolved`/`closed`，也禁止绕过重新打开生命周期从 `resolved` 改状态；处理人校验同租户启用用户；写入带租户 + 软删 + `version` CAS 并递增版本；解决/关闭/确认对已处于目标状态做幂等 no-op，不改写时间戳和版本。
+- **回归用例**：`TestIncidentServiceTask_TerminalIncidentIsNotWritable`（`closed`/`cancelled` 终态 × 8 类动作拒绝 + 零写入，`cancelled` 重复 close 拒绝、`closed` 重复 close 幂等）、`TestIncidentServiceTask_StatusMachineGuard`（非法迁移拒绝、合法迁移/版本递增/时间戳落库、非法附带迁移保留状态）、`TestIncidentServiceTask_AssignValidatesAssignee`（跨租/停用/不存在处理人拒绝）、`TestIncidentServiceTask_SoftDeletedIncidentRejected`（软删除拒绝）。
+- **验收证据**：修复前 `GOFLAGS=-p=1 GOMAXPROCS=2 go test ./service/bpmn -run 'TestIncidentServiceTask_' -count=1` 红（终态动作未报错、非法状态被接受）；修复后 PASS；包级 `GOFLAGS=-p=1 GOMAXPROCS=2 go test ./service/bpmn -count=1` PASS（9.769s）；`go test ./internal/layering -count=1` PASS（7.176s）；`go build ./...`、`go vet ./service/bpmn`、`staticcheck ./service/bpmn` PASS；`gofmt`/`git diff --check` 净；C.9 validate PASS；PR #422 CI 全部通过（Go Security Scan 非必需 skipped，0 FAIL）；详见 `docs/quality/test-coverage-matrix.md` r105。
+- **未闭合**：`change_task` 的 `notify_stakeholders` 假成功与变更状态机/CAS 缺口仍未处理（后续轮次）；真实 PostgreSQL 并发、浏览器 E2E、生产容器验收 NOT_RUN；正式部署/发布 BLOCKED（无授权）。
