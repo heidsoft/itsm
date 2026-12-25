@@ -3,9 +3,11 @@ package service
 import (
 	"bytes"
 	"context"
+	"errors"
 	"fmt"
 	"strconv"
 	"strings"
+	"sync"
 	"time"
 
 	"itsm-backend/common"
@@ -36,8 +38,113 @@ type WorkflowStartCommandHandler struct {
 	logger   *zap.SugaredLogger
 }
 
+// errTerminalBusinessWorkflow 由 ProcessInstance.Create 事务级守卫返回：
+// 业务聚合在创建实例的那一刻已处于终态，过期起流命令必须按幂等丢弃处理。
+var errTerminalBusinessWorkflow = errors.New("business aggregate already terminal; workflow start obsolete")
+
+// terminalStartGuardRegistered 保证每个 ent.Client 只挂一次事务级守卫。
+var terminalStartGuardRegistered sync.Map
+
 func NewWorkflowStartCommandHandler(client *ent.Client, trigger ProcessTriggerServiceInterface, resolver *ProcessResolver, logger *zap.SugaredLogger) *WorkflowStartCommandHandler {
+	registerTerminalWorkflowStartGuard(client)
 	return &WorkflowStartCommandHandler{client: client, trigger: trigger, resolver: resolver, logger: logger}
+}
+
+// terminalBusinessStart 是「业务终态禁止补建流程实例」的单一事实源，
+// 供命令消费侧快速路径与 ProcessInstance.Create 事务级守卫共同调用。
+// querier 必须来自当前调用方（事务内则为 tx.Client()），使终态重验与实例创建
+// 处于同一数据库事务：PG 下与业务终结事务串行，消除读后并发终结的 TOCTOU 窗口。
+func terminalBusinessStart(ctx context.Context, querier *ent.Client, tenantID int, businessKey string) (bool, string, error) {
+	aggregate, rawID, ok := strings.Cut(businessKey, ":")
+	if !ok || tenantID <= 0 {
+		return false, "", nil
+	}
+	id, err := strconv.Atoi(rawID)
+	if err != nil || id <= 0 {
+		return false, "", nil
+	}
+	switch aggregate {
+	case "ticket":
+		tkt, err := querier.Ticket.Query().Where(
+			ticket.IDEQ(id), ticket.TenantIDEQ(tenantID), ticket.DeletedAtIsNil(),
+		).Only(ctx)
+		if ent.IsNotFound(err) {
+			return false, "", nil
+		}
+		if err != nil {
+			return false, "", fmt.Errorf("load ticket for terminal check: %w", err)
+		}
+		// 工单关闭/取消是 common.ticketStatusTransitions 的终态（出边为空）。
+		switch tkt.Status {
+		case common.TicketStatusClosed, common.TicketStatusCancelled:
+			return true, fmt.Sprintf("ticket=%d status=%s", id, tkt.Status), nil
+		}
+	case "service_request":
+		sr, err := querier.ServiceRequest.Query().Where(
+			servicerequest.IDEQ(id), servicerequest.TenantIDEQ(tenantID), servicerequest.DeletedAtIsNil(),
+		).Only(ctx)
+		if ent.IsNotFound(err) {
+			return false, "", nil
+		}
+		if err != nil {
+			return false, "", fmt.Errorf("load service request for terminal check: %w", err)
+		}
+		switch sr.Status {
+		case domainServiceRequest.StatusDelivered, domainServiceRequest.StatusCancelled, domainServiceRequest.StatusRejected:
+			return true, fmt.Sprintf("service_request=%d status=%s", id, sr.Status), nil
+		}
+	case "problem":
+		item, err := querier.Problem.Query().Where(
+			problem.IDEQ(id), problem.TenantIDEQ(tenantID), problem.DeletedAtIsNil(),
+		).Only(ctx)
+		if ent.IsNotFound(err) {
+			return false, "", nil
+		}
+		if err != nil {
+			return false, "", fmt.Errorf("load problem for terminal check: %w", err)
+		}
+		if item.Status == "closed" {
+			return true, fmt.Sprintf("problem=%d status=closed", id), nil
+		}
+	}
+	return false, "", nil
+}
+
+// registerTerminalWorkflowStartGuard 在 ProcessInstance.Create 上挂载事务级终态守卫。
+// 仅拦截 CREATE，不拦截 UPDATE：引擎内部回写与 SLA 时间控制不会被误拦。
+// ent 事务客户端继承根客户端的 hooks，且 m.Client() 指向同一 tx，因此终态重验
+// 与实例创建严格原子；直接经 ProcessTriggerService 的起流同样受保护。
+func registerTerminalWorkflowStartGuard(client *ent.Client) {
+	if client == nil {
+		return
+	}
+	if _, loaded := terminalStartGuardRegistered.LoadOrStore(client, struct{}{}); loaded {
+		return
+	}
+	client.ProcessInstance.Use(func(next ent.Mutator) ent.Mutator {
+		return ent.MutateFunc(func(ctx context.Context, m ent.Mutation) (ent.Value, error) {
+			if !m.Op().Is(ent.OpCreate) {
+				return next.Mutate(ctx, m)
+			}
+			pi, ok := m.(*ent.ProcessInstanceMutation)
+			if !ok {
+				return next.Mutate(ctx, m)
+			}
+			businessKey, hasKey := pi.BusinessKey()
+			tenantID, hasTenant := pi.TenantID()
+			if !hasKey || !hasTenant {
+				return next.Mutate(ctx, m)
+			}
+			terminal, reason, err := terminalBusinessStart(ctx, pi.Client(), tenantID, businessKey)
+			if err != nil {
+				return nil, err
+			}
+			if terminal {
+				return nil, fmt.Errorf("%w: %s", errTerminalBusinessWorkflow, reason)
+			}
+			return next.Mutate(ctx, m)
+		})
+	})
 }
 
 func (h *WorkflowStartCommandHandler) Handle(ctx context.Context, cmd *ent.OperationalCommand) error {
@@ -56,21 +163,26 @@ func (h *WorkflowStartCommandHandler) Handle(ctx context.Context, cmd *ent.Opera
 		return nil
 	}
 
+	// 快速路径：按租户重读业务终态并忽略过期命令，避免无谓的流程选路。
+	// 权威判定由 ProcessInstance.Create 事务级守卫在同一事务内重验，
+	// 覆盖「消费侧读后、实例创建前」并发终结窗口（QA-0419）。
+	terminal, reason, err := terminalBusinessStart(ctx, h.client, cmd.TenantID, businessKey)
+	if err != nil {
+		return err
+	}
+	if terminal {
+		h.logger.Infow("workflow start obsolete: business aggregate already terminal",
+			"tenant_id", cmd.TenantID, "aggregate_type", cmd.AggregateType,
+			"aggregate_id", cmd.AggregateID, "command_id", cmd.ID, "reason", reason)
+		return nil
+	}
+
 	var req *dto.ProcessTriggerRequest
 	switch cmd.AggregateType {
 	case "ticket":
 		tkt, err := h.client.Ticket.Query().Where(ticket.IDEQ(cmd.AggregateID), ticket.TenantIDEQ(cmd.TenantID), ticket.DeletedAtIsNil()).Only(ctx)
 		if err != nil {
 			return fmt.Errorf("load ticket for workflow: %w", err)
-		}
-		// 工单关闭/取消是状态机终态（common.ticketStatusTransitions 出边为空）。
-		// workflow.start 与工单创建同事务入队，但异步消费可能晚于生命周期终结；
-		// 消费侧必须按租户重读终态并忽略过期命令，禁止补建 running 实例与遗留待办。
-		switch tkt.Status {
-		case common.TicketStatusClosed, common.TicketStatusCancelled:
-			h.logger.Infow("ticket already terminal; workflow start obsolete",
-				"tenant_id", cmd.TenantID, "ticket_id", tkt.ID, "command_id", cmd.ID, "status", tkt.Status)
-			return nil
 		}
 		processKey, _ := cmd.Payload["workflowDefinitionKey"].(string)
 		// 工单类型/分类的绑定可能在流程定义被停用或删除后仍保留，直接用它会让
@@ -149,9 +261,6 @@ func (h *WorkflowStartCommandHandler) Handle(ctx context.Context, cmd *ent.Opera
 		if err != nil {
 			return fmt.Errorf("load problem for workflow: %w", err)
 		}
-		if item.Status == "closed" {
-			return nil
-		}
 		req, err = problemWorkflowRequest(ctx, h.client, h.logger, item)
 		if err != nil || req == nil {
 			return err
@@ -217,13 +326,6 @@ func (h *WorkflowStartCommandHandler) Handle(ctx context.Context, cmd *ent.Opera
 		).Only(ctx)
 		if err != nil {
 			return fmt.Errorf("load service request for workflow: %w", err)
-		}
-		// 创建命令可能晚于履约或撤销落库。终态请求不补建流程，也不代签审批或用户确认。
-		switch sr.Status {
-		case domainServiceRequest.StatusDelivered, domainServiceRequest.StatusCancelled, domainServiceRequest.StatusRejected:
-			h.logger.Infow("service request already terminal; workflow start obsolete",
-				"tenant_id", cmd.TenantID, "request_id", sr.ID, "command_id", cmd.ID, "status", sr.Status)
-			return nil
 		}
 		// 审批人来自落库的审批记录，而不是创建时的一次性快照：审批链解析、
 		// 角色兜底、部门匹配的最终结果都在 service_request_approvals.node 里。
@@ -296,6 +398,11 @@ func (h *WorkflowStartCommandHandler) Handle(ctx context.Context, cmd *ent.Opera
 		return fmt.Errorf("unsupported workflow aggregate type %q", cmd.AggregateType)
 	}
 	if _, err := h.trigger.TriggerProcess(ctx, req); err != nil {
+		if errors.Is(err, errTerminalBusinessWorkflow) {
+			h.logger.Infow("workflow start obsolete: terminal at instance creation",
+				"tenant_id", cmd.TenantID, "business_key", businessKey, "command_id", cmd.ID, "reason", err)
+			return nil
+		}
 		return fmt.Errorf("start %s workflow: %w", cmd.AggregateType, err)
 	}
 	return nil

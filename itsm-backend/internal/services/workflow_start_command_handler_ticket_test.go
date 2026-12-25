@@ -8,6 +8,8 @@ import (
 	"itsm-backend/common"
 	"itsm-backend/dto"
 	"itsm-backend/ent"
+	"itsm-backend/ent/processdefinition"
+	"itsm-backend/ent/processinstance"
 	"itsm-backend/internal/commandbus"
 
 	_ "github.com/mattn/go-sqlite3"
@@ -323,4 +325,72 @@ func TestWorkflowStart_TicketTerminalStatusSkipsLateCommand(t *testing.T) {
 	require.NoError(t, handler.Handle(ctx, cmd))
 	require.Len(t, trigger.reqs, 1)
 	assert.Equal(t, "ticket_general_flow", trigger.reqs[0].ProcessDefinitionKey)
+}
+
+// TestWorkflowStart_TerminalCommitDuringConsumption_BlockedAtInstanceCreation 锁死 QA-0419：
+// 消费侧快速路径刚读到非终态工单快照，业务终结在同一事务边界外提交，
+// 随后 TriggerProcess 在自身事务内创建 ProcessInstance。事务级守卫必须重验业务终态，
+// 禁止补建 running 实例与遗留待办；正向对照证明引擎内部回写不被误拦。
+func TestWorkflowStart_TerminalCommitDuringConsumption_BlockedAtInstanceCreation(t *testing.T) {
+	client, ctx, tenantID, requesterID := newTicketRouteFixture(t)
+	def, err := client.ProcessDefinition.Query().Where(
+		processdefinition.TenantIDEQ(tenantID), processdefinition.Key("ticket_general_flow"),
+	).Only(ctx)
+	require.NoError(t, err)
+	_, err = client.ProcessDefinition.UpdateOneID(def.ID).
+		SetBpmnXML([]byte(`<?xml version="1.0" encoding="UTF-8"?>
+<bpmn:definitions xmlns:bpmn="http://www.omg.org/spec/BPMN/20100524/MODEL" id="Def_1" targetNamespace="http://bpmn.io/schema/bpmn">
+  <bpmn:process id="Proc_1" isExecutable="true">
+    <bpmn:startEvent id="Start_1" name="开始"/>
+    <bpmn:endEvent id="End_1" name="结束"/>
+    <bpmn:sequenceFlow id="F_0" sourceRef="Start_1" targetRef="End_1"/>
+  </bpmn:process>
+</bpmn:definitions>`)).
+		Save(ctx)
+	require.NoError(t, err)
+
+	tkt := createTicketForRouteTest(t, client, ctx, tenantID, requesterID, "medium")
+	cmd := createTicketRouteCommand(t, client, ctx, tkt.ID, tenantID, map[string]interface{}{
+		"businessType": "ticket", "businessId": tkt.ID,
+	})
+
+	// 确定性同步屏障：消费侧快速路径读到 new 快照后立即提交 closed，
+	// 精确构造「Worker 与业务终态同时提交」的 TOCTOU 窗口。
+	injected := false
+	client.Ticket.Intercept(ent.InterceptFunc(func(next ent.Querier) ent.Querier {
+		return ent.QuerierFunc(func(ctx context.Context, q ent.Query) (ent.Value, error) {
+			v, qerr := next.Query(ctx, q)
+			if qerr == nil && !injected {
+				injected = true
+				if uerr := client.Ticket.UpdateOneID(tkt.ID).SetStatus(common.TicketStatusClosed).Exec(ctx); uerr != nil {
+					return nil, uerr
+				}
+			}
+			return v, qerr
+		})
+	}))
+
+	logger := zaptest.NewLogger(t).Sugar()
+	engine := NewCustomProcessEngine(client, logger)
+	trigger := NewProcessTriggerService(client, engine)
+	handler := NewWorkflowStartCommandHandler(client, trigger, NewProcessResolver(client, nil), logger)
+
+	require.NoError(t, handler.Handle(ctx, cmd), "并发终结的过期命令应被丢弃而非报错重试")
+	require.True(t, injected, "同步屏障必须在消费侧快速路径读后触发")
+	require.Zero(t, client.ProcessInstance.Query().Where(
+		processinstance.BusinessKeyEQ(fmt.Sprintf("ticket:%d", tkt.ID)),
+	).CountX(ctx), "业务并发终结后不得补建 running 流程实例")
+	require.Zero(t, client.ProcessTask.Query().CountX(ctx), "不得产生遗留待办")
+
+	// 正向对照：非终态工单照常起流，且引擎内部回写（StartEvent→EndEvent→completed）不被守卫误拦。
+	other := createTicketForRouteTest(t, client, ctx, tenantID, requesterID, "medium")
+	otherCmd := createTicketRouteCommand(t, client, ctx, other.ID, tenantID, map[string]interface{}{
+		"businessType": "ticket", "businessId": other.ID,
+	})
+	require.NoError(t, handler.Handle(ctx, otherCmd))
+	inst, err := client.ProcessInstance.Query().Where(
+		processinstance.BusinessKeyEQ(fmt.Sprintf("ticket:%d", other.ID)),
+	).Only(ctx)
+	require.NoError(t, err, "非终态工单必须正常创建流程实例")
+	assert.Equal(t, "completed", inst.Status, "引擎内部推进回写不得被事务级守卫误拦")
 }
