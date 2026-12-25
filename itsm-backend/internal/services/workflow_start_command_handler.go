@@ -27,6 +27,8 @@ import (
 	"itsm-backend/ent/ticket"
 	"itsm-backend/internal/commandbus"
 
+	"entgo.io/ent/dialect"
+	entsql "entgo.io/ent/dialect/sql"
 	"go.uber.org/zap"
 )
 
@@ -50,10 +52,22 @@ func NewWorkflowStartCommandHandler(client *ent.Client, trigger ProcessTriggerSe
 	return &WorkflowStartCommandHandler{client: client, trigger: trigger, resolver: resolver, logger: logger}
 }
 
+// forUpdateIfPG 在 PostgreSQL 下给终态重验加行锁（SELECT … FOR UPDATE）。
+// 仅「同一事务」不足以消除 MVCC 下的 TOCTOU：业务终结事务未提交的 UPDATE 对
+// 普通 SELECT 不可见，Worker 仍会读到旧快照并创建 running 实例。FOR UPDATE
+// 会等待并发终结事务提交，READ COMMITTED 重新求值后即可看到终态并丢弃过期命令。
+// SQLite 单连接测试不提供行锁，真实并发由 PG 集成守卫覆盖。
+func forUpdateIfPG(sel *entsql.Selector) {
+	if sel.Dialect() == dialect.Postgres {
+		sel.ForUpdate()
+	}
+}
+
 // terminalBusinessStart 是「业务终态禁止补建流程实例」的单一事实源，
 // 供命令消费侧快速路径与 ProcessInstance.Create 事务级守卫共同调用。
 // querier 必须来自当前调用方（事务内则为 tx.Client()），使终态重验与实例创建
-// 处于同一数据库事务：PG 下与业务终结事务串行，消除读后并发终结的 TOCTOU 窗口。
+// 处于同一数据库事务：PG 下对业务聚合行加 FOR UPDATE，与业务终结事务串行，
+// 消除读后并发终结的 TOCTOU 窗口。
 func terminalBusinessStart(ctx context.Context, querier *ent.Client, tenantID int, businessKey string) (bool, string, error) {
 	aggregate, rawID, ok := strings.Cut(businessKey, ":")
 	if !ok || tenantID <= 0 {
@@ -66,7 +80,7 @@ func terminalBusinessStart(ctx context.Context, querier *ent.Client, tenantID in
 	switch aggregate {
 	case "ticket":
 		tkt, err := querier.Ticket.Query().Where(
-			ticket.IDEQ(id), ticket.TenantIDEQ(tenantID), ticket.DeletedAtIsNil(),
+			ticket.IDEQ(id), ticket.TenantIDEQ(tenantID), ticket.DeletedAtIsNil(), forUpdateIfPG,
 		).Only(ctx)
 		if ent.IsNotFound(err) {
 			return false, "", nil
@@ -81,7 +95,7 @@ func terminalBusinessStart(ctx context.Context, querier *ent.Client, tenantID in
 		}
 	case "service_request":
 		sr, err := querier.ServiceRequest.Query().Where(
-			servicerequest.IDEQ(id), servicerequest.TenantIDEQ(tenantID), servicerequest.DeletedAtIsNil(),
+			servicerequest.IDEQ(id), servicerequest.TenantIDEQ(tenantID), servicerequest.DeletedAtIsNil(), forUpdateIfPG,
 		).Only(ctx)
 		if ent.IsNotFound(err) {
 			return false, "", nil
@@ -95,7 +109,7 @@ func terminalBusinessStart(ctx context.Context, querier *ent.Client, tenantID in
 		}
 	case "problem":
 		item, err := querier.Problem.Query().Where(
-			problem.IDEQ(id), problem.TenantIDEQ(tenantID), problem.DeletedAtIsNil(),
+			problem.IDEQ(id), problem.TenantIDEQ(tenantID), problem.DeletedAtIsNil(), forUpdateIfPG,
 		).Only(ctx)
 		if ent.IsNotFound(err) {
 			return false, "", nil
@@ -108,7 +122,7 @@ func terminalBusinessStart(ctx context.Context, querier *ent.Client, tenantID in
 		}
 	case "incident":
 		item, err := querier.Incident.Query().Where(
-			incident.IDEQ(id), incident.TenantIDEQ(tenantID), incident.DeletedAtIsNil(),
+			incident.IDEQ(id), incident.TenantIDEQ(tenantID), incident.DeletedAtIsNil(), forUpdateIfPG,
 		).Only(ctx)
 		if ent.IsNotFound(err) {
 			return false, "", nil
@@ -123,7 +137,7 @@ func terminalBusinessStart(ctx context.Context, querier *ent.Client, tenantID in
 		}
 	case "change":
 		item, err := querier.Change.Query().Where(
-			change.IDEQ(id), change.TenantIDEQ(tenantID),
+			change.IDEQ(id), change.TenantIDEQ(tenantID), forUpdateIfPG,
 		).Only(ctx)
 		if ent.IsNotFound(err) {
 			return false, "", nil
@@ -140,7 +154,7 @@ func terminalBusinessStart(ctx context.Context, querier *ent.Client, tenantID in
 		}
 	case "release":
 		item, err := querier.Release.Query().Where(
-			release.IDEQ(id), release.TenantIDEQ(tenantID),
+			release.IDEQ(id), release.TenantIDEQ(tenantID), forUpdateIfPG,
 		).Only(ctx)
 		if ent.IsNotFound(err) {
 			return false, "", nil

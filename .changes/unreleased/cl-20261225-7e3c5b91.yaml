@@ -1,0 +1,10 @@
+kind: Fixed
+body: 六域终态业务与迟到 workflow.start 命令在 PostgreSQL 下的并发竞态：终态重验改为 SELECT … FOR UPDATE，避免业务终结事务未提交时补建 running 流程实例与活动待办。完成任务与人工终止按相同顺序加锁，避免并发时发生死锁。
+time: 2026-12-25T23:10:00+08:00
+custom:
+    Breaking: "false"
+    Domain: workflow
+    ID: cl-20261225-7e3c5b91
+    PR: '#424'
+    QA: QA-0430
+    Upgrade: ""

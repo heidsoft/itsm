@@ -313,7 +313,11 @@ func (e *CustomProcessEngine) completeTaskWithClient(ctx context.Context, txc *e
 	}
 
 	// 2. 获取流程实例 - 使用任务中存储的ProcessInstanceID (ent自动生成的ID)
-	instance, err := txc.ProcessInstance.Get(ctx, task.ProcessInstanceID)
+	// 与 TerminateProcess 保持实例 → 任务的写锁顺序。等待期间若终止已提交，
+	// 下方状态检查必须看到新版本，并在任何任务写入前拒绝完成。
+	instance, err := txc.ProcessInstance.Query().Where(
+		processinstance.ID(task.ProcessInstanceID), processinstance.TenantID(tenantID), forUpdateIfPG,
+	).Only(ctx)
 	if err != nil {
 		return nil, fmt.Errorf("获取流程实例失败: %w", err)
 	}

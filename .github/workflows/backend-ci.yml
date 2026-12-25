@@ -303,6 +303,16 @@ jobs:
             exit 1
           fi
 
+      - name: Verify six-domain workflow start locks on PostgreSQL
+        working-directory: itsm-backend
+        env:
+          ITSM_V104_CONSISTENCY_DSN: postgres://postgres@127.0.0.1:55414/itsm_v104_pg?sslmode=disable
+        run: |
+          set -euo pipefail
+          bash ../scripts/ci/v104-consistency.sh --self-test
+          createdb -h 127.0.0.1 -p 55414 -U postgres itsm_v104_pg
+          bash ../scripts/ci/v104-consistency.sh
+
       - name: Run tests with coverage
         # Exclude ent-generated `migrations` packages from `go test`:
         # - They contain no _test.go files of their own (verified via
