@@ -10,6 +10,7 @@ import (
 	"itsm-backend/dto"
 	"itsm-backend/ent"
 	"itsm-backend/ent/incident"
+	"itsm-backend/ent/user"
 
 	"go.uber.org/zap"
 )
@@ -84,21 +85,103 @@ func (h *IncidentServiceTaskHandler) Validate(ctx context.Context, config map[st
 }
 
 // getIncidentByIDWithTenant 按 ID + TenantID 查询 Incident，找不到或不属于该租户均返回错误。
-// 这是所有操作的前置守卫，防止 IDOR。
+// 这是所有操作的前置守卫，防止 IDOR；软删除事件同样视为不可见。
 func (h *IncidentServiceTaskHandler) getIncidentByIDWithTenant(ctx context.Context, incidentID, tenantID int) (*ent.Incident, error) {
 	if incidentID <= 0 {
 		return nil, fmt.Errorf("无效的事件ID: %d", incidentID)
+	}
+	if tenantID <= 0 {
+		return nil, fmt.Errorf("无效的租户ID: %d", tenantID)
 	}
 	i, err := h.client.Incident.Query().
 		Where(
 			incident.ID(incidentID),
 			incident.TenantID(tenantID),
+			incident.DeletedAtIsNil(),
 		).
 		Only(ctx)
 	if err != nil {
 		return nil, fmt.Errorf("事件不存在或不属于当前租户: %d (tenant=%d)", incidentID, tenantID)
 	}
 	return i, nil
+}
+
+// isTerminalIncidentStatus 与 common.IsValidIncidentStatusTransition 的出边为空集合一致：
+// closed / cancelled 不得被任何服务任务改写或复活。
+func isTerminalIncidentStatus(status string) bool {
+	return status == common.IncidentStatusClosed || status == common.IncidentStatusCancelled
+}
+
+// getWritableIncidentByIDWithTenant 读取可写事件：租户隔离 + 软删过滤 + 终态拒绝。
+func (h *IncidentServiceTaskHandler) getWritableIncidentByIDWithTenant(ctx context.Context, incidentID, tenantID int, action string) (*ent.Incident, error) {
+	inc, err := h.getIncidentByIDWithTenant(ctx, incidentID, tenantID)
+	if err != nil {
+		return nil, err
+	}
+	if isTerminalIncidentStatus(inc.Status) {
+		return nil, fmt.Errorf("%s失败: 事件 %d 已处于终态 %s，禁止通过服务任务改写", action, inc.ID, inc.Status)
+	}
+	return inc, nil
+}
+
+// validateIncidentStatusTransition 强制所有状态写入走事件状态机单一事实源。
+func validateIncidentStatusTransition(inc *ent.Incident, targetStatus, action string) error {
+	if isTerminalIncidentStatus(inc.Status) {
+		return fmt.Errorf("%s失败: 事件 %d 已处于终态 %s，禁止改写为 %s", action, inc.ID, inc.Status, targetStatus)
+	}
+	if !common.IsValidIncidentStatusTransition(inc.Status, targetStatus) {
+		return fmt.Errorf("%s失败: 非法事件状态转换 %s -> %s (incident=%d)", action, inc.Status, targetStatus, inc.ID)
+	}
+	return nil
+}
+
+// statusAfterIncidentTransition 返回可写入的目标状态；迁移非法时保留当前状态。
+// 用于分配/升级/分类这类「字段更新是主业务后置条件、状态变更仅是附带效果」的动作，
+// 与 ticket_handler.assignTicket 保持同一语义：不因一次字段更新把事件状态改坏。
+func statusAfterIncidentTransition(inc *ent.Incident, targetStatus string) (string, bool) {
+	if common.IsValidIncidentStatusTransition(inc.Status, targetStatus) {
+		return targetStatus, true
+	}
+	return inc.Status, false
+}
+
+// validateIncidentAssignee 校验处理人存在、同租户且启用（与 HTTP AssignIncident 同口径）。
+func (h *IncidentServiceTaskHandler) validateIncidentAssignee(ctx context.Context, assigneeID, tenantID int, action string) error {
+	if assigneeID <= 0 {
+		return fmt.Errorf("%s失败: 无效的处理人ID: %d", action, assigneeID)
+	}
+	ok, err := h.client.User.Query().
+		Where(user.IDEQ(assigneeID), user.TenantIDEQ(tenantID), user.ActiveEQ(true)).
+		Exist(ctx)
+	if err != nil {
+		return fmt.Errorf("%s失败: 校验处理人失败: %w", action, err)
+	}
+	if !ok {
+		return fmt.Errorf("%s失败: 处理人 %d 不存在、不属于当前租户或已停用", action, assigneeID)
+	}
+	return nil
+}
+
+// updateIncidentWithCAS 以租户 + 软删 + 版本条件更新，递增 version 防止静默覆盖并发写。
+func (h *IncidentServiceTaskHandler) updateIncidentWithCAS(ctx context.Context, inc *ent.Incident, action string, apply func(*ent.IncidentUpdate)) error {
+	update := h.client.Incident.Update().
+		Where(
+			incident.IDEQ(inc.ID),
+			incident.TenantIDEQ(inc.TenantID),
+			incident.DeletedAtIsNil(),
+			incident.VersionEQ(inc.Version),
+		).
+		SetVersion(inc.Version + 1).
+		SetUpdatedAt(time.Now())
+	apply(update)
+	affected, err := update.Save(ctx)
+	if err != nil {
+		return fmt.Errorf("%s失败: %w", action, err)
+	}
+	if affected == 0 {
+		return fmt.Errorf("%s失败: 事件 %d 版本冲突，请重试", action, inc.ID)
+	}
+	return nil
 }
 
 // createIncident 创建事件
@@ -164,7 +247,12 @@ func (h *IncidentServiceTaskHandler) createIncident(ctx context.Context, variabl
 // 库不报错、页面上却显示「已分配给某人」，是比报错更难查的坏数据。
 // 本代码库没有自动派单实现（无 auto-assign 服务），「自动分配」节点必须有外部
 // 传入的 assignee_id 才能落地；拿不到就明确失败并指出缺哪个变量。
+//
+// 状态机守卫：终态事件拒绝改写；处理人必须同租户且启用；目标状态 assigned 仅在
+// 状态机允许时写入，非法迁移保留当前状态（如 in_progress 不应回退为 assigned）；
+// 写入走版本 CAS。
 func (h *IncidentServiceTaskHandler) assignIncident(ctx context.Context, variables map[string]interface{}) (*dto.ServiceTaskResult, error) {
+	const action = "assign_incident"
 	incidentID := GetIntFromVars(variables, "incident_id")
 	assigneeID := GetIntFromVars(variables, "assignee_id")
 	tenantID, err := ResolveTenantID(ctx, variables)
@@ -172,7 +260,7 @@ func (h *IncidentServiceTaskHandler) assignIncident(ctx context.Context, variabl
 		return nil, fmt.Errorf("分配事件失败: %w", err)
 	}
 
-	inc, err := h.getIncidentByIDWithTenant(ctx, incidentID, tenantID)
+	inc, err := h.getWritableIncidentByIDWithTenant(ctx, incidentID, tenantID, "分配事件")
 	if err != nil {
 		return nil, err
 	}
@@ -188,13 +276,22 @@ func (h *IncidentServiceTaskHandler) assignIncident(ctx context.Context, variabl
 			incidentID, tenantID,
 		)
 	}
+	if err := h.validateIncidentAssignee(ctx, assigneeID, tenantID, "分配事件"); err != nil {
+		return nil, err
+	}
 
-	_, err = h.client.Incident.UpdateOneID(incidentID).
-		SetAssigneeID(assigneeID).
-		SetStatus(common.IncidentStatusAssigned).
-		Save(ctx)
-	if err != nil {
-		return nil, fmt.Errorf("分配事件失败: %w", err)
+	targetStatus, changed := statusAfterIncidentTransition(inc, common.IncidentStatusAssigned)
+	if !changed {
+		h.logger.Infow("Incident assign keeps current status (illegal transition to assigned)",
+			"incident_id", incidentID, "current_status", inc.Status, "tenant_id", tenantID)
+	}
+	if err := h.updateIncidentWithCAS(ctx, inc, "分配事件", func(u *ent.IncidentUpdate) {
+		u.SetAssigneeID(assigneeID)
+		if changed {
+			u.SetStatus(targetStatus)
+		}
+	}); err != nil {
+		return nil, err
 	}
 
 	h.logger.Infow("Incident assigned via BPMN", "incident_id", incidentID, "assignee_id", assigneeID, "tenant_id", tenantID)
@@ -206,6 +303,10 @@ func (h *IncidentServiceTaskHandler) assignIncident(ctx context.Context, variabl
 }
 
 // escalateIncident 升级事件
+//
+// 终态事件拒绝升级；升级级别必须严格递增；状态 escalated 仅在状态机允许时写入，
+// 非法迁移（如 new）保留原状态但升级级别/时间仍真实落库（与 HTTP EscalateIncident 对齐），
+// 写入走版本 CAS。
 func (h *IncidentServiceTaskHandler) escalateIncident(ctx context.Context, variables map[string]interface{}) (*dto.ServiceTaskResult, error) {
 	incidentID := GetIntFromVars(variables, "incident_id")
 	escalationLevel := GetIntFromVars(variables, "escalation_level")
@@ -215,24 +316,39 @@ func (h *IncidentServiceTaskHandler) escalateIncident(ctx context.Context, varia
 		return nil, fmt.Errorf("升级事件失败: %w", err)
 	}
 
-	inc, err := h.getIncidentByIDWithTenant(ctx, incidentID, tenantID)
+	inc, err := h.getWritableIncidentByIDWithTenant(ctx, incidentID, tenantID, "升级事件")
 	if err != nil {
 		return nil, err
+	}
+	// 与 HTTP EscalateIncident 同口径：已解决事件视为不可升级，必须先重新打开。
+	// 否则升级字段会在 resolved 事件上继续变化，与 HTTP 拒绝语义不一致。
+	if inc.Status == common.IncidentStatusResolved {
+		return nil, fmt.Errorf("升级事件失败: 事件 %d 已解决，禁止通过服务任务升级", incidentID)
 	}
 
 	newLevel := escalationLevel
 	if newLevel <= 0 {
 		newLevel = inc.EscalationLevel + 1
 	}
+	if newLevel <= inc.EscalationLevel {
+		return nil, fmt.Errorf("升级事件失败: 升级级别 %d 必须大于当前级别 %d (incident=%d)", newLevel, inc.EscalationLevel, incidentID)
+	}
+	targetStatus, changed := statusAfterIncidentTransition(inc, common.IncidentStatusEscalated)
+	if !changed {
+		h.logger.Infow("Incident escalate keeps current status (illegal transition to escalated)",
+			"incident_id", incidentID, "current_status", inc.Status, "tenant_id", tenantID)
+	}
 
 	now := time.Now()
-	_, err = h.client.Incident.UpdateOneID(incidentID).
-		SetEscalationLevel(newLevel).
-		SetEscalatedAt(now).
-		SetStatus(common.IncidentStatusEscalated).
-		Save(ctx)
-	if err != nil {
-		return nil, fmt.Errorf("升级事件失败: %w", err)
+	if err := h.updateIncidentWithCAS(ctx, inc, "升级事件", func(u *ent.IncidentUpdate) {
+		u.SetEscalationLevel(newLevel).
+			SetEscalatedAt(now).
+			SetUpdatedAt(now)
+		if changed {
+			u.SetStatus(targetStatus)
+		}
+	}); err != nil {
+		return nil, err
 	}
 
 	h.logger.Infow("Incident escalated via BPMN",
@@ -253,17 +369,26 @@ func (h *IncidentServiceTaskHandler) resolveIncident(ctx context.Context, variab
 		return nil, fmt.Errorf("解决事件失败: %w", err)
 	}
 
-	if _, err := h.getIncidentByIDWithTenant(ctx, incidentID, tenantID); err != nil {
+	inc, err := h.getWritableIncidentByIDWithTenant(ctx, incidentID, tenantID, "解决事件")
+	if err != nil {
+		return nil, err
+	}
+	// 重放幂等：已 resolved 时不再改写 resolved_at / version。
+	if inc.Status == common.IncidentStatusResolved {
+		return &dto.ServiceTaskResult{
+			Success: true,
+			Message: fmt.Sprintf("事件 %d 已解决: %s", incidentID, resolution),
+		}, nil
+	}
+	if err := validateIncidentStatusTransition(inc, common.IncidentStatusResolved, "解决事件"); err != nil {
 		return nil, err
 	}
 
 	now := time.Now()
-	_, err = h.client.Incident.UpdateOneID(incidentID).
-		SetStatus(common.IncidentStatusResolved).
-		SetResolvedAt(now).
-		Save(ctx)
-	if err != nil {
-		return nil, fmt.Errorf("解决事件失败: %w", err)
+	if err := h.updateIncidentWithCAS(ctx, inc, "解决事件", func(u *ent.IncidentUpdate) {
+		u.SetStatus(common.IncidentStatusResolved).SetResolvedAt(now)
+	}); err != nil {
+		return nil, err
 	}
 
 	h.logger.Infow("Incident resolved via BPMN", "incident_id", incidentID, "resolution", resolution, "tenant_id", tenantID)
@@ -283,17 +408,26 @@ func (h *IncidentServiceTaskHandler) closeIncident(ctx context.Context, variable
 		return nil, fmt.Errorf("关闭事件失败: %w", err)
 	}
 
-	if _, err := h.getIncidentByIDWithTenant(ctx, incidentID, tenantID); err != nil {
+	inc, err := h.getIncidentByIDWithTenant(ctx, incidentID, tenantID)
+	if err != nil {
+		return nil, err
+	}
+	// 已关闭：幂等成功且不改写 closed_at / version；已取消：终态拒绝。
+	if inc.Status == common.IncidentStatusClosed {
+		return &dto.ServiceTaskResult{
+			Success: true,
+			Message: fmt.Sprintf("事件 %d 已关闭", incidentID),
+		}, nil
+	}
+	if err := validateIncidentStatusTransition(inc, common.IncidentStatusClosed, "关闭事件"); err != nil {
 		return nil, err
 	}
 
 	now := time.Now()
-	_, err = h.client.Incident.UpdateOneID(incidentID).
-		SetStatus(common.IncidentStatusClosed).
-		SetClosedAt(now).
-		Save(ctx)
-	if err != nil {
-		return nil, fmt.Errorf("关闭事件失败: %w", err)
+	if err := h.updateIncidentWithCAS(ctx, inc, "关闭事件", func(u *ent.IncidentUpdate) {
+		u.SetStatus(common.IncidentStatusClosed).SetClosedAt(now)
+	}); err != nil {
+		return nil, err
 	}
 
 	h.logger.Infow("Incident closed via BPMN", "incident_id", incidentID, "feedback", feedback, "tenant_id", tenantID)
@@ -312,31 +446,50 @@ func (h *IncidentServiceTaskHandler) updateIncident(ctx context.Context, variabl
 		return nil, fmt.Errorf("更新事件失败: %w", err)
 	}
 
-	if _, err := h.getIncidentByIDWithTenant(ctx, incidentID, tenantID); err != nil {
+	inc, err := h.getWritableIncidentByIDWithTenant(ctx, incidentID, tenantID, "更新事件")
+	if err != nil {
 		return nil, err
 	}
 
-	updateQuery := h.client.Incident.UpdateOneID(incidentID)
+	status, _ := variables["status"].(string)
+	if status != "" {
+		if !common.StatusValueAllowed("incidents", "status", status) {
+			return nil, fmt.Errorf("更新事件失败: 非法事件状态 %q (incident=%d)", status, incidentID)
+		}
+		if status != inc.Status {
+			// 解决/关闭是生命周期动作（有必填凭据与专用时间戳），不能经通用更新绕过。
+			if status == common.IncidentStatusResolved || status == common.IncidentStatusClosed {
+				return nil, fmt.Errorf("更新事件失败: 状态 %s 必须通过专用生命周期动作完成 (incident=%d)", status, incidentID)
+			}
+			// 与 HTTP rejectLifecycleStatusViaUpdate 同口径：已解决事件必须走重新打开
+			// 生命周期（有权限守卫、SLA 与审计），不能经通用更新直接改状态。
+			if inc.Status == common.IncidentStatusResolved {
+				return nil, fmt.Errorf("更新事件失败: 已解决事件请使用重新打开操作恢复处理，不能直接修改状态 (incident=%d)", incidentID)
+			}
+			if !common.IsValidIncidentStatusTransition(inc.Status, status) {
+				return nil, fmt.Errorf("更新事件失败: 非法事件状态转换 %s -> %s (incident=%d)", inc.Status, status, incidentID)
+			}
+		}
+	}
 
-	if title, ok := variables["title"].(string); ok && title != "" {
-		updateQuery.SetTitle(title)
-	}
-	if description, ok := variables["description"].(string); ok && description != "" {
-		updateQuery.SetDescription(description)
-	}
-	if priority, ok := variables["priority"].(string); ok && priority != "" {
-		updateQuery.SetPriority(priority)
-	}
-	if severity, ok := variables["severity"].(string); ok && severity != "" {
-		updateQuery.SetSeverity(severity)
-	}
-	if status, ok := variables["status"].(string); ok && status != "" {
-		updateQuery.SetStatus(status)
-	}
-
-	_, err = updateQuery.Save(ctx)
-	if err != nil {
-		return nil, fmt.Errorf("更新事件失败: %w", err)
+	if err := h.updateIncidentWithCAS(ctx, inc, "更新事件", func(u *ent.IncidentUpdate) {
+		if title, ok := variables["title"].(string); ok && title != "" {
+			u.SetTitle(title)
+		}
+		if description, ok := variables["description"].(string); ok && description != "" {
+			u.SetDescription(description)
+		}
+		if priority, ok := variables["priority"].(string); ok && priority != "" {
+			u.SetPriority(priority)
+		}
+		if severity, ok := variables["severity"].(string); ok && severity != "" {
+			u.SetSeverity(severity)
+		}
+		if status != "" && status != inc.Status {
+			u.SetStatus(status)
+		}
+	}); err != nil {
+		return nil, err
 	}
 
 	h.logger.Infow("Incident updated via BPMN", "incident_id", incidentID, "tenant_id", tenantID)
@@ -355,15 +508,24 @@ func (h *IncidentServiceTaskHandler) acknowledgeIncident(ctx context.Context, va
 		return nil, fmt.Errorf("确认事件失败: %w", err)
 	}
 
-	if _, err := h.getIncidentByIDWithTenant(ctx, incidentID, tenantID); err != nil {
+	inc, err := h.getWritableIncidentByIDWithTenant(ctx, incidentID, tenantID, "确认事件")
+	if err != nil {
+		return nil, err
+	}
+	if inc.Status == common.IncidentStatusAcknowledged {
+		return &dto.ServiceTaskResult{
+			Success: true,
+			Message: fmt.Sprintf("事件 %d 已确认", incidentID),
+		}, nil
+	}
+	if err := validateIncidentStatusTransition(inc, common.IncidentStatusAcknowledged, "确认事件"); err != nil {
 		return nil, err
 	}
 
-	_, err = h.client.Incident.UpdateOneID(incidentID).
-		SetStatus(common.IncidentStatusAcknowledged).
-		Save(ctx)
-	if err != nil {
-		return nil, fmt.Errorf("确认事件失败: %w", err)
+	if err := h.updateIncidentWithCAS(ctx, inc, "确认事件", func(u *ent.IncidentUpdate) {
+		u.SetStatus(common.IncidentStatusAcknowledged)
+	}); err != nil {
+		return nil, err
 	}
 
 	h.logger.Infow("Incident acknowledged via BPMN", "incident_id", incidentID, "tenant_id", tenantID)
@@ -375,6 +537,9 @@ func (h *IncidentServiceTaskHandler) acknowledgeIncident(ctx context.Context, va
 }
 
 // categorizeIncident 分类事件
+//
+// 分类的业务后置条件是写入 category/subcategory；状态 triaged 仅在状态机允许时写入，
+// 不得从终态或非法来源硬编码改写（旧实现无条件 SetStatus(triaged) 绕过状态机）。
 func (h *IncidentServiceTaskHandler) categorizeIncident(ctx context.Context, variables map[string]interface{}) (*dto.ServiceTaskResult, error) {
 	incidentID := GetIntFromVars(variables, "incident_id")
 	category, _ := variables["category"].(string)
@@ -384,21 +549,28 @@ func (h *IncidentServiceTaskHandler) categorizeIncident(ctx context.Context, var
 		return nil, fmt.Errorf("分类事件失败: %w", err)
 	}
 
-	if _, err := h.getIncidentByIDWithTenant(ctx, incidentID, tenantID); err != nil {
+	inc, err := h.getWritableIncidentByIDWithTenant(ctx, incidentID, tenantID, "分类事件")
+	if err != nil {
 		return nil, err
 	}
 
-	updateQuery := h.client.Incident.UpdateOneID(incidentID).SetStatus(common.IncidentStatusTriaged)
-	if category != "" {
-		updateQuery.SetCategory(category)
+	targetStatus, changed := statusAfterIncidentTransition(inc, common.IncidentStatusTriaged)
+	if !changed {
+		h.logger.Infow("Incident categorize keeps current status (illegal transition to triaged)",
+			"incident_id", incidentID, "current_status", inc.Status, "tenant_id", tenantID)
 	}
-	if subcategory != "" {
-		updateQuery.SetSubcategory(subcategory)
-	}
-
-	_, err = updateQuery.Save(ctx)
-	if err != nil {
-		return nil, fmt.Errorf("分类事件失败: %w", err)
+	if err := h.updateIncidentWithCAS(ctx, inc, "分类事件", func(u *ent.IncidentUpdate) {
+		if category != "" {
+			u.SetCategory(category)
+		}
+		if subcategory != "" {
+			u.SetSubcategory(subcategory)
+		}
+		if changed {
+			u.SetStatus(targetStatus)
+		}
+	}); err != nil {
+		return nil, err
 	}
 
 	h.logger.Infow("Incident categorized via BPMN",

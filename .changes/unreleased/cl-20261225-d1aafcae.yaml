@@ -1,0 +1,10 @@
+kind: Fixed
+body: 服务任务不再绕过事件状态机：内置事件流程的分配/升级/分类/更新等动作拒绝改写已关闭或已取消事件，非法状态迁移保留原状态或明确失败，分配处理人校验同租户启用用户，写入走版本 CAS。
+time: 2026-12-25T22:50:10.725944+08:00
+custom:
+    Breaking: "false"
+    Domain: incident
+    ID: cl-20261225-d1aafcae
+    PR: TBD
+    QA: QA-0421
+    Upgrade: ""
