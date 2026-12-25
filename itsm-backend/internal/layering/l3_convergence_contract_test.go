@@ -190,7 +190,7 @@ func TestChangeAndSRContractShapes(t *testing.T) {
 		"ResolveApprovalPlan(ctx context.Context, tenantID int, entityType string, evalCtx dto.ApprovalEvalContext, approvals map[int][]int) (*dto.ApprovalChainEvaluation, error)",
 		"ShadowCompare(ctx context.Context, tenantID int, entityType string, evalCtx dto.ApprovalEvalContext, approvals map[int][]int, directPlan *dto.ApprovalChainEvaluation, directErr error) *dto.ShadowResult",
 		"type ChangeApprovalBridge interface",
-		"AdvanceBusinessWorkTaskWithClient(ctx context.Context, txc *ent.Client, tenantID, actorUserID int, businessType string, businessID int, variables map[string]interface{}) (int, error)",
+		"PrepareChangeAssessment(ctx context.Context, txc *ent.Client, tenantID, changeID int) error",
 		"AdvanceBusinessWorkflowWithClient(ctx context.Context, txc *ent.Client, tenantID, actorUserID int, businessType string, businessID int, variables map[string]interface{}, maxSteps int) (bool, error)",
 		"CompleteBusinessApprovalTaskWithClient(ctx context.Context, txc *ent.Client, tenantID, actorUserID int, businessType string, businessID int, action, comment string) (bool, error)",
 		"type ApprovalChainCloser func(ctx context.Context, changeID, tenantID int) error",

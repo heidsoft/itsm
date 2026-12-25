@@ -10,11 +10,17 @@ import (
 
 	"itsm-backend/common"
 	"itsm-backend/ent"
+	"itsm-backend/ent/change"
+	"itsm-backend/ent/operationalcommand"
 	"itsm-backend/ent/problem"
 	"itsm-backend/ent/processdefinition"
 	"itsm-backend/ent/processinstance"
 	"itsm-backend/ent/processtask"
+	"itsm-backend/ent/role"
+	"itsm-backend/ent/user"
 	"itsm-backend/internal/bpmntemplates"
+	"itsm-backend/internal/commandbus"
+	"itsm-backend/middleware"
 	"itsm-backend/service/bpmn"
 
 	"go.uber.org/zap"
@@ -63,13 +69,7 @@ func businessApprovalTrusted(ctx context.Context) bool {
 
 // preApprovalEvaluationMarkers 是「审批之前的前置评估/评审」节点词根。
 //
-// 与 lifecycleTaskMarkers 的区别：后者覆盖整个生命周期（排期/实施/验证/关闭），
-// 用于「审批绝不能落到这些节点」的判定；这里只圈定「提交动作已经隐含完成」的
-// 那一小段——变更评估、技术评审、初审、合规检查。业务侧提交时这些内容已经被
-// 门禁校验过（影响分析、实施方案、回滚计划、窗口冲突），流程里再留一个待办
-// 只会让审批入口永远拿不到审批待办。
-//
-// 实施/验证/关闭不在此列：那些节点代表真实作业，替业务方完成等于伪造事实。
+// 普通变更评估不得由业务提交动作自动完成。
 var preApprovalEvaluationMarkers = []string{
 	"assessment", "evaluation", "techreview", "tech_review", "review", "intake",
 	"评估", "评审", "初审", "复核", "检查",
@@ -141,6 +141,9 @@ func (b *BPMNApprovalBridge) CompleteBusinessApprovalTaskWithClient(ctx context.
 		return false, err
 	}
 	if !lookup.bound {
+		if businessType == "change" {
+			return false, requireChangeWorkflow(ctx, txc, tenantID, businessID)
+		}
 		return false, nil
 	}
 	if lookup.task == nil {
@@ -164,6 +167,9 @@ func (b *BPMNApprovalBridge) CompleteBusinessApprovalTaskWithClient(ctx context.
 	workflowCtx := context.WithValue(ctx, bpmn.BPMNTenantIDContextKey, tenantID)
 	workflowCtx = context.WithValue(workflowCtx, bpmn.BPMNUserIDContextKey, actorUserID)
 	workflowCtx = withBusinessApprovalTrust(workflowCtx)
+	if businessType == "change" {
+		workflowCtx = context.WithValue(workflowCtx, changeDecisionKey{}, true)
+	}
 
 	engine := NewCustomProcessEngine(txc, b.logger)
 	if customEngine, ok := engine.(*CustomProcessEngine); ok {
@@ -360,11 +366,6 @@ func claimBuiltinWork(ctx context.Context, client *ent.Client, task *ent.Process
 		default:
 			return nil
 		}
-	case "change":
-		if task.TaskDefinitionKey != "Activity_Assessment" {
-			return nil
-		}
-		key = "change_normal_flow"
 	default:
 		return nil
 	}
@@ -375,12 +376,6 @@ func claimBuiltinWork(ctx context.Context, client *ent.Client, task *ent.Process
 	if err != nil {
 		return fmt.Errorf("核对流程当前节点失败: %w", err)
 	}
-	// P0-3 职责分离审查结论（2026-12-24 裁决）：本函数的入口门禁（taskPurpose==""、
-	// 节点白名单、内置 XML 比对）保证它只认领非审批前置作业，审批决策类任务进不来；
-	// 审批自审由各域独立拦截（change excludeUserID、service_request 403、knowledge
-	// 作者回避、release 409），不依赖此处。发起人借业务操作推进自己单据的前置作业
-	// 是 #408 已合并并经 GA E2E 验证的业务必需路径（创建者必须能推进自己的问题/变更），
-	// 在此拦申请人会阻断该路径（E2E 两条 403）。因此不设申请人拦截。
 	def, err := client.ProcessDefinition.Query().Where(processdefinition.ID(inst.ProcessDefinitionID), processdefinition.TenantID(tenantID), processdefinition.Key(key)).Only(ctx)
 	if err != nil {
 		return fmt.Errorf("核对作业流程定义失败: %w", err)
@@ -566,10 +561,6 @@ func (b *BPMNApprovalBridge) CompleteBusinessWorkTasks(ctx context.Context, tena
 
 // AdvanceBusinessWorkTaskWithClient 在调用方事务内推进业务对象当前待办中的作业节点。
 //
-// 用途：变更/发布的 BPMN 模板把「变更评估 / 技术评审」放在审批节点之前，
-// 而产品没有独立的「完成评估」入口，业务提交动作就该把评估一并带过去。
-// 旧流程停在评估节点时，审批入口永远拿不到审批待办（恒 409）。
-//
 // 与审批桥接的硬边界：只推进 purpose=work 的节点，抵达审批节点立刻停下。
 // 绝不代签审批——否则提交动作就等于自动通过审批。
 //
@@ -617,6 +608,9 @@ func (b *BPMNApprovalBridge) AdvanceBusinessWorkTaskWithClient(ctx context.Conte
 	for _, candidate := range tasks {
 		// 只推进「审批前置的评估/评审」节点：这类节点的内容已被业务门禁校验过，
 		// 提交动作就等于把它带过去。实施/验证/关闭等真实作业节点绝不在此列。
+		if independentTask(candidate) && candidate.TaskDefinitionKey == assessmentNode {
+			return 0, common.NewBusinessError(common.ForbiddenCode, "请由独立评估人在流程待办完成评估", "")
+		}
 		if isPreApprovalEvaluationTask(candidate) {
 			workTask = candidate
 			break
@@ -750,7 +744,7 @@ func (b *BPMNApprovalBridge) findPendingApprovalTaskWithClient(ctx context.Conte
 //
 // 与 findApprovalTaskWithClient 的区别：后者只认审批节点（审批动作绝不能落到
 // 评估/排期/实施这类作业节点上）；本函数用于「推进当前节点」语义——
-// 事件确认、问题关闭、变更提交都需要把流程推进一步，推的正是当前那个待办，
+// 事件确认、问题关闭都需要把流程推进一步，推的正是当前那个待办，
 // 哪怕它的 taskPurpose 是 approval（老模板里事件/问题的首个待办就是审批节点）。
 func (b *BPMNApprovalBridge) findFirstPendingTaskWithClient(ctx context.Context, client *ent.Client, tenantID int, businessType string, businessID int) (approvalTaskLookup, error) {
 	businessKey := fmt.Sprintf("%s:%d", strings.ToLower(businessType), businessID)
@@ -879,4 +873,181 @@ func (b *BPMNApprovalBridge) findApprovalTaskWithClient(ctx context.Context, cli
 	}
 	result.task = task
 	return result, nil
+}
+
+const (
+	normalChangeFlow = "change_normal_flow"
+	assessmentNode   = "Activity_Assessment"
+	cabNode          = "Activity_CABApproval"
+)
+
+func independentTask(task *ent.ProcessTask) bool {
+	return task.ProcessDefinitionKey == normalChangeFlow && (task.TaskDefinitionKey == assessmentNode || task.TaskDefinitionKey == cabNode)
+}
+
+// 从流程业务键定位变更，以变更表的创建人判定回避。
+func assessmentChange(ctx context.Context, c *ent.Client, tenant int, key string) (*ent.Change, error) {
+	domain, id, ok := parseBusinessKey(key)
+	if !ok || domain != "change" {
+		return nil, common.NewBusinessError(common.ForbiddenCode, "变更评估缺少有效业务关联", "")
+	}
+	return c.Change.Query().Where(change.ID(id), change.TenantID(tenant), change.DeletedAtIsNil()).Only(ctx)
+}
+
+func assessmentUsers(c *ent.Client, tenant, creator int) *ent.UserQuery {
+	return c.User.Query().Where(user.TenantID(tenant), user.IDNEQ(creator), user.Active(true), user.DeletedAtIsNil()).
+		Select(user.FieldID, user.FieldRole).WithRoles(func(q *ent.RoleQuery) { q.Where(role.TenantID(tenant), role.IsActive(true)).Select(role.FieldCode) })
+}
+
+func eligibleAssessor(ctx context.Context, c *ent.Client, tenant int, u *ent.User) bool {
+	roles := []string{string(u.Role)}
+	for _, r := range u.Edges.Roles {
+		roles = append(roles, r.Code)
+	}
+	return middleware.AuthorizeResource(ctx, c, roles, "change", "approve", tenant)
+}
+
+func assessmentPool(ctx context.Context, c *ent.Client, item *ent.Change) (string, error) {
+	users, err := assessmentUsers(c, item.TenantID, item.CreatedBy).Order(ent.Asc(user.FieldID)).All(ctx)
+	if err != nil {
+		return "", err
+	}
+	var ids []string
+	for _, u := range users {
+		if eligibleAssessor(ctx, c, item.TenantID, u) {
+			ids = append(ids, strconv.Itoa(u.ID))
+		}
+	}
+	return strings.Join(ids, ","), nil
+}
+
+// PrepareChangeAssessment refreshes the pool in the submission transaction without completing a task.
+func (b *BPMNApprovalBridge) PrepareChangeAssessment(ctx context.Context, c *ent.Client, tenant, id int) error {
+	lookup, err := b.findFirstPendingTaskWithClient(ctx, c, tenant, "change", id)
+	if err != nil {
+		return err
+	}
+	task := lookup.task
+	if !lookup.bound {
+		queued, err := hasChangeWorkflowCommand(ctx, c, tenant, id)
+		if err != nil || !queued {
+			return err
+		}
+	} else if task == nil || !independentTask(task) || task.TaskDefinitionKey != assessmentNode {
+		return nil
+	}
+	item, err := c.Change.Query().Where(change.ID(id), change.TenantID(tenant), change.DeletedAtIsNil()).Only(ctx)
+	if err != nil {
+		return err
+	}
+	if task == nil && item.Type != "normal" {
+		return nil
+	}
+	pool, err := assessmentPool(ctx, c, item)
+	if err != nil {
+		return err
+	}
+	if pool == "" {
+		return common.NewBusinessError(common.ConflictCode, "没有独立风险评估人员，请为同租户其他用户配置变更审批权限（change:approve）", "")
+	}
+	// 提交可能早于异步起流。此时仅校验候选人，审批必须等流程就绪。
+	if task == nil {
+		return nil
+	}
+	// 创建后可能新增评估人，在提交事务内刷新候选人。
+	vars := task.TaskVariables
+	if vars == nil {
+		vars = map[string]interface{}{}
+	}
+	vars["assignmentState"] = taskAssignmentPool
+	vars["assignmentSource"] = "change_assessors"
+	vars["assignmentReason"] = ""
+	n, err := c.ProcessTask.Update().Where(processtask.ID(task.ID), processtask.TenantID(tenant), processtask.StatusIn("created", "assigned")).
+		ClearAssignee().ClearAssignedTime().SetStatus("created").SetCandidateUsers(pool).SetTaskVariables(vars).Save(ctx)
+	if err != nil {
+		return err
+	}
+	if n != 1 {
+		return common.NewBusinessError(common.ConflictCode, "变更评估任务状态已变化", "")
+	}
+	return nil
+}
+
+// Guard before admin, assignment and system shortcuts. Only the business approval chain may sign CAB.
+func checkChangeTask(ctx context.Context, c *ent.Client, task *ent.ProcessTask, target string) error {
+	if !independentTask(task) {
+		return nil
+	}
+	deny := common.NewBusinessError(common.ForbiddenCode, "风险评估和变更评审必须由具备权限的非申请人处理", "")
+	actor, _ := ctx.Value(bpmn.BPMNUserIDContextKey).(int)
+	if actor <= 0 {
+		return deny
+	}
+	inst, err := c.ProcessInstance.Query().Where(processinstance.ID(task.ProcessInstanceID), processinstance.TenantID(task.TenantID), processinstance.ProcessDefinitionKey(normalChangeFlow)).Only(ctx)
+	if err != nil {
+		return err
+	}
+	item, err := assessmentChange(ctx, c, task.TenantID, inst.BusinessKey)
+	if err != nil {
+		return err
+	}
+	if actor == item.CreatedBy {
+		return deny
+	}
+	if task.TaskDefinitionKey == cabNode {
+		if !changeDecisionTrusted(ctx) || target != "" {
+			return deny
+		}
+		return nil
+	}
+	if businessApprovalTrusted(ctx) || bpmn.IsBPMNSystemAdvance(ctx) {
+		return deny
+	}
+	if item.Status != change.StatusPending {
+		return common.NewBusinessError(common.ConflictCode, "请先提交变更再进行风险评估", "")
+	}
+	for _, identity := range []string{strconv.Itoa(actor), target} {
+		if identity == "" {
+			continue
+		}
+		q := assessmentUsers(c, task.TenantID, item.CreatedBy)
+		if id, e := strconv.Atoi(strings.TrimSpace(identity)); e == nil {
+			q.Where(user.ID(id))
+		} else {
+			q.Where(user.Username(strings.TrimSpace(identity)))
+		}
+		u, err := q.Only(ctx)
+		if ent.IsNotFound(err) {
+			return deny
+		}
+		if err != nil {
+			return err
+		}
+		if !eligibleAssessor(ctx, c, task.TenantID, u) {
+			return deny
+		}
+	}
+	return nil
+}
+
+type changeDecisionKey struct{}
+
+func changeDecisionTrusted(ctx context.Context) bool {
+	trusted, _ := ctx.Value(changeDecisionKey{}).(bool)
+	return trusted
+}
+
+func hasChangeWorkflowCommand(ctx context.Context, c *ent.Client, tenant, id int) (bool, error) {
+	return c.OperationalCommand.Query().Where(operationalcommand.TenantID(tenant), operationalcommand.AggregateType("change"), operationalcommand.AggregateID(id), operationalcommand.CommandType(commandbus.CommandStartBPMN)).Exist(ctx)
+}
+
+func requireChangeWorkflow(ctx context.Context, c *ent.Client, tenant, id int) error {
+	exists, err := hasChangeWorkflowCommand(ctx, c, tenant, id)
+	if err != nil {
+		return err
+	}
+	if exists {
+		return common.NewBusinessError(common.ConflictCode, "变更流程尚未就绪，请稍后重试或检查流程启动命令", "")
+	}
+	return nil
 }

@@ -734,6 +734,9 @@ func (e *CustomProcessEngine) applyOneMigrationAction(ctx context.Context, txc *
 		if err != nil {
 			return false, "", fmt.Errorf("加载待办失败: %w", err)
 		}
+		if independentTask(task) {
+			return false, "独立评估和变更评审不能通过迁移改派", nil
+		}
 		if strings.TrimSpace(task.Assignee) != "" {
 			return false, "待办已有处理人（幂等跳过）", nil
 		}

@@ -123,7 +123,7 @@ func TestSubmitChangeCommitsBPMNAndBusinessStateAtomically(t *testing.T) {
 		require.Equal(t, fmt.Sprint(approver.ID), task.Assignee)
 		require.Zero(t, client.ProcessAuditLog.Query().CountX(ctx))
 	})
-	t.Run("success commits both", func(t *testing.T) {
+	t.Run("submit preserves assessment", func(t *testing.T) {
 		item := newDraft("atomic success")
 		taskID := createChangeBridgeProcessFixture(t, client, tenant.ID, "atomic-success", fmt.Sprintf("change:%d", item.ID), actor.ID, "Activity_Assessment", "变更评估")
 		_, err := svc.SubmitChange(ctx, item.ID, tenant.ID, actor.ID, &dto.SubmitChangeRequest{ApproverIDs: []int{approver.ID}})
@@ -133,7 +133,7 @@ func TestSubmitChangeCommitsBPMNAndBusinessStateAtomically(t *testing.T) {
 		require.Equal(t, entchange.StatusPending, stored.Status)
 		task, err := client.ProcessTask.Get(ctx, taskID)
 		require.NoError(t, err)
-		require.Equal(t, "completed", task.Status)
+		require.Equal(t, "assigned", task.Status)
 	})
 
 	t.Run("business update failure rolls back BPMN", func(t *testing.T) {
@@ -145,7 +145,7 @@ func TestSubmitChangeCommitsBPMNAndBusinessStateAtomically(t *testing.T) {
 		`, item.ID, item.ID))
 		require.NoError(t, err)
 		_, err = svc.SubmitChange(ctx, item.ID, tenant.ID, actor.ID, &dto.SubmitChangeRequest{ApproverIDs: []int{approver.ID}})
-		require.Error(t, err)
+		require.ErrorContains(t, err, "forced status update failure")
 		stored, err := client.Change.Get(ctx, item.ID)
 		require.NoError(t, err)
 		require.Equal(t, entchange.StatusDraft, stored.Status)
@@ -156,9 +156,10 @@ func TestSubmitChangeCommitsBPMNAndBusinessStateAtomically(t *testing.T) {
 
 	t.Run("BPMN failure leaves change draft", func(t *testing.T) {
 		item := newDraft("BPMN failure rollback")
-		taskID := createChangeBridgeProcessFixture(t, client, tenant.ID, "bpmn-failure", fmt.Sprintf("change:%d", item.ID), actor.ID+999, "Activity_Assessment", "变更评估")
+		taskID := createChangeBridgeProcessFixture(t, client, tenant.ID, "bpmn-failure", fmt.Sprintf("change:%d", item.ID), actor.ID, "Activity_Assessment", "变更评估")
+		client.ProcessTask.UpdateOneID(taskID).SetProcessDefinitionKey("change_normal_flow").ExecX(ctx)
 		_, err := svc.SubmitChange(ctx, item.ID, tenant.ID, actor.ID, &dto.SubmitChangeRequest{ApproverIDs: []int{approver.ID}})
-		require.Error(t, err)
+		require.ErrorContains(t, err, "独立风险评估人员")
 		stored, err := client.Change.Get(ctx, item.ID)
 		require.NoError(t, err)
 		require.Equal(t, entchange.StatusDraft, stored.Status)

@@ -10,11 +10,11 @@ handlers/msp/allocation_service_impl.go:335:3 *MSPAllocationService.ListHistory 
 handlers/msp/allocation_service_impl.go:386:3 *MSPAllocationService.GetActiveAllocations WithMspUser 20916601356bb61d5451c395	msp	委派关系展示 MSP 主体，须核对授权范围
 internal/services/bpmn_compensation.go:187:30 *CustomProcessEngine.compensateOne Get 258a8adc0585e64937c54cb0	bpmn	历史流程执行人审计与候选组展开，待验证实例租户边界
 internal/services/bpmn_compensation.go:471:33 *CustomProcessEngine.TriggerCompensation Get b2572e0e156e6f0c4c3bf768	bpmn	历史流程执行人审计与候选组展开，待验证实例租户边界
-internal/services/bpmn_process_executor.go:150:29 *CustomProcessEngine.StartProcessWithVersion Get 5ecd0233a797e7ce5bad2d0f	bpmn	历史流程执行人审计与候选组展开，待验证实例租户边界
-internal/services/bpmn_process_executor.go:450:32 *CustomProcessEngine.recordTaskCompletedAudit Get 2e193d06cbb07c039a3182a9	bpmn	历史流程执行人审计与候选组展开，待验证实例租户边界
-internal/services/bpmn_process_executor.go:548:29 *CustomProcessEngine.recordApprovalDecision Get 258a8adc0585e64937c54cb0	bpmn	历史流程执行人审计与候选组展开，待验证实例租户边界
+internal/services/bpmn_process_executor.go:151:29 *CustomProcessEngine.StartProcessWithVersion Get 5ecd0233a797e7ce5bad2d0f	bpmn	历史流程执行人审计与候选组展开，待验证实例租户边界
+internal/services/bpmn_process_executor.go:466:32 *CustomProcessEngine.recordTaskCompletedAudit Get 2e193d06cbb07c039a3182a9	bpmn	历史流程执行人审计与候选组展开，待验证实例租户边界
+internal/services/bpmn_process_executor.go:564:29 *CustomProcessEngine.recordApprovalDecision Get 258a8adc0585e64937c54cb0	bpmn	历史流程执行人审计与候选组展开，待验证实例租户边界
 internal/services/bpmn_process_lifecycle.go:385:33 *CustomProcessEngine.lifecycleActor Get 2ea164ea7551d261bf806bd8	bpmn	历史流程执行人审计与候选组展开，待验证实例租户边界
-internal/services/bpmn_task_service.go:269:30 *bpmnTaskService.ListUserTasks Get a51685b287f5425d8c643872	bpmn	历史流程执行人审计与候选组展开，待验证实例租户边界
+internal/services/bpmn_task_service.go:274:30 *bpmnTaskService.ListUserTasks Get a51685b287f5425d8c643872	bpmn	历史流程执行人审计与候选组展开，待验证实例租户边界
 internal/services/tenant_aware_repository.go:103:26 *TenantAwareRepository.LoadUserTenant Get b99639f7af52cd74fcfc6f2b	tenant	解析用户所属租户的历史引导路径，限身份上下文审查
 internal/services/ticket_assignment_service.go:584:26 *TicketAssignmentService.AssignTickets Get 3aed606de3a0f8c2f3a23b4b	ticket	存量工单权限与分派校验，待核对工单和主体同租
 internal/services/ticket_assignment_smart_service.go:205:36 *TicketAssignmentSmartService.GetAssignRecommendations Get 8478804a37b8a66965e5a007	ticket	存量工单权限与分派校验，待核对工单和主体同租

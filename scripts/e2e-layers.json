@@ -9,8 +9,8 @@
       "flows/flow-ai-tool-rbac.spec.ts"
     ],
     "l1_note": "L1 PR Smoke = Smoke 全量(9) + 高风险关键安全(4) = 13。安全子集取租户隔离两条(跨租泄漏最高风险) + 通用安全面 + AI 工具 RBAC(AI-Native 权限面)。",
-    "l2_note": "L2 Main Critical = Smoke+Critical+Security = 47。",
-    "l3_note": "L3 定时全量 = 全部 75。"
+    "l2_note": "L2 Main Critical = Smoke+Critical+Security = 48。",
+    "l3_note": "L3 定时全量 = 全部 76。"
   },
   "specs": {
     "admin-layout-viewport.spec.ts": "Regression",
@@ -30,6 +30,7 @@
     "business-flows/ticket-first-run.spec.ts": "Smoke",
     "business-flows/ticket-lifecycle-boundary.spec.ts": "Critical",
     "business-flows/ticket-lifecycle.spec.ts": "Critical",
+    "change-assessment.spec.ts": "Critical",
     "changes.spec.ts": "Regression",
     "cmdb.spec.ts": "Regression",
     "comprehensive-e2e.spec.ts": "Regression",

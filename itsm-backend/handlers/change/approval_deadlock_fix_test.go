@@ -115,11 +115,8 @@ func TestApprovalBridge_TriggeredByFallbackDoesNotDeadlock(t *testing.T) {
 	assert.Equal(t, "completed", task.Status, "审批待办应被完成，流程不再卡 pending")
 }
 
-// prod 实测的 P1-3：变更流程起流后停在「变更评估」，业务审批入口永远拿不到
-// 审批待办（恒 409「请勿直接业务审批」）。提交动作应当把前置评估节点带过去。
-//
-// 这里用真实 EntRepository 走生产路径（事务内推进），不是 mock 分支。
-func TestSubmitChange_AdvancesPreApprovalEvaluationNode(t *testing.T) {
+// 提交只进入待评估状态，不能消费已有评估任务。
+func TestSubmitChange_PreservesPreApprovalEvaluationNode(t *testing.T) {
 	entClient, rawDB, tenantID := setupChangeChainEntRepo(t, "evalnode")
 	ctx := context.Background()
 
@@ -143,7 +140,8 @@ func TestSubmitChange_AdvancesPreApprovalEvaluationNode(t *testing.T) {
 
 	assessment, err := entClient.ProcessTask.Get(ctx, assessmentTaskID)
 	require.NoError(t, err)
-	assert.Equal(t, "completed", assessment.Status, "提交动作应把前置评估节点带过去")
+	assert.Equal(t, "assigned", assessment.Status)
+	assert.Zero(t, entClient.ProcessAuditLog.Query().CountX(ctx))
 }
 
 // 回归：super_admin 在 RBAC 里硬编码直通、其权限码不落 role_permissions 表。

@@ -1220,3 +1220,11 @@ fix(incident): keep business recovery confirmation retryable)
 - **回归用例**：并入既有 `workflow_start_command_handler_ticket_test.go`（C.6.4 棘轮不新增测试文件）；覆盖 `closed`/`cancelled` 终态、重复消费幂等、跨租户命令拒绝、零 `ProcessTask` 副作用与非终态正向对照。
 - **验收证据**：红前置精确红（2 个 TriggerProcess 请求）→ 绿后置 PASS → 反向中和（可编译 `case common.TicketStatusRejected:`）精确红 + `cp`+`cmp` BYTE_IDENTICAL 恢复；详见 `docs/quality/test-coverage-matrix.md` r1018 执行记录。
 - **未闭合**：`incident` / `change` / `release` 聚合的同类终态迟到起流尚未逐一复现，记为观察风险；真实 PG 与生产容器黄金路径复验 NOT_RUN（本轮未获部署授权，不伪造）。
+
+## QA-0418 — 普通变更申请人提交时自动完成风险评估（P0）
+
+基线 `27e4e2b03`。#408 允许业务操作认领前置作业，#410 保留申请人推进路径，#412 将提交与签批分开，但提交和审批仍可直接推进评估。旧测试要求提交后评估任务为 completed。
+
+普通变更提交时刷新独立评估候选人。评估人须为同租户活跃用户，具有变更审批权限且不是创建人。评估人从审批中心领取并完成评估，评审人从变更单审批。没有合格候选人时，管理员需为其他用户配置变更审批权限。起流命令尚未完成时禁止直接审批。问题登记、分类、调查保留原路径。
+
+本轮只读盘点本地历史记录，无存量改写。历史已完成任务由业务负责人核对审计记录并决定是否复评。待主干复验，详见测试矩阵 QA-0418。

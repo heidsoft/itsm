@@ -63,7 +63,7 @@ func TestTransitionStatus_ParallelQuorumNotMet_StaysPending(t *testing.T) {
 	svc := newTestService(repo, entClient, zaptest.NewLogger(t).Sugar(), nil)
 	ctx := context.Background()
 
-	c := createTestChange(repo, tenantID, actorA)
+	c := createTestChange(repo, tenantID, mkChangeUser(t, entClient, tenantID, "end_user"))
 	c.Status = "pending"
 	persistChangeInEntClient(t, entClient, c)
 	require.NoError(t, repo.ReplaceApprovalChain(ctx, c.ID, tenantID, []*ApprovalChain{
@@ -96,7 +96,7 @@ func TestTransitionStatus_ParallelQuorumMet_Approves(t *testing.T) {
 	svc := newTestService(repo, entClient, zaptest.NewLogger(t).Sugar(), nil)
 	ctx := context.Background()
 
-	c := createTestChange(repo, tenantID, actorA)
+	c := createTestChange(repo, tenantID, mkChangeUser(t, entClient, tenantID, "end_user"))
 	c.Status = "pending"
 	persistChangeInEntClient(t, entClient, c)
 	require.NoError(t, repo.ReplaceApprovalChain(ctx, c.ID, tenantID, []*ApprovalChain{
@@ -130,7 +130,7 @@ func TestTransitionStatus_ThresholdNotMet_StaysPending(t *testing.T) {
 	svc := newTestService(repo, entClient, zaptest.NewLogger(t).Sugar(), nil)
 	ctx := context.Background()
 
-	c := createTestChange(repo, tenantID, actorA)
+	c := createTestChange(repo, tenantID, mkChangeUser(t, entClient, tenantID, "end_user"))
 	c.Status = "pending"
 	persistChangeInEntClient(t, entClient, c)
 	chain := make([]*ApprovalChain, 0, 3)
@@ -160,7 +160,7 @@ func TestTransitionStatus_RejectedDecisionBlocksApprove(t *testing.T) {
 	svc := newTestService(repo, entClient, zaptest.NewLogger(t).Sugar(), nil)
 	ctx := context.Background()
 
-	c := createTestChange(repo, tenantID, actorA)
+	c := createTestChange(repo, tenantID, mkChangeUser(t, entClient, tenantID, "end_user"))
 	c.Status = "pending"
 	persistChangeInEntClient(t, entClient, c)
 	require.NoError(t, repo.ReplaceApprovalChain(ctx, c.ID, tenantID, []*ApprovalChain{
@@ -255,7 +255,7 @@ func TestTransitionStatus_QuorumWithoutWorkflowInstance_FailsClosed(t *testing.T
 	svc := newTestService(repo, entClient, zaptest.NewLogger(t).Sugar(), nil)
 	ctx := context.Background()
 
-	c := createTestChange(repo, tenantID, actorA)
+	c := createTestChange(repo, tenantID, mkChangeUser(t, entClient, tenantID, "end_user"))
 	c.Status = "pending"
 	persistChangeInEntClient(t, entClient, c)
 	require.NoError(t, repo.ReplaceApprovalChain(ctx, c.ID, tenantID, []*ApprovalChain{
@@ -289,7 +289,7 @@ func TestTransitionStatus_SingleVoteSufficientWithoutInstance_Approves(t *testin
 	svc := newTestService(repo, entClient, zaptest.NewLogger(t).Sugar(), nil)
 	ctx := context.Background()
 
-	c := createTestChange(repo, tenantID, actorA)
+	c := createTestChange(repo, tenantID, mkChangeUser(t, entClient, tenantID, "end_user"))
 	c.Status = "pending"
 	persistChangeInEntClient(t, entClient, c)
 	require.NoError(t, repo.ReplaceApprovalChain(ctx, c.ID, tenantID, []*ApprovalChain{
@@ -315,7 +315,7 @@ func TestTransitionStatus_QuorumWithoutEntClient_FailsClosed(t *testing.T) {
 	ctx := context.Background()
 	const tenantID, actorA, actorB = 1, 201, 202
 
-	c := createTestChange(repo, tenantID, actorA)
+	c := createTestChange(repo, tenantID, actorA+1000)
 	c.Status = "pending"
 	require.NoError(t, repo.ReplaceApprovalChain(ctx, c.ID, tenantID, []*ApprovalChain{
 		{
