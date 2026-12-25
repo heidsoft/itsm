@@ -648,18 +648,16 @@ func NewApplication() *Application {
 
 	// Create LLM Gateway for AI services
 	llmConfig := service.LoadLLMConfig()
-	// 启动期检测 LLM API Key：占位符/空值在开发环境 Warn、生产环境终止启动；
-	// 真实密钥只输出 MaskSecret 脱敏值，绝不输出明文。
-	if common.IsPlaceholderSecret(llmConfig.APIKey) {
-		if resolveEnvironment() == "production" || os.Getenv("GIN_MODE") == "release" {
-			sugar.Errorw("LLM API Key 未配置或为占位符，生产环境禁止以此状态启动",
+	// LLM 属于可选增强能力：未配置或为占位符时核心 ITSM 照常启动，
+	// AI 能力通过 /api/v1/capabilities 如实申报降级；真实密钥只输出 MaskSecret 脱敏值。
+	if degraded, production := llmStartupDegraded(resolveEnvironment(), os.Getenv("GIN_MODE"), llmConfig.APIKey); degraded {
+		if production {
+			sugar.Errorw("LLM API Key 未配置或为占位符，AI 能力降级为禁用；核心 ITSM 正常启动",
 				"provider", llmConfig.Provider, "api_key", common.MaskSecret(llmConfig.APIKey))
-			// NewApplication 返回 *Application（无 error），生产硬约束用 log.Fatalf 终止。
-			log.Fatalf("LLM API Key 未配置：生产环境必须设置真实的 LLM_API_KEY (provider=%s, api_key=%s)",
-				llmConfig.Provider, common.MaskSecret(llmConfig.APIKey))
+		} else {
+			sugar.Warnw("LLM API Key 未配置或为占位符，AI 功能将降级为禁用",
+				"provider", llmConfig.Provider, "api_key", common.MaskSecret(llmConfig.APIKey))
 		}
-		sugar.Warnw("LLM API Key 未配置或为占位符，AI 功能将降级为禁用",
-			"provider", llmConfig.Provider, "api_key", common.MaskSecret(llmConfig.APIKey))
 	} else {
 		sugar.Infow("LLM API Key 已配置",
 			"provider", llmConfig.Provider, "api_key_masked", common.MaskSecret(llmConfig.APIKey))
@@ -1681,6 +1679,17 @@ func resolveEnvironment() string {
 		return strings.ToLower(strings.TrimSpace(v))
 	}
 	return strings.ToLower(strings.TrimSpace(os.Getenv("ENV")))
+}
+
+// llmStartupDegraded 判定启动期 LLM 是否处于未配置/占位符降级态，以及是否生产硬环境。
+// 生产硬环境只影响日志级别与提示文案，不再终止核心 ITSM 启动；
+// 降级事实由 /api/v1/capabilities 的 ai.health 如实对外申报。
+func llmStartupDegraded(environment, ginMode, apiKey string) (degraded, production bool) {
+	if !common.IsPlaceholderSecret(apiKey) {
+		return false, false
+	}
+	return true, strings.EqualFold(strings.TrimSpace(environment), "production") ||
+		strings.EqualFold(strings.TrimSpace(ginMode), "release")
 }
 
 func configurePermissionMode(environment string) {

@@ -455,7 +455,12 @@ func SetupRoutes(r *gin.Engine, config *RouterConfig) {
 	// ai 能力的 health 如实降级——深度 AI 在降级路径上跑，矩阵不得照报健康。
 	prober.SetLLMConfigured(func() bool {
 		cfg := service.LoadLLMConfig()
-		return cfg.APIKey != "" || cfg.Endpoint != ""
+		// local provider 以本地模型端点为凭据，无需 API Key；其余 provider 必须
+		// 配置真实密钥（占位符与空值一律视为未配置），避免 /capabilities 谎报健康。
+		if strings.EqualFold(strings.TrimSpace(cfg.Provider), "local") {
+			return strings.TrimSpace(cfg.Endpoint) != ""
+		}
+		return !common.IsPlaceholderSecret(cfg.APIKey)
 	})
 	auth.GET("/capabilities", capability.NewHandler(prober))
 	// GA 就绪检查：跨租户系统级统计，需认证 + system:read 权限。
