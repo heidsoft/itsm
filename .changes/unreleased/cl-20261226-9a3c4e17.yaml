@@ -1,0 +1,10 @@
+kind: Fixed
+body: 工作流 ticket_task 的分配与升级动作不再改写终态/软删工单：处理人必须同租户启用，升级目标必须在优先级词表内且不得降级，写入推进乐观锁版本并带 CAS 条件，同值重放幂等成功。
+time: 2026-12-26T02:52:21.691455+08:00
+custom:
+    Breaking: "false"
+    Domain: workflow
+    ID: cl-20261226-9a3c4e17
+    PR: "#428"
+    QA: QA-0425
+    Upgrade: ""

@@ -10,6 +10,7 @@ import (
 	"itsm-backend/dto"
 	"itsm-backend/ent"
 	"itsm-backend/ent/ticket"
+	"itsm-backend/ent/user"
 
 	"go.uber.org/zap"
 )
@@ -53,13 +54,62 @@ func (h *TicketServiceTaskHandler) getTenantID(ctx context.Context, _ map[string
 	return 0
 }
 
+// getTicket 按 ID + 租户 + 未软删读取工单。所有 ticket_task 动作都以它为唯一入口：
+// 软删工单（deleted_at 非空）与跨租工单同等视为不存在，不得被服务任务改写或通知。
 func (h *TicketServiceTaskHandler) getTicket(ctx context.Context, ticketID int, tenantID int) (*ent.Ticket, error) {
+	if ticketID <= 0 {
+		return nil, fmt.Errorf("getTicket: 工单ID无效 (ticketID=%d, tenantID=%d)", ticketID, tenantID)
+	}
 	if tenantID <= 0 {
 		return nil, fmt.Errorf("getTicket: 租户ID无效 (ticketID=%d, tenantID=%d)", ticketID, tenantID)
 	}
 	return h.client.Ticket.Query().
-		Where(ticket.ID(ticketID), ticket.TenantID(tenantID)).
+		Where(ticket.ID(ticketID), ticket.TenantID(tenantID), ticket.DeletedAtIsNil()).
 		Only(ctx)
+}
+
+// isTerminalTicketStatus 与 common.ticketStatusTransitions 中出边为空的终态一致：
+// closed / cancelled 不允许任何服务任务改写（改派、改优先级、改状态都属改写）。
+func isTerminalTicketStatus(status string) bool {
+	return status == common.TicketStatusClosed || status == common.TicketStatusCancelled
+}
+
+// ticketPriorityUrgent 是工单优先级词表里 common 尚未声明常量的取值；
+// 词表事实源是 dto/ticket_dto.go 的 oneof=low medium high critical urgent。
+const ticketPriorityUrgent = "urgent"
+
+// ticketPriorityRank 给出工单优先级的高低次序（数值越大越高），与
+// handlers/ticket/repository_impl.go::escalatePriorityLadder 的升档顺序一致。
+// 词表外的存量取值不在表中，读作 0（低于任何规范值）。
+var ticketPriorityRank = map[string]int{
+	common.PriorityLow:      1,
+	common.PriorityMedium:   2,
+	common.PriorityHigh:     3,
+	ticketPriorityUrgent:    4,
+	common.PriorityCritical: 5,
+}
+
+// validateTicketAssignee 校验处理人同租户、启用、未软删。必须在写入之前调用：
+// 否则不合格 ID 会先落进 ticket.assignee_id，直到通知入箱才失败，留下跨租/悬空引用。
+func (h *TicketServiceTaskHandler) validateTicketAssignee(ctx context.Context, assigneeID, tenantID int) error {
+	if assigneeID <= 0 {
+		return fmt.Errorf("分配失败: 无效的处理人ID %d", assigneeID)
+	}
+	exists, err := h.client.User.Query().
+		Where(
+			user.IDEQ(assigneeID),
+			user.TenantIDEQ(tenantID),
+			user.ActiveEQ(true),
+			user.DeletedAtIsNil(),
+		).
+		Exist(ctx)
+	if err != nil {
+		return fmt.Errorf("分配失败: 校验处理人失败: %w", err)
+	}
+	if !exists {
+		return fmt.Errorf("分配失败: 处理人 %d 不存在、不属于当前租户或已停用", assigneeID)
+	}
+	return nil
 }
 
 // Execute 执行工单服务任务
@@ -331,10 +381,13 @@ func (h *TicketServiceTaskHandler) notifyHandler(ctx context.Context, task *ent.
 
 // escalateTicket 升级工单
 func (h *TicketServiceTaskHandler) escalateTicket(ctx context.Context, task *ent.ProcessTask, ticketID int, variables map[string]interface{}) (*dto.ServiceTaskResult, error) {
-	// 获取升级优先级
+	// 获取升级优先级。内置模板（ticket_general_flow / scheduled_inspection_flow）
+	// 省略 escalate_to 时按默认目标 high 处理；显式给出时必须是词表内的值。
 	escalateTo, _ := variables["escalate_to"].(string)
-	if escalateTo == "" {
-		escalateTo = "high"
+	escalateTo = strings.TrimSpace(escalateTo)
+	explicitTarget := escalateTo != ""
+	if !explicitTarget {
+		escalateTo = common.PriorityHigh
 	}
 	escalationReason, _ := variables["escalation_reason"].(string)
 
@@ -344,6 +397,47 @@ func (h *TicketServiceTaskHandler) escalateTicket(ctx context.Context, task *ent
 	if err != nil {
 		return nil, fmt.Errorf("工单不存在: %w", err)
 	}
+	if isTerminalTicketStatus(ticketEntity.Status) {
+		return nil, fmt.Errorf("升级工单失败: 工单 %d 已处于终态 %s，禁止通过服务任务改优先级", ticketID, ticketEntity.Status)
+	}
+
+	// 目标优先级必须落在工单优先级词表内（数据库对 priority 无 CHECK，写错值会
+	// 静默落库并让 SLA/优先级匹配全部失配），且升级不得把优先级调低。
+	targetRank, ok := ticketPriorityRank[escalateTo]
+	if !ok {
+		return nil, fmt.Errorf("升级工单失败: 目标优先级 %q 不在工单优先级词表内（low/medium/high/urgent/critical）", escalateTo)
+	}
+	currentRank := ticketPriorityRank[ticketEntity.Priority]
+	if targetRank < currentRank {
+		if !explicitTarget {
+			// 模板未指定目标，工单优先级已高于默认目标（如 urgent/critical）：
+			// 升级动作已无可升，按幂等 no-op 成功返回，不得反向降级。
+			// 已配置的升级通知仍必须尝试入箱：入箱失败要显式失败，
+			// 否则「写入成功但通知失败」的重试会在这里变成静默成功。
+			notice := fmt.Sprintf("工单 %s (#%s) 当前优先级 %s 已高于默认升级目标 %s，无需升级，原因：%s",
+				ticketEntity.Title, ticketEntity.TicketNumber, ticketEntity.Priority, escalateTo, escalationReason)
+			if err := h.enqueueEscalationNotification(ctx, task, variables, ticketEntity, notice); err != nil {
+				return nil, err
+			}
+			return &dto.ServiceTaskResult{
+				Success: true,
+				Message: fmt.Sprintf("工单 %d 当前优先级 %s 已高于默认升级目标 %s，无需升级", ticketID, ticketEntity.Priority, escalateTo),
+			}, nil
+		}
+		return nil, fmt.Errorf("升级工单失败: 不得将工单 %d 的优先级从 %s 降级为 %s", ticketID, ticketEntity.Priority, escalateTo)
+	}
+	if targetRank == currentRank {
+		// 已是目标优先级：幂等 no-op，不推进版本；已配置的升级通知仍须入箱（同上）。
+		notice := fmt.Sprintf("工单 %s (#%s) 当前优先级已是 %s，无需升级，原因：%s",
+			ticketEntity.Title, ticketEntity.TicketNumber, escalateTo, escalationReason)
+		if err := h.enqueueEscalationNotification(ctx, task, variables, ticketEntity, notice); err != nil {
+			return nil, err
+		}
+		return &dto.ServiceTaskResult{
+			Success: true,
+			Message: fmt.Sprintf("工单 %d 优先级已是 %s，无需升级", ticketID, escalateTo),
+		}, nil
+	}
 
 	// 升级 = 提高优先级 + 通知，不改工单状态。
 	// tickets.status 的权威词表没有 "escalated"（那是 incident 的状态），
@@ -351,27 +445,32 @@ func (h *TicketServiceTaskHandler) escalateTicket(ctx context.Context, task *ent
 	// 在生产上必然失败，只有不带 CHECK 的 SQLite 测试才绿。要让工单进入
 	// 可见的「已升级」态需要新增状态值（词表 + 迁移 + 状态机 + 前端），
 	// 属于产品决策，不在本次收口范围内；这里先保证动作可用。
-	update := h.client.Ticket.UpdateOneID(ticketID)
-	if tenantID > 0 {
-		update = update.Where(ticket.TenantID(tenantID))
-	}
-	_, err = update.
+	//
+	// 条件写入（租户 + 未软删 + version CAS）：与 update_status 一致，
+	// 读后并发改写按冲突失败，不得无条件覆盖并让乐观锁版本停留在旧值。
+	affected, err := h.client.Ticket.Update().
+		Where(
+			ticket.ID(ticketID),
+			ticket.TenantIDEQ(tenantID),
+			ticket.DeletedAtIsNil(),
+			ticket.VersionEQ(ticketEntity.Version),
+		).
 		SetPriority(escalateTo).
+		SetVersion(ticketEntity.Version + 1).
 		SetUpdatedAt(time.Now()).
 		Save(ctx)
 	if err != nil {
 		return nil, fmt.Errorf("升级工单失败: %w", err)
 	}
+	if affected == 0 {
+		return nil, fmt.Errorf("升级工单失败: 工单 %d 已被其他操作修改，请重试", ticketID)
+	}
 
 	// 通知管理员或升级处理人：入队失败必须让服务任务失败，
 	// 不能像旧实现那样 Warn 之后照常返回成功（codex 审计 P2-08）。
-	adminIDs, _ := variables["notify_admin_ids"].([]int)
-	if len(adminIDs) > 0 {
-		content := fmt.Sprintf("工单 %s (#%s) 已升级，原因：%s", ticketEntity.Title, ticketEntity.TicketNumber, escalationReason)
-		if _, err := h.notifyTicketRecipients(ctx, task, variables, ticketEntity,
-			adminIDs, "in_app", "escalation", content, "escalate"); err != nil {
-			return h.notifyFailure(err, "escalate", ticketID)
-		}
+	content := fmt.Sprintf("工单 %s (#%s) 已升级，原因：%s", ticketEntity.Title, ticketEntity.TicketNumber, escalationReason)
+	if err := h.enqueueEscalationNotification(ctx, task, variables, ticketEntity, content); err != nil {
+		return nil, err
 	}
 
 	h.logger.Infow("Ticket escalated via BPMN", "ticket_id", ticketID, "escalated_to", escalateTo, "reason", escalationReason)
@@ -380,6 +479,28 @@ func (h *TicketServiceTaskHandler) escalateTicket(ctx context.Context, task *ent
 		Success: true,
 		Message: fmt.Sprintf("工单 %d 已升级为 %s", ticketID, escalateTo),
 	}, nil
+}
+
+// enqueueEscalationNotification 把升级通知入箱给 notify_admin_ids（未配置则不投递）。
+// 入箱失败必须上抛让服务任务失败并重试，不得吞掉变成「升级成功但无人知晓」。
+func (h *TicketServiceTaskHandler) enqueueEscalationNotification(
+	ctx context.Context,
+	task *ent.ProcessTask,
+	variables map[string]interface{},
+	ticketEntity *ent.Ticket,
+	content string,
+) error {
+	adminIDs, _ := variables["notify_admin_ids"].([]int)
+	if len(adminIDs) == 0 {
+		return nil
+	}
+	if _, err := h.notifyTicketRecipients(ctx, task, variables, ticketEntity,
+		adminIDs, "in_app", "escalation", content, "escalate"); err != nil {
+		h.logger.Errorw("BPMN ticket_task escalation notification failed",
+			"ticket_id", ticketEntity.ID, "error", err)
+		return fmt.Errorf("升级通知入队失败: %w", err)
+	}
+	return nil
 }
 
 // assignTicket 分配工单
@@ -392,7 +513,7 @@ func (h *TicketServiceTaskHandler) assignTicket(ctx context.Context, task *ent.P
 		assigneeID, _ = variables["assignee_id"].(int)
 	}
 
-	if assigneeID == 0 {
+	if assigneeID <= 0 {
 		return nil, fmt.Errorf("分配失败: 未指定处理人ID")
 	}
 
@@ -402,16 +523,28 @@ func (h *TicketServiceTaskHandler) assignTicket(ctx context.Context, task *ent.P
 	if err != nil {
 		return nil, fmt.Errorf("工单不存在: %w", err)
 	}
-
-	// 更新工单分配。状态迁移必须过权威状态机：终态（closed/cancelled）或
-	// 非法来源不得因为一次分配被改回 "assigned"——那等于分配动作复活了
-	// 已关闭的工单。迁移不合法时只更新分配人、保留原状态，分配本身仍成功。
-	update := h.client.Ticket.UpdateOneID(ticketID)
-	if tenantID > 0 {
-		update = update.Where(ticket.TenantID(tenantID))
+	if isTerminalTicketStatus(ticketEntity.Status) {
+		return nil, fmt.Errorf("分配失败: 工单 %d 已处于终态 %s，禁止通过服务任务改派", ticketID, ticketEntity.Status)
 	}
-	update = update.
+	if err := h.validateTicketAssignee(ctx, assigneeID, tenantID); err != nil {
+		return nil, err
+	}
+
+	// 更新工单分配。状态迁移必须过权威状态机：非终态且迁移合法时才写
+	// "assigned"，非法来源只换处理人、保留原状态（open→assigned 不在权威
+	// 迁移表内）。终态（closed/cancelled）已在上面整单拒绝，不再改派。
+	//
+	// 条件写入（租户 + 未软删 + version CAS）：与 update_status 一致，
+	// 读后并发改写按冲突失败，不得无条件覆盖并让乐观锁版本停留在旧值。
+	update := h.client.Ticket.Update().
+		Where(
+			ticket.ID(ticketID),
+			ticket.TenantIDEQ(tenantID),
+			ticket.DeletedAtIsNil(),
+			ticket.VersionEQ(ticketEntity.Version),
+		).
 		SetAssigneeID(assigneeID).
+		SetVersion(ticketEntity.Version + 1).
 		SetUpdatedAt(time.Now())
 	if common.IsValidTicketStatusTransition(ticketEntity.Status, common.TicketStatusAssigned) {
 		update = update.SetStatus(common.TicketStatusAssigned)
@@ -419,9 +552,12 @@ func (h *TicketServiceTaskHandler) assignTicket(ctx context.Context, task *ent.P
 		h.logger.Infow("Ticket assign keeps current status (illegal transition to assigned)",
 			"ticket_id", ticketID, "current_status", ticketEntity.Status)
 	}
-	_, err = update.Save(ctx)
+	affected, err := update.Save(ctx)
 	if err != nil {
 		return nil, fmt.Errorf("分配工单失败: %w", err)
+	}
+	if affected == 0 {
+		return nil, fmt.Errorf("分配失败: 工单 %d 已被其他操作修改，请重试", ticketID)
 	}
 
 	// 发送通知给新的处理人：入队失败必须让服务任务失败（codex 审计 P2-08）。
