@@ -341,3 +341,21 @@
 | 真实 PostgreSQL / 浏览器 E2E / 生产容器 | — | **NOT_RUN**（无隔离 DSN / 部署授权；enttest SQLite + 真实 `IncidentServiceTaskHandler.Execute`） |
 
 - 业务闭环载体：`incident_handler_transition_test.go` 走真实 `IncidentServiceTaskHandler.Execute` 与真实 `ent.Client`（SQLite 外键开启），断言终态/非法迁移拒绝后的数据库零写入、合法迁移后状态/时间戳/版本真实落库，非 mock service / 未接线 helper。
+
+## r106 执行记录（QA-0423 change_task 服务任务状态机与租户条件写入）
+
+> 隔离树 `/private/tmp/itsm-v110-change-task`，分支 `fix/v110-change-task-machine`，基线 `origin/main@0fda1c467`；零 schema / 迁移 / 路由 / 权限码 / API 契约 / 前端变更；零新增 `_test.go`（C.6.4 棘轮 388/71/173 不变）。
+
+| 判据 | 命令/口径 | 结果 |
+|:---|:---|:---:|
+| 红前置（未修） | 原始 `change_handler.go` + `TestBPMNChangeServiceTask\|TestBPMNChangeWriteCarriesTenantScope` | **FAIL**：42 子例精确红（终态复活、非法迁移、跨租 TOCTOU、软删除写回） |
+| 绿后置 | `GOFLAGS=-p=1 GOMAXPROCS=2 go test ./service/bpmn -run 'TestBPMN(Change\|UpdateChange)' -count=1` | **PASS** |
+| 判别覆盖 | `change_status_vocabulary_test.go` 新增 4 组用例 | 3 终态 × 8 动作零写入；12 非法迁移拒绝、10 合法迁移成功；3 动作跨租 TOCTOU 拦截器 fired 且他租行未改；软删除拒绝 |
+| 反向中和 1（可编译） | `isTerminalChangeStatus` 恒 false | **精确 FAIL 4**（终态字段改写放行）→ `cp`+`cmp` `BYTE_IDENTICAL` |
+| 反向中和 2（可编译） | `validateChangeStatusTransition` 恒 nil | **精确 FAIL 13**（非法迁移放行）→ `cp`+`cmp` `BYTE_IDENTICAL` |
+| 反向中和 3（可编译） | CAS 去掉 `TenantIDEQ` 与 `DeletedAtIsNil` | **精确 FAIL 3**（跨租 TOCTOU 放行）→ `cp`+`cmp` `BYTE_IDENTICAL` |
+| 包级回归 | `GOFLAGS=-p=1 GOMAXPROCS=2 go test ./service/bpmn ./internal/layering -count=1` | **PASS**（11.462s / 11.659s） |
+| 静态 / 门禁 | `gofumpt -l`、`go vet ./service/bpmn`、`git diff --check`、`gate-at-head.sh`、docs-gate 9/9、C.9 | 净 / PASS（0 FAIL 0 WARN；C.9 分片 91，sha256=b5845bd9…） |
+| 真实 PostgreSQL / 浏览器 E2E / 生产容器 | — | **NOT_RUN**（无隔离 DSN / 部署授权；enttest SQLite 外键开启 + 真实 `ChangeServiceTaskHandler.Execute`） |
+
+- 业务闭环载体：新增用例全部调用真实 `ChangeServiceTaskHandler.Execute` 与真实 `ent.Client`，跨租 TOCTOU 用 `baseent.InterceptFunc` 在读校验返回后搬运行归属，断言数据库外部事实（归属、状态、标题不变），非 mock service / 复刻逻辑。
