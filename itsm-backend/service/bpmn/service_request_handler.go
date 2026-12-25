@@ -9,10 +9,13 @@ import (
 	"time"
 
 	"itsm-backend/common"
+	domainProvisioning "itsm-backend/domain/provisioning"
 	domainServiceRequest "itsm-backend/domain/servicerequest"
 	"itsm-backend/dto"
 	"itsm-backend/ent"
+	"itsm-backend/ent/provisioningtask"
 	"itsm-backend/ent/servicerequest"
+	"itsm-backend/ent/user"
 
 	"go.uber.org/zap"
 )
@@ -156,21 +159,103 @@ func (h *ServiceRequestServiceTaskHandler) Validate(ctx context.Context, config 
 	return validateServiceTaskAction("service_request_task", config, serviceRequestServiceTaskActions)
 }
 
-// getRequestByIDWithTenant 按 ID + TenantID 查询，找不到或不属于该租户均返回错误。
+// getRequestByIDWithTenant 按 ID + TenantID 查询，找不到、不属于该租户或已软删除均返回错误。
 func (h *ServiceRequestServiceTaskHandler) getRequestByIDWithTenant(ctx context.Context, requestID, tenantID int) (*ent.ServiceRequest, error) {
 	if requestID <= 0 {
 		return nil, fmt.Errorf("无效的请求ID: %d", requestID)
+	}
+	if tenantID <= 0 {
+		return nil, fmt.Errorf("无效的租户ID: %d", tenantID)
 	}
 	sr, err := h.client.ServiceRequest.Query().
 		Where(
 			servicerequest.ID(requestID),
 			servicerequest.TenantID(tenantID),
+			servicerequest.DeletedAtIsNil(),
 		).
 		Only(ctx)
 	if err != nil {
 		return nil, fmt.Errorf("服务请求不存在或不属于当前租户: %d (tenant=%d)", requestID, tenantID)
 	}
 	return sr, nil
+}
+
+// ensureNonTerminalSR 拒绝任何对已终结服务请求（rejected/delivered/cancelled）的改写。
+func ensureNonTerminalSR(sr *ent.ServiceRequest, action string) error {
+	if domainServiceRequest.IsTerminalStatus(sr.Status) {
+		return fmt.Errorf("%s失败: 服务请求 %d 已处于终态 %s，BPMN 服务任务不得改写已结束的申请",
+			action, sr.ID, sr.Status)
+	}
+	return nil
+}
+
+// validateSRTaskTransition 强制服务任务的状态写入走 domain 状态机单一事实源：
+// 未过审批不得进入履约/交付，已进入履约不得回退审批态或直接驳回，终态不可复活。
+func validateSRTaskTransition(sr *ent.ServiceRequest, target, action string) error {
+	if domainServiceRequest.IsTerminalStatus(sr.Status) {
+		return fmt.Errorf("%s失败: 服务请求 %d 已处于终态 %s，禁止改写为 %s", action, sr.ID, sr.Status, target)
+	}
+	if !domainServiceRequest.IsValidServiceTaskTransition(sr.Status, target) {
+		return fmt.Errorf("%s失败: 非法服务请求状态转换 %s -> %s (request=%d)", action, sr.Status, target, sr.ID)
+	}
+	return nil
+}
+
+// validateSRAssignee 校验处理人存在、同租户且启用（与 HTTP 运营指派同口径），
+// 防止流程变量把跨租/停用/不存在用户写成 processor_id。
+func (h *ServiceRequestServiceTaskHandler) validateSRAssignee(ctx context.Context, assigneeID, tenantID int, action string) error {
+	if assigneeID <= 0 {
+		return fmt.Errorf("%s失败: 无效的处理人ID: %d", action, assigneeID)
+	}
+	ok, err := h.client.User.Query().
+		Where(user.IDEQ(assigneeID), user.TenantIDEQ(tenantID), user.ActiveEQ(true)).
+		Exist(ctx)
+	if err != nil {
+		return fmt.Errorf("%s失败: 校验处理人失败: %w", action, err)
+	}
+	if !ok {
+		return fmt.Errorf("%s失败: 处理人 %d 不存在、不属于当前租户或已停用", action, assigneeID)
+	}
+	return nil
+}
+
+// assertSRDeliveryEvidence 与运营接口 assertManualDeliveryBacked 同口径：
+// 存在交付任务时，至少一条 succeeded 且不得有 pending/running；零任务（人工履约）放行。
+// 查询失败 fail-closed，不得把「查不到」当「零任务」放行。
+func (h *ServiceRequestServiceTaskHandler) assertSRDeliveryEvidence(ctx context.Context, sr *ent.ServiceRequest) error {
+	tasks, err := h.client.ProvisioningTask.Query().
+		Where(
+			provisioningtask.ServiceRequestIDEQ(sr.ID),
+			provisioningtask.TenantIDEQ(sr.TenantID),
+		).
+		All(ctx)
+	if err != nil {
+		return fmt.Errorf("无法确认服务请求 %d 的交付任务状态，拒绝置为已交付: %w", sr.ID, err)
+	}
+	if len(tasks) == 0 {
+		return nil
+	}
+	hasSucceeded := false
+	for _, task := range tasks {
+		switch domainProvisioning.TaskStatus(task.Status) {
+		case domainProvisioning.TaskSucceeded:
+			hasSucceeded = true
+		case domainProvisioning.TaskPending, domainProvisioning.TaskRunning:
+			return fmt.Errorf("服务请求 %d 的交付任务 %d 尚未收口(%s)，不得置为已交付", sr.ID, task.ID, task.Status)
+		}
+	}
+	if !hasSucceeded {
+		return fmt.Errorf("服务请求 %d 存在交付任务但无成功记录，不得置为已交付", sr.ID)
+	}
+	return nil
+}
+
+// srIdempotentReplay 在请求已处于目标态时返回幂等成功结果（不写库、不递增版本）。
+func srIdempotentReplay(sr *ent.ServiceRequest, action string) *dto.ServiceTaskResult {
+	return &dto.ServiceTaskResult{
+		Success: true,
+		Message: fmt.Sprintf("服务请求 %d 已处于 %s，%s 幂等重放不重复写入", sr.ID, sr.Status, action),
+	}
 }
 
 // createRequest 创建服务请求
@@ -275,7 +360,11 @@ func (h *ServiceRequestServiceTaskHandler) updateRequest(ctx context.Context, va
 		return nil, fmt.Errorf("更新服务请求失败: %w", err)
 	}
 
-	if _, err := h.getRequestByIDWithTenant(ctx, requestID, tenantID); err != nil {
+	sr, err := h.getRequestByIDWithTenant(ctx, requestID, tenantID)
+	if err != nil {
+		return nil, err
+	}
+	if err := ensureNonTerminalSR(sr, "更新服务请求"); err != nil {
 		return nil, err
 	}
 
@@ -289,6 +378,9 @@ func (h *ServiceRequestServiceTaskHandler) updateRequest(ctx context.Context, va
 	}
 	if status, ok := variables["status"].(string); ok && status != "" {
 		if err := guardSRStatus(status); err != nil {
+			return nil, err
+		}
+		if err := validateSRTaskTransition(sr, status, "更新服务请求"); err != nil {
 			return nil, err
 		}
 		updateQuery.SetStatus(status)
@@ -321,16 +413,26 @@ func (h *ServiceRequestServiceTaskHandler) approveRequest(ctx context.Context, v
 		return nil, err
 	}
 
-	now := time.Now()
 	// 三级审批语义与 handlers/service_request 共用同一映射（domain 单一事实源）：
 	// 末级 security_approved、中间级 manager_approved / it_approved。
 	// 原实现写入 approved / in_progress，均不在 9 值词表内，会在 Postgres CHECK 下失败。
 	newStatus := domainServiceRequest.LevelApprovedStatus(sr.CurrentLevel, sr.TotalLevels)
+	if sr.Status == newStatus {
+		// 已处于本动作目标态：命令重放幂等成功，不重写时间戳、不递增版本。
+		return srIdempotentReplay(sr, "approve_request"), nil
+	}
+	if err := validateSRTaskTransition(sr, newStatus, "审批服务请求"); err != nil {
+		return nil, err
+	}
+	if err := guardSRStatus(newStatus); err != nil {
+		return nil, err
+	}
 	nextLevel := sr.CurrentLevel
 	if sr.CurrentLevel < sr.TotalLevels {
 		nextLevel = sr.CurrentLevel + 1
 	}
 
+	now := time.Now()
 	_, err = h.writableSRUpdate(requestID, tenantID).
 		SetStatus(newStatus).
 		SetCurrentLevel(nextLevel).
@@ -359,7 +461,14 @@ func (h *ServiceRequestServiceTaskHandler) rejectRequest(ctx context.Context, va
 		return nil, fmt.Errorf("驳回服务请求失败: %w", err)
 	}
 
-	if _, err := h.getRequestByIDWithTenant(ctx, requestID, tenantID); err != nil {
+	sr, err := h.getRequestByIDWithTenant(ctx, requestID, tenantID)
+	if err != nil {
+		return nil, err
+	}
+	if sr.Status == domainServiceRequest.StatusRejected {
+		return srIdempotentReplay(sr, "reject_request"), nil
+	}
+	if err := validateSRTaskTransition(sr, domainServiceRequest.StatusRejected, "驳回服务请求"); err != nil {
 		return nil, err
 	}
 
@@ -389,7 +498,17 @@ func (h *ServiceRequestServiceTaskHandler) assignRequest(ctx context.Context, va
 		return nil, fmt.Errorf("分配服务请求失败: %w", err)
 	}
 
-	if _, err := h.getRequestByIDWithTenant(ctx, requestID, tenantID); err != nil {
+	sr, err := h.getRequestByIDWithTenant(ctx, requestID, tenantID)
+	if err != nil {
+		return nil, err
+	}
+	if err := ensureNonTerminalSR(sr, "分配服务请求"); err != nil {
+		return nil, err
+	}
+	if err := h.validateSRAssignee(ctx, assigneeID, tenantID, "分配服务请求"); err != nil {
+		return nil, err
+	}
+	if err := validateSRTaskTransition(sr, domainServiceRequest.StatusProvisioning, "分配服务请求"); err != nil {
 		return nil, err
 	}
 
@@ -419,7 +538,14 @@ func (h *ServiceRequestServiceTaskHandler) provisionResource(ctx context.Context
 		return nil, fmt.Errorf("预置资源失败: %w", err)
 	}
 
-	if _, err := h.getRequestByIDWithTenant(ctx, requestID, tenantID); err != nil {
+	sr, err := h.getRequestByIDWithTenant(ctx, requestID, tenantID)
+	if err != nil {
+		return nil, err
+	}
+	if err := ensureNonTerminalSR(sr, "预置资源"); err != nil {
+		return nil, err
+	}
+	if err := validateSRTaskTransition(sr, domainServiceRequest.StatusProvisioning, "预置资源"); err != nil {
 		return nil, err
 	}
 
@@ -449,7 +575,21 @@ func (h *ServiceRequestServiceTaskHandler) completeRequest(ctx context.Context, 
 		return nil, fmt.Errorf("完成服务请求失败: %w", err)
 	}
 
-	if _, err := h.getRequestByIDWithTenant(ctx, requestID, tenantID); err != nil {
+	sr, err := h.getRequestByIDWithTenant(ctx, requestID, tenantID)
+	if err != nil {
+		return nil, err
+	}
+	if sr.Status == domainServiceRequest.StatusDelivered {
+		// 已交付后的重放：幂等成功，不重写完成时间、不递增版本。
+		return srIdempotentReplay(sr, "complete_request"), nil
+	}
+	if err := ensureNonTerminalSR(sr, "完成服务请求"); err != nil {
+		return nil, err
+	}
+	if err := validateSRTaskTransition(sr, domainServiceRequest.StatusDelivered, "完成服务请求"); err != nil {
+		return nil, err
+	}
+	if err := h.assertSRDeliveryEvidence(ctx, sr); err != nil {
 		return nil, err
 	}
 
@@ -480,7 +620,14 @@ func (h *ServiceRequestServiceTaskHandler) cancelRequest(ctx context.Context, va
 		return nil, fmt.Errorf("取消服务请求失败: %w", err)
 	}
 
-	if _, err := h.getRequestByIDWithTenant(ctx, requestID, tenantID); err != nil {
+	sr, err := h.getRequestByIDWithTenant(ctx, requestID, tenantID)
+	if err != nil {
+		return nil, err
+	}
+	if sr.Status == domainServiceRequest.StatusCancelled {
+		return srIdempotentReplay(sr, "cancel_request"), nil
+	}
+	if err := validateSRTaskTransition(sr, domainServiceRequest.StatusCancelled, "取消服务请求"); err != nil {
 		return nil, err
 	}
 

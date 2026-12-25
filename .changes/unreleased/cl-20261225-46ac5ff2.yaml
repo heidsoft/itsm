@@ -1,0 +1,10 @@
+kind: Fixed
+body: 服务请求 BPMN 服务任务不再绕过审批与运营状态机：未过审批不得直接进入履约或交付，履约中不得回退审批态或直接驳回，终态重放幂等成功；指派校验同租户启用处理人，完成交付须有交付任务证据，写入仍走版本 CAS。
+time: 2026-12-26T01:54:37.942988+08:00
+custom:
+    Breaking: "false"
+    Domain: service_catalog
+    ID: cl-20261225-46ac5ff2
+    PR: "#427"
+    QA: QA-0424
+    Upgrade: ""

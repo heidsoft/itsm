@@ -9,6 +9,7 @@ import (
 	"itsm-backend/ent"
 	"itsm-backend/ent/enttest"
 	"itsm-backend/ent/servicerequest"
+	"itsm-backend/ent/user"
 
 	_ "github.com/mattn/go-sqlite3"
 	"github.com/stretchr/testify/assert"
@@ -17,11 +18,22 @@ import (
 )
 
 // newSRStatusFixture 建一个已提交态的服务请求，供各 action 直接改写状态。
+// 预置租户与同租启用处理人：QA-0424 起 assign_request 校验处理人归属。
 func newSRStatusFixture(t *testing.T) (*ent.Client, int, int) {
 	t.Helper()
 	client := enttest.Open(t, "sqlite3", "file:sr_status_vocab?mode=memory&cache=shared&_fk=1")
 	t.Cleanup(func() { _ = client.Close() })
-	const tenantID = 1
+	tenant := client.Tenant.Create().SetName("sr-status-vocab").SetCode("sr-status-vocab").SaveX(context.Background())
+	tenantID := tenant.ID
+	client.User.Create().
+		SetUsername("sr-status-active").
+		SetEmail("sr-status-active@example.com").
+		SetName("sr-status-active").
+		SetPasswordHash("x").
+		SetRole("agent").
+		SetTenantID(tenantID).
+		SetActive(true).
+		SaveX(context.Background())
 	sr := client.ServiceRequest.Create().
 		SetTenantID(tenantID).
 		SetCatalogID(1).
@@ -30,6 +42,23 @@ func newSRStatusFixture(t *testing.T) (*ent.Client, int, int) {
 		SetStatus(domainServiceRequest.StatusSubmitted).
 		SaveX(context.Background())
 	return client, tenantID, sr.ID
+}
+
+// srStatusActiveUserID 返回夹具预置的同租启用处理人 ID。
+func srStatusActiveUserID(t *testing.T, client *ent.Client) int {
+	t.Helper()
+	u, err := client.User.Query().Where(user.UsernameEQ("sr-status-active")).Only(context.Background())
+	require.NoError(t, err)
+	return u.ID
+}
+
+// setSRStatusForCase 把夹具请求置为用例指定的合法源状态（状态机校验源状态）。
+func setSRStatusForCase(t *testing.T, client *ent.Client, id int, status string) {
+	t.Helper()
+	if status == "" {
+		return
+	}
+	client.ServiceRequest.UpdateOneID(id).SetStatus(status).SaveX(context.Background())
 }
 
 func srStatusHandler(t *testing.T, client *ent.Client) *ServiceRequestServiceTaskHandler {
@@ -48,27 +77,33 @@ func readSRStatus(t *testing.T, client *ent.Client, id int) string {
 // 旧实现写入 approved/in_progress/completed 会在此"假绿"——本测试用
 // common.StatusValueAllowed 直接断言，把生产约束前置到测试层。
 func TestBPMNSRStatusAlwaysInVocabulary(t *testing.T) {
+	// source 为用例的合法源状态（QA-0424 状态机生效后，各动作只能在允许的来源态上执行）。
 	cases := []struct {
 		action string
+		source string
 		vars   map[string]interface{}
 	}{
-		{"assign_request", map[string]interface{}{"request_id": 0, "assignee_id": 11}},
-		{"provision_resource", map[string]interface{}{"request_id": 0, "resource_type": "ecs"}},
-		{"complete_request", map[string]interface{}{"request_id": 0, "completion_note": "done"}},
-		{"reject_request", map[string]interface{}{"request_id": 0, "reject_reason": "no"}},
-		{"cancel_request", map[string]interface{}{"request_id": 0, "cancel_reason": "user"}},
-		{"approve_request", map[string]interface{}{"request_id": 0}},
-		{"update_request", map[string]interface{}{"request_id": 0, "title": "renamed"}},
-		{"create_request", map[string]interface{}{"title": "new", "catalog_id": 1, "requester_id": 10}},
+		{"assign_request", domainServiceRequest.StatusSecurityApproved, map[string]interface{}{"request_id": 0, "assignee_id": 0}},
+		{"provision_resource", domainServiceRequest.StatusSecurityApproved, map[string]interface{}{"request_id": 0, "resource_type": "ecs"}},
+		{"complete_request", domainServiceRequest.StatusProvisioning, map[string]interface{}{"request_id": 0, "completion_note": "done"}},
+		{"reject_request", domainServiceRequest.StatusSubmitted, map[string]interface{}{"request_id": 0, "reject_reason": "no"}},
+		{"cancel_request", domainServiceRequest.StatusSubmitted, map[string]interface{}{"request_id": 0, "cancel_reason": "user"}},
+		{"approve_request", domainServiceRequest.StatusSubmitted, map[string]interface{}{"request_id": 0}},
+		{"update_request", domainServiceRequest.StatusSubmitted, map[string]interface{}{"request_id": 0, "title": "renamed"}},
+		{"create_request", "", map[string]interface{}{"title": "new", "catalog_id": 1, "requester_id": 10}},
 	}
 	for _, tc := range cases {
 		t.Run(tc.action, func(t *testing.T) {
 			client, tenantID, id := newSRStatusFixture(t)
+			setSRStatusForCase(t, client, id, tc.source)
 			vars := map[string]interface{}{"action": tc.action}
 			for k, v := range tc.vars {
-				if k == "request_id" {
+				switch k {
+				case "request_id":
 					vars[k] = id
-				} else {
+				case "assignee_id":
+					vars[k] = srStatusActiveUserID(t, client)
+				default:
 					vars[k] = v
 				}
 			}
@@ -89,20 +124,26 @@ func TestBPMNSRStatusAlwaysInVocabulary(t *testing.T) {
 func TestBPMNSRActionStatusMapping(t *testing.T) {
 	cases := []struct {
 		action string
+		source string
 		vars   map[string]interface{}
 		want   string
 	}{
-		{"assign_request", map[string]interface{}{"assignee_id": 11}, domainServiceRequest.StatusProvisioning},
-		{"provision_resource", map[string]interface{}{"resource_type": "ecs"}, domainServiceRequest.StatusProvisioning},
-		{"complete_request", map[string]interface{}{"completion_note": "done"}, domainServiceRequest.StatusDelivered},
-		{"reject_request", map[string]interface{}{"reject_reason": "no"}, domainServiceRequest.StatusRejected},
-		{"cancel_request", map[string]interface{}{"cancel_reason": "user"}, domainServiceRequest.StatusCancelled},
+		{"assign_request", domainServiceRequest.StatusSecurityApproved, map[string]interface{}{"assignee_id": 0}, domainServiceRequest.StatusProvisioning},
+		{"provision_resource", domainServiceRequest.StatusSecurityApproved, map[string]interface{}{"resource_type": "ecs"}, domainServiceRequest.StatusProvisioning},
+		{"complete_request", domainServiceRequest.StatusProvisioning, map[string]interface{}{"completion_note": "done"}, domainServiceRequest.StatusDelivered},
+		{"reject_request", domainServiceRequest.StatusSubmitted, map[string]interface{}{"reject_reason": "no"}, domainServiceRequest.StatusRejected},
+		{"cancel_request", domainServiceRequest.StatusSubmitted, map[string]interface{}{"cancel_reason": "user"}, domainServiceRequest.StatusCancelled},
 	}
 	for _, tc := range cases {
 		t.Run(tc.action, func(t *testing.T) {
 			client, tenantID, id := newSRStatusFixture(t)
+			setSRStatusForCase(t, client, id, tc.source)
 			vars := map[string]interface{}{"request_id": id, "action": tc.action}
 			for k, v := range tc.vars {
+				if k == "assignee_id" {
+					vars[k] = srStatusActiveUserID(t, client)
+					continue
+				}
 				vars[k] = v
 			}
 			ctx := context.WithValue(context.Background(), BPMNTenantIDContextKey, tenantID)
@@ -122,12 +163,27 @@ func TestBPMNApproveRequestUsesSingleSourceMapping(t *testing.T) {
 	}{
 		{1, 1}, {1, 3}, {2, 3}, {3, 3},
 	}
+	// 审批推进的源状态必须与 current_level 一致（逐级审批）：level 1 = submitted，
+	// level 2 = manager_approved，level 3 = it_approved。原夹具一律用 submitted 配
+	// 任意 level，会构造出「已提交却处于第 3 级审批」的非法状态；QA-0424 状态机
+	// 拒绝从 submitted 直接跳到 it_approved，故按真实链路校准夹具。
+	sourceForLevel := func(level int) string {
+		switch level {
+		case 1:
+			return domainServiceRequest.StatusSubmitted
+		case 2:
+			return domainServiceRequest.StatusManagerApproved
+		default:
+			return domainServiceRequest.StatusITApproved
+		}
+	}
 	for _, tc := range cases {
 		t.Run("level"+string(rune('0'+tc.level))+"of"+string(rune('0'+tc.total)), func(t *testing.T) {
 			client, tenantID, id := newSRStatusFixture(t)
 			client.ServiceRequest.UpdateOneID(id).
 				SetCurrentLevel(tc.level).
 				SetTotalLevels(tc.total).
+				SetStatus(sourceForLevel(tc.level)).
 				SaveX(context.Background())
 			ctx := context.WithValue(context.Background(), BPMNTenantIDContextKey, tenantID)
 			_, err := srStatusHandler(t, client).Execute(ctx, nil, map[string]interface{}{"request_id": id, "action": "approve_request"})
@@ -173,10 +229,10 @@ func TestBPMNUpdateRequestAllowsInVocabularyStatus(t *testing.T) {
 	_, err := srStatusHandler(t, client).Execute(ctx, nil, map[string]interface{}{
 		"action":     "update_request",
 		"request_id": id,
-		"status":     domainServiceRequest.StatusFailed,
+		"status":     domainServiceRequest.StatusCancelled,
 	})
 	require.NoError(t, err)
-	assert.Equal(t, domainServiceRequest.StatusFailed, readSRStatus(t, client, id))
+	assert.Equal(t, domainServiceRequest.StatusCancelled, readSRStatus(t, client, id))
 }
 
 // TestBPMNSRStatusCrossTenantRejected 跨租户请求被 getRequestByIDWithTenant 拒绝，
