@@ -253,6 +253,17 @@ jobs:
     name: Test
     runs-on: ubuntu-latest
     needs: lint
+    services:
+      postgres:
+        image: postgres:16
+        env:
+          POSTGRES_DB: itsm_qa414_pg
+          POSTGRES_HOST_AUTH_METHOD: trust
+        ports:
+          - 127.0.0.1:55414:5432
+        options: >-
+          --health-cmd "pg_isready -U postgres -d itsm_qa414_pg"
+          --health-interval 5s --health-timeout 5s --health-retries 12
     steps:
       - name: Checkout
         uses: actions/checkout@v7
@@ -263,6 +274,20 @@ jobs:
           go-version-file: itsm-backend/go.mod
           cache: true
           cache-dependency-path: itsm-backend/go.sum
+
+      - name: Verify CMDB projection on PostgreSQL (QA-0414)
+        working-directory: itsm-backend
+        env:
+          ITSM_QA414_DSN: host=127.0.0.1 port=55414 user=postgres dbname=itsm_qa414_pg sslmode=disable
+        run: |
+          set -euo pipefail
+          log=$(mktemp)
+          go test ./internal/services -v -count=1 -run '^TestAttributeProjectionPostgres$' 2>&1 | tee "$log"
+          skips=$(grep -c -- '--- SKIP:' "$log" || true)
+          if [[ "$skips" != 0 ]] || ! grep -q '^--- PASS: TestAttributeProjectionPostgres ' "$log"; then
+            echo "::error::QA-0414 PostgreSQL gate missing or skipped ($skips skips)"
+            exit 1
+          fi
 
       - name: Run tests with coverage
         # Exclude ent-generated `migrations` packages from `go test`:
