@@ -6,8 +6,8 @@
  * 三层定义（真相源 scripts/e2e-layers.json，与磁盘文件集、
  * docs/testing/e2e-suite-inventory.md 三方交叉校验）：
  *   L1 PR Smoke  = Smoke(9) + 高风险关键安全(4) = 13
- *   L2 Main Critical = Smoke + Critical + Security = 47
- *   L3 定时全量 = 75
+ *   L2 Main Critical = Smoke + Critical + Security = 48
+ *   L3 定时全量 = 76
  *
  * 防假绿纪律（任务书）：
  *   - 禁止自动重试掩盖不稳定测试（playwright.layer.config.ts retries=0，
@@ -70,7 +70,7 @@ function diskSpecs(dir = E2E_DIR, out = []) {
 }
 
 /**
- * 校验 e2e-layers.json 与磁盘一致（双向集合相等 + 层级合法 + 计数 9/28/28/10）。
+ * 校验 e2e-layers.json 与磁盘一致（双向集合相等 + 层级合法 + 计数 9/29/28/10）。
  * 返回 { specs, byLevel }；不一致直接 die（退出码 3）。
  */
 function loadValidatedSpecs() {
@@ -96,13 +96,13 @@ function loadValidatedSpecs() {
   }
   for (const l of levels) byLevel[l].sort();
 
-  const expect = { Smoke: 9, Critical: 28, Security: 10, Regression: 28 };
+  const expect = { Smoke: 9, Critical: 29, Security: 10, Regression: 28 };
   for (const l of levels) {
     if (byLevel[l].length !== expect[l]) {
       die(`分级计数漂移: ${l} 期望 ${expect[l]} 实得 ${byLevel[l].length}`);
     }
   }
-  if (declared.length !== 75) die(`总数期望 75 实得 ${declared.length}`);
+  if (declared.length !== 76) die(`总数期望 76 实得 ${declared.length}`);
 
   return { specs, byLevel, total: declared.length };
 }
@@ -131,7 +131,7 @@ function computeLayerSets(validated, layer) {
     die(`未知 --layer=${layer}（应为 l1|l2|l3）`);
   }
 
-  // 层级链：l1 ⊆ l2 ⊆ l3；l2=47；l3=75。
+  // 层级链：l1 ⊆ l2 ⊆ l3；l2=48；l3=76。
   if (layer !== 'l3') {
     const l3 = new Set(all);
     for (const f of set) if (!l3.has(f)) die(`${layer} 含非全量成员 ${f}`);
@@ -139,10 +139,10 @@ function computeLayerSets(validated, layer) {
   if (layer === 'l1' && set.length !== 9 + extraSec.length) {
     die(`l1 调度数异常: ${set.length}`);
   }
-  if (layer === 'l2' && set.length !== 47) {
-    die(`l2 调度数期望 47 实得 ${set.length}`);
+  if (layer === 'l2' && set.length !== 48) {
+    die(`l2 调度数期望 48 实得 ${set.length}`);
   }
-  if (layer === 'l3' && set.length !== 75) die(`l3 调度数期望 75 实得 ${set.length}`);
+  if (layer === 'l3' && set.length !== 76) die(`l3 调度数期望 76 实得 ${set.length}`);
 
   return { scheduled: set, total };
 }
@@ -252,14 +252,14 @@ function validateReport(reportJson, scheduled) {
   }
 
   const counts = {
-    inventoryTotal: 75,
+    inventoryTotal: 76,
     scheduled: scheduled.length,
     executed,
     passed,
     failed,
     skipped,
     notExecuted: notExecuted.length,
-    notScheduled: 75 - scheduled.length,
+    notScheduled: 76 - scheduled.length,
   };
 
   let verdict;
