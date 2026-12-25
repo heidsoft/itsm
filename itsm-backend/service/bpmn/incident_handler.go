@@ -252,7 +252,6 @@ func (h *IncidentServiceTaskHandler) createIncident(ctx context.Context, variabl
 // 状态机允许时写入，非法迁移保留当前状态（如 in_progress 不应回退为 assigned）；
 // 写入走版本 CAS。
 func (h *IncidentServiceTaskHandler) assignIncident(ctx context.Context, variables map[string]interface{}) (*dto.ServiceTaskResult, error) {
-	const action = "assign_incident"
 	incidentID := GetIntFromVars(variables, "incident_id")
 	assigneeID := GetIntFromVars(variables, "assignee_id")
 	tenantID, err := ResolveTenantID(ctx, variables)
