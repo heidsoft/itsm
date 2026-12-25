@@ -1,0 +1,10 @@
+kind: Fixed
+body: 已交付、已取消或已驳回的服务申请不再因延迟起流或命令重试而产生新的待办。
+time: 2026-12-25T08:19:00+08:00
+custom:
+    Breaking: "false"
+    Domain: workflow
+    ID: cl-20261225-5eb7a30c
+    PR: TBD
+    QA: N/A
+    Upgrade: ""
