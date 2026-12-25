@@ -714,15 +714,10 @@ func (s *Service) SubmitChange(ctx context.Context, changeID, tenantID, submitte
 			// 先把「变更评估」这类前置作业节点带过去：流程停在评估节点时，
 			// 后续审批入口永远拿不到审批待办（恒 409「没有可处理的审批待办」）。
 			// 只推进 work 节点，抵达 CAB 审批即停，绝不代签审批。
-			if _, advanceErr := s.approvalBridge.AdvanceBusinessWorkTaskWithClient(
+			_, advanceErr := s.approvalBridge.AdvanceBusinessWorkTaskWithClient(
 				ctx, txc, tenantID, submitterID, string(dto.BusinessTypeChange), changeID, nil,
-			); advanceErr != nil {
-				return advanceErr
-			}
-			_, err := s.approvalBridge.AdvanceBusinessWorkflowWithClient(
-				ctx, txc, tenantID, submitterID, string(dto.BusinessTypeChange), changeID, nil, 1,
 			)
-			return err
+			return advanceErr
 		})
 	} else {
 		submitErr = s.repo.SubmitForApproval(ctx, changeID, tenantID, plan, req.Comment)

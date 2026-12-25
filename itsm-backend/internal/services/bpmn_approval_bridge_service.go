@@ -10,6 +10,7 @@ import (
 
 	"itsm-backend/common"
 	"itsm-backend/ent"
+	"itsm-backend/ent/problem"
 	"itsm-backend/ent/processdefinition"
 	"itsm-backend/ent/processinstance"
 	"itsm-backend/ent/processtask"
@@ -79,7 +80,13 @@ func isPreApprovalEvaluationTask(task *ent.ProcessTask) bool {
 	if task == nil {
 		return false
 	}
+	if purpose, _ := task.TaskVariables["taskPurpose"].(string); purpose != "" && purpose != "work" {
+		return false
+	}
 	haystack := strings.ToLower(task.TaskDefinitionKey + " " + task.TaskName)
+	if strings.Contains(haystack, "approv") || strings.Contains(haystack, "审批") || strings.Contains(haystack, "cab") {
+		return false
+	}
 	for _, marker := range preApprovalEvaluationMarkers {
 		if strings.Contains(haystack, marker) {
 			return true
@@ -412,6 +419,27 @@ func (b *BPMNApprovalBridge) advanceBusinessWorkflow(ctx context.Context, client
 		if err != nil {
 			return handled, err
 		}
+		problemAction := businessType == "problem" && variables["problemAction"] != nil
+		closing := problemAction && variables["problemAction"] == "closed"
+		if problemAction {
+			if !lookup.bound {
+				item, err := client.Problem.Query().Where(problem.TenantID(tenantID), problem.ID(businessID), problem.DeletedAtIsNil()).Only(ctx)
+				if err != nil {
+					return handled, err
+				}
+				req, err := problemWorkflowRequest(ctx, client, b.logger, item)
+				if err != nil {
+					return handled, err
+				}
+				if req != nil {
+					return handled, common.NewBusinessError(common.ConflictCode, "问题流程尚未启动，请稍后刷新重试", "")
+				}
+			} else if lookup.task == nil && lookup.instanceStatus != "completed" {
+				return handled, common.NewBusinessError(common.ConflictCode, "问题流程尚未完成，请检查流程状态", "")
+			} else if lookup.task != nil && lookup.task.TaskVariables["taskPurpose"] != "work" {
+				return handled, common.NewBusinessError(common.ConflictCode, "请先在流程待办中完成当前任务，问题表单不能代签审批", "")
+			}
+		}
 		if !lookup.bound || lookup.task == nil {
 			return handled, nil
 		}
@@ -437,6 +465,15 @@ func (b *BPMNApprovalBridge) advanceBusinessWorkflow(ctx context.Context, client
 		}
 		if completeErr != nil {
 			return handled, fmt.Errorf("推进流程任务失败: %w", completeErr)
+		}
+		if closing {
+			done, err := client.ProcessInstance.Query().Where(processinstance.ID(task.ProcessInstanceID), processinstance.TenantID(tenantID), processinstance.Status("completed")).Exist(ctx)
+			if err != nil {
+				return handled, err
+			}
+			if !done {
+				return handled, common.NewBusinessError(common.ConflictCode, "问题流程仍有未完成步骤，请先处理流程待办", "")
+			}
 		}
 		handled = true
 	}
@@ -589,6 +626,9 @@ func (b *BPMNApprovalBridge) AdvanceBusinessWorkTaskWithClient(ctx context.Conte
 		return 0, nil
 	}
 
+	if err := claimBuiltinWork(ctx, txc, workTask, businessType, tenantID, actorUserID); err != nil {
+		return 0, err
+	}
 	workflowCtx := context.WithValue(ctx, bpmn.BPMNTenantIDContextKey, tenantID)
 	workflowCtx = context.WithValue(workflowCtx, bpmn.BPMNUserIDContextKey, actorUserID)
 	workflowCtx = withBusinessApprovalTrust(workflowCtx)
@@ -690,8 +730,9 @@ func isLifecycleTask(task *ent.ProcessTask) bool {
 // bound 判据是业务键下存在过流程实例（任意状态），不能只看 running —— 实例被挂起或已结束时
 // 同样查不到 running 行，若据此回退直批就等于让已交流程裁决的对象绕过流程。
 type approvalTaskLookup struct {
-	bound bool
-	task  *ent.ProcessTask
+	instanceStatus string
+	bound          bool
+	task           *ent.ProcessTask
 	// workTask 记录流程当前停在作业节点（如变更评估）的待办，
 	// 供调用方生成「请先完成评估」这类可行动指引，而不是只报一句 409。
 	workTask *ent.ProcessTask
@@ -727,7 +768,7 @@ func (b *BPMNApprovalBridge) findFirstPendingTaskWithClient(ctx context.Context,
 		}
 		return approvalTaskLookup{}, fmt.Errorf("查询业务关联流程实例失败: %w", err)
 	}
-	result := approvalTaskLookup{bound: true}
+	result := approvalTaskLookup{bound: true, instanceStatus: boundInstance.Status}
 	if boundInstance.Status != "running" {
 		return result, nil
 	}

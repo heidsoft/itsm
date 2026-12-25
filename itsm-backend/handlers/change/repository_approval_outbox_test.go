@@ -112,9 +112,20 @@ func TestSubmitChangeCommitsBPMNAndBusinessStateAtomically(t *testing.T) {
 	repo := NewEntRepository(client, db)
 	svc := newTestService(repo, client, zaptest.NewLogger(t).Sugar(), nil)
 
+	t.Run("submit never signs approval", func(t *testing.T) {
+		item := newDraft("pending approval")
+		taskID := createChangeBridgeProcessFixture(t, client, tenant.ID, "pending-approval", fmt.Sprintf("change:%d", item.ID), approver.ID)
+		_, err := svc.SubmitChange(ctx, item.ID, tenant.ID, actor.ID, &dto.SubmitChangeRequest{ApproverIDs: []int{approver.ID}})
+		require.NoError(t, err)
+		require.Equal(t, entchange.StatusPending, client.Change.GetX(ctx, item.ID).Status)
+		task := client.ProcessTask.GetX(ctx, taskID)
+		require.Equal(t, "assigned", task.Status)
+		require.Equal(t, fmt.Sprint(approver.ID), task.Assignee)
+		require.Zero(t, client.ProcessAuditLog.Query().CountX(ctx))
+	})
 	t.Run("success commits both", func(t *testing.T) {
 		item := newDraft("atomic success")
-		taskID := createChangeBridgeProcessFixture(t, client, tenant.ID, "atomic-success", fmt.Sprintf("change:%d", item.ID), actor.ID)
+		taskID := createChangeBridgeProcessFixture(t, client, tenant.ID, "atomic-success", fmt.Sprintf("change:%d", item.ID), actor.ID, "Activity_Assessment", "变更评估")
 		_, err := svc.SubmitChange(ctx, item.ID, tenant.ID, actor.ID, &dto.SubmitChangeRequest{ApproverIDs: []int{approver.ID}})
 		require.NoError(t, err)
 		stored, err := client.Change.Get(ctx, item.ID)
@@ -127,7 +138,7 @@ func TestSubmitChangeCommitsBPMNAndBusinessStateAtomically(t *testing.T) {
 
 	t.Run("business update failure rolls back BPMN", func(t *testing.T) {
 		item := newDraft("atomic rollback")
-		taskID := createChangeBridgeProcessFixture(t, client, tenant.ID, "atomic-rollback", fmt.Sprintf("change:%d", item.ID), actor.ID)
+		taskID := createChangeBridgeProcessFixture(t, client, tenant.ID, "atomic-rollback", fmt.Sprintf("change:%d", item.ID), actor.ID, "Activity_Assessment", "变更评估")
 		_, err := db.ExecContext(ctx, fmt.Sprintf(`
 			CREATE TRIGGER fail_change_submit_%d BEFORE UPDATE OF status ON changes
 			WHEN OLD.id = %d BEGIN SELECT RAISE(ABORT, 'forced status update failure'); END;
@@ -145,7 +156,7 @@ func TestSubmitChangeCommitsBPMNAndBusinessStateAtomically(t *testing.T) {
 
 	t.Run("BPMN failure leaves change draft", func(t *testing.T) {
 		item := newDraft("BPMN failure rollback")
-		taskID := createChangeBridgeProcessFixture(t, client, tenant.ID, "bpmn-failure", fmt.Sprintf("change:%d", item.ID), actor.ID+999)
+		taskID := createChangeBridgeProcessFixture(t, client, tenant.ID, "bpmn-failure", fmt.Sprintf("change:%d", item.ID), actor.ID+999, "Activity_Assessment", "变更评估")
 		_, err := svc.SubmitChange(ctx, item.ID, tenant.ID, actor.ID, &dto.SubmitChangeRequest{ApproverIDs: []int{approver.ID}})
 		require.Error(t, err)
 		stored, err := client.Change.Get(ctx, item.ID)

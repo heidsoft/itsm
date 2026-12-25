@@ -12,6 +12,7 @@ import (
 	"itsm-backend/ent/enttest"
 	"itsm-backend/ent/processtask"
 	"itsm-backend/internal/bpmntemplates"
+	"itsm-backend/migration"
 
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
@@ -454,6 +455,15 @@ func TestBPMNApprovalBridge_BuiltinClaimScope(t *testing.T) {
 				return tx.Commit()
 			}
 
+			if tc.domain == "change" {
+				// SubmitChange 首先走专用评估入口。用独立事务回滚，保留下面对通用入口的覆盖。
+				tx, err := client.Tx(ctx)
+				require.NoError(t, err)
+				n, err := bridge.AdvanceBusinessWorkTaskWithClient(ctx, tx.Client(), tenant, requester, tc.domain, 1, nil)
+				require.NoError(t, tx.Rollback())
+				require.NoError(t, err)
+				require.Equal(t, 1, n)
+			}
 			// 不变量 1：发起人（创建者）借业务操作推进前置作业必须成功 —— GA E2E 依赖。
 			// 认领痕迹（assignmentSource=business_action）在随后的 CompleteTaskWithClient
 			// 中被引擎按完成态重写，故只断言推进结果本身。
@@ -482,4 +492,54 @@ func TestBPMNApprovalBridge_BuiltinClaimScope(t *testing.T) {
 			require.Equal(t, "created", fresh.Status)
 		})
 	}
+}
+
+func TestOrdinaryProblemWorker(t *testing.T) {
+	ctx := context.Background()
+	c := newApprovalBridgeTestClient(t, "ordinary-problem")
+	tid, actor := setupBridgeTenantAndActor(t, c, "ordinary")
+	item := c.Problem.Create().SetProblemNumber("PR-001").SetTitle("普通问题").SetCreatedBy(actor).SetTenantID(tid).SaveX(ctx)
+	cmd := &ent.OperationalCommand{TenantID: tid, AggregateType: "problem", AggregateID: item.ID}
+	trigger := &fakeWorkflowTrigger{}
+	logger := zaptest.NewLogger(t).Sugar()
+	h := NewWorkflowStartCommandHandler(c, trigger, nil, logger)
+	require.NoError(t, h.Handle(ctx, cmd))
+	const key = "problem_management_flow"
+	createDeployedDefinition(t, ctx, c, tid, key)
+	xml, err := bpmntemplates.FS().ReadFile("bpmn/" + key + ".bpmn")
+	require.NoError(t, err)
+	def := c.ProcessDefinition.Query().OnlyX(ctx)
+	c.ProcessDefinition.UpdateOne(def).SetBpmnXML(xml).SetVersion("1.0.0").SetIsActive(true).SetIsLatest(true).ExecX(ctx)
+	// Ent 测试库不包含生产迁移的部分唯一索引，补齐后才能验证重复初始化。
+	tx, err := c.Tx(ctx)
+	require.NoError(t, err)
+	_, err = tx.ExecContext(ctx, migration.GetMigrationSQL("013_enforce_active_process_binding_route_key"))
+	require.NoError(t, err)
+	require.NoError(t, tx.Commit())
+	bindings := NewProcessBindingService(c)
+	require.NoError(t, bindings.InitDefaultBindings(ctx, tid))
+	binding := c.ProcessBinding.Query().OnlyX(ctx)
+	require.True(t, binding.IsDefault)
+	require.NoError(t, h.Handle(ctx, cmd))
+	require.Empty(t, trigger.reqs, "首次启动的默认问题绑定不能触发审批模板")
+	require.NoError(t, bindings.InitDefaultBindings(ctx, tid))
+	require.False(t, c.ProcessBinding.Query().OnlyX(ctx).IsDefault)
+	require.NoError(t, h.Handle(ctx, cmd))
+	require.Empty(t, trigger.reqs)
+	c.ProcessBinding.UpdateOne(binding).SetPriority(0).SetOverrides(map[string]interface{}{}).ExecX(ctx)
+	require.NoError(t, h.Handle(ctx, cmd))
+	require.Empty(t, trigger.reqs)
+	c.ProcessBinding.UpdateOne(binding).SetApprovalChainID("explicit").ExecX(ctx)
+	bridge := NewBPMNApprovalBridge(c, logger)
+	_, err = bridge.AdvanceBusinessWorkflowWithClient(ctx, c, tid, actor, "problem", item.ID, map[string]interface{}{"problemAction": "closed"}, 1)
+	require.ErrorContains(t, err, "尚未启动")
+	require.NoError(t, h.Handle(ctx, cmd))
+	require.Len(t, trigger.reqs, 1)
+	c.ProcessBinding.UpdateOne(binding).SetApprovalChainID("").ExecX(ctx)
+	c.ProcessDefinition.UpdateOne(def).SetBpmnXML([]byte("<definitions/>")).ExecX(ctx)
+	require.NoError(t, h.Handle(ctx, cmd))
+	require.Len(t, trigger.reqs, 2)
+	c.Problem.UpdateOne(item).SetStatus("closed").ExecX(ctx)
+	require.NoError(t, h.Handle(ctx, cmd))
+	require.Len(t, trigger.reqs, 2)
 }
