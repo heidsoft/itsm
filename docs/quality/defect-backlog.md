@@ -1262,3 +1262,24 @@ fix(incident): keep business recovery confirmation retryable)
 - **回归用例**：`TestIncidentServiceTask_TerminalIncidentIsNotWritable`（`closed`/`cancelled` 终态 × 8 类动作拒绝 + 零写入，`cancelled` 重复 close 拒绝、`closed` 重复 close 幂等）、`TestIncidentServiceTask_StatusMachineGuard`（非法迁移拒绝、合法迁移/版本递增/时间戳落库、非法附带迁移保留状态）、`TestIncidentServiceTask_AssignValidatesAssignee`（跨租/停用/不存在处理人拒绝）、`TestIncidentServiceTask_SoftDeletedIncidentRejected`（软删除拒绝）。
 - **验收证据**：修复前 `GOFLAGS=-p=1 GOMAXPROCS=2 go test ./service/bpmn -run 'TestIncidentServiceTask_' -count=1` 红（终态动作未报错、非法状态被接受）；修复后 PASS；包级 `GOFLAGS=-p=1 GOMAXPROCS=2 go test ./service/bpmn -count=1` PASS（9.769s）；`go test ./internal/layering -count=1` PASS（7.176s）；`go build ./...`、`go vet ./service/bpmn`、`staticcheck ./service/bpmn` PASS；`gofmt`/`git diff --check` 净；C.9 validate PASS；PR #422 CI 全部通过（Go Security Scan 非必需 skipped，0 FAIL）；详见 `docs/quality/test-coverage-matrix.md` r105。
 - **未闭合**：`change_task` 的 `notify_stakeholders` 假成功与变更状态机/CAS 缺口仍未处理（后续轮次）；真实 PostgreSQL 并发、浏览器 E2E、生产容器验收 NOT_RUN；正式部署/发布 BLOCKED（无授权）。
+
+## QA-0421 — 生产后端将可选 LLM_API_KEY 误设为致命启动依赖（P1 开源可用性与能力申报，V11.0 RC · 基准 `origin/main@f6103a902`）
+
+- **状态**：FIXED（PR #423 已合并 `67175919a`；未部署）。
+- **影响范围**：`itsm-backend/internal/bootstrap/app.go`（`log.Fatalf("LLM API Key 未配置...")`）、`itsm-backend/router/router.go`（`SetLLMConfigured`）；`config.yaml` / `config.yaml.example` 注释。
+- **复现与根因**：独立真实 PG17 + Redis 下以生产 env + 空 LLM key 启动 `f6103a902` 二进制，`EXIT_CODE=1`；可选 AI 增强凭据被当成核心 ITSM 启动硬约束，且占位符密钥/仅设 endpoint 时 `/api/v1/capabilities` 可能谎报已配置。
+- **修复**：`llmStartupDegraded` 接真实启动点，生产未配置 LLM 记 Error 级降级说明并继续启动；`SetLLMConfigured` 收紧为 `!common.IsPlaceholderSecret(cfg.APIKey)`（local provider 看非空 endpoint），`ai.health.ok=false` 与 `degradedReason` 如实申报。
+- **验收证据**：同隔离 PG17+Redis 绿后置核心 health/login/tickets/version 200、`/capabilities` 如实降级；反向重注入 `log.Fatalf` 精确 EXIT_CODE=1 + `cp`+`cmp` BYTE_IDENTICAL；bootstrap/router/layering PASS；详见 `output/v11.0-rc-delivery-readiness-2026-12-25.md`。
+- **未闭合**：`67175919a` 完整生产容器镜像复验 NOT_RUN；正式部署/发布 BLOCKED（无授权）。
+
+## QA-0423 — change_task 服务任务绕过变更状态机并跨租 TOCTOU 写入（P0 流程闭环/业务一致性，V11.0 RC · 基准 `origin/main@0fda1c467`）
+
+- **状态**：FIXED（本轮 PR 待合并；未部署）。
+- **来源**：QA-0422 台账「未闭合」明示 `change_task` 的变更状态机/CAS 缺口；本轮回源码复核 `itsm-backend/service/bpmn/change_handler.go` 确认缺陷仍在，且不与在途 PR #422/#424 或活跃认领冲突。
+- **严重程度**：P0（已驳回/已取消/已关闭变更可被 BPMN 服务任务复活或改写；非法状态迁移破坏 ITIL 生命周期；读校验与裸主键写之间存在跨租 TOCTOU 窗口；软删除变更可被写回）。
+- **影响范围**：`itsm-backend/service/bpmn/change_handler.go` 的 `update_change` / `approve_change` / `reject_change` / `schedule_change` / `implement_change` / `verify_change` / `close_change` / `assess_risk`；回归并入既有 `change_status_vocabulary_test.go`（零新增 `_test.go`，C.6.4 棘轮不变）；Changie 分片 `.changes/unreleased/cl-20261225-0423a1b2.yaml`。
+- **根因**：`getChangeByIDWithTenant` 仅按 ID + TenantID 读（未过滤 `deleted_at`），所有写入用裸 `UpdateOneID(changeID).Save`，不调用 `dto.IsValidChangeStatusTransition` / `common.StatusValueAllowed`；不接受 `rejected`/`cancelled`/`closed` 终态约束；读校验后行迁往他租或状态并发漂移时静默跨租/覆盖写。
+- **修复**：读路径叠加 `DeletedAtIsNil` 与租户正数校验；新增 `isTerminalChangeStatus`（对齐 `dto.ChangeBaseTransitions` 空出边）、`isArchivedChangeStatus`、`getWritableChangeByIDWithTenant`、`validateChangeStatusTransition`（状态机单一事实源 + CHECK 词表）与 `updateChangeWithCAS`（`Where(ID, TenantID, DeletedAtIsNil, StatusEQ(读时状态))`）；全部写动作统一经上述守卫；`approve_change` 对已处于 `pending`/`submitted` 做幂等 no-op。零 schema / 迁移 / 路由 / 权限码 / API 契约 / 前端变更。
+- **回归用例**：并入 `change_status_vocabulary_test.go`，覆盖 3 类终态 × 8 动作零写入、12 条非法迁移拒绝、10 条合法迁移正向、3 动作跨租 TOCTOU 拦截器、软删除拒绝，并校准原有 2 个用例的合法源状态（保留词表与 action→status 映射不变量）。
+- **验收证据**：红前置原始生产代码跑判别用例 42 子例 FAIL（终态复活/非法迁移/TOCTOU/软删）→ 绿后置相关用例及 `./service/bpmn`、`./internal/layering` 全 PASS；三路可编译反向中和（终态判定 4 FAIL、状态机判定 13 FAIL、租户/软删 CAS 谓词 3 FAIL）逐次 `cp`+`cmp` BYTE_IDENTICAL 恢复；gofumpt / go vet / git diff --check / gate-at-head 0 FAIL 0 WARN / docs-gate 9/9 PASS；详见 `docs/quality/test-coverage-matrix.md` r106。
+- **未闭合**：`change_task` 中 `notify_stakeholders` 仍只记日志未真实发通知（与 QA-0422 同族观察项，本轮未扩面伪修）；真实 PostgreSQL 并发、浏览器 E2E、生产容器验收 NOT_RUN；正式部署/发布 BLOCKED（无授权）。

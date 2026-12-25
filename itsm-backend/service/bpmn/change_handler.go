@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"time"
 
+	"itsm-backend/common"
 	"itsm-backend/dto"
 	"itsm-backend/ent"
 	"itsm-backend/ent/change"
@@ -76,22 +77,91 @@ func (h *ChangeServiceTaskHandler) Validate(ctx context.Context, config map[stri
 	return validateServiceTaskAction("change_task", config, changeServiceTaskActions)
 }
 
-// getChangeByIDWithTenant 按 ID + TenantID 查询 Change，找不到或不属于该租户均返回错误。
-// 这是所有操作的前置守卫，防止 IDOR。
+// getChangeByIDWithTenant 按 ID + TenantID + 未软删查询 Change，
+// 找不到或不属于该租户均返回错误。这是所有操作的前置守卫，防止 IDOR。
 func (h *ChangeServiceTaskHandler) getChangeByIDWithTenant(ctx context.Context, changeID, tenantID int) (*ent.Change, error) {
 	if changeID <= 0 {
 		return nil, fmt.Errorf("无效的变更ID: %d", changeID)
+	}
+	if tenantID <= 0 {
+		return nil, fmt.Errorf("无效的租户ID: %d", tenantID)
 	}
 	c, err := h.client.Change.Query().
 		Where(
 			change.ID(changeID),
 			change.TenantID(tenantID),
+			change.DeletedAtIsNil(),
 		).
 		Only(ctx)
 	if err != nil {
 		return nil, fmt.Errorf("变更不存在或不属于当前租户: %d (tenant=%d)", changeID, tenantID)
 	}
 	return c, nil
+}
+
+// isTerminalChangeStatus 与 dto.ChangeBaseTransitions 中出边为空集合的终态一致：
+// rejected / cancelled / closed 不允许任何服务任务改写或复活。
+func isTerminalChangeStatus(status string) bool {
+	return status == common.ChangeStatusRejected ||
+		status == common.ChangeStatusCancelled ||
+		status == common.ChangeStatusClosed
+}
+
+// isArchivedChangeStatus 表示除归档动作外不应再改写字段的状态：
+// completed / rolled_back 仅允许通过 close_change 归档，不得再改标题或风险等级。
+func isArchivedChangeStatus(status string) bool {
+	return isTerminalChangeStatus(status) ||
+		status == common.ChangeStatusCompleted ||
+		status == string(dto.ChangeStatusRolledBack)
+}
+
+// getWritableChangeByIDWithTenant 读取可写变更：租户隔离 + 软删过滤 + 终态拒绝。
+func (h *ChangeServiceTaskHandler) getWritableChangeByIDWithTenant(ctx context.Context, changeID, tenantID int, action string) (*ent.Change, error) {
+	c, err := h.getChangeByIDWithTenant(ctx, changeID, tenantID)
+	if err != nil {
+		return nil, err
+	}
+	if isTerminalChangeStatus(string(c.Status)) {
+		return nil, fmt.Errorf("%s失败: 变更 %d 已处于终态 %s，禁止通过服务任务改写", action, c.ID, c.Status)
+	}
+	return c, nil
+}
+
+// validateChangeStatusTransition 强制所有状态写入走变更状态机单一事实源
+// （dto.IsValidChangeStatusTransition + common.StatusValueAllowed 数据库 CHECK 词表）。
+func validateChangeStatusTransition(c *ent.Change, targetStatus, action string) error {
+	if isTerminalChangeStatus(string(c.Status)) {
+		return fmt.Errorf("%s失败: 变更 %d 已处于终态 %s，禁止改写为 %s", action, c.ID, c.Status, targetStatus)
+	}
+	if !common.StatusValueAllowed("changes", "status", targetStatus) {
+		return fmt.Errorf("%s失败: 变更 %d 目标状态 %q 不在 changes.status 词表内", action, c.ID, targetStatus)
+	}
+	if !dto.IsValidChangeStatusTransition(string(c.Status), targetStatus, c.Type) {
+		return fmt.Errorf("%s失败: 非法变更状态转换 %s -> %s (change=%d, type=%s)",
+			action, c.Status, targetStatus, c.ID, c.Type)
+	}
+	return nil
+}
+
+// updateChangeWithCAS 以租户 + 软删 + 读时状态为条件写入，确定性地把
+// 读校验与写之间的 TOCTOU 与并发状态漂移变成失败，而不是静默跨租/覆盖写。
+func (h *ChangeServiceTaskHandler) updateChangeWithCAS(ctx context.Context, c *ent.Change, action string, apply func(*ent.ChangeUpdate)) error {
+	update := h.client.Change.Update().
+		Where(
+			change.IDEQ(c.ID),
+			change.TenantIDEQ(c.TenantID),
+			change.DeletedAtIsNil(),
+			change.StatusEQ(c.Status),
+		)
+	apply(update)
+	affected, err := update.Save(ctx)
+	if err != nil {
+		return fmt.Errorf("%s失败: %w", action, err)
+	}
+	if affected == 0 {
+		return fmt.Errorf("%s失败: 变更 %d 已被其他操作改写，请重试", action, c.ID)
+	}
+	return nil
 }
 
 // createChange 创建变更
@@ -141,26 +211,33 @@ func (h *ChangeServiceTaskHandler) updateChange(ctx context.Context, variables m
 		return nil, fmt.Errorf("更新变更失败: %w", err)
 	}
 
-	// 前置租户校验，防止 IDOR
-	if _, err := h.getChangeByIDWithTenant(ctx, changeID, tenantID); err != nil {
+	c, err := h.getWritableChangeByIDWithTenant(ctx, changeID, tenantID, "更新变更")
+	if err != nil {
 		return nil, err
 	}
 
-	updateQuery := h.client.Change.UpdateOneID(changeID)
-
-	if title, ok := variables["title"].(string); ok && title != "" {
-		updateQuery.SetTitle(title)
-	}
-	if description, ok := variables["description"].(string); ok && description != "" {
-		updateQuery.SetDescription(description)
-	}
-	if status, ok := variables["status"].(string); ok && status != "" {
-		updateQuery.SetStatus(change.Status(status))
+	status, hasStatus := variables["status"].(string)
+	hasStatus = hasStatus && status != ""
+	if hasStatus {
+		if err := validateChangeStatusTransition(c, status, "更新变更"); err != nil {
+			return nil, err
+		}
+	} else if isArchivedChangeStatus(string(c.Status)) {
+		return nil, fmt.Errorf("更新变更失败: 变更 %d 已处于 %s 状态，禁止改写字段", c.ID, c.Status)
 	}
 
-	_, err = updateQuery.Save(ctx)
-	if err != nil {
-		return nil, fmt.Errorf("更新变更失败: %w", err)
+	if err := h.updateChangeWithCAS(ctx, c, "更新变更", func(u *ent.ChangeUpdate) {
+		if title, ok := variables["title"].(string); ok && title != "" {
+			u.SetTitle(title)
+		}
+		if description, ok := variables["description"].(string); ok && description != "" {
+			u.SetDescription(description)
+		}
+		if hasStatus {
+			u.SetStatus(change.Status(status))
+		}
+	}); err != nil {
+		return nil, err
 	}
 
 	h.logger.Infow("Change updated via BPMN", "change_id", changeID, "tenant_id", tenantID)
@@ -179,15 +256,26 @@ func (h *ChangeServiceTaskHandler) approveChange(ctx context.Context, variables 
 		return nil, fmt.Errorf("审批变更失败: %w", err)
 	}
 
-	if _, err := h.getChangeByIDWithTenant(ctx, changeID, tenantID); err != nil {
+	c, err := h.getWritableChangeByIDWithTenant(ctx, changeID, tenantID, "审批变更")
+	if err != nil {
 		return nil, err
 	}
 
-	_, err = h.client.Change.UpdateOneID(changeID).
-		SetStatus(change.Status(dto.ChangeStatusPending)).
-		Save(ctx)
-	if err != nil {
-		return nil, fmt.Errorf("更新变更状态失败: %w", err)
+	target := string(dto.ChangeStatusPending)
+	if dto.NormalizeChangeTransitionStatus(string(c.Status)) == dto.NormalizeChangeTransitionStatus(target) {
+		// 已处于待审批态：幂等 no-op，不重复写时间戳或状态。
+		return &dto.ServiceTaskResult{
+			Success: true,
+			Message: fmt.Sprintf("变更 %d 已提交审批", changeID),
+		}, nil
+	}
+	if err := validateChangeStatusTransition(c, target, "审批变更"); err != nil {
+		return nil, err
+	}
+	if err := h.updateChangeWithCAS(ctx, c, "审批变更", func(u *ent.ChangeUpdate) {
+		u.SetStatus(change.Status(target))
+	}); err != nil {
+		return nil, err
 	}
 
 	h.logger.Infow("Change submitted for approval via BPMN", "change_id", changeID, "tenant_id", tenantID)
@@ -207,15 +295,19 @@ func (h *ChangeServiceTaskHandler) rejectChange(ctx context.Context, variables m
 		return nil, fmt.Errorf("驳回变更失败: %w", err)
 	}
 
-	if _, err := h.getChangeByIDWithTenant(ctx, changeID, tenantID); err != nil {
+	c, err := h.getWritableChangeByIDWithTenant(ctx, changeID, tenantID, "驳回变更")
+	if err != nil {
 		return nil, err
 	}
 
-	_, err = h.client.Change.UpdateOneID(changeID).
-		SetStatus("rejected").
-		Save(ctx)
-	if err != nil {
-		return nil, fmt.Errorf("驳回变更失败: %w", err)
+	target := common.ChangeStatusRejected
+	if err := validateChangeStatusTransition(c, target, "驳回变更"); err != nil {
+		return nil, err
+	}
+	if err := h.updateChangeWithCAS(ctx, c, "驳回变更", func(u *ent.ChangeUpdate) {
+		u.SetStatus(change.Status(target))
+	}); err != nil {
+		return nil, err
 	}
 
 	h.logger.Infow("Change rejected via BPMN", "change_id", changeID, "reason", reason, "tenant_id", tenantID)
@@ -234,7 +326,13 @@ func (h *ChangeServiceTaskHandler) scheduleChange(ctx context.Context, variables
 		return nil, fmt.Errorf("排期变更失败: %w", err)
 	}
 
-	if _, err := h.getChangeByIDWithTenant(ctx, changeID, tenantID); err != nil {
+	c, err := h.getWritableChangeByIDWithTenant(ctx, changeID, tenantID, "排期变更")
+	if err != nil {
+		return nil, err
+	}
+
+	target := common.ChangeStatusScheduled
+	if err := validateChangeStatusTransition(c, target, "排期变更"); err != nil {
 		return nil, err
 	}
 
@@ -247,17 +345,16 @@ func (h *ChangeServiceTaskHandler) scheduleChange(ctx context.Context, variables
 		plannedEnd, _ = time.Parse(time.RFC3339, endStr)
 	}
 
-	updateQuery := h.client.Change.UpdateOneID(changeID).SetStatus("scheduled")
-	if !plannedStart.IsZero() {
-		updateQuery.SetPlannedStartDate(plannedStart)
-	}
-	if !plannedEnd.IsZero() {
-		updateQuery.SetPlannedEndDate(plannedEnd)
-	}
-
-	_, err = updateQuery.Save(ctx)
-	if err != nil {
-		return nil, fmt.Errorf("排期变更失败: %w", err)
+	if err := h.updateChangeWithCAS(ctx, c, "排期变更", func(u *ent.ChangeUpdate) {
+		u.SetStatus(change.Status(target))
+		if !plannedStart.IsZero() {
+			u.SetPlannedStartDate(plannedStart)
+		}
+		if !plannedEnd.IsZero() {
+			u.SetPlannedEndDate(plannedEnd)
+		}
+	}); err != nil {
+		return nil, err
 	}
 
 	h.logger.Infow("Change scheduled via BPMN", "change_id", changeID, "tenant_id", tenantID)
@@ -276,18 +373,21 @@ func (h *ChangeServiceTaskHandler) implementChange(ctx context.Context, variable
 		return nil, fmt.Errorf("实施变更失败: %w", err)
 	}
 
-	c, err := h.getChangeByIDWithTenant(ctx, changeID, tenantID)
+	c, err := h.getWritableChangeByIDWithTenant(ctx, changeID, tenantID, "实施变更")
 	if err != nil {
 		return nil, err
 	}
 
+	target := common.ChangeStatusInProgress
+	if err := validateChangeStatusTransition(c, target, "实施变更"); err != nil {
+		return nil, err
+	}
+
 	now := time.Now()
-	_, err = h.client.Change.UpdateOneID(changeID).
-		SetStatus("in_progress").
-		SetActualStartDate(now).
-		Save(ctx)
-	if err != nil {
-		return nil, fmt.Errorf("实施变更失败: %w", err)
+	if err := h.updateChangeWithCAS(ctx, c, "实施变更", func(u *ent.ChangeUpdate) {
+		u.SetStatus(change.Status(target)).SetActualStartDate(now)
+	}); err != nil {
+		return nil, err
 	}
 
 	h.logger.Infow("Change implementation started via BPMN", "change_id", changeID, "title", c.Title, "tenant_id", tenantID)
@@ -307,7 +407,8 @@ func (h *ChangeServiceTaskHandler) verifyChange(ctx context.Context, variables m
 		return nil, fmt.Errorf("验证变更失败: %w", err)
 	}
 
-	if _, err := h.getChangeByIDWithTenant(ctx, changeID, tenantID); err != nil {
+	c, err := h.getWritableChangeByIDWithTenant(ctx, changeID, tenantID, "验证变更")
+	if err != nil {
 		return nil, err
 	}
 
@@ -318,12 +419,13 @@ func (h *ChangeServiceTaskHandler) verifyChange(ctx context.Context, variables m
 	if verificationResult == "failed" {
 		newStatus = string(dto.ChangeStatusFailed)
 	}
-
-	_, err = h.client.Change.UpdateOneID(changeID).
-		SetStatus(change.Status(newStatus)).
-		Save(ctx)
-	if err != nil {
-		return nil, fmt.Errorf("验证变更失败: %w", err)
+	if err := validateChangeStatusTransition(c, newStatus, "验证变更"); err != nil {
+		return nil, err
+	}
+	if err := h.updateChangeWithCAS(ctx, c, "验证变更", func(u *ent.ChangeUpdate) {
+		u.SetStatus(change.Status(newStatus))
+	}); err != nil {
+		return nil, err
 	}
 
 	h.logger.Infow("Change verification via BPMN", "change_id", changeID, "result", verificationResult, "tenant_id", tenantID)
@@ -343,17 +445,21 @@ func (h *ChangeServiceTaskHandler) closeChange(ctx context.Context, variables ma
 		return nil, fmt.Errorf("关闭变更失败: %w", err)
 	}
 
-	if _, err := h.getChangeByIDWithTenant(ctx, changeID, tenantID); err != nil {
+	c, err := h.getWritableChangeByIDWithTenant(ctx, changeID, tenantID, "关闭变更")
+	if err != nil {
+		return nil, err
+	}
+
+	target := common.ChangeStatusClosed
+	if err := validateChangeStatusTransition(c, target, "关闭变更"); err != nil {
 		return nil, err
 	}
 
 	now := time.Now()
-	_, err = h.client.Change.UpdateOneID(changeID).
-		SetStatus("closed").
-		SetActualEndDate(now).
-		Save(ctx)
-	if err != nil {
-		return nil, fmt.Errorf("关闭变更失败: %w", err)
+	if err := h.updateChangeWithCAS(ctx, c, "关闭变更", func(u *ent.ChangeUpdate) {
+		u.SetStatus(change.Status(target)).SetActualEndDate(now)
+	}); err != nil {
+		return nil, err
 	}
 
 	h.logger.Infow("Change closed via BPMN", "change_id", changeID, "feedback", feedback, "tenant_id", tenantID)
@@ -372,9 +478,12 @@ func (h *ChangeServiceTaskHandler) assessRisk(ctx context.Context, variables map
 		return nil, fmt.Errorf("评估变更风险失败: %w", err)
 	}
 
-	c, err := h.getChangeByIDWithTenant(ctx, changeID, tenantID)
+	c, err := h.getWritableChangeByIDWithTenant(ctx, changeID, tenantID, "评估风险")
 	if err != nil {
 		return nil, err
+	}
+	if isArchivedChangeStatus(string(c.Status)) {
+		return nil, fmt.Errorf("评估风险失败: 变更 %d 已处于 %s 状态，禁止改写风险等级", c.ID, c.Status)
 	}
 
 	// 根据变更类型确定风险等级
@@ -385,11 +494,10 @@ func (h *ChangeServiceTaskHandler) assessRisk(ctx context.Context, variables map
 		riskLevel = "low"
 	}
 
-	_, err = h.client.Change.UpdateOneID(changeID).
-		SetRiskLevel(riskLevel).
-		Save(ctx)
-	if err != nil {
-		return nil, fmt.Errorf("评估风险失败: %w", err)
+	if err := h.updateChangeWithCAS(ctx, c, "评估风险", func(u *ent.ChangeUpdate) {
+		u.SetRiskLevel(riskLevel)
+	}); err != nil {
+		return nil, err
 	}
 
 	h.logger.Infow("Change risk assessed via BPMN",
