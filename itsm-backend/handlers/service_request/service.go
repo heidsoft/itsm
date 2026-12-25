@@ -1494,31 +1494,14 @@ func manualDeliveryTarget(status, catalogType, actorRole string) string {
 }
 
 func isValidServiceRequestOperationalTransition(current, next string) bool {
-	if current == next {
-		return true
-	}
-	allowed, ok := serviceRequestStatusTransitions[current]
-	if !ok {
-		return false
-	}
-	_, ok = allowed[next]
-	return ok
+	return domainServiceRequest.IsValidOperationalTransition(current, next)
 }
 
-// serviceRequestStatusTransitions 是服务请求运营状态机的单一事实源。
-// 提为包级变量以便守卫测试枚举「状态机实际承认的值集合」，与
-// common.StatusVocabulary 的数据库 CHECK 词表做包含关系断言。
-var serviceRequestStatusTransitions = map[string]map[string]struct{}{
-	SRStatusSubmitted:        {SRStatusCancelled: {}},
-	SRStatusManagerApproved:  {SRStatusCancelled: {}},
-	SRStatusITApproved:       {SRStatusCancelled: {}},
-	SRStatusSecurityApproved: {SRStatusProvisioning: {}, SRStatusCancelled: {}},
-	SRStatusProvisioning:     {SRStatusDelivered: {}, SRStatusFailed: {}},
-	SRStatusFailed:           {SRStatusProvisioning: {}, SRStatusCancelled: {}},
-	SRStatusRejected:         {},
-	SRStatusDelivered:        {},
-	SRStatusCancelled:        {},
-}
+// serviceRequestStatusTransitions 引用 domain 层的服务请求运营状态机单一事实源。
+// 保留包级变量名以便守卫测试枚举「状态机实际承认的值集合」，与
+// common.StatusVocabulary 的数据库 CHECK 词表做包含关系断言；BPMN 服务任务
+// 复用同一张表并叠加审批迁移边（domain/servicerequest.IsValidServiceTaskTransition）。
+var serviceRequestStatusTransitions = domainServiceRequest.OperationalTransitions
 
 // GetServiceRequestSLA 读取服务请求的 SLA 状态（2026-10-21 统一绑定落地）。
 //
