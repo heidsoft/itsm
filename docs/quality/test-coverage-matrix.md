@@ -274,3 +274,16 @@
 | 真实 PostgreSQL / 浏览器 E2E / 外部系统 | — | **BLOCKED / NOT_RUN**（无 DSN / 部署授权 / 外部环境；enttest SQLite + 真实 BPMN 命令链路覆盖业务闭环，不冒充 PG/E2E） |
 
 - 业务闭环载体：`TestBPMNGenericTask_CompleteServiceEndToEnd` 走真实 `CustomProcessEngine.StartProcess → OperationalCommand（BPMN service task）→ lease → HandleBPMNServiceTaskCommand → generic_task 注册表 → complete_service → SR 更新 → 流程 completed`，非 mock service / 未接线 helper；失败用例验证未实现 action 不写流程变量、不推进、不产生 SR 副作用。
+
+## r1018 执行记录（QA-0417 终态工单忽略迟到 workflow.start 命令）
+
+> 隔离树 `/private/tmp/itsm-v1018-ticket-late`，分支 `fix/v10-ticket-late-workflow`，基线 `origin/main@d85f0fc194165e5a73677f3e4cdfb8183697ea5d`；零 schema / 迁移 / 路由 / 权限码 / API 契约 / 前端变更；零新增 `_test.go`（C.6.4 棘轮不变）。
+
+| 判据 | 命令/口径 | 结果 |
+|:---|:---|:---:|
+| 红前置（未修） | `GOFLAGS=-p=1 GOMAXPROCS=2 go test ./internal/services -run '^TestWorkflowStart_TicketTerminalStatusSkipsLateCommand$' -count=1 -v` | **FAIL**：`终态 closed 不得补建流程实例`（trigger.reqs 2 条） |
+| 绿后置 | 同命令 | **PASS**（`ticket already terminal; workflow start obsolete` 日志 4 条；跨租拒绝 + 幂等 + 非终态正向对照全通过） |
+| 反向中和（保持可编译） | `case common.TicketStatusClosed, common.TicketStatusCancelled:` → `case common.TicketStatusRejected:` | **精确 FAIL**（同上 2 条 TriggerProcess）；`cp`+`cmp` 恢复 BYTE_IDENTICAL |
+| 包级回归 | `go test ./internal/services ./internal/layering -count=1` | 见提交记录 |
+| 静态 / 门禁 | `gofumpt -l`、`go vet`、`go build ./...`、`git diff --check`、`gate-at-head.sh`、docs-gate、C.9 | 见提交记录 |
+| 真实 PostgreSQL / 生产容器 / 浏览器 E2E | — | **NOT_RUN**（本轮未获部署授权；enttest SQLite 走真实 `WorkflowStartCommandHandler.Handle` + `fakeWorkflowTrigger`） |

@@ -1,0 +1,10 @@
+kind: Fixed
+body: 已关闭或已取消的工单不再因迟到的 workflow.start 命令补建流程实例与待办。
+time: 2026-12-25T13:05:00+08:00
+custom:
+    Breaking: "false"
+    Domain: workflow
+    ID: cl-20261225-1e5796ca
+    PR: TBD
+    QA: QA-0417
+    Upgrade: ""

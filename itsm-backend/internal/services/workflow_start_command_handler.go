@@ -8,6 +8,7 @@ import (
 	"strings"
 	"time"
 
+	"itsm-backend/common"
 	domainServiceRequest "itsm-backend/domain/servicerequest"
 	"itsm-backend/dto"
 	"itsm-backend/ent"
@@ -61,6 +62,15 @@ func (h *WorkflowStartCommandHandler) Handle(ctx context.Context, cmd *ent.Opera
 		tkt, err := h.client.Ticket.Query().Where(ticket.IDEQ(cmd.AggregateID), ticket.TenantIDEQ(cmd.TenantID), ticket.DeletedAtIsNil()).Only(ctx)
 		if err != nil {
 			return fmt.Errorf("load ticket for workflow: %w", err)
+		}
+		// 工单关闭/取消是状态机终态（common.ticketStatusTransitions 出边为空）。
+		// workflow.start 与工单创建同事务入队，但异步消费可能晚于生命周期终结；
+		// 消费侧必须按租户重读终态并忽略过期命令，禁止补建 running 实例与遗留待办。
+		switch tkt.Status {
+		case common.TicketStatusClosed, common.TicketStatusCancelled:
+			h.logger.Infow("ticket already terminal; workflow start obsolete",
+				"tenant_id", cmd.TenantID, "ticket_id", tkt.ID, "command_id", cmd.ID, "status", tkt.Status)
+			return nil
 		}
 		processKey, _ := cmd.Payload["workflowDefinitionKey"].(string)
 		// 工单类型/分类的绑定可能在流程定义被停用或删除后仍保留，直接用它会让

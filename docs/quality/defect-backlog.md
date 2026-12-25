@@ -1207,3 +1207,16 @@ fix(incident): keep business recovery confirmation retryable)
 - **修复**：建立 `genericTaskActions` 注册表与 `Validate/Execute` 契约；缺 action/未知/未实现 action 显式拒绝且不推进流程；`Validate` 校验 action 白名单与 `completion_note`/`request_id` 类型；首个纵向切片 `complete_service` 复用 `ResolveTenantID`、租户隔离 SR 查询、`writableSRUpdateFor`（租户谓词 + 终态 `StatusNotIn(rejected/delivered/cancelled)` + `AddVersion(1)` CAS）写 `delivered/completed_at/completion_note`，返回结构化输出 `service_request_id/status/completed/idempotent`；`delivered` 重放幂等不改写版本/时间/备注，`delivered` 缺 `completed_at` 失败关闭，`cancelled/rejected` 拒绝复活；lint 将 `generic_task` 缺 action 纳入 error、未实现 action 报 warning；模板 `cloud_security_scan_flow.bpmn` 补显式 action 并升 `versionTag 1.0→1.1` 同步模板摘要锚点。零 schema/迁移/路由/权限码/API 契约/前端变更。
 - **验收证据**：反向中和旧 handler → `go test ./service/bpmn -run TestGenericHandler_ -count=1` **FAIL 7/7** 顶层（精确红：静默成功、不写库、透传输入、无结构化输出等），`cp`+`cmp` 逐字恢复 BYTE_IDENTICAL；修复后 **PASS 7/7** 顶层（13 子用例）+ 2 个 BPMN 端到端 + `TestBPMNLint_ServiceTaskMissingActionIsError`/`TestBuiltinTemplates_Gate` PASS；受影响包全量 `go test ./service/bpmn ./internal/services ./internal/layering -count=1` PASS（7.781s / 115.764s / 4.072s）；`go build ./...` + `go vet` PASS；`gofmt`/`git diff --check` 净；产品/文档/静态门禁见本轮交付摘要。
 - **未闭合**：其余 29 个 `generic_task` action 未实现（现均显式拒绝，不伪造成功），需后续按 B（通知/知识/工具）→ D（发布/交付外部适配器+HITL+幂等审计）分片补齐；`cloud_security_scan` 缺真实扫描 worker；真实 PostgreSQL 并发/回放与浏览器 E2E、外部系统集成 **BLOCKED / NOT_RUN**（无 DSN/部署授权/外部环境）。
+
+## QA-0417 — 已终结工单因异步 workflow.start 迟到命令补建 running 实例与遗留待办（P0 异步业务一致性，V10.1 · 基准 `origin/main@d85f0fc19`）
+
+- **状态**：FIXED（本轮 PR 待合并；未部署）。
+- **来源**：`output/v10.1-production-acceptance-2026-12-25.md` §4 在隔离生产容器（基线 `71b16ce19`）两轮独立实测发现。PR #417 已修复同族 `service_request` 终态延迟起流并合入 `d85f0fc19`，但 `ticket` 分支未封闭；本轮回源码复核 `d85f0fc19` 确认缺陷仍在。
+- **严重程度**：P0（业务状态与工作流实例分叉，产生不可消除的非法活跃待办）。
+- **影响范围**：`itsm-backend/internal/services/workflow_start_command_handler.go` `Handle` 的 `case "ticket"`；生产链路 `internal/services/ticket_service.go:413`（建单同事务投 `workflow.start`）→ `commandbus` 异步 Worker → `WorkflowStartCommandHandler.Handle` → `TriggerProcess`。
+- **复现**：`TestWorkflowStart_TicketTerminalStatusSkipsLateCommand` 在 `ticket_general_flow` 已部署的隔离租户中先建 `new` 状态工单与 `workflow.start` 命令，再将工单置 `closed`/`cancelled` 后消费命令；红前置 `closed` 即 FAIL（`Should be empty, but was [2 个 TriggerProcess 请求]`），命令重放产生重复起流。真实生产容器中工单 1 关闭于 `23:45:04.247`、实例 id=1 创建于 `23:45:07.220` 且 `running`（遗留 `Activity_Assign` 待办）。
+- **根因**：`case "ticket"` 按租户+未删读取工单后直接解析流程并调用 `TriggerProcess`，未重验 `ticket_status` 是否已进入 `common.ticketStatusTransitions` 的终态（出边为空的 `closed`/`cancelled`）；建单与消费之间状态可变（TOCTOU），消费侧无终态闸。与 `case "problem"` 的 `if item.Status == "closed" { return nil }` 及 PR #417 对 `service_request` 的终态闸不对称。
+- **修复**：在 `case "ticket"` 读取工单后按 `common.TicketStatusClosed` / `common.TicketStatusCancelled` 记录 `workflow start obsolete` 并 `return nil`；保留租户谓词、流程选路、幂等与正向起流语义。零 schema / 迁移 / 路由 / 权限码 / API 契约 / 前端变更。
+- **回归用例**：并入既有 `workflow_start_command_handler_ticket_test.go`（C.6.4 棘轮不新增测试文件）；覆盖 `closed`/`cancelled` 终态、重复消费幂等、跨租户命令拒绝、零 `ProcessTask` 副作用与非终态正向对照。
+- **验收证据**：红前置精确红（2 个 TriggerProcess 请求）→ 绿后置 PASS → 反向中和（可编译 `case common.TicketStatusRejected:`）精确红 + `cp`+`cmp` BYTE_IDENTICAL 恢复；详见 `docs/quality/test-coverage-matrix.md` r1018 执行记录。
+- **未闭合**：`incident` / `change` / `release` 聚合的同类终态迟到起流尚未逐一复现，记为观察风险；真实 PG 与生产容器黄金路径复验 NOT_RUN（本轮未获部署授权，不伪造）。
