@@ -1,0 +1,10 @@
+kind: Fixed
+body: 业务终态与异步 workflow.start 并发提交时，事务级守卫阻止补建流程实例与遗留待办。
+time: 2026-12-25T20:10:00+08:00
+custom:
+    Breaking: "false"
+    Domain: workflow
+    ID: cl-20261225-0ba7bbe7
+    PR: "#420"
+    QA: QA-0419
+    Upgrade: ""
