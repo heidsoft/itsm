@@ -296,3 +296,66 @@
 | 问题与变更分离 | `TestBPMNApprovalBridge_BuiltinClaimScope` | 问题登记可推进，普通变更评估不可由桥接代办 |
 | HTTP 与 PostgreSQL | 在隔离库 itsm_qa414_pg 设置 ITSM_CHANGE_ASSESSMENT_DSN，从 itsm-backend 执行 `go test -tags integration ./handlers/change -v -count=1 -run '^TestChangeAssessmentPostgresHTTP$'` | 缺权限、跨租户身份、申请人被拒绝。行锁强制两个认领请求重叠，仅一人成功。评估后才能评审，审批后进入排期。CI 拒绝跳过或缺失 |
 | 三账号 Chromium | 隔离环境设置 ITSM_E2E_ISOLATED_STACK=1、PLAYWRIGHT_BASE_URL 和 E2E_ADMIN_PASSWORD，从 itsm-frontend 执行 `npx playwright test tests/e2e/change-assessment.spec.ts --project chromium` | 创建独立账号，登录会话调用提交和审批 API，评估人通过审批中心领取并完成任务。仅在可丢弃环境执行 |
+
+## r103 执行记录（QA-0419 业务终态并发提交仍补建流程实例）
+
+> 隔离树 `/private/tmp/itsm-v103-concurrency`，分支 `fix/v103-terminal-concurrency`，基线 `origin/main@27e4e2b03` / PR #420 合并 `b9aac9df7`；零 schema / 迁移 / 路由 / 权限码 / API 契约 / 前端变更；零新增 `_test.go`（C.6.4 棘轮不变）。
+
+| 判据 | 命令/口径 | 结果 |
+|:---|:---|:---:|
+| 红前置（未修） | `TestWorkflowStart_TerminalCommitDuringConsumption_BlockedAtInstanceCreation`（同步屏障在消费侧读取后提交 `closed`） | **FAIL**：`Should be zero, but was 1`（补建 1 条 `ProcessInstance`） |
+| 绿后置 | 同上 | **PASS**：零 `ProcessInstance`、零 `ProcessTask`；非终态正向对照正常起流并推进至 `completed` |
+| 反向中和（可编译） | `if terminal {` → `if false && terminal {` | **精确 FAIL**（同上）；`cp`+`cmp` 逐字恢复 `BYTE_IDENTICAL` |
+| 既有回归 | QA-0417 终态跳过与路由相关用例 | **PASS**（11 子例） |
+| 包级全量 | `go test ./internal/services ./internal/layering -count=1` | **PASS**（111.708s / 3.930s） |
+| 静态与门禁 | `gofumpt -l`、`go vet`、`go build ./...`、`git diff --check`、`gate-at-head.sh`、docs-gate、C.9 | 净 / PASS（C.9 分片 88） |
+| 真实 PostgreSQL / 生产容器 / 浏览器 E2E | — | **NOT_RUN**（无 DSN / 部署授权；enttest SQLite 走真实 Handler + TriggerService + ProcessInstance.Create 事务） |
+
+## r104 执行记录（QA-0420 incident/change/release 终态迟到起流）
+
+> 隔离树 `/private/tmp/itsm-v104-terminal`，分支 `fix/v104-terminal-aggregates`，基线 `origin/main@b9aac9df7`，PR #421 合并 `f6103a902`；零 schema / 迁移 / 路由 / 权限码 / API 契约 / 前端变更；零新增 `_test.go`（C.6.4 棘轮不变）。
+
+| 判据 | 命令/口径 | 结果 |
+|:---|:---|:---:|
+| 红前置（未修） | `TestWorkflowStart_RemainingAggregatesTerminalStatusSkipsLateCommand`（真实 enttest + ProcessTriggerService + CustomProcessEngine） | **FAIL**：`incident status=closed` 仍补建 1 条 `ProcessInstance` |
+| 绿后置 | 同上 | **PASS**：三域 10 个终态全部丢弃、重放幂等、跨租户拒绝、零遗留待办；三域非终态正向起流推进至 `completed` |
+| 并发面同步屏障 | `TestWorkflowStart_RemainingAggregateTerminalCommitDuringConsumption`（消费侧读后立即提交 `release completed`） | **PASS**：事务级守卫阻止补建实例 |
+| 反向中和（可编译） | 三 case 改为 `*_disabled` | **精确 FAIL**（同上 1 条实例）；`cp`+`cmp` 逐字恢复 `BYTE_IDENTICAL` |
+| 包级全量 | `go test ./internal/services ./internal/layering -count=1` | **PASS**（103.365s / 3.959s） |
+| 静态 / 门禁 | `gofumpt`、`go vet`、`go build ./...`、`git diff --check`；`gate-at-head.sh`、docs-gate 9/9、C.9 | 净 / PASS |
+| 真实 PostgreSQL / 生产容器 / 浏览器 E2E | — | **NOT_RUN**（无 DSN / 部署授权；enttest SQLite 覆盖真实命令链路） |
+
+## r105 执行记录（QA-0422 incident_task 服务任务状态机与终态守卫）
+
+> 隔离树 `/private/tmp/itsm-v104-incident-guard`，分支 `fix/v104-incident-guard`，基线 `origin/main@f6103a902`，PR #422 合并 `11f11ef4b`；零 schema / 迁移 / 路由 / 权限码 / API 契约 / 前端变更。
+
+| 判据 | 命令/口径 | 结果 |
+|:---|:---|:---:|
+| 红前置（未修） | `GOFLAGS=-p=1 GOMAXPROCS=2 go test ./service/bpmn -run 'TestIncidentServiceTask_' -count=1` | **FAIL**：终态 `closed`/`cancelled` 的 assign/escalate/resolve/acknowledge/categorize/update 未拒绝；非法状态字符串被接受 |
+| 绿后置 | 同命令 | **PASS**：终态全部拒绝且零写入；非法迁移拒绝或保留原状态；合法迁移/幂等/版本递增/时间戳落库全部通过 |
+| 判别覆盖 | `incident_handler_transition_test.go` 四组用例 | 终态 `closed`/`cancelled` × 8 类动作零写入；`resolved` 禁止升级/绕过重开改状态；跨租/停用/不存在处理人拒绝；软删除拒绝；合法分配/确认/解决/关闭/升级/更新与版本 CAS |
+| 包级回归 | `GOFLAGS=-p=1 GOMAXPROCS=2 go test ./service/bpmn -count=1`；`go test ./internal/layering -count=1` | **PASS**（9.769s / 7.176s） |
+| 构建 / Vet / 静态检查 | `GOFLAGS=-p=1 GOMAXPROCS=2 go build ./...`；`go vet ./service/bpmn`；`staticcheck ./service/bpmn` | **PASS**（BUILD_VET_OK；staticcheck 无输出） |
+| 格式 / 差异 / 分片 | `gofmt -l`（改动文件）、`git diff --check`、`node scripts/changelog/validate.js --base origin/main` | **PASS**（净；C.9 PASS） |
+| CI（PR #422 final head） | `.github/workflows` 全部检查 | **PASS**（Lint / Build / Test / Frontend / GA Gate / Real PostgreSQL integration guards / Fresh install / Trivy Gate 等全绿；Go Security Scan 非必需 skipped；0 FAIL） |
+| 真实 PostgreSQL / 浏览器 E2E / 生产容器 | — | **NOT_RUN**（无隔离 DSN / 部署授权；enttest SQLite + 真实 `IncidentServiceTaskHandler.Execute`） |
+
+- 业务闭环载体：`incident_handler_transition_test.go` 走真实 `IncidentServiceTaskHandler.Execute` 与真实 `ent.Client`（SQLite 外键开启），断言终态/非法迁移拒绝后的数据库零写入、合法迁移后状态/时间戳/版本真实落库，非 mock service / 未接线 helper。
+
+## r106 执行记录（QA-0423 change_task 服务任务状态机与租户条件写入）
+
+> 隔离树 `/private/tmp/itsm-v110-change-task`，分支 `fix/v110-change-task-machine`，基线 `origin/main@0fda1c467`；零 schema / 迁移 / 路由 / 权限码 / API 契约 / 前端变更；零新增 `_test.go`（C.6.4 棘轮 388/71/173 不变）。
+
+| 判据 | 命令/口径 | 结果 |
+|:---|:---|:---:|
+| 红前置（未修） | 原始 `change_handler.go` + `TestBPMNChangeServiceTask\|TestBPMNChangeWriteCarriesTenantScope` | **FAIL**：42 子例精确红（终态复活、非法迁移、跨租 TOCTOU、软删除写回） |
+| 绿后置 | `GOFLAGS=-p=1 GOMAXPROCS=2 go test ./service/bpmn -run 'TestBPMN(Change\|UpdateChange)' -count=1` | **PASS** |
+| 判别覆盖 | `change_status_vocabulary_test.go` 新增 4 组用例 | 3 终态 × 8 动作零写入；12 非法迁移拒绝、10 合法迁移成功；3 动作跨租 TOCTOU 拦截器 fired 且他租行未改；软删除拒绝 |
+| 反向中和 1（可编译） | `isTerminalChangeStatus` 恒 false | **精确 FAIL 4**（终态字段改写放行）→ `cp`+`cmp` `BYTE_IDENTICAL` |
+| 反向中和 2（可编译） | `validateChangeStatusTransition` 恒 nil | **精确 FAIL 13**（非法迁移放行）→ `cp`+`cmp` `BYTE_IDENTICAL` |
+| 反向中和 3（可编译） | CAS 去掉 `TenantIDEQ` 与 `DeletedAtIsNil` | **精确 FAIL 3**（跨租 TOCTOU 放行）→ `cp`+`cmp` `BYTE_IDENTICAL` |
+| 包级回归 | `GOFLAGS=-p=1 GOMAXPROCS=2 go test ./service/bpmn ./internal/layering -count=1` | **PASS**（11.462s / 11.659s） |
+| 静态 / 门禁 | `gofumpt -l`、`go vet ./service/bpmn`、`git diff --check`、`gate-at-head.sh`、docs-gate 9/9、C.9 | 净 / PASS（0 FAIL 0 WARN；C.9 分片 91，sha256=b5845bd9…） |
+| 真实 PostgreSQL / 浏览器 E2E / 生产容器 | — | **NOT_RUN**（无隔离 DSN / 部署授权；enttest SQLite 外键开启 + 真实 `ChangeServiceTaskHandler.Execute`） |
+
+- 业务闭环载体：新增用例全部调用真实 `ChangeServiceTaskHandler.Execute` 与真实 `ent.Client`，跨租 TOCTOU 用 `baseent.InterceptFunc` 在读校验返回后搬运行归属，断言数据库外部事实（归属、状态、标题不变），非 mock service / 复刻逻辑。
