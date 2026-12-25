@@ -10,6 +10,7 @@ import (
 	"testing"
 	"time"
 
+	"itsm-backend/common"
 	"itsm-backend/ent"
 	"itsm-backend/ent/change"
 	"itsm-backend/ent/enttest"
@@ -225,7 +226,11 @@ func TestV104_P0A_TerminalCommitDuringWorkflowStartGuard_RealPG(t *testing.T) {
 	defer clientA.Close()
 	for _, tc := range v104AggregateCases() {
 		t.Run(tc.aggregate, func(t *testing.T) {
-			for _, scenario := range []string{"commit", "rollback", "start_first"} {
+			scenarios := []string{"commit", "rollback", "start_first"}
+			if tc.aggregate == "ticket" {
+				scenarios = append(scenarios, "terminate_first", "complete_first")
+			}
+			for _, scenario := range scenarios {
 				t.Run(scenario, func(t *testing.T) {
 					runV104Scenario(t, tc, scenario, clientA, observer, named("_start"), label)
 				})
@@ -274,6 +279,17 @@ func runV104Scenario(t *testing.T, tc v104AggregateCase, scenario string, client
 	require.NoError(t, seedTx.Commit())
 
 	businessKey := fmt.Sprintf("%s:%d", tc.aggregate, aggID)
+	if scenario == "terminate_first" || scenario == "complete_first" {
+		c := context.WithValue(ctx, bpmn.BPMNTenantIDContextKey, tenant.ID)
+		first := services.NewCustomProcessEngine(clientB, logger)
+		second := services.NewCustomProcessEngine(clientA, logger)
+		inst, err := first.StartProcess(c, defKey, businessKey, nil)
+		require.NoError(t, err)
+		task, err := clientA.ProcessTask.Query().Where(processtask.TenantID(tenant.ID), processtask.ProcessInstanceID(inst.ID)).Only(ctx)
+		require.NoError(t, err)
+		raceV105Lifecycle(t, bpmn.WithBPMNSystemAdvance(c), observer, label, clientB, first, second, inst, task, scenario)
+		return
+	}
 	original, err := tc.statusOf(ctx, clientA, aggID)
 	require.NoError(t, err)
 	require.Equal(t, tc.initialStatus, original)
@@ -419,4 +435,70 @@ func installV104Barrier(t *testing.T, client *ent.Client, aggregate string, lock
 	default:
 		t.Fatalf("unknown aggregate %s", aggregate)
 	}
+}
+
+// Hold the winner immediately after its first instance update. The loser must
+// wait without holding a task lock, then reject the stale action as a conflict.
+func raceV105Lifecycle(t *testing.T, ctx context.Context, observer *sql.DB, label string, client *ent.Client,
+	first, second services.ProcessEngine, inst *ent.ProcessInstance, task *ent.ProcessTask, scenario string,
+) {
+	t.Helper()
+	locked, resume := make(chan struct{}), make(chan struct{})
+	client.ProcessInstance.Use(func(next ent.Mutator) ent.Mutator {
+		return ent.MutateFunc(func(ctx context.Context, m ent.Mutation) (ent.Value, error) {
+			v, err := next.Mutate(ctx, m)
+			if err == nil && m.Op() == ent.OpUpdateOne {
+				select {
+				case <-locked:
+				default:
+					close(locked)
+				}
+				select {
+				case <-resume:
+				case <-ctx.Done():
+					return nil, ctx.Err()
+				}
+			}
+			return v, err
+		})
+	})
+	complete := func(e services.ProcessEngine) error { return e.CompleteTask(ctx, task.TaskID, nil) }
+	terminate := func(e services.ProcessEngine) error {
+		return e.TerminateProcess(ctx, inst.ProcessInstanceID, "V105 manual termination")
+	}
+	win, lose := terminate, complete
+	wantInstance, wantTask := "terminated", "cancelled"
+	if scenario == "complete_first" {
+		win, lose = complete, terminate
+		wantInstance, wantTask = "completed", "completed"
+	}
+	winner, loser := make(chan error, 1), make(chan error, 1)
+	go func() { winner <- win(first) }()
+	select {
+	case <-locked:
+	case err := <-winner:
+		t.Fatalf("instance update not reached: %v", err)
+	case <-ctx.Done():
+		t.Fatal(ctx.Err())
+	}
+	go func() { loser <- lose(second) }()
+	waitV104Lock(t, ctx, observer, label+"_business", label+"_start")
+	close(resume)
+	winErr, loseErr := <-winner, <-loser
+	require.NoError(t, winErr)
+	if scenario == "complete_first" {
+		var conflict *common.AppError
+		require.ErrorAs(t, loseErr, &conflict)
+		require.Equal(t, common.ErrCodeConflict, conflict.Code)
+	} else {
+		var conflict *common.BusinessError
+		require.ErrorAs(t, loseErr, &conflict)
+		require.Equal(t, common.ConflictCode, conflict.Code)
+	}
+	current, err := client.ProcessInstance.Query().Where(processinstance.ID(inst.ID), processinstance.TenantID(inst.TenantID)).Only(ctx)
+	require.NoError(t, err)
+	require.Equal(t, wantInstance, current.Status)
+	result, err := client.ProcessTask.Query().Where(processtask.ProcessInstanceID(inst.ID), processtask.TenantID(inst.TenantID)).Only(ctx)
+	require.NoError(t, err)
+	require.Equal(t, wantTask, result.Status)
 }

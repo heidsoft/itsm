@@ -359,3 +359,7 @@
 | 真实 PostgreSQL / 浏览器 E2E / 生产容器 | — | **NOT_RUN**（无隔离 DSN / 部署授权；enttest SQLite 外键开启 + 真实 `ChangeServiceTaskHandler.Execute`） |
 
 - 业务闭环载体：新增用例全部调用真实 `ChangeServiceTaskHandler.Execute` 与真实 `ent.Client`，跨租 TOCTOU 用 `baseent.InterceptFunc` 在读校验返回后搬运行归属，断言数据库外部事实（归属、状态、标题不变），非 mock service / 复刻逻辑。
+
+## QA-0430 六域起流及流程任务锁顺序
+
+必需 Test 作业执行 scripts/ci/v104-consistency.sh。六域各覆盖终结提交、终结回滚、起流先持锁后业务回滚。另以实际引擎验证终止先行和完成先行，要求失败方返回业务冲突，成功方保留正确实例和任务状态。所有 20 个子例均需观察 PostgreSQL 指定阻塞关系，缺项或 SKIP 即失败。[锁矩阵与证据](v105-workflow-consistency.md)

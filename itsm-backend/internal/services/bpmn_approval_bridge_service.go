@@ -372,7 +372,7 @@ func claimBuiltinWork(ctx context.Context, client *ent.Client, task *ent.Process
 	if task.ProcessDefinitionKey != key {
 		return nil
 	}
-	inst, err := client.ProcessInstance.Query().Where(processinstance.ID(task.ProcessInstanceID), processinstance.TenantID(tenantID), processinstance.Status("running"), processinstance.CurrentActivityID(task.TaskDefinitionKey)).Only(ctx)
+	inst, err := client.ProcessInstance.Query().Where(processinstance.ID(task.ProcessInstanceID), processinstance.TenantID(tenantID), processinstance.Status("running"), processinstance.CurrentActivityID(task.TaskDefinitionKey), forUpdateIfPG).Only(ctx)
 	if err != nil {
 		return fmt.Errorf("核对流程当前节点失败: %w", err)
 	}

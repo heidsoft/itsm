@@ -2,11 +2,11 @@
 
 基线为 V10.4 验收报告（f6103a902）及复核主干 a329cb185。以 PR #424 区分本缺陷和主台账已占用 QA-0422 的事件服务任务 #422。#426 已更新变更服务任务，#427、#428 分别处理服务请求和工单，均不在这里重复实现。
 
-## P0 · #424 · OPEN
+## P0 · QA-0430 · #424 · OPEN
 
 READ COMMITTED 下，普通查询会看到并发终结事务写入前的版本。原必需 Test 作业 160164280876 未配置 ITSM_V104_CONSISTENCY_DSN，没有六域执行证据。原测试以三秒内未返回推测锁等待，且未校验拒绝原因。
 
-执行契约见 .github/workflows/backend-ci.yml 的 Test 作业与 scripts/ci/v104-consistency.sh。使用独立 itsm_v104_pg 库，精确限定测试、禁用缓存，检查父测试与六域各三个子例。缺 DSN、建库或建表失败、用例缺失、任何 SKIP 均失败。普通单测缺 DSN 仍能运行，跳过的集成测试记 BLOCKED。
+执行契约见 .github/workflows/backend-ci.yml 的 Test 作业与 scripts/ci/v104-consistency.sh。使用独立 itsm_v104_pg 库，精确限定测试、禁用缓存，检查父测试与六域各三个子例及两个实例生命周期子例。缺 DSN、建库或建表失败、用例缺失、任何 SKIP 均失败。普通单测缺 DSN 仍能运行，跳过的集成测试记 BLOCKED。
 
 ## 锁依赖矩阵
 
@@ -23,7 +23,7 @@ READ COMMITTED 下，普通查询会看到并发终结事务写入前的版本�
 | internal/services/incident_service.go:1744 | 事件写入 → 事件记录，未见同事务取消任务 |
 | handlers/change/service.go:1236–1507 | 绑定审批路径经桥接完成任务、更新实例及记录决定后写业务状态，纯业务路径使用状态 CAS。审批链读取不等于行锁 |
 | internal/services/release_service.go:486、:566 | 发布状态条件写，回滚走专用入口，未见同事务取消任务 |
-| internal/services/bpmn_process_executor.go:363、:490、:552 | 完成任务 CAS → 实例变量版本 CAS → 按分支记录审批或继续推进。存在与人工终止相反的锁顺序 |
+| internal/services/bpmn_process_executor.go:363、:490、:552 | 修复前先写任务再写实例。修复后先锁同租户实例 → 任务 CAS → 实例变量版本 CAS → 按分支记录审批或继续推进。bpmn_approval_bridge_service.go:375 内置问题作业认领也在写任务前锁实例 |
 | internal/services/bpmn_process_lifecycle.go:184，bpmn_task_service.go:690 | 人工终止实例条件写 → 取消未完成任务 → 取消相关命令。任务撤回路径也先写实例再取消任务。正常完成保留 completed |
 | internal/services/bpmn_process_executor.go:919，bpmn_service_task_command_handler.go:87–204 | 流程事务内入队，消费时按命令键执行处理器，随后另开事务推进实例。处理器写业务行与推进实例没有共同的回滚边界 |
 
@@ -54,8 +54,8 @@ service/bpmn/notification_handler.go:295 通过 EnqueueTxIdempotent 登记通知
 |---|---|---|
 | 六域三种顺序 | PASS | 18/18，pg_blocking_pids 观察到 18 次指定会话之间的等待，零 SKIP |
 | 反向中和 | PASS | 仅以 Go overlay 移除工单行锁，ticket/commit 因缺少等待边失败 |
-| 专用脚本缺 DSN、结果缺失或 SKIP | PASS | 缺 DSN 退出 1，脚本自测拒绝缺项和 SKIP。普通 go test 缺 DSN 的集成结果为 BLOCKED |
-| 完成任务与人工终止 | FAIL | 独立探针复现 40P01，列为 P0 OPEN。此探针不计入六域 18 项 |
+| 专用脚本缺 DSN、初始化失败、结果缺失或 SKIP | PASS | 缺 DSN 退出 1，不存在的库报 3D000，脚本自测拒绝缺项和 SKIP。普通 go test 缺 DSN 的集成结果为 BLOCKED |
+| 完成任务与人工终止 | PASS | 修复前 terminate_first 复现 40P01。修复后两个方向均观察到等待，失败方返回冲突，最终分别为 terminated/cancelled 与 completed/completed。必需门禁共 20 项 |
 | 合并后主干镜像与浏览器 | NOT_RUN | 等待合并后独立复验 |
 
-死锁复现步骤：使用 ticket/rollback 产生的活动任务，在第一个引擎 TerminateProcess 更新实例后用 Ent mutation hook 暂停。第二个引擎 CompleteTask 写入任务，观察它等待第一连接持有的实例锁，再放行第一个引擎取消任务。PG17 报 deadlock detected，完成任务的变量更新事务回滚，终止成功。修复前不能宣称统一锁协议安全。
+修复前死锁复现步骤：使用独立工单产生的活动任务，在第一个引擎 TerminateProcess 更新实例后用 Ent mutation hook 暂停。第二个引擎 CompleteTask 写入任务，观察它等待第一连接持有的实例锁，再放行第一个引擎取消任务。PG17 报 deadlock detected，完成任务的变量更新事务回滚，终止成功。本项只验证直接引擎调用，不能推断所有业务域与审批组合均无死锁。

@@ -1283,3 +1283,9 @@ fix(incident): keep business recovery confirmation retryable)
 - **回归用例**：并入 `change_status_vocabulary_test.go`，覆盖 3 类终态 × 8 动作零写入、12 条非法迁移拒绝、10 条合法迁移正向、3 动作跨租 TOCTOU 拦截器、软删除拒绝，并校准原有 2 个用例的合法源状态（保留词表与 action→status 映射不变量）。
 - **验收证据**：红前置原始生产代码跑判别用例 42 子例 FAIL（终态复活/非法迁移/TOCTOU/软删）→ 绿后置相关用例及 `./service/bpmn`、`./internal/layering` 全 PASS；三路可编译反向中和（终态判定 4 FAIL、状态机判定 13 FAIL、租户/软删 CAS 谓词 3 FAIL）逐次 `cp`+`cmp` BYTE_IDENTICAL 恢复；gofumpt / go vet / git diff --check / gate-at-head 0 FAIL 0 WARN / docs-gate 9/9 PASS；详见 `docs/quality/test-coverage-matrix.md` r106。
 - **未闭合**：`change_task` 中 `notify_stakeholders` 仍只记日志未真实发通知（与 QA-0422 同族观察项，本轮未扩面伪修）；真实 PostgreSQL 并发、浏览器 E2E、生产容器验收 NOT_RUN；正式部署/发布 BLOCKED（无授权）。
+
+## QA-0430 — PostgreSQL 迟到起流与任务完成、终止锁冲突（P0，OPEN，PR #424）
+
+- 复现于 a329cb185 基线及 #424 原分支。普通终态查询可读到并发写入前的状态。另在终止锁住实例后，完成任务先写任务再更新实例，与取消待办形成死锁，PG17 实报 40P01。
+- 事务级起流守卫锁定同租户业务行。完成任务及事务内置作业认领先锁同租户流程实例，再更新任务，等待后复核实例状态。正常完成与人工终止保持不同结果。
+- 详细锁矩阵、边界和反向验证见 [V10.5 验收记录](v105-workflow-consistency.md)。V10.4 报告曾标 QA-0422，台账该号归事件任务 #422。起流先提交再终结的五域清理、审批组合和重放验收仍 OPEN。
