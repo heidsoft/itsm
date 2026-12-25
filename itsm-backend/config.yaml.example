@@ -48,7 +48,7 @@ redis:
 llm:
   provider: "${LLM_PROVIDER:openai}"   # openai, azure, local
   model: "${LLM_MODEL:gpt-4o-mini}"
-  api_key: "${LLM_API_KEY:}"
+  api_key: "${LLM_API_KEY:}"                # Optional: unset disables deep AI; core ITSM still starts
   endpoint: "${LLM_ENDPOINT:}"          # for azure or local providers
   token_cap: ${LLM_TOKEN_CAP:8000}     # per-request soft cap (~chars/4)
 
