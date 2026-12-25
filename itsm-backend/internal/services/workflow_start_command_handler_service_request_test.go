@@ -132,3 +132,23 @@ func TestWorkflowStart_ServiceRequestWithoutApprovalsSkipsApproval(t *testing.T)
 	require.True(t, ok)
 	assert.Empty(t, plan)
 }
+
+func TestWorkflowStart_ServiceRequestLateDelivery(t *testing.T) {
+	client, ctx, tenant, requester := newServiceRequestWorkflowFixture(t)
+	sr := createServiceRequestForWorkflowTest(t, client, ctx, tenant, requester)
+	cmd := createServiceRequestWorkflowCommand(t, client, ctx, tenant, sr.ID)
+	trigger := &fakeWorkflowTrigger{}
+	handler := NewWorkflowStartCommandHandler(client, trigger, nil, zaptest.NewLogger(t).Sugar())
+	foreign, err := createRouteTestTenant(ctx, client, fmt.Sprintf("late-%d", nextRouteTestSeq()))
+	require.NoError(t, err)
+	wrongTenant := *cmd
+	wrongTenant.TenantID = foreign.ID
+	require.Error(t, handler.Handle(ctx, &wrongTenant))
+	for _, status := range []string{"delivered", "cancelled", "rejected"} {
+		client.ServiceRequest.UpdateOne(sr).SetStatus(status).ExecX(ctx)
+		require.NoError(t, handler.Handle(ctx, cmd))
+		require.NoError(t, handler.Handle(ctx, cmd))
+		require.Empty(t, trigger.reqs, status)
+	}
+	require.Zero(t, client.ProcessTask.Query().CountX(ctx))
+}

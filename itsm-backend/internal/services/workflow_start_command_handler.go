@@ -8,6 +8,7 @@ import (
 	"strings"
 	"time"
 
+	domainServiceRequest "itsm-backend/domain/servicerequest"
 	"itsm-backend/dto"
 	"itsm-backend/ent"
 	"itsm-backend/ent/change"
@@ -206,6 +207,13 @@ func (h *WorkflowStartCommandHandler) Handle(ctx context.Context, cmd *ent.Opera
 		).Only(ctx)
 		if err != nil {
 			return fmt.Errorf("load service request for workflow: %w", err)
+		}
+		// 创建命令可能晚于履约或撤销落库。终态请求不补建流程，也不代签审批或用户确认。
+		switch sr.Status {
+		case domainServiceRequest.StatusDelivered, domainServiceRequest.StatusCancelled, domainServiceRequest.StatusRejected:
+			h.logger.Infow("service request already terminal; workflow start obsolete",
+				"tenant_id", cmd.TenantID, "request_id", sr.ID, "command_id", cmd.ID, "status", sr.Status)
+			return nil
 		}
 		// 审批人来自落库的审批记录，而不是创建时的一次性快照：审批链解析、
 		// 角色兜底、部门匹配的最终结果都在 service_request_approvals.node 里。
