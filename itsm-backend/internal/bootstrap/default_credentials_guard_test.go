@@ -2,6 +2,8 @@ package bootstrap
 
 import (
 	"context"
+	"os"
+	"strings"
 	"testing"
 
 	"itsm-backend/config"
@@ -161,4 +163,37 @@ func TestConfigurePermissionModeFailsClosedByDefault(t *testing.T) {
 
 	configurePermissionMode("development")
 	require.Equal(t, middleware.PermissionConfigModeFallback, middleware.PermissionConfig.Mode)
+}
+
+// TestLLMProductionStartupDegradesWithoutAPIKey 锁死 V11.0 P1：
+// 生产后端未配置 LLM_API_KEY（或为占位符）时不得终止启动，核心 ITSM 必须独立可用；
+// 判定函数必须接在 NewApplication 的真实启动点，且不得靠伪造密钥绕过。
+func TestLLMProductionStartupDegradesWithoutAPIKey(t *testing.T) {
+	cases := []struct {
+		name                 string
+		environment, ginMode string
+		apiKey               string
+		degraded, production bool
+	}{
+		{"production_empty", "production", "", "", true, true},
+		{"release_gin_empty", "", "release", "", true, true},
+		{"production_placeholder", "production", "", "sk-your-api-key", true, true},
+		{"production_real_key", "production", "", "sk-real-provider-key-2026", false, false},
+		{"development_empty", "development", "", "", true, false},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			degraded, production := llmStartupDegraded(tc.environment, tc.ginMode, tc.apiKey)
+			assert.Equal(t, tc.degraded, degraded)
+			assert.Equal(t, tc.production, production)
+		})
+	}
+
+	raw, err := os.ReadFile("app.go")
+	require.NoError(t, err)
+	src := string(raw)
+	require.Contains(t, src, `llmStartupDegraded(resolveEnvironment(), os.Getenv("GIN_MODE"), llmConfig.APIKey)`,
+		"NewApplication 必须在真实启动点接线 LLM 降级判定")
+	require.False(t, strings.Contains(src, "LLM API Key 未配置：生产环境必须设置真实的 LLM_API_KEY"),
+		"生产环境不得再因 LLM_API_KEY 缺失终止核心 ITSM 启动")
 }
