@@ -106,6 +106,53 @@ func terminalBusinessStart(ctx context.Context, querier *ent.Client, tenantID in
 		if item.Status == "closed" {
 			return true, fmt.Sprintf("problem=%d status=closed", id), nil
 		}
+	case "incident":
+		item, err := querier.Incident.Query().Where(
+			incident.IDEQ(id), incident.TenantIDEQ(tenantID), incident.DeletedAtIsNil(),
+		).Only(ctx)
+		if ent.IsNotFound(err) {
+			return false, "", nil
+		}
+		if err != nil {
+			return false, "", fmt.Errorf("load incident for terminal check: %w", err)
+		}
+		// common.IsValidIncidentStatusTransition：closed/cancelled 出边为空。
+		switch item.Status {
+		case common.IncidentStatusClosed, common.IncidentStatusCancelled:
+			return true, fmt.Sprintf("incident=%d status=%s", id, item.Status), nil
+		}
+	case "change":
+		item, err := querier.Change.Query().Where(
+			change.IDEQ(id), change.TenantIDEQ(tenantID),
+		).Only(ctx)
+		if ent.IsNotFound(err) {
+			return false, "", nil
+		}
+		if err != nil {
+			return false, "", fmt.Errorf("load change for terminal check: %w", err)
+		}
+		// dto.ChangeBaseTransitions：rejected/cancelled/closed 出边为空；
+		// completed/rolled_back 仅剩归档 closed，对起流语义同样已终结。
+		switch string(item.Status) {
+		case common.ChangeStatusRejected, common.ChangeStatusCancelled, common.ChangeStatusClosed,
+			common.ChangeStatusCompleted, string(dto.ChangeStatusRolledBack):
+			return true, fmt.Sprintf("change=%d status=%s", id, item.Status), nil
+		}
+	case "release":
+		item, err := querier.Release.Query().Where(
+			release.IDEQ(id), release.TenantIDEQ(tenantID),
+		).Only(ctx)
+		if ent.IsNotFound(err) {
+			return false, "", nil
+		}
+		if err != nil {
+			return false, "", fmt.Errorf("load release for terminal check: %w", err)
+		}
+		// isValidReleaseStatusTransition：completed/cancelled/rolled_back 为终态。
+		switch item.Status {
+		case release.StatusCompleted, release.StatusCancelled, release.StatusRolledBack:
+			return true, fmt.Sprintf("release=%d status=%s", id, item.Status), nil
+		}
 	}
 	return false, "", nil
 }

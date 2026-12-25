@@ -1,0 +1,10 @@
+kind: Fixed
+body: 事件、变更与发布进入终态后不再因迟到的 workflow.start 命令补建流程实例与遗留待办。
+time: 2026-12-25T20:55:00+08:00
+custom:
+    Breaking: "false"
+    Domain: workflow
+    ID: cl-20261225-48de45b5
+    PR: TBD
+    QA: QA-0420
+    Upgrade: ""

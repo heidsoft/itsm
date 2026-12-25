@@ -8,8 +8,10 @@ import (
 	"itsm-backend/common"
 	"itsm-backend/dto"
 	"itsm-backend/ent"
+	"itsm-backend/ent/change"
 	"itsm-backend/ent/processdefinition"
 	"itsm-backend/ent/processinstance"
+	"itsm-backend/ent/release"
 	"itsm-backend/internal/commandbus"
 
 	_ "github.com/mattn/go-sqlite3"
@@ -393,4 +395,168 @@ func TestWorkflowStart_TerminalCommitDuringConsumption_BlockedAtInstanceCreation
 	).Only(ctx)
 	require.NoError(t, err, "非终态工单必须正常创建流程实例")
 	assert.Equal(t, "completed", inst.Status, "引擎内部推进回写不得被事务级守卫误拦")
+}
+
+// deployExecutableDefinitionForTerminalTest 部署可真实执行的极简 BPMN（Start→End），
+// 使红前置能在 ProcessInstance.Create 真实落库后取证，而非被「流程定义缺失」掩盖。
+func deployExecutableDefinitionForTerminalTest(t *testing.T, client *ent.Client, ctx context.Context, tenantID int, key string) {
+	t.Helper()
+	def := deployTicketDefinitionWithCategory(t, client, ctx, tenantID, key, "")
+	_, err := client.ProcessDefinition.UpdateOneID(def.ID).SetBpmnXML([]byte(`<?xml version="1.0" encoding="UTF-8"?>
+<bpmn:definitions xmlns:bpmn="http://www.omg.org/spec/BPMN/20100524/MODEL" id="Def_1" targetNamespace="http://bpmn.io/schema/bpmn">
+  <bpmn:process id="Proc_1" isExecutable="true">
+    <bpmn:startEvent id="Start_1" name="开始"/>
+    <bpmn:endEvent id="End_1" name="结束"/>
+    <bpmn:sequenceFlow id="F_0" sourceRef="Start_1" targetRef="End_1"/>
+  </bpmn:process>
+</bpmn:definitions>`)).Save(ctx)
+	require.NoError(t, err)
+}
+
+func createTerminalAggregateCommand(t *testing.T, client *ent.Client, ctx context.Context, aggregate, label string, id, tenantID int) *ent.OperationalCommand {
+	t.Helper()
+	cmd, err := client.OperationalCommand.Create().
+		SetTenantID(tenantID).
+		SetCommandType(commandbus.CommandStartBPMN).
+		SetAggregateType(aggregate).
+		SetAggregateID(id).
+		SetIdempotencyKey(fmt.Sprintf("%s:%d:workflow:start:%s", aggregate, id, label)).
+		SetPayload(map[string]interface{}{"businessType": aggregate, "businessId": id}).
+		SetStatus(commandbus.StatusPending).
+		Save(ctx)
+	require.NoError(t, err)
+	return cmd
+}
+
+// TestWorkflowStart_RemainingAggregatesTerminalStatusSkipsLateCommand 锁死 QA-0420：
+// #417/#418/#419/#420 的终态收敛只覆盖 ticket/service_request/problem，
+// 而 incident/change/release 同样在创建同事务投 workflow.start，终态后迟到命令
+// 仍会补建 running 实例与遗留待办。本用例按三域状态机终态逐一取证。
+func TestWorkflowStart_RemainingAggregatesTerminalStatusSkipsLateCommand(t *testing.T) {
+	client, ctx, tenantID, requesterID := newTicketRouteFixture(t)
+	foreign, err := createRouteTestTenant(ctx, client, fmt.Sprintf("late-agg-%d", nextRouteTestSeq()))
+	require.NoError(t, err)
+	for _, key := range []string{"incident_emergency_flow", "change_normal_flow", "release_approval_flow"} {
+		deployExecutableDefinitionForTerminalTest(t, client, ctx, tenantID, key)
+	}
+
+	seq := nextRouteTestSeq()
+	inc, err := client.Incident.Create().
+		SetIncidentNumber(fmt.Sprintf("INC-LATE-%d", seq)).
+		SetTitle("终态迟到起流事件").SetReporterID(requesterID).SetTenantID(tenantID).Save(ctx)
+	require.NoError(t, err)
+	ch, err := createRouteTestChange(ctx, client, tenantID, "normal", "medium")
+	require.NoError(t, err)
+	rel, err := createReleaseWorkflowRelease(ctx, client, tenantID, requesterID, "terminal")
+	require.NoError(t, err)
+
+	cases := []struct {
+		aggregate        string
+		id               int
+		terminalStatuses []string
+		initialStatus    string
+		updateStatus     func(id int, status string) error
+	}{
+		{
+			aggregate:        "incident",
+			id:               inc.ID,
+			terminalStatuses: []string{common.IncidentStatusClosed, common.IncidentStatusCancelled},
+			initialStatus:    common.IncidentStatusNew,
+			updateStatus: func(id int, status string) error {
+				return client.Incident.UpdateOneID(id).SetStatus(status).Exec(ctx)
+			},
+		},
+		{
+			aggregate: "change",
+			id:        ch.ID,
+			// rejected/cancelled/closed 无出边；completed/rolled_back 仅剩归档 closed，
+			// 对起流语义同样已终结（不可能再次合法进入审批/评估流程）。
+			terminalStatuses: []string{
+				common.ChangeStatusRejected, common.ChangeStatusCancelled, common.ChangeStatusClosed,
+				common.ChangeStatusCompleted, string(dto.ChangeStatusRolledBack),
+			},
+			initialStatus: common.ChangeStatusDraft,
+			updateStatus: func(id int, status string) error {
+				return client.Change.UpdateOneID(id).SetStatus(change.Status(status)).Exec(ctx)
+			},
+		},
+		{
+			aggregate:        "release",
+			id:               rel.ID,
+			terminalStatuses: []string{string(dto.ReleaseStatusCompleted), string(dto.ReleaseStatusCancelled), string(dto.ReleaseStatusRolledBack)},
+			initialStatus:    string(dto.ReleaseStatusDraft),
+			updateStatus: func(id int, status string) error {
+				return client.Release.UpdateOneID(id).SetStatus(release.Status(status)).Exec(ctx)
+			},
+		},
+	}
+
+	logger := zaptest.NewLogger(t).Sugar()
+	engine := NewCustomProcessEngine(client, logger)
+	trigger := NewProcessTriggerService(client, engine)
+	handler := NewWorkflowStartCommandHandler(client, trigger, NewProcessResolver(client, nil), logger)
+
+	for _, tc := range cases {
+		key := fmt.Sprintf("%s:%d", tc.aggregate, tc.id)
+		cmd := createTerminalAggregateCommand(t, client, ctx, tc.aggregate, "terminal", tc.id, tenantID)
+		wrongTenant := *cmd
+		wrongTenant.TenantID = foreign.ID
+		require.Error(t, handler.Handle(ctx, &wrongTenant), "%s 跨租户命令必须被拒绝", tc.aggregate)
+
+		for _, status := range tc.terminalStatuses {
+			require.NoError(t, tc.updateStatus(tc.id, status))
+			require.NoError(t, handler.Handle(ctx, cmd), "%s 终态 %s 的迟到命令应被丢弃而非报错重试", tc.aggregate, status)
+			require.NoError(t, handler.Handle(ctx, cmd), "%s 终态 %s 命令重放必须幂等", tc.aggregate, status)
+			require.Zero(t, client.ProcessInstance.Query().Where(
+				processinstance.BusinessKeyEQ(key),
+			).CountX(ctx), "%s 终态 %s 不得补建流程实例", tc.aggregate, status)
+			require.Zero(t, client.ProcessTask.Query().CountX(ctx), "%s 终态 %s 不得产生遗留待办", tc.aggregate, status)
+		}
+	}
+
+	// 正向对照：非终态三域照常起流，且引擎内部回写（Start→End→completed）不被守卫误拦。
+	for _, tc := range cases {
+		require.NoError(t, tc.updateStatus(tc.id, tc.initialStatus))
+		cmd := createTerminalAggregateCommand(t, client, ctx, tc.aggregate, "positive", tc.id, tenantID)
+		require.NoError(t, handler.Handle(ctx, cmd), "%s 非终态必须正常起流", tc.aggregate)
+		inst, err := client.ProcessInstance.Query().Where(
+			processinstance.BusinessKeyEQ(fmt.Sprintf("%s:%d", tc.aggregate, tc.id)),
+		).Only(ctx)
+		require.NoError(t, err, "%s 非终态必须创建流程实例", tc.aggregate)
+		assert.Equal(t, "completed", inst.Status, "%s 引擎内部回写不得被误拦", tc.aggregate)
+	}
+}
+
+// TestWorkflowStart_RemainingAggregateTerminalCommitDuringConsumption 锁死 QA-0420 并发面：
+// 确定性同步屏障在消费侧读到非终态 release 后立即提交 completed，
+// 随后 ProcessInstance.Create 事务级守卫必须重验并阻止补建实例。
+func TestWorkflowStart_RemainingAggregateTerminalCommitDuringConsumption(t *testing.T) {
+	client, ctx, tenantID, requesterID := newTicketRouteFixture(t)
+	deployExecutableDefinitionForTerminalTest(t, client, ctx, tenantID, "release_approval_flow")
+	rel, err := createReleaseWorkflowRelease(ctx, client, tenantID, requesterID, "barrier")
+	require.NoError(t, err)
+	cmd := createTerminalAggregateCommand(t, client, ctx, "release", "barrier", rel.ID, tenantID)
+
+	injected := false
+	client.Release.Intercept(ent.InterceptFunc(func(next ent.Querier) ent.Querier {
+		return ent.QuerierFunc(func(ctx context.Context, q ent.Query) (ent.Value, error) {
+			v, qerr := next.Query(ctx, q)
+			if qerr == nil && !injected {
+				injected = true
+				if uerr := client.Release.UpdateOneID(rel.ID).SetStatus(release.StatusCompleted).Exec(ctx); uerr != nil {
+					return nil, uerr
+				}
+			}
+			return v, qerr
+		})
+	}))
+
+	logger := zaptest.NewLogger(t).Sugar()
+	handler := NewWorkflowStartCommandHandler(client, NewProcessTriggerService(client, NewCustomProcessEngine(client, logger)), NewProcessResolver(client, nil), logger)
+	require.NoError(t, handler.Handle(ctx, cmd))
+	require.True(t, injected, "同步屏障必须在消费侧快速路径读后触发")
+	require.Zero(t, client.ProcessInstance.Query().Where(
+		processinstance.BusinessKeyEQ(fmt.Sprintf("release:%d", rel.ID)),
+	).CountX(ctx), "并发终结后不得补建 release 流程实例")
+	require.Zero(t, client.ProcessTask.Query().CountX(ctx), "不得产生遗留待办")
 }
