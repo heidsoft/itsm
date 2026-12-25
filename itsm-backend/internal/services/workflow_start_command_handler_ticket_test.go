@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"testing"
 
+	"itsm-backend/common"
 	"itsm-backend/dto"
 	"itsm-backend/ent"
 	"itsm-backend/internal/commandbus"
@@ -286,4 +287,40 @@ func TestWorkflowStart_NoDefinitionAnywhere_FailsActionably(t *testing.T) {
 	assert.Contains(t, err.Error(), "ticket_general_flow")
 	assert.Contains(t, err.Error(), "process_bindings")
 	assert.Empty(t, trigger.reqs, "定义缺失时不得把不存在的 key 交给触发器")
+}
+
+// TestWorkflowStart_TicketTerminalStatusSkipsLateCommand 锁死 QA-0417：
+// 工单创建同事务入队的 workflow.start 可能晚于关闭/取消落库；消费侧重新按租户
+// 读取工单后，终态工单必须忽略过期命令，不得补建 running 实例与 Activity_Assign 待办。
+func TestWorkflowStart_TicketTerminalStatusSkipsLateCommand(t *testing.T) {
+	client, ctx, tenantID, requesterID := newTicketRouteFixture(t)
+	foreign, err := createRouteTestTenant(ctx, client, fmt.Sprintf("late-ticket-%d", nextRouteTestSeq()))
+	require.NoError(t, err)
+
+	tkt := createTicketForRouteTest(t, client, ctx, tenantID, requesterID, "medium")
+	cmd := createTicketRouteCommand(t, client, ctx, tkt.ID, tenantID, map[string]interface{}{
+		"businessType": "ticket", "businessId": tkt.ID,
+	})
+	trigger := &fakeWorkflowTrigger{}
+	handler := NewWorkflowStartCommandHandler(client, trigger, NewProcessResolver(client, nil), zaptest.NewLogger(t).Sugar())
+
+	// 跨租户命令仍必须由租户谓词拒绝，且不能产生副作用。
+	wrongTenant := *cmd
+	wrongTenant.TenantID = foreign.ID
+	require.Error(t, handler.Handle(ctx, &wrongTenant))
+	require.Empty(t, trigger.reqs)
+
+	for _, status := range []string{common.TicketStatusClosed, common.TicketStatusCancelled} {
+		require.NoError(t, client.Ticket.UpdateOneID(tkt.ID).SetStatus(status).Exec(ctx))
+		require.NoError(t, handler.Handle(ctx, cmd), "终态 %s 的迟到命令应被忽略而非报错重试", status)
+		require.NoError(t, handler.Handle(ctx, cmd), "终态 %s 的命令重放必须幂等", status)
+		require.Empty(t, trigger.reqs, "终态 %s 不得补建流程实例", status)
+	}
+	require.Zero(t, client.ProcessTask.Query().CountX(ctx), "终态工单不得产生遗留待办")
+
+	// 正向对照：非终态工单的起流命令照常执行。
+	require.NoError(t, client.Ticket.UpdateOneID(tkt.ID).SetStatus(common.TicketStatusOpen).Exec(ctx))
+	require.NoError(t, handler.Handle(ctx, cmd))
+	require.Len(t, trigger.reqs, 1)
+	assert.Equal(t, "ticket_general_flow", trigger.reqs[0].ProcessDefinitionKey)
 }
