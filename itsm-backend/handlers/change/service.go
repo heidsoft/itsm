@@ -686,7 +686,7 @@ func (s *Service) SubmitChange(ctx context.Context, changeID, tenantID, submitte
 			// 旧文案只点名「变更经理」——它是实践角色，只出现在附加角色下拉，
 			// 全新租户的用户在主角色下拉里找不到它，自救路径在 UI 上走不通。
 			return nil, common.NewBusinessError(common.ConflictCode,
-				"没有可用的变更审批人，禁止创建人自审：请在租户内为具备 change:approve 权限的角色配置用户（主角色选「系统运维」或「系统管理员」，附加角色可选「变更经理」），或在提交审批时直接指定审批人",
+				"没有可用的变更审批人，缺少独立风险评估人员，禁止创建人自审：请在租户内为具备 change:approve 权限的角色配置用户（主角色选「系统运维」或「系统管理员」，附加角色可选「变更经理」），或在提交审批时直接指定审批人",
 				fmt.Sprintf("changeId=%d creatorId=%d", changeID, c.CreatedBy))
 		}
 		s.logger.Infow("Change resolved approver chain without active approval chain",
@@ -706,18 +706,11 @@ func (s *Service) SubmitChange(ctx context.Context, changeID, tenantID, submitte
 		plan = []ApprovalLevelPlan{{Level: 1, ApprovalType: "serial", Threshold: 1, Required: true, ApproverIDs: ids}}
 	}
 
-	// 4. 在同一数据库事务中推进 BPMN 并提交审批状态/审批链/outbox。
-	// BPMN 失败时 draft 保持不变；后续任一业务写入失败也会回滚 BPMN 状态。
+	// 提交只刷新评估候选人，评估必须由独立人员显式完成。
 	var submitErr error
 	if submitter, ok := s.repo.(atomicApprovalSubmitter); ok && s.approvalBridge != nil {
 		submitErr = submitter.SubmitForApprovalWithWorkflow(ctx, changeID, tenantID, plan, req.Comment, func(txc *ent.Client) error {
-			// 先把「变更评估」这类前置作业节点带过去：流程停在评估节点时，
-			// 后续审批入口永远拿不到审批待办（恒 409「没有可处理的审批待办」）。
-			// 只推进 work 节点，抵达 CAB 审批即停，绝不代签审批。
-			_, advanceErr := s.approvalBridge.AdvanceBusinessWorkTaskWithClient(
-				ctx, txc, tenantID, submitterID, string(dto.BusinessTypeChange), changeID, nil,
-			)
-			return advanceErr
+			return s.approvalBridge.PrepareChangeAssessment(ctx, txc, tenantID, changeID)
 		})
 	} else {
 		submitErr = s.repo.SubmitForApproval(ctx, changeID, tenantID, plan, req.Comment)
@@ -1237,6 +1230,9 @@ func (s *Service) TransitionStatus(ctx context.Context, id, tenantID, userID int
 
 	// For approval actions, verify user is the approver
 	if targetStatus == "approved" || targetStatus == "rejected" {
+		if userID == c.CreatedBy {
+			return nil, ErrNotApprover
+		}
 		chain, err := s.getApprovalChainInTx(ctx, tx, id, tenantID)
 		if err != nil {
 			s.logger.Errorw("TransitionStatus: failed to get approval chain", "error", err, "change_id", id, "tenant_id", tenantID)
@@ -1289,14 +1285,6 @@ func (s *Service) TransitionStatus(ctx context.Context, id, tenantID, userID int
 			action := "approve"
 			if targetStatus == "rejected" {
 				action = "reject"
-			}
-			// 流程可能仍停在「变更评估」这类审批前置节点（提交时 outbox 起流未完成
-			// 就提交、或评估节点没有被带过去）。先把它推进到审批节点，再完成审批待办；
-			// 只推进评估/评审类节点，抵达审批节点即停，绝不代签审批。
-			if _, advanceErr := s.approvalBridge.AdvanceBusinessWorkTaskWithClient(
-				ctx, tx.Client(), tenantID, userID, string(dto.BusinessTypeChange), id, nil,
-			); advanceErr != nil {
-				return nil, fmt.Errorf("推进流程前置评估待办失败: %w", advanceErr)
 			}
 			handled, bridgeErr := s.approvalBridge.CompleteBusinessApprovalTaskWithClient(
 				ctx, tx.Client(), tenantID, userID, string(dto.BusinessTypeChange), id, action, comment,

@@ -287,3 +287,12 @@
 | 包级回归 | `go test ./internal/services ./internal/layering -count=1` | 见提交记录 |
 | 静态 / 门禁 | `gofumpt -l`、`go vet`、`go build ./...`、`git diff --check`、`gate-at-head.sh`、docs-gate、C.9 | 见提交记录 |
 | 真实 PostgreSQL / 生产容器 / 浏览器 E2E | — | **NOT_RUN**（本轮未获部署授权；enttest SQLite 走真实 `WorkflowStartCommandHandler.Handle` + `fakeWorkflowTrigger`） |
+
+## QA-0418 普通变更独立风险评估
+
+| 场景 | 回归入口 | 判据 |
+|---|---|---|
+| 提交保留评估 | `TestSubmitChangeCommitsBPMNAndBusinessStateAtomically` | 基线自动完成，修复后保留待办。无候选人或业务写失败时保持草稿 |
+| 问题与变更分离 | `TestBPMNApprovalBridge_BuiltinClaimScope` | 问题登记可推进，普通变更评估不可由桥接代办 |
+| HTTP 与 PostgreSQL | 在隔离库 itsm_qa414_pg 设置 ITSM_CHANGE_ASSESSMENT_DSN，从 itsm-backend 执行 `go test -tags integration ./handlers/change -v -count=1 -run '^TestChangeAssessmentPostgresHTTP$'` | 缺权限、跨租户身份、申请人被拒绝。行锁强制两个认领请求重叠，仅一人成功。评估后才能评审，审批后进入排期。CI 拒绝跳过或缺失 |
+| 三账号 Chromium | 隔离环境设置 ITSM_E2E_ISOLATED_STACK=1、PLAYWRIGHT_BASE_URL 和 E2E_ADMIN_PASSWORD，从 itsm-frontend 执行 `npx playwright test tests/e2e/change-assessment.spec.ts --project chromium` | 创建独立账号，登录会话调用提交和审批 API，评估人通过审批中心领取并完成任务。仅在可丢弃环境执行 |

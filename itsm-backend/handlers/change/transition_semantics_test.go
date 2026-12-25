@@ -37,7 +37,7 @@ func newTransitionTestService(t *testing.T) (*Service, *mockRepository) {
 // 审批决定从 ProcessApprovalDecision 读取；ApprovalRecord 仅作为业务侧快照保留。
 func seedPendingChange(t *testing.T, repo *mockRepository, tenantID, approverID int) *Change {
 	t.Helper()
-	c := createTestChange(repo, tenantID, approverID)
+	c := createTestChange(repo, tenantID, approverID+1000)
 	c.Status = "pending"
 	_, err := repo.CreateApprovalRecord(context.Background(), &ApprovalRecord{
 		ChangeID:   c.ID,
@@ -255,4 +255,13 @@ func TestTransitionStatus_NonApproval_RowLevelGuard(t *testing.T) {
 		assert.True(t, errors.Is(err, ErrInvalidTransition),
 			"draft→rolled_back 应被状态机拒绝, 实际: %v", err)
 	})
+}
+
+func TestTransitionStatus_RejectsCreatorOnLegacyApprovalChain(t *testing.T) {
+	svc, repo := newTransitionTestService(t)
+	c := seedPendingChange(t, repo, 1, 101)
+	c.CreatedBy = 101
+	_, err := svc.TransitionStatus(context.Background(), c.ID, 1, 101, "approved", "不能自审", "admin")
+	require.ErrorIs(t, err, ErrNotApprover)
+	require.Equal(t, "pending", c.Status)
 }

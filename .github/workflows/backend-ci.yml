@@ -289,6 +289,20 @@ jobs:
             exit 1
           fi
 
+      - name: Verify independent change assessment on PostgreSQL (QA-0418)
+        working-directory: itsm-backend
+        env:
+          ITSM_CHANGE_ASSESSMENT_DSN: host=127.0.0.1 port=55414 user=postgres dbname=itsm_qa414_pg sslmode=disable
+        run: |
+          set -euo pipefail
+          log=$(mktemp)
+          go test -tags integration ./handlers/change -v -count=1 -run '^TestChangeAssessmentPostgresHTTP$' 2>&1 | tee "$log"
+          skips=$(grep -c -- '--- SKIP:' "$log" || true)
+          if [[ "$skips" != 0 ]] || ! grep -q '^--- PASS: TestChangeAssessmentPostgresHTTP ' "$log"; then
+            echo "::error::QA-0418 PostgreSQL gate missing or skipped ($skips skips)"
+            exit 1
+          fi
+
       - name: Run tests with coverage
         # Exclude ent-generated `migrations` packages from `go test`:
         # - They contain no _test.go files of their own (verified via

@@ -20,7 +20,7 @@ type ApprovalChainResolver interface {
 // ChangeApprovalBridge 把变更生命周期动作推进到 BPMN 流程待办，必须在业务事务内
 // 调用。实现由组合根注入，本域不构造共享层对象（与 problem 域 WorkflowBridge 同一口径）。
 type ChangeApprovalBridge interface {
-	AdvanceBusinessWorkTaskWithClient(ctx context.Context, txc *ent.Client, tenantID, actorUserID int, businessType string, businessID int, variables map[string]interface{}) (int, error)
+	PrepareChangeAssessment(ctx context.Context, txc *ent.Client, tenantID, changeID int) error
 	AdvanceBusinessWorkflowWithClient(ctx context.Context, txc *ent.Client, tenantID, actorUserID int, businessType string, businessID int, variables map[string]interface{}, maxSteps int) (bool, error)
 	CompleteBusinessApprovalTaskWithClient(ctx context.Context, txc *ent.Client, tenantID, actorUserID int, businessType string, businessID int, action, comment string) (bool, error)
 }

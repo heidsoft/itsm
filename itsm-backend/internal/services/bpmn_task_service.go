@@ -108,6 +108,11 @@ func (s *bpmnTaskService) authorizeTaskAccessWithClient(ctx context.Context, cli
 	if userID <= 0 {
 		return common.NewBusinessError(common.UnauthorizedCode, "缺少执行人身份，无法校验任务归属", "")
 	}
+	if requireActor {
+		if err := checkChangeTask(ctx, client, task, ""); err != nil {
+			return err
+		}
+	}
 	if role, ok := middleware.RBACRoleFromContext(ctx); ok &&
 		middleware.AuthorizeResourceForRole(ctx, client, role, "task", "admin", task.TenantID) {
 		return nil
@@ -529,6 +534,9 @@ func (s *bpmnTaskService) AssignTask(ctx context.Context, taskID string, assigne
 	if err != nil {
 		return err
 	}
+	if err := checkChangeTask(ctx, s.client, task, assignee); err != nil {
+		return err
+	}
 	if strings.TrimSpace(task.Assignee) != "" && task.Assignee != "0" {
 		if err := s.AuthorizeTaskAccess(ctx, task, true); err != nil {
 			return err
@@ -555,8 +563,11 @@ func (s *bpmnTaskService) AssignTask(ctx context.Context, taskID string, assigne
 		taskVars[key] = value
 	}
 	taskVars["assigned_by"] = strconv.Itoa(actorID)
-	_, err = s.client.ProcessTask.UpdateOne(task).
-		SetAssignee(assignee).
+	update := s.client.ProcessTask.UpdateOne(task)
+	if independentTask(task) {
+		update.Where(processtask.TenantID(tenantID), processtask.StatusIn(bpmnTaskOpenStatuses...))
+	}
+	_, err = update.SetAssignee(assignee).
 		SetStatus(common.ProcessTaskStatusAssigned).
 		SetAssignedTime(time.Now()).
 		SetTaskVariables(taskVars).
@@ -591,6 +602,9 @@ func (s *bpmnTaskService) ReassignTask(ctx context.Context, taskID string, newAs
 	if err != nil {
 		return fmt.Errorf("任务不存在或不属于当前租户: %w", err)
 	}
+	if err := checkChangeTask(ctx, tx.Client(), task, strconv.Itoa(newAssigneeID)); err != nil {
+		return err
+	}
 	if strings.TrimSpace(task.Assignee) != "" && task.Assignee != "0" {
 		// 已在事务内：归属判定必须复用 tx.Client()，否则会去根池再取一条连接。
 		if err := s.authorizeTaskAccessWithClient(ctx, tx.Client(), task, true); err != nil {
@@ -622,8 +636,11 @@ func (s *bpmnTaskService) ReassignTask(ctx context.Context, taskID string, newAs
 		taskVars[key] = value
 	}
 	taskVars["assigned_by"] = strconv.Itoa(actorID)
-	if _, err = tx.ProcessTask.UpdateOne(task).
-		SetAssignee(strconv.Itoa(assignee.ID)).
+	update := tx.ProcessTask.UpdateOne(task)
+	if independentTask(task) {
+		update.Where(processtask.TenantID(tenantID), processtask.StatusIn(bpmnTaskOpenStatuses...))
+	}
+	if _, err = update.SetAssignee(strconv.Itoa(assignee.ID)).
 		SetStatus(common.ProcessTaskStatusAssigned).
 		SetAssignedTime(time.Now()).
 		SetTaskVariables(taskVars).
@@ -678,6 +695,9 @@ func (s *bpmnTaskService) TerminateTask(ctx context.Context, taskID string, reas
 	task, err := tx.ProcessTask.Query().Where(processtask.TaskID(taskID), processtask.TenantID(tenantID)).Only(ctx)
 	if err != nil {
 		return fmt.Errorf("任务不存在或不属于当前租户: %w", err)
+	}
+	if independentTask(task) {
+		return common.NewBusinessError(common.ForbiddenCode, "独立评估和评审任务不支持此操作", "")
 	}
 	instance, err := tx.ProcessInstance.Get(ctx, task.ProcessInstanceID)
 	if err != nil || instance.TenantID != tenantID {
@@ -765,6 +785,12 @@ func (s *bpmnTaskService) claimTask(
 	task, err := findTask(tx.Client(), tenantID)
 	if err != nil {
 		return fmt.Errorf("get task: %w", err)
+	}
+	if err := checkChangeTask(ctx, tx.Client(), task, strconv.Itoa(currentUserID)); err != nil {
+		return err
+	}
+	if actor, _ := ctx.Value(bpmn.BPMNUserIDContextKey).(int); independentTask(task) && actor != currentUserID {
+		return common.NewBusinessError(common.ForbiddenCode, "只能本人认领评估", "")
 	}
 	currentUser := strconv.Itoa(currentUserID)
 	if task.Assignee != "" && task.Assignee != "0" && task.Assignee != currentUser {
@@ -863,6 +889,9 @@ func (s *bpmnTaskService) CancelTask(ctx context.Context, taskID string, reason 
 	if err != nil {
 		return err
 	}
+	if independentTask(task) {
+		return common.NewBusinessError(common.ForbiddenCode, "独立评估和评审任务不支持此操作", "")
+	}
 	if err := s.AuthorizeTaskAccess(ctx, task, true); err != nil {
 		return err
 	}
@@ -958,6 +987,9 @@ func (s *bpmnTaskService) RetryTask(ctx context.Context, taskID string, maxRetri
 		return err
 	}
 
+	if independentTask(task) {
+		return common.NewBusinessError(common.ForbiddenCode, "独立评估和评审任务不支持此操作", "")
+	}
 	retryCount := 0
 	if task.TaskVariables != nil {
 		if count, exists := task.TaskVariables["retry_count"]; exists {
@@ -1011,6 +1043,9 @@ func (s *bpmnTaskService) DelegateTask(ctx context.Context, taskID string, newAs
 		return err
 	}
 
+	if err := checkChangeTask(ctx, s.client, task, newAssignee); err != nil {
+		return err
+	}
 	// 租户隔离：任务必须属于当前租户
 	if task.TenantID != tenantID {
 		return fmt.Errorf("任务不属于当前租户")
@@ -1118,6 +1153,9 @@ func (s *bpmnTaskService) AddApproverTask(ctx context.Context, taskID string, ne
 		return err
 	}
 
+	if independentTask(task) {
+		return common.NewBusinessError(common.ForbiddenCode, "独立评估和评审任务不支持此操作", "")
+	}
 	// 租户隔离：任务必须属于当前租户
 	if task.TenantID != tenantID {
 		return fmt.Errorf("任务不属于当前租户")
@@ -1286,6 +1324,9 @@ func (s *bpmnTaskService) EscalateTask(ctx context.Context, taskID string, reaso
 		return err
 	}
 
+	if independentTask(task) {
+		return common.NewBusinessError(common.ForbiddenCode, "独立评估和评审任务不支持此操作", "")
+	}
 	if task.TaskVariables == nil {
 		task.TaskVariables = make(map[string]interface{})
 	}
@@ -1305,8 +1346,15 @@ func (s *bpmnTaskService) BatchAssignTasks(ctx context.Context, taskIDs []string
 		return fmt.Errorf("任务ID列表为空")
 	}
 
+	protected, err := s.client.ProcessTask.Query().Where(processtask.TenantID(tenantID), processtask.TaskIDIn(taskIDs...), processtask.ProcessDefinitionKey(normalChangeFlow), processtask.TaskDefinitionKeyIn(assessmentNode, cabNode)).Exist(ctx)
+	if err != nil {
+		return err
+	}
+	if protected {
+		return common.NewBusinessError(common.ForbiddenCode, "独立评估和评审任务不支持批量指派", "")
+	}
 	// 租户过滤，防止跨租户批量指派
-	_, err := s.client.ProcessTask.Update().
+	_, err = s.client.ProcessTask.Update().
 		Where(
 			processtask.TaskIDIn(taskIDs...),
 			processtask.TenantID(tenantID),
@@ -1449,6 +1497,9 @@ func (s *bpmnTaskService) CreateCounterSignTasks(ctx context.Context, parentTask
 	}
 
 	// 3) 对象级授权：只有该任务的处理人/候选人或 task:admin 能发起会签。
+	if independentTask(parentTask) {
+		return nil, common.NewBusinessError(common.ForbiddenCode, "独立评估和评审任务不支持会签", "")
+	}
 	if err := s.AuthorizeTaskAccess(ctx, parentTask, true); err != nil {
 		return nil, err
 	}
@@ -1739,6 +1790,9 @@ func (s *bpmnTaskService) Vote(ctx context.Context, taskID string, req *VoteRequ
 	task, err := resolveCounterSignTask(ctx, tx.Client(), taskID, tenantID)
 	if err != nil {
 		return err
+	}
+	if independentTask(task) {
+		return common.NewBusinessError(common.ForbiddenCode, "独立评估和评审任务不支持此操作", "")
 	}
 	if err := s.completeTaskEngine().authorizeTaskActorWithClient(ctx, tx.Client(), task); err != nil {
 		return err

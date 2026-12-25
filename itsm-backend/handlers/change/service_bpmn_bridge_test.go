@@ -168,7 +168,7 @@ func TestTransitionStatus_BridgesBPMNTask(t *testing.T) {
 	svc := newTestService(repo, entClient, zaptest.NewLogger(t).Sugar(), nil)
 	ctx := context.Background()
 
-	c := createTestChange(repo, tenantID, actorID)
+	c := createTestChange(repo, tenantID, mkChangeUser(t, entClient, tenantID, "end_user"))
 	c.Status = "pending"
 	persistChangeInEntClient(t, entClient, c)
 	_, err := repo.CreateApprovalRecord(ctx, &ApprovalRecord{
@@ -218,7 +218,7 @@ func TestTransitionStatus_BridgeFailClosed(t *testing.T) {
 	svc := newTestService(repo, entClient, zaptest.NewLogger(t).Sugar(), nil)
 	ctx := context.Background()
 
-	c := createTestChange(repo, tenantID, actorID)
+	c := createTestChange(repo, tenantID, mkChangeUser(t, entClient, tenantID, "end_user"))
 	c.Status = "pending"
 	persistChangeInEntClient(t, entClient, c)
 	rec, err := repo.CreateApprovalRecord(ctx, &ApprovalRecord{
@@ -262,7 +262,7 @@ func TestTransitionStatus_NoBoundInstanceFallsBack(t *testing.T) {
 	svc := newTestService(repo, entClient, zaptest.NewLogger(t).Sugar(), nil)
 	ctx := context.Background()
 
-	c := createTestChange(repo, tenantID, actorID)
+	c := createTestChange(repo, tenantID, mkChangeUser(t, entClient, tenantID, "end_user"))
 	c.Status = "pending"
 	persistChangeInEntClient(t, entClient, c)
 	_, err := repo.CreateApprovalRecord(ctx, &ApprovalRecord{
@@ -294,7 +294,7 @@ func TestTransitionStatus_BridgeRollbackOnCASConflict(t *testing.T) {
 	svc := newTestService(repo, entClient, zaptest.NewLogger(t).Sugar(), nil)
 	ctx := context.Background()
 
-	c := createTestChange(repo, tenantID, actorID)
+	c := createTestChange(repo, tenantID, mkChangeUser(t, entClient, tenantID, "end_user"))
 	c.Status = "pending"
 	persistChangeInEntClient(t, entClient, c)
 	// 并发推进模拟：ent 行状态被抢先改为 scheduled，而 service 读到的 mock 快照仍是 pending。
@@ -339,7 +339,7 @@ func TestTransitionStatus_ApprovalNotMisfireOnLifecycleTask(t *testing.T) {
 	svc := newTestService(repo, entClient, zaptest.NewLogger(t).Sugar(), nil)
 	ctx := context.Background()
 
-	c := createTestChange(repo, tenantID, actorID)
+	c := createTestChange(repo, tenantID, mkChangeUser(t, entClient, tenantID, "end_user"))
 	c.Status = "pending"
 	persistChangeInEntClient(t, entClient, c)
 	require.NoError(t, repo.ReplaceApprovalChain(ctx, c.ID, tenantID, []*ApprovalChain{{

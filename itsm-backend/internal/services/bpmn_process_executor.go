@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"maps"
 	"strconv"
 	"strings"
 	"time"
@@ -284,6 +285,17 @@ func (e *CustomProcessEngine) completeTaskWithClient(ctx context.Context, txc *e
 		return nil, err
 	}
 
+	if independentTask(task) && task.TaskDefinitionKey == assessmentNode {
+		if task.Assignee == "" {
+			return nil, common.NewBusinessError(common.ForbiddenCode, "请先认领变更评估任务", "")
+		}
+		safe := map[string]interface{}{}
+		maps.Copy(safe, variables)
+		safe["need_approval"] = true
+		delete(safe, "approvalAction")
+		delete(safe, "approvalResult")
+		variables = safe
+	}
 	// 会签父任务拦截：存在子任务的任务不得通过常规 CompleteTask 路径完成，
 	// 必须通过会签投票机制（CompleteCounterSignVote）驱动。
 	// 但如果任务状态为 "finalizing"，说明是会签投票机制触发的系统完成，允许通过。
@@ -348,7 +360,11 @@ func (e *CustomProcessEngine) completeTaskWithClient(ctx context.Context, txc *e
 			fmt.Sprintf("task_id=%s status=%s", task.TaskID, task.Status))
 	}
 
-	updated, err := backfillStartedTime(txc.ProcessTask.Update().
+	update := txc.ProcessTask.Update()
+	if independentTask(task) && task.TaskDefinitionKey == assessmentNode {
+		update.Where(processtask.Assignee(task.Assignee), processtask.StatusIn(bpmnTaskOpenStatuses...))
+	}
+	updated, err := backfillStartedTime(update.
 		Where(
 			processtask.ID(task.ID),
 			processtask.TenantID(instance.TenantID),
@@ -585,6 +601,9 @@ func (e *CustomProcessEngine) authorizeTaskActor(ctx context.Context, task *ent.
 }
 
 func (e *CustomProcessEngine) authorizeTaskActorWithClient(ctx context.Context, client *ent.Client, task *ent.ProcessTask) error {
+	if err := checkChangeTask(ctx, client, task, ""); err != nil {
+		return err
+	}
 	// 系统推进（如交付完成后关闭「执行服务」待办）不校验个人归属，但仍保留操作人用于审计。
 	// 只认显式的 BPMN 系统推进标记；tenantctx 系统旁路会要求 RLS 走 BYPASSRLS 连接，
 	// 不能拿来绕归属校验。
@@ -631,6 +650,9 @@ func (e *CustomProcessEngine) authorizeTaskActorWithClient(ctx context.Context, 
 	// 这里只对「回落来源」放行，用户主动认领的任务仍严格按 assignee 校验；
 	// 通用任务端点不带 withBusinessApprovalTrust 标记，归属校验保持不变。
 	if businessApprovalTrusted(ctx) {
+		if independentTask(task) && task.TaskDefinitionKey == cabNode && task.Assignee == "" {
+			return nil
+		}
 		if source, _ := task.TaskVariables["assignmentSource"].(string); source == "triggered_by" {
 			e.logger.Infow("业务审批已由业务域完成资格校验，忽略 BPMN 发起人回落认领态",
 				"taskID", task.TaskID, "userID", userID)
@@ -1403,6 +1425,26 @@ func (e *CustomProcessEngine) createUserTask(ctx context.Context, txc *ent.Clien
 	// 2. 声明了 candidateUsers/candidateGroups → 进入候选池，assignee 留空由候选人认领；
 	// 3. 两者都没有才按 taskPurpose 兜底，审批节点绝不回退发起人。
 	assignment := e.resolveTaskAssignment(ctx, txc, instance, task)
+	if instance.ProcessDefinitionKey == normalChangeFlow && strings.HasPrefix(instance.BusinessKey, "change:") {
+		switch task.ID {
+		case assessmentNode:
+			item, err := assessmentChange(ctx, txc, instance.TenantID, instance.BusinessKey)
+			if err != nil {
+				return err
+			}
+			pool, err := assessmentPool(ctx, txc, item)
+			if err != nil {
+				return err
+			}
+			assignment = taskAssignment{state: taskAssignmentPool, source: "change_assessors", candidateUsers: pool}
+			if pool == "" {
+				assignment.state = taskAssignmentUnassigned
+				assignment.reason = "no_independent_assessor"
+			}
+		case cabNode:
+			assignment = taskAssignment{state: taskAssignmentUnassigned, source: "change_approval_chain"}
+		}
+	}
 
 	// Use instance.ID (auto-generated integer) for the relationship
 	taskConfig := map[string]interface{}{
@@ -1577,6 +1619,9 @@ func (e *CustomProcessEngine) userRolesInTenant(ctx context.Context, txc *ent.Cl
 //   - 名单为空 → 不处理；发起人 ID 未知 → 不处理（fail-open 成人工任务）；
 //   - 任何失败仅告警返回 false，任务保持待办，绝不阻断流程创建。
 func (e *CustomProcessEngine) tryAutoApproveTask(ctx context.Context, txc *ent.Client, instance *ent.ProcessInstance, process *BPMNProcess, task *BPMNUserTask, createdTask *ent.ProcessTask) (bool, error) {
+	if independentTask(createdTask) {
+		return false, nil
+	}
 	if !strings.EqualFold(strings.TrimSpace(task.TaskPurpose), "approval") {
 		return false, nil
 	}

@@ -1,0 +1,10 @@
+kind: Fixed
+body: 普通变更提交后等待独立风险评估。具备变更审批权限的非申请人可在审批中心领取并完成评估，之后才能进行变更评审。
+time: 2026-12-25T19:20:00+08:00
+custom:
+    Breaking: "false"
+    Domain: workflow
+    ID: cl-20261225-a582319b
+    PR: TBD
+    QA: QA-0418
+    Upgrade: ""

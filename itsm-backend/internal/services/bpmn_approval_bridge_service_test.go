@@ -390,6 +390,11 @@ func TestBPMNApprovalBridge_BuiltinLifecycleClaim(t *testing.T) {
 			require.NoError(t, client.ProcessTask.UpdateOneID(taskID).SetCandidateUsers("999").Exec(ctx))
 			require.Error(t, advance())
 			require.NoError(t, client.ProcessTask.UpdateOneID(taskID).SetCandidateUsers("").Exec(ctx))
+			if tc.domain == "change" {
+				require.Error(t, advance())
+				require.Empty(t, client.ProcessTask.GetX(ctx, taskID).Assignee)
+				return
+			}
 			require.NoError(t, advance())
 			done := client.ProcessTask.GetX(ctx, taskID)
 			require.Equal(t, "completed", done.Status)
@@ -399,14 +404,7 @@ func TestBPMNApprovalBridge_BuiltinLifecycleClaim(t *testing.T) {
 	}
 }
 
-// P0-3 职责分离审查结论（2026-12-24 裁决，取代此前的申请人 403 守卫）：
-// claimBuiltinWork 的入口门禁（taskPurpose==""、节点白名单、内置 XML 比对）保证它
-// 只认领非审批前置作业。两条不变量：
-//  1. 发起人可借业务操作推进自己单据的前置作业 —— #408 已合并的业务必需路径，
-//     GA E2E（创建者推进问题/变更）依赖它；拦这里会把创建者锁死在自己单据外。
-//  2. 声明了 taskPurpose 的审批类任务被入口门禁排除，绝不被业务操作认领 ——
-//     审批自审由各域 handler 独立拦截（change excludeUserID / service_request 403 /
-//     knowledge 作者回避 / release 409），不依赖本函数。
+// 问题可由申请人推进，普通变更必须独立评估。
 func TestBPMNApprovalBridge_BuiltinClaimScope(t *testing.T) {
 	for _, tc := range []struct{ domain, key, node string }{
 		{"problem", "problem_management_flow", "Activity_Record"},
@@ -456,23 +454,24 @@ func TestBPMNApprovalBridge_BuiltinClaimScope(t *testing.T) {
 			}
 
 			if tc.domain == "change" {
-				// SubmitChange 首先走专用评估入口。用独立事务回滚，保留下面对通用入口的覆盖。
+				// 专用和通用桥接都不得代办评估。
 				tx, err := client.Tx(ctx)
 				require.NoError(t, err)
 				n, err := bridge.AdvanceBusinessWorkTaskWithClient(ctx, tx.Client(), tenant, requester, tc.domain, 1, nil)
 				require.NoError(t, tx.Rollback())
-				require.NoError(t, err)
-				require.Equal(t, 1, n)
+				require.Error(t, err)
+				require.Zero(t, n)
+				require.Error(t, advance(requester))
+				done := client.ProcessTask.GetX(ctx, taskID)
+				require.Equal(t, "created", done.Status)
+				require.Empty(t, done.Assignee)
+			} else {
+				require.NoError(t, advance(requester))
+				done := client.ProcessTask.GetX(ctx, taskID)
+				require.Equal(t, "completed", done.Status)
+				require.Equal(t, strconv.Itoa(requester), done.Assignee)
 			}
-			// 不变量 1：发起人（创建者）借业务操作推进前置作业必须成功 —— GA E2E 依赖。
-			// 认领痕迹（assignmentSource=business_action）在随后的 CompleteTaskWithClient
-			// 中被引擎按完成态重写，故只断言推进结果本身。
-			require.NoError(t, advance(requester))
-			done := client.ProcessTask.GetX(ctx, taskID)
-			require.Equal(t, "completed", done.Status)
-			require.Equal(t, strconv.Itoa(requester), done.Assignee)
-
-			// 不变量 2：声明 taskPurpose 的审批类任务被 claimBuiltinWork 入口门禁排除，
+			// 声明 taskPurpose 的审批类任务被 claimBuiltinWork 入口门禁排除，
 			// 业务操作不得把它认领到任何人名下（审批自审由各域 handler 拦）。
 			approvalTask, err := client.ProcessTask.Create().
 				SetTaskID("APPROVE-SCOPE-" + tc.domain).
