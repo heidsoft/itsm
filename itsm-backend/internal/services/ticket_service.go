@@ -8,6 +8,7 @@ import (
 	"errors"
 	"fmt"
 	"regexp"
+	"sort"
 	"strconv"
 	"strings"
 	"time"
@@ -27,6 +28,7 @@ import (
 	entTicket "itsm-backend/ent/ticket"
 	"itsm-backend/ent/ticketcategory"
 	entTicketComment "itsm-backend/ent/ticketcomment"
+	entTicketworkflowrecord "itsm-backend/ent/ticketworkflowrecord"
 	"itsm-backend/ent/tickettag"
 	"itsm-backend/ent/tickettemplate"
 	"itsm-backend/ent/tickettype"
@@ -1886,6 +1888,22 @@ func (s *TicketService) EscalateTicket(ctx context.Context, ticketID int, reason
 		return nil, fmt.Errorf("failed to escalate ticket: %w", err)
 	}
 
+	// QA-0439：escalate 是生命周期关键动作，必须落 workflow_records 供历史
+	// 追溯（词表 WorkflowActionEscalate 早已定义但从未被写入，属死枚举）。
+	// 记录失败仅告警不回滚——升级主流程已提交，审计增强不阻断业务。
+	if _, rerr := s.client.TicketWorkflowRecord.Create().
+		SetAction(string(dto.WorkflowActionEscalate)).
+		SetTicketID(ticketID).
+		SetOperatorID(escalatedBy).
+		SetTenantID(tenantID).
+		SetFromStatus(string(current.Status)).
+		SetToStatus(string(updated.Status)).
+		SetReason(reason).
+		SetCreatedAt(time.Now()).
+		Save(ctx); rerr != nil {
+		s.logger.Warnw("Failed to record escalate workflow record", "ticket_id", ticketID, "operator_id", escalatedBy, "error", rerr)
+	}
+
 	if s.notificationSvc != nil {
 		if err := s.notificationSvc.NotifyTicketAssigned(ctx, ticketID, newAssignee, tenantID); err != nil {
 			s.logger.Warnw("Escalation notification enqueue failed", "error", err, "ticket_id", ticketID)
@@ -1972,34 +1990,92 @@ func (s *TicketService) GetTicketActivity(ctx context.Context, ticketID int, ten
 		return nil, fmt.Errorf("工单不存在: %w", err)
 	}
 
-	// 响应契约与全局 API 字段规范一致：camelCase + id，前端历史 Tab 直接消费
-	activities := make([]map[string]interface{}, 0)
-	seq := 0
-	addActivity := func(action, details string, ts time.Time, userID int, userName string, oldValue, newValue interface{}) {
-		seq++
-		activities = append(activities, map[string]interface{}{
-			"id":        seq,
-			"action":    action,
-			"details":   details,
-			"createdAt": ts,
-			"userId":    userID,
-			"userName":  userName,
-			"oldValue":  oldValue,
-			"newValue":  newValue,
+	// QA-0439：ticket_workflow_records 是第一事实源——各动作入口（accept/reject/
+	// forward/cc/approve/reopen/escalate…）落库时已带真实 operator，读侧以它为主
+	// 并富化姓名；工单字段合成（created/assigned/first_response/resolved/closed/
+	// rating）仅兜底 records 词表未覆盖的动作。全表统一按 createdAt 稳定倒序，
+	// 修复旧实现把 assigned 挂在 UpdatedAt 上导致的历史乱序与操作者丢失。
+	type activityEntry struct {
+		action   string
+		details  string
+		ts       time.Time
+		userID   int
+		userName string
+		oldValue interface{}
+		newValue interface{}
+	}
+	entries := make([]activityEntry, 0, 8)
+
+	// —— 1) 第一事实源：workflow_records（带租户谓词）——
+	records, rerr := s.client.TicketWorkflowRecord.Query().
+		Where(
+			entTicketworkflowrecord.TicketIDEQ(ticketID),
+			entTicketworkflowrecord.TenantIDEQ(tenantID),
+		).
+		Order(ent.Asc(entTicketworkflowrecord.FieldCreatedAt)).
+		All(ctx)
+	if rerr != nil {
+		s.logger.Warnw("Failed to get workflow records for activity", "ticket_id", ticketID, "error", rerr)
+	}
+
+	// operator 批量富化：单次查询 + 租户谓词（同族泄漏防线见 QA-0352/0368/0373），
+	// 脏 operator_id（跨租/已删）留空姓名，不虚构、不 panic。
+	operatorIDs := make([]int, 0, len(records))
+	seen := make(map[int]bool, len(records))
+	for _, r := range records {
+		if r.OperatorID > 0 && !seen[r.OperatorID] {
+			operatorIDs = append(operatorIDs, r.OperatorID)
+			seen[r.OperatorID] = true
+		}
+	}
+	operatorNames := make(map[int]string, len(operatorIDs))
+	if len(operatorIDs) > 0 {
+		users, uerr := s.client.User.Query().
+			Where(user.IDIn(operatorIDs...), user.TenantIDEQ(tenantID)).
+			All(ctx)
+		if uerr != nil {
+			s.logger.Warnw("Failed to enrich workflow record operators", "ticket_id", ticketID, "error", uerr)
+		}
+		for _, u := range users {
+			name := u.Name
+			if name == "" {
+				name = u.Username
+			}
+			operatorNames[u.ID] = name
+		}
+	}
+
+	acceptRecordedAt := time.Time{}
+	for _, r := range records {
+		if r.Action == string(dto.WorkflowActionAccept) && acceptRecordedAt.IsZero() {
+			acceptRecordedAt = r.CreatedAt
+		}
+		entries = append(entries, activityEntry{
+			action:   r.Action,
+			details:  workflowRecordDetails(r.Action, r.Reason, r.Comment),
+			ts:       r.CreatedAt,
+			userID:   r.OperatorID,
+			userName: operatorNames[r.OperatorID],
+			newValue: firstNonEmptyStr(r.Reason, r.Comment),
 		})
 	}
 
-	addActivity("created", "工单已创建", tkt.CreatedAt, tkt.RequesterID, "", nil, tkt.Title)
+	// —— 2) 兜底合成：records 词表未覆盖的生命周期事实 ——
+	requesterName := s.lookupUserName(ctx, tenantID, tkt.RequesterID)
+	entries = append(entries, activityEntry{
+		action: "created", details: "工单已创建", ts: tkt.CreatedAt,
+		userID: tkt.RequesterID, userName: requesterName, newValue: tkt.Title,
+	})
 
-	comments, err := s.client.TicketComment.Query().
+	comments, cerr := s.client.TicketComment.Query().
 		Where(entTicketComment.TicketID(ticketID)).
-		// QA-0373: 评论作者富化必须按当前租户收窄。ticket_comment.user_id 是无租户
-		// 约束的 FK edge（只保证用户存在、不保证同租），历史跨租脏引用若用裸
-		// WithUser() 富化会把租户 B 用户姓名/用户名随工单历史回显给租户 A。
+		// QA-0373: 评论作者富化必须按当前租户收窄（保留既有防线）。
 		WithUser(func(q *ent.UserQuery) { q.Where(user.TenantID(tenantID)) }).
 		Order(ent.Asc(entTicketComment.FieldCreatedAt)).
 		All(ctx)
-	if err == nil {
+	if cerr != nil {
+		s.logger.Warnw("Failed to get comments for activity", "error", cerr)
+	} else {
 		for _, c := range comments {
 			userName := ""
 			if c.Edges.User != nil {
@@ -2008,30 +2084,152 @@ func (s *TicketService) GetTicketActivity(ctx context.Context, ticketID int, ten
 					userName = c.Edges.User.Username
 				}
 			}
-			addActivity("commented", "添加了评论", c.CreatedAt, c.UserID, userName, nil, nil)
+			entries = append(entries, activityEntry{
+				action: "commented", details: "添加了评论", ts: c.CreatedAt,
+				userID: c.UserID, userName: userName,
+			})
 		}
-	} else {
-		s.logger.Warnw("Failed to get comments for activity", "error", err)
 	}
 
+	assigneeName := ""
 	if tkt.AssigneeID != nil && *tkt.AssigneeID > 0 {
-		addActivity("assigned", "工单已分配", tkt.UpdatedAt, *tkt.AssigneeID, "", nil, fmt.Sprintf("%d", *tkt.AssigneeID))
+		assigneeName = s.lookupUserName(ctx, tenantID, *tkt.AssigneeID)
+		// 分配时间优先取 records 首条 accept（受理即分配，QA-0439 排序语义），
+		// 无 records 时退回 UpdatedAt（存量数据兼容）。
+		assignedAt := tkt.UpdatedAt
+		if !acceptRecordedAt.IsZero() {
+			assignedAt = acceptRecordedAt
+		}
+		entries = append(entries, activityEntry{
+			action: "assigned", details: "工单已分配", ts: assignedAt,
+			userID: *tkt.AssigneeID, userName: assigneeName,
+			newValue: fmt.Sprintf("%d", *tkt.AssigneeID),
+		})
 	}
 	if tkt.FirstResponseAt != nil {
-		addActivity("first_response", "首次响应工单", *tkt.FirstResponseAt, 0, "", nil, nil)
+		frUser, frName := 0, ""
+		if tkt.AssigneeID != nil && *tkt.AssigneeID > 0 {
+			frUser = *tkt.AssigneeID
+			frName = assigneeName
+		}
+		entries = append(entries, activityEntry{
+			action: "first_response", details: "首次响应工单", ts: *tkt.FirstResponseAt,
+			userID: frUser, userName: frName,
+		})
 	}
 	if tkt.ResolvedAt != nil {
-		addActivity("resolved", "工单已解决", *tkt.ResolvedAt, 0, "", nil, nil)
+		entries = append(entries, activityEntry{
+			action: "resolved", details: "工单已解决", ts: *tkt.ResolvedAt,
+		})
 	}
 	if tkt.ClosedAt != nil {
-		addActivity("closed", "工单已关闭", *tkt.ClosedAt, 0, "", nil, nil)
+		entries = append(entries, activityEntry{
+			action: "closed", details: "工单已关闭", ts: *tkt.ClosedAt,
+		})
+	}
+	if tkt.RatedAt != nil {
+		ratedName := ""
+		if tkt.RatedBy != nil && *tkt.RatedBy > 0 {
+			ratedName = s.lookupUserName(ctx, tenantID, *tkt.RatedBy)
+		}
+		entries = append(entries, activityEntry{
+			action: "rated", details: "满意度评价", ts: *tkt.RatedAt,
+			userID:   nilIntVal(tkt.RatedBy),
+			userName: ratedName,
+			newValue: tkt.RatingComment,
+		})
 	}
 
-	// 倒序
-	for i, j := 0, len(activities)-1; i < j; i, j = i+1, j-1 {
-		activities[i], activities[j] = activities[j], activities[i]
+	// —— 3) 统一稳定排序：createdAt 倒序（QA-0439 乱序修复）——
+	sort.SliceStable(entries, func(i, j int) bool { return entries[i].ts.After(entries[j].ts) })
+
+	// 响应契约与全局 API 字段规范一致：camelCase + id，前端历史 Tab 直接消费
+	activities := make([]map[string]interface{}, 0, len(entries))
+	for seq, e := range entries {
+		activities = append(activities, map[string]interface{}{
+			"id":        seq + 1,
+			"action":    e.action,
+			"details":   e.details,
+			"createdAt": e.ts,
+			"userId":    e.userID,
+			"userName":  e.userName,
+			"oldValue":  e.oldValue,
+			"newValue":  e.newValue,
+		})
 	}
 	return activities, nil
+}
+
+// lookupUserName 租户内按主键富化用户展示名（Name 优先，退 Username），查不到留空。
+func (s *TicketService) lookupUserName(ctx context.Context, tenantID, userID int) string {
+	if userID <= 0 {
+		return ""
+	}
+	u, err := s.client.User.Query().
+		Where(user.IDEQ(userID), user.TenantIDEQ(tenantID)).
+		Only(ctx)
+	if err != nil {
+		return ""
+	}
+	if u.Name != "" {
+		return u.Name
+	}
+	return u.Username
+}
+
+// workflowRecordDetails 把 records 动作词表映射为历史展示文案，reason/comment 作补充。
+func workflowRecordDetails(action, reason, comment string) string {
+	switch action {
+	case string(dto.WorkflowActionAccept):
+		return "受理工单"
+	case string(dto.WorkflowActionReject):
+		return "驳回工单"
+	case string(dto.WorkflowActionWithdraw):
+		return "撤回工单"
+	case string(dto.WorkflowActionForward):
+		return "转派工单"
+	case string(dto.WorkflowActionCC):
+		return "抄送工单"
+	case string(dto.WorkflowActionEscalate):
+		return "升级工单"
+	case string(dto.WorkflowActionApprove):
+		return "审批通过"
+	case string(dto.WorkflowActionApproveReject):
+		return "审批驳回"
+	case string(dto.WorkflowActionDelegate):
+		return "审批委托"
+	case string(dto.WorkflowActionResolve):
+		return "工单已解决"
+	case string(dto.WorkflowActionClose):
+		return "工单已关闭"
+	case string(dto.WorkflowActionReopen):
+		return "工单已重开"
+	}
+	if reason != "" {
+		return reason
+	}
+	if comment != "" {
+		return comment
+	}
+	return action
+}
+
+// firstNonEmptyStr 返回第一个非空字符串（全空返回空串）。
+func firstNonEmptyStr(vals ...string) string {
+	for _, v := range vals {
+		if v != "" {
+			return v
+		}
+	}
+	return ""
+}
+
+// nilIntVal 取 *int 值（nil 返回 0），用于可选操作者字段合成。
+func nilIntVal(v *int) int {
+	if v == nil {
+		return 0
+	}
+	return *v
 }
 
 // ==================== 辅助函数 ====================
