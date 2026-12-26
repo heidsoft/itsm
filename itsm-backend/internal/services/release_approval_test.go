@@ -2,15 +2,29 @@ package service
 
 import (
 	"context"
+	"database/sql"
 	"encoding/json"
+	"errors"
 	"fmt"
+	"net/url"
+	"os"
+	"strings"
 	"testing"
+	"time"
 
 	"itsm-backend/common"
+	"itsm-backend/dto"
 	"itsm-backend/ent"
 	"itsm-backend/ent/enttest"
+	"itsm-backend/ent/operationalcommand"
+	"itsm-backend/ent/processapprovaldecision"
+	"itsm-backend/ent/processinstance"
+	"itsm-backend/ent/processtask"
 	entrelease "itsm-backend/ent/release"
+	"itsm-backend/internal/commandbus"
+	"itsm-backend/service/bpmn"
 
+	_ "github.com/lib/pq"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 	"go.uber.org/zap/zaptest"
@@ -356,4 +370,311 @@ func mustTask(t *testing.T, client *ent.Client, id int) *ent.ProcessTask {
 	task, err := client.ProcessTask.Get(context.Background(), id)
 	require.NoError(t, err)
 	return task
+}
+
+func TestReleaseLifecyclePostgres(t *testing.T) {
+	dsn := os.Getenv("ITSM_RELEASE_LIFECYCLE_DSN")
+	if dsn == "" {
+		t.Skip("ITSM_RELEASE_LIFECYCLE_DSN required for PostgreSQL integration")
+	}
+	u, err := url.Parse(dsn)
+	require.NoError(t, err)
+	require.Equal(t, "postgres", u.Scheme)
+	require.True(t, strings.HasPrefix(u.Path, "/itsm_v106_") && !u.Query().Has("dbname"))
+	db, err := sql.Open("postgres", dsn)
+	require.NoError(t, err)
+	defer db.Close()
+	stamp := fmt.Sprint(time.Now().UnixNano())
+	named := func(name string) string {
+		q := u.Query()
+		q.Set("application_name", name+stamp)
+		u.RawQuery = q.Encode()
+		return u.String()
+	}
+	a := enttest.Open(t, "postgres", named("cancel"))
+	defer a.Close()
+	for _, scenario := range []string{"A", "B", "C", "D", "E", "F", "G", "H", "I", "J", "K", "L_reject", "L_rollback", "L_complete", "CAS"} {
+		t.Run(scenario, func(t *testing.T) {
+			ctx, stop := context.WithTimeout(context.Background(), 35*time.Second)
+			b, err := ent.Open("postgres", named("engine"))
+			require.NoError(t, err)
+			defer b.Close()
+			defer stop()
+			log := zaptest.NewLogger(t).Sugar()
+			code := scenario + stamp
+			tenant, actor, reviewer, id := setupReleaseApprovalFixture(t, a, code)
+			key := fmt.Sprintf("release:%d", id)
+			svc := NewReleaseService(a, log)
+			cancel := func() error {
+				r, err := svc.UpdateReleaseStatus(ctx, id, tenant, "cancelled", actor, "admin")
+				if err == nil && (r == nil || r.Status != "cancelled") {
+					return errors.New("cancel did not return cancelled")
+				}
+				return err
+			}
+			trigger := &fakeWorkflowTrigger{}
+			handler := NewWorkflowStartCommandHandler(b, trigger, nil, log)
+			engine := NewCustomProcessEngine(b, log).(*CustomProcessEngine)
+			c := context.WithValue(ctx, bpmn.BPMNTenantIDContextKey, tenant)
+			c = context.WithValue(c, bpmn.BPMNUserIDContextKey, reviewer)
+			if scenario == "B" || scenario == "G" {
+				if scenario == "G" {
+					require.NoError(t, cancel())
+				}
+				cmd, err := createReleaseWorkflowCommand(ctx, a, tenant, id)
+				require.NoError(t, err)
+				if scenario == "B" {
+					require.NoError(t, cancel())
+					require.Equal(t, "cancelled", a.OperationalCommand.GetX(ctx, cmd.ID).Status)
+				}
+				for range 2 {
+					require.NoError(t, handler.Handle(ctx, cmd))
+				}
+				require.Empty(t, trigger.reqs)
+				require.Zero(t, a.ProcessInstance.Query().Where(processinstance.TenantID(tenant)).CountX(ctx))
+				return
+			}
+			// Hold a production mutation after its SQL write, before the transaction commits.
+			reached, resume := make(chan struct{}), make(chan struct{})
+			pause := func(next ent.Mutator) ent.Mutator {
+				return ent.MutateFunc(func(ctx context.Context, m ent.Mutation) (ent.Value, error) {
+					v, err := next.Mutate(ctx, m)
+					if err == nil {
+						select {
+						case <-reached:
+						default:
+							close(reached)
+						}
+						select {
+						case <-resume:
+						case <-ctx.Done():
+							return nil, ctx.Err()
+						}
+					}
+					return v, err
+				})
+			}
+			waitLock := func(waiter, holder string) {
+				require.Eventually(t, func() bool {
+					var blocked bool
+					err := db.QueryRowContext(ctx, `SELECT EXISTS(SELECT FROM pg_stat_activity w JOIN pg_stat_activity h ON h.pid=ANY(pg_blocking_pids(w.pid)) WHERE w.application_name=$1 AND h.application_name=$2 AND w.wait_event_type='Lock')`, waiter+stamp, holder+stamp).Scan(&blocked)
+					return err == nil && blocked
+				}, 8*time.Second, 20*time.Millisecond, "expected release transaction to wait")
+				t.Logf("pg_blocking_pids: %s%s waits for %s%s", waiter, stamp, holder, stamp)
+			}
+			if scenario == "F" {
+				stopper, err := ent.Open("postgres", named("cancel"))
+				require.NoError(t, err)
+				defer stopper.Close()
+				stopper.ProcessInstance.Use(pause)
+				svc = NewReleaseService(stopper, log)
+				interleave := func(finish func()) {
+					result := make(chan error, 1)
+					go func() { result <- cancel() }()
+					select {
+					case <-reached:
+					case err := <-result:
+						t.Fatalf("cancel missed barrier: %v", err)
+					case <-ctx.Done():
+						t.Fatal(ctx.Err())
+					}
+					finish()
+					waitLock("engine", "cancel")
+					close(resume)
+					require.NoError(t, <-result)
+				}
+				raceReleaseWorker(t, c, b, engine, tenant, key, code, interleave)
+				return
+			}
+			pi, tid := createBridgeProcessFixture(t, a, tenant, code, key, reviewer)
+			inst := a.ProcessInstance.GetX(ctx, pi)
+			task := a.ProcessTask.GetX(ctx, tid)
+			check := func(i, j int, wantPI, wantTask string) {
+				require.Equal(t, wantPI, a.ProcessInstance.GetX(ctx, i).Status)
+				require.Equal(t, wantTask, a.ProcessTask.GetX(ctx, j).Status)
+			}
+			switch scenario {
+			case "C", "D", "E", "CAS":
+				var first func() error
+				switch scenario {
+				case "C":
+					b.ProcessInstance.Use(pause)
+					first = func() error { _, e := engine.StartProcess(c, inst.ProcessDefinitionKey, key, nil); return e }
+				case "D":
+					b.ProcessTask.Use(pause)
+					first = func() error {
+						return engine.CompleteTask(c, task.TaskID, map[string]any{"approvalAction": "approve", "approvalResult": "approved"})
+					}
+				case "E":
+					b.ProcessInstance.Use(pause)
+					first = func() error { return engine.TerminateProcess(c, inst.ProcessInstanceID, "manual") }
+				case "CAS":
+					b.Release.Use(pause)
+					first = func() error {
+						tx, e := b.Tx(ctx)
+						if e != nil {
+							return e
+						}
+						defer tx.Rollback()
+						if e = tx.Release.UpdateOneID(id).SetTitle("concurrent edit").Exec(ctx); e != nil {
+							return e
+						}
+						return tx.Commit()
+					}
+				}
+				done, other := make(chan error, 1), make(chan error, 1)
+				go func() { done <- first() }()
+				select {
+				case <-reached:
+				case err := <-done:
+					t.Fatalf("first operation missed barrier: %v", err)
+				case <-ctx.Done():
+					t.Fatal(ctx.Err())
+				}
+				go func() { other <- cancel() }()
+				waitLock("cancel", "engine")
+				close(resume)
+				require.NoError(t, <-done)
+				cancelErr := <-other
+				if scenario == "CAS" {
+					var conflict *common.BusinessError
+					require.ErrorAs(t, cancelErr, &conflict)
+					require.Equal(t, common.ConflictCode, conflict.Code)
+					check(pi, tid, "running", task.Status)
+					return
+				}
+				require.NoError(t, cancelErr)
+				if scenario == "D" {
+					check(pi, tid, "completed", "completed")
+					return
+				}
+				if scenario == "C" {
+					require.Equal(t, 2, a.ProcessInstance.Query().Where(processinstance.TenantID(tenant), processinstance.Status("terminated")).CountX(ctx))
+				}
+			case "H":
+				require.NoError(t, cancel())
+				prior := releaseApprovalSnapshot(t, a.Release.GetX(ctx, id), a.ProcessInstance.GetX(ctx, pi), a.ProcessTask.GetX(ctx, tid))
+				require.NoError(t, cancel())
+				require.Equal(t, prior, releaseApprovalSnapshot(t, a.Release.GetX(ctx, id), a.ProcessInstance.GetX(ctx, pi), a.ProcessTask.GetX(ctx, tid)))
+			case "I":
+				fail := errors.New("injected audit failure")
+				b.ProcessAuditLog.Use(func(next ent.Mutator) ent.Mutator {
+					return ent.MutateFunc(func(context.Context, ent.Mutation) (ent.Value, error) { return nil, fail })
+				})
+				cmd, err := createReleaseWorkflowCommand(ctx, a, tenant, id)
+				require.NoError(t, err)
+				_, err = NewReleaseService(b, log).UpdateReleaseStatus(ctx, id, tenant, "cancelled", actor, "admin")
+				require.ErrorIs(t, err, fail)
+				require.Equal(t, "draft", string(a.Release.GetX(ctx, id).Status))
+				require.Equal(t, "pending", a.OperationalCommand.GetX(ctx, cmd.ID).Status)
+				check(pi, tid, "running", task.Status)
+				return
+			case "J":
+				r, err := svc.UpdateReleaseStatus(ctx, id, tenant+10000, "cancelled", actor, "admin")
+				require.NoError(t, err)
+				require.Nil(t, r)
+				require.Equal(t, "draft", string(a.Release.GetX(ctx, id).Status))
+				check(pi, tid, "running", task.Status)
+				foreign, ft := createBridgeProcessFixture(t, a, tenant+10000, "foreign"+code, key, reviewer)
+				before := releaseApprovalSnapshot(t, a.ProcessInstance.GetX(ctx, foreign), a.ProcessTask.GetX(ctx, ft))
+				require.NoError(t, cancel())
+				require.Equal(t, before, releaseApprovalSnapshot(t, a.ProcessInstance.GetX(ctx, foreign), a.ProcessTask.GetX(ctx, ft)))
+			case "K":
+				timer := a.ProcessTimer.Create().SetTenantID(tenant).SetTimerID(code).SetTimerType("boundary").SetProcessInstanceID(pi).SetProcessDefinitionKey(inst.ProcessDefinitionKey).SetTimerExpression("PT1H").SetExpressionType("duration").SetFireAt(time.Now().Add(time.Hour)).SetIdempotencyKey(code).SaveX(ctx)
+				second, st := createBridgeProcessFixture(t, a, tenant, "extra"+code, key, reviewer)
+				a.ProcessInstance.UpdateOneID(second).SetStatus("suspended").ExecX(ctx)
+				extra := a.ProcessTask.Create().SetTaskID("parallel" + code).SetProcessInstanceID(second).SetProcessDefinitionKey(inst.ProcessDefinitionKey).SetTaskDefinitionKey("parallel").SetTaskName("parallel").SetTaskType("userTask").SetTenantID(tenant).SetStatus("assigned").SaveX(ctx)
+				require.NoError(t, cancel())
+				check(second, st, "terminated", "cancelled")
+				check(second, extra.ID, "terminated", "cancelled")
+				require.Equal(t, "cancelled", a.ProcessTimer.GetX(ctx, timer.ID).Status)
+			case "L_reject", "L_rollback", "L_complete":
+				action := "approve"
+				if scenario == "L_reject" {
+					action = "reject"
+				}
+				r, err := svc.ApplyReleaseApproval(ctx, id, tenant, reviewer, action, "review")
+				require.NoError(t, err)
+				dec := a.ProcessApprovalDecision.Query().Where(processapprovaldecision.TenantID(tenant)).OnlyX(ctx)
+				if action == "reject" {
+					require.Equal(t, "cancelled", r.Status)
+					require.Equal(t, "rejected", dec.Decision)
+					check(pi, tid, "completed", "completed")
+					return
+				}
+				require.Equal(t, "scheduled", r.Status)
+				require.Equal(t, "approved", dec.Decision)
+				_, err = svc.UpdateReleaseStatus(ctx, id, tenant, string(dto.ReleaseStatusInProgress), actor, "admin")
+				require.NoError(t, err)
+				if scenario == "L_complete" {
+					_, err = svc.UpdateReleaseStatus(ctx, id, tenant, "completed", actor, "admin")
+					require.NoError(t, err)
+				} else {
+					second, st := createBridgeProcessFixture(t, a, tenant, "rollback"+code, key, reviewer)
+					r, err = svc.RollbackRelease(ctx, id, tenant, actor, "admin", "rollback reason")
+					require.NoError(t, err)
+					require.Equal(t, "rolled_back", r.Status)
+					check(second, st, "terminated", "cancelled")
+				}
+				check(pi, tid, "completed", "completed")
+				require.Equal(t, releaseApprovalSnapshot(t, dec), releaseApprovalSnapshot(t, a.ProcessApprovalDecision.GetX(ctx, dec.ID)))
+				return
+			default:
+				require.NoError(t, cancel())
+			}
+			require.Equal(t, "cancelled", string(a.Release.GetX(ctx, id).Status))
+			check(pi, tid, "terminated", "cancelled")
+			require.Zero(t, a.ProcessTask.Query().Where(processtask.TenantID(tenant), processtask.StatusNotIn("completed", "cancelled")).CountX(ctx))
+		})
+	}
+}
+
+type pausedReleaseHandler struct {
+	durableTestHandler
+	entered, resume chan struct{}
+}
+
+func (h *pausedReleaseHandler) Execute(ctx context.Context, task *ent.ProcessTask, vars map[string]any) (*dto.ServiceTaskResult, error) {
+	close(h.entered)
+	select {
+	case <-h.resume:
+	case <-ctx.Done():
+		return nil, ctx.Err()
+	}
+	return h.durableTestHandler.Execute(ctx, task, vars)
+}
+
+func raceReleaseWorker(t *testing.T, ctx context.Context, b *ent.Client, engine *CustomProcessEngine, tenant int, key, code string, interleave func(func())) {
+	dep := b.ProcessDeployment.Create().SetDeploymentID("dep" + code).SetDeploymentName(code).SetTenantID(tenant).SaveX(ctx)
+	b.ProcessDefinition.Create().SetKey(code).SetName(code).SetBpmnXML([]byte(durableServiceTaskBPMN)).SetDeploymentID(dep.ID).SetTenantID(tenant).SetIsActive(true).SetIsLatest(true).SaveX(ctx)
+	h := &pausedReleaseHandler{entered: make(chan struct{}), resume: make(chan struct{})}
+	engine.callbackRegistry.RegisterHandler(h)
+	inst, err := engine.StartProcess(ctx, code, key, nil)
+	require.NoError(t, err)
+	cmd := b.OperationalCommand.Query().Where(operationalcommand.TenantID(tenant), operationalcommand.AggregateID(inst.ID)).OnlyX(ctx)
+	// Ensure this fixture is the oldest due command on repeated runs.
+	b.OperationalCommand.UpdateOne(cmd).SetAvailableAt(time.Unix(1, 0)).ExecX(ctx)
+	registry := commandbus.NewRegistry()
+	require.NoError(t, registry.Register(commandbus.CommandExecuteBPMNServiceTask, engine.HandleBPMNServiceTaskCommand))
+	worker := commandbus.NewWorker(b, registry, zaptest.NewLogger(t).Sugar(), "v106")
+	done := make(chan error, 1)
+	go func() { _, err := worker.RunOnce(ctx); done <- err }()
+	select {
+	case <-h.entered:
+	case err := <-done:
+		t.Fatalf("missed handler: %v", err)
+	case <-ctx.Done():
+		t.Fatal(ctx.Err())
+	}
+	cmd = b.OperationalCommand.GetX(ctx, cmd.ID)
+	require.Equal(t, commandbus.StatusProcessing, cmd.Status)
+	require.Positive(t, cmd.FencingToken)
+	interleave(func() { close(h.resume) })
+	require.ErrorIs(t, <-done, commandbus.ErrLeaseLost)
+	require.Equal(t, "cancelled", b.OperationalCommand.GetX(ctx, cmd.ID).Status)
+	current := b.ProcessInstance.GetX(ctx, inst.ID)
+	require.Equal(t, "terminated", current.Status)
+	require.NotContains(t, current.Variables, "serviceResult")
+	require.Error(t, engine.HandleBPMNServiceTaskCommand(ctx, cmd))
+	require.Equal(t, 1, h.calls)
 }

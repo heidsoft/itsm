@@ -10,6 +10,8 @@ import (
 	"itsm-backend/dto"
 	"itsm-backend/ent"
 	"itsm-backend/ent/change"
+	"itsm-backend/ent/operationalcommand"
+	"itsm-backend/ent/processinstance"
 	"itsm-backend/ent/release"
 	"itsm-backend/ent/user"
 	"itsm-backend/internal/commandbus"
@@ -514,6 +516,10 @@ func (s *ReleaseService) UpdateReleaseStatus(ctx context.Context, id, tenantID i
 		return nil, fmt.Errorf("%w: %s -> %s", ErrInvalidReleaseTransition, releaseEntity.Status, status)
 	}
 
+	if status == string(release.StatusCancelled) {
+		return s.stopRelease(ctx, releaseEntity, release.StatusCancelled, actorID, "发布取消")
+	}
+
 	// 2. CAS 条件更新：谓词锚定读取时看到的状态值，防止并发窗口内
 	// （scheduled→in_progress 或 failed→rolled_back 已发生）用陈旧校验结果
 	// 覆盖推进后的状态。0 行命中 = 状态已被并发修改 → 409 冲突语义。
@@ -522,6 +528,7 @@ func (s *ReleaseService) UpdateReleaseStatus(ctx context.Context, id, tenantID i
 			release.IDEQ(id),
 			release.TenantIDEQ(tenantID),
 			release.StatusEQ(releaseEntity.Status),
+			release.UpdatedAtEQ(releaseEntity.UpdatedAt),
 		).
 		SetStatus(release.Status(status))
 
@@ -589,35 +596,7 @@ func (s *ReleaseService) RollbackRelease(ctx context.Context, id, tenantID, acto
 		return nil, fmt.Errorf("%w: %s -> %s", ErrInvalidReleaseTransition, releaseEntity.Status, dto.ReleaseStatusRolledBack)
 	}
 
-	// CAS：谓词锚定读取时看到的状态值，0 行命中 = 状态已被并发修改 → 409。
-	affected, err := s.client.Release.Update().
-		Where(
-			release.IDEQ(id),
-			release.TenantIDEQ(tenantID),
-			release.StatusEQ(releaseEntity.Status),
-		).
-		SetStatus(release.Status(dto.ReleaseStatusRolledBack)).
-		Save(ctx)
-	if err != nil {
-		s.logger.Errorw("Failed to rollback release", "error", err, "release_id", id)
-		return nil, fmt.Errorf("failed to rollback release: %w", err)
-	}
-	if affected == 0 {
-		return nil, common.NewBusinessError(common.ConflictCode,
-			"发布状态已被并发修改，请刷新后重试",
-			fmt.Sprintf("expected %s", releaseEntity.Status))
-	}
-
-	updated, err := s.client.Release.Query().
-		Where(release.IDEQ(id), release.TenantIDEQ(tenantID)).
-		First(ctx)
-	if err != nil {
-		s.logger.Errorw("Failed to reload release after rollback", "error", err, "release_id", id)
-		return nil, fmt.Errorf("failed to reload release: %w", err)
-	}
-
-	s.logger.Infow("Release rolled back", "release_id", id, "actor_id", actorID)
-	return dto.ToReleaseResponse(updated), nil
+	return s.stopRelease(ctx, releaseEntity, release.StatusRolledBack, actorID, reason)
 }
 
 // isValidReleaseStatusTransition 发布状态转换白名单校验
@@ -720,6 +699,13 @@ func (s *ReleaseService) ApplyReleaseApproval(ctx context.Context, id, tenantID,
 	}
 	defer tx.Rollback()
 
+	// 审批桥接会先写实例和任务。与取消及起流统一从发布行开始加锁。
+	if err := lockReleaseSnapshot(ctx, tx.Client(), releaseEntity); err != nil {
+		return nil, err
+	}
+	if _, err := lockReleaseInstances(ctx, tx.Client(), releaseEntity); err != nil {
+		return nil, err
+	}
 	if s.approvalBridge == nil {
 		return nil, common.NewBusinessError(common.ConflictCode, "没有可处理的 BPMN 审批任务，请先确认流程绑定与待办状态", "")
 	}
@@ -749,6 +735,7 @@ func (s *ReleaseService) ApplyReleaseApproval(ctx context.Context, id, tenantID,
 			release.IDEQ(id),
 			release.TenantIDEQ(tenantID),
 			release.StatusEQ(releaseEntity.Status),
+			release.UpdatedAtEQ(releaseEntity.UpdatedAt),
 		).
 		SetStatus(release.Status(targetStatus)).
 		Save(ctx)
@@ -760,6 +747,12 @@ func (s *ReleaseService) ApplyReleaseApproval(ctx context.Context, id, tenantID,
 		return nil, common.NewBusinessError(common.ConflictCode,
 			"发布状态已被并发修改，请刷新后重试",
 			fmt.Sprintf("expected %s", releaseEntity.Status))
+	}
+	if action == "reject" {
+		// 桥接可能已执行到拒绝结束事件；只终止仍活动的实例，保留拒绝决定。
+		if err := s.stopReleaseWork(ctx, tx.Client(), releaseEntity, actorID, "发布拒绝："+comment); err != nil {
+			return nil, err
+		}
 	}
 	updated, err := tx.Release.Query().
 		Where(release.IDEQ(id), release.TenantIDEQ(tenantID)).
@@ -897,4 +890,100 @@ func (s *ReleaseService) GetReleaseStats(ctx context.Context, tenantID int) (*dt
 		Failed:     failed,
 		RolledBack: rolledBack,
 	}, nil
+}
+
+// Release has no integer version. Match the state and timestamp observed when
+// checking ownership, including edits which leave the state unchanged.
+func lockReleaseSnapshot(ctx context.Context, c *ent.Client, r *ent.Release) error {
+	_, err := c.Release.Query().Where(release.ID(r.ID), release.TenantID(r.TenantID), release.StatusEQ(r.Status), release.UpdatedAtEQ(r.UpdatedAt), forUpdateIfPG).Only(ctx)
+	if ent.IsNotFound(err) {
+		return common.NewBusinessError(common.ConflictCode, "发布已被并发修改，请刷新后重试", "")
+	}
+	return err
+}
+
+func lockReleaseInstances(ctx context.Context, c *ent.Client, r *ent.Release) ([]*ent.ProcessInstance, error) {
+	return c.ProcessInstance.Query().Where(processinstance.TenantID(r.TenantID), processinstance.BusinessKey(fmt.Sprintf("release:%d", r.ID)), forUpdateIfPG).Order(ent.Asc(processinstance.FieldID)).All(ctx)
+}
+
+// stopRelease is called only after the existing role, state transition and
+// rollback reason checks. Repeating a stop must not rewrite a previous decision.
+func (s *ReleaseService) stopRelease(ctx context.Context, r *ent.Release, target release.Status, actor int, reason string) (*dto.ReleaseResponse, error) {
+	tx, err := s.client.Tx(ctx)
+	if err != nil {
+		return nil, err
+	}
+	defer func() { _ = tx.Rollback() }()
+	if err := lockReleaseSnapshot(ctx, tx.Client(), r); err != nil {
+		return nil, err
+	}
+	updated := r
+	if r.Status != target {
+		updated, err = tx.Release.UpdateOneID(r.ID).Where(release.TenantID(r.TenantID), release.StatusEQ(r.Status), release.UpdatedAtEQ(r.UpdatedAt)).SetStatus(target).Save(ctx)
+		if ent.IsNotFound(err) {
+			return nil, common.NewBusinessError(common.ConflictCode, "发布状态已变化，请刷新后重试", "")
+		}
+		if err != nil {
+			return nil, err
+		}
+	}
+	if err := s.stopReleaseWork(ctx, tx.Client(), r, actor, reason); err != nil {
+		return nil, err
+	}
+	if err := tx.Commit(); err != nil {
+		return nil, fmt.Errorf("提交发布终结事务失败: %w", err)
+	}
+	s.logger.Infow("release stopped", "tenant_id", r.TenantID, "release_id", r.ID, "status", target, "actor_id", actor)
+	return dto.ToReleaseResponse(updated), nil
+}
+
+// Caller holds the release row. A concurrent start must either commit before
+// this query or observe a terminal release in the ProcessInstance create hook.
+func (s *ReleaseService) stopReleaseWork(ctx context.Context, c *ent.Client, r *ent.Release, actor int, reason string) error {
+	instances, err := lockReleaseInstances(ctx, c, r)
+	if err != nil {
+		return err
+	}
+	timers := NewDBTimerStore(c, s.logger)
+	audit := NewBPMNAuditService(c, s.logger)
+	for _, inst := range instances {
+		active := inst.Status == "running" || inst.Status == "suspended"
+		if active {
+			if err := terminateInstanceTx(ctx, c, inst); err != nil {
+				return err
+			}
+		} else if inst.Status == "completed" || inst.Status == "terminated" {
+			// Do not relabel the outcome or change a completed approval decision.
+			if err := cancelInstanceWorkTx(ctx, c, inst); err != nil {
+				return err
+			}
+		} else {
+			return common.NewBusinessError(common.ConflictCode, "发布流程状态异常，无法安全终结", inst.Status)
+		}
+		// Persist cancellation in the same database. A stale scheduler entry cannot
+		// claim a non-pending row. No external notification is sent inside this TX.
+		if _, err := timers.CancelByProcessInstance(ctx, r.TenantID, inst.ID); err != nil {
+			return err
+		}
+		if active {
+			// Legacy instances may lack a cursor. Use the engine's end-event
+			// audit key without inventing a completed approval.
+			activity := inst.CurrentActivityID
+			if activity == "" {
+				activity = "end"
+			}
+			if err := audit.RecordAuditWithClient(ctx, c, &AuditContext{
+				ProcessInstanceID: inst.ID, ProcessInstanceKey: inst.ProcessInstanceID, ProcessDefinitionKey: inst.ProcessDefinitionKey, ProcessDefinitionID: inst.ProcessDefinitionID,
+				ActivityID: activity, ActivityName: inst.CurrentActivityName, ActivityType: ActivityTypeEndEvent, Action: AuditActionProcessTerminated,
+				UserID: actor, TenantID: r.TenantID, Comment: reason,
+			}); err != nil {
+				return err
+			}
+		}
+	}
+	_, err = c.OperationalCommand.Update().Where(
+		operationalcommand.TenantID(r.TenantID), operationalcommand.AggregateType("release"), operationalcommand.AggregateID(r.ID),
+		operationalcommand.CommandType(commandbus.CommandStartBPMN), operationalcommand.StatusIn(commandbus.StatusPending, commandbus.StatusProcessing),
+	).SetStatus(commandbus.StatusCancelled).SetCompletedAt(time.Now()).ClearLeaseOwner().ClearLeaseExpiresAt().Save(ctx)
+	return err
 }
