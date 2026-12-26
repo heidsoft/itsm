@@ -371,3 +371,30 @@
 | 取消、拒绝、专用回滚 | 收回活动工作，保留已完成决定，失租 Worker 不得推进 | [PostgreSQL A–L、CAS 与锁矩阵](v106-release-lifecycle.md)，[主干 Test](https://github.com/heidsoft/itsm/actions/runs/51871026255/job/160370934434) |
 | POST /api/v1/releases | 省略编号和旧请求均可创建，标题必填；响应返回服务端编号 | handlers/release 的 TestCreateReleaseNumberContract，internal/services 的 TestReleaseNumberIsIDDerivedAndUnique |
 | 创建、列表刷新、编辑 | 页面不发送编号，编号后缀匹配返回 ID，同一标题所在行及编辑页编号与响应一致 | itsm-frontend/tests/e2e/releases.spec.ts，使用隔离环境的管理员凭据 |
+
+## r112 执行记录（QA-0434 升级隐式重开不复活权威 SLA 计时）
+
+> 隔离树 `.worktrees/r112-escalate-parity`，分支 `fix/v112-escalate-reopen-sla`，基线 `origin/main@7d6aa3012`，修复提交 `952082ecc`；零 schema / 迁移 / 路由 / 权限码 / API 契约 / 前端变更；表面棘轮 71/0/388/173 不变。[实测报告](../audits/2026-12-26-v10.4-r112-escalate-parity.md)
+
+| 判据 | 命令/口径 | 结果 |
+|:---|:---|:---:|
+| 红前置（主干） | `go test -c ./handlers/ticket` + `-test.run 'TestEscalateReopenRevivesSLA\|TestEscalateReopenHookFailureRollsBack\|TestEscalateOnInProgressTicketKeepsSLA'` | **FAIL**：revive（`resolved_at` 仍有值、`status=met`）、rollback（返回 200，钩子不存在）；对照组 PASS（`redtest2.log`） |
+| 绿后置 | 同命令（真实 gin 路由 + 真实 `Handler.EscalateTicket` + 真实 `ent.Client`，外键开启，无 mock service） | **PASS** 三例（`green1.log`，`TEST_EXIT=0`） |
+| 既有契约回归 | `TestEscalateTicket_RaisesPriority`（5 子例含 `critical-capped`）/`_KeepsUnknownPriority`/`_RejectsCrossTenantTicket` | **PASS**（同批，零放宽） |
+| 反向中和 N0 | 三个产品文件整体退回主干版本 | revive/rollback **FAIL**、keep PASS → 红绿完全归因本次改动 |
+| 反向中和 N1 | 去掉 `isTicketReopen` 范围判定（无条件挂钩子） | keep **FAIL**（证明范围判定是防过度修复的真闸门） |
+| 反向中和 N2 | 摘掉 service 侧 `recorder.ReopenTx` 调用 | revive/rollback **FAIL** |
+| 反向中和 N4 | 摘掉仓储适配器事务内 `hook(...)` 执行 | revive/rollback **FAIL**；四次中和均 `COMPILE_EXIT=0`、恢复后 `BYTE_IDENTICAL`（`reverse.log`） |
+| 真实 HTTP 红（主干镜像） | 一次性栈（PG17 + Redis7 + `itsm-backend:r112base-7d6aa3012`）跑 `flow_k.py` 24 判据，`base4-flow.log` | K4 `DEFECT_REPRODUCED`、K10/K12/K15/K9 **FAIL**，其余 19 项 PASS，NOT_RUN=0 |
+| 真实 HTTP 绿（修复镜像） | 同一份最终仪表 + `itsm-backend:r112fix-952082ecc`（IMAGE_ID `97eacbed855c`，容器内 `sha256sum ./main`=`1049c41b153c…`），`fix-flow.log` | K4 `DEFECT_ABSENT`、K10/K12/K15 **PASS**；19 项对照仍全 PASS；唯一残留 FAIL=K9（P2 留痕，未在本轮修复面） |
+| 并发 / 幂等 / 零副作用（真实 PG） | K7 并发 4 次升级、K12 连续两次、K13 按 `ticket_id` 归因的通知与出站行数、K16 落败请求副作用 | **PASS**：成功/冲突计数与版本增量恒等（`base4` 1/3、v1→2；`fix` 2/2、v1→3）；SLA 恒唯一一行；三次升级后按工单归因 1/1/4 零增长；全库重复聚合行 dup=0 |
+| 终态与迟到任务 | K14 `resolved → closed` 后升级 | **PASS**：HTTP 409 / code 4090，行前后 `closed\|low\|4\|met` 一致（零写入） |
+| Worker/进程重启恢复 | K15 `docker restart` API 容器后用同一账号重登 | **PASS**：`sla_state=active\|false` 持久，逾期接口 HTTP 200 |
+| 跨租户隔离 | K8 / K17（GLOBEX 打 ACME 的已重开工单） | **PASS**：HTTP 404 / code 4004 且目标行零改写 |
+| 逾期分母业务后果（K18） | `flow_k18.py`：两侧各用 `stack.sh` 从零重建的干净库重放同一份仪表，SQL 只把 `sla_states` 截止时间改到过去（构造条件、不改产品写路径），再走真实 `GET /tickets/overdue` | 主干 **FAIL**（重开工单 `met`、`ids=[]`，`k18-trunk.log`）；修复 **PASS**（`active`、`ids=[5]`，`k18-fix2.log`）；`met` 对照组两侧均不入列 → 差异只由 `status` 驱动 |
+| 构建 / Vet / 格式 | `GOFLAGS=-p=1 GOMAXPROCS=2 go build ./...`；`go vet ./handlers/ticket`；`gofumpt -l handlers/ticket/` | **PASS**（三者 exit 0、输出为空；`regress.log` + `regress2.log`） |
+| 门禁 | `gate-at-head.sh --all`、`docs-gate/run-all.sh`（9/9）、`static-gates/run-all.sh`（8/8）、`changelog/validate.js --base origin/main`（97 分片，sha256 `b5845bd9…`） | **PASS**（exit 0；首轮 C.9 红为 `CHANGIE_BIN` 未导出的环境假红） |
+| 合并后主干镜像验收 / 远程生产部署 | — | **BLOCKED**（Agent 不得自行 approve 或合并 PR；未获远程部署授权） |
+| 浏览器 E2E | — | **NOT_RUN**（本次为后端事务内钩子补齐，零前端与契约变更） |
+
+- 业务闭环载体：单元三例走真实 `POST /api/v1/tickets/:id/escalate` 路由入口与真实 ent 事务；持久化、并发、重启恢复与逾期分母四类事实全部落在真实 PostgreSQL 17 生产镜像上（非 Mock、非未接线 helper）。

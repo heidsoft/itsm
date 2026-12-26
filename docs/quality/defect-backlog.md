@@ -1312,3 +1312,17 @@ fix(incident): keep business recovery confirmation retryable)
 ## QA-0433 — 创建发布要求手填编号，落库时却被自动编号覆盖（P1，OPEN）
 
 在 7d6aa3012 的生产镜像上，只有标题的创建请求返回 HTTP 400、业务码 1001。手填编号则创建成功，但列表显示按发布 ID 生成的编号。创建表单与请求 DTO 误将兼容字段设为必填。保留既有事务内发号逻辑，表单改为只读，旧客户端仍可传入编号。按测试矩阵核对创建、刷新、编辑及旧客户端请求。既有号码无需迁移。
+
+## QA-0434 — 升级把已解决工单隐式重开却不复活权威 SLA，工单永久退出逾期分母（P1，V11.0 · 基准 `origin/main@7d6aa3012`）
+
+- **编号说明**：本项最初登记为 QA-0433，与同期开放 PR #431（创建发布自动发号）撞号，2026-12-26 按「先占先得」让号改为 QA-0434；提交 `c91d45785` 的信息仍写旧号，以本台账为准。
+
+- **严重程度**：P1（业务事实失真 + SLA 契约失效：不越权、不崩服务，但逾期看板、SLA 达成率与下一次解决的幂等判断全部基于错误的已收口状态，且没有任何告警）。
+- **影响范围**：`POST /api/v1/tickets/:id/escalate`（`handlers/ticket/service.go:530` → `handlers/ticket/repository_impl.go:605`）。升级固定写 `status=in_progress`，而仓储层 `repository/ticket/repository_impl.go:318` 对 `in_progress` 一律 `ClearResolvedAt().ClearClosedAt()`，因此对 `resolved` 工单而言**升级本身就是一次重开**；但只有 `PUT /tickets/:id`（`service.go:342`）、`PUT /tickets/:id/status`（`service.go:685`）与 `/tickets/workflow/reopen`（`internal/services/ticket_workflow_service.go:108/1282`）三条入口挂了 `TicketSLAReopenRecorder.ReopenTx`，升级入口漏了。
+- **复现步骤**（真实 PG17 + 生产构建镜像 + 独立租户，空库起步）：① 建租户并等角色基线就位；② 建单 → `PUT /tickets/:id/status {"status":"open"}` → `POST /tickets/:id/resolve`（实测 `sla_states` 收口为 `status=met`、`resolved_at` 有值）；③ `POST /tickets/:id/escalate` → HTTP 200，工单变 `in_progress`、`tickets.resolved_at` 被清空（隐式重开确实发生）；④ 读权威 SLA 行：修复前仍为 `status=met` + `resolved_at` 有值，`GET /tickets/overdue` 查不到它。**判别对照**：同一镜像、同一租户改用 `PUT /tickets/:id/status {"status":"open"}` 重开，同一张已收口行恢复为 `active` + 清空——证明不变量真实存在且可达，红不是「产品没这功能」。
+- **根因**：同一「重开必须复活 SLA」契约在四条写入口上只落了三条，属入口级遗漏（历史成因见 r167 审计 P1-1/P2-2：升级原先只翻状态、后续补上抬优先级时未同步补 SLA 钩子）。
+- **涉及代码**：`itsm-backend/handlers/ticket/contracts.go`（新增窄接口 `TxTicketEscalater`，复用既有 `TxTicketReopenHook`）、`handlers/ticket/repository_impl.go`（抽出 `escalateUpdateParams` 使两条入口共用同一阶梯字段源，零双实现；新增 `EscalateTicketWithTxHook`，仓储不支持事务钩子时返回 `ErrTxCloserUnavailable` 而非静默降级）、`handlers/ticket/service.go`（升级在 `isTicketReopen` 时改走同事务钩子，未注入记录器时 `Warnw` 显式告警）+ 新增 `handlers/ticket/escalate_reopen_sla_test.go`（3 例）。零 schema / 迁移 / 路由 / 权限码 / API 契约 / 前端变更。
+- **修复**：升级重开与工单写入进同一事务（`UpdateWithTxHook` 内执行 `sla.Store.ReopenInTx`），任一失败整体回滚；只覆盖「`resolved` → 在办」这一条重开语义，非重开路径不碰已收口的 SLA 行。
+- **回归用例**：`TestEscalateReopenRevivesSLA`（复活 + 重新进入 `FindOverdueAggregateIDs`）、`TestEscalateReopenHookFailureRollsBack`（钩子失败整体回滚）、`TestEscalateOnInProgressTicketKeepsSLA`（过度修复守卫，修复前后均应绿）。
+- **验收证据**：单元侧修复前 2 例精确红（`reports/r112/redtest2.log`：`revive=FAIL rollback=FAIL keep=PASS`），修复后三例全绿（`green1.log`，`TEST_EXIT=0`，含既有 3 例升级契约）；反向中和 N0 整体退回主干版本 / N1 去 `isTicketReopen` 范围判定 / N2 去 service 侧 `ReopenTx` 调用 / N4 去仓储事务内 `hook(...)` 执行，各自独立变红后 `cp`+`cmp` 逐字节恢复（`reverse.log`）。真实 HTTP + 真实 PG17 一次性栈两轮重放同一份最终仪表（主干 `itsm-backend:r112base-7d6aa3012` 见 `base4-flow.log`，修复 `r112fix-952082ecc` 见 `fix-flow.log`）：K4 由 `DEFECT_REPRODUCED` 转 `DEFECT_ABSENT`，K10/K12/K15 由 `FAIL` 转 `PASS`，其余 19 项两侧对照全 `PASS`、`NOT_RUN=0`；逾期分母的业务后果另有正面判据 K18（`flow_k18.py`：SQL 只把截止时间改到过去、不改产品写路径）——主干上被升级重开的工单 `GET /tickets/overdue` 查不到（`ids=[]`），修复镜像同构造下重新入列，仅 `resolve` 的 `met` 对照组两侧均不入列，证明排除由 `sla_states.status` 驱动。
+- **未闭合**：**存量数据未回填**——历史上已被升级重开、`sla_states` 仍停在 `met`/`breached` 的工单需要一条显式检测+修复迁移（口径：`tickets.status in (open,in_progress)` 且 `tickets.resolved_at is null` 且 `sla_states.resolved_at is not null`），属需要产品拍板的存量数据处理，未与本轮混做。升级原因/操作人无落库（K9）、升级后不重算 SLA 截止时间（K11b，`UpdateSLADeadlines` 全仓仅建单时调用）为同族可观测性缺口，本轮仅取证。真实 PG 全链、逾期看板与浏览器 E2E 验收见测试矩阵 r112 节。

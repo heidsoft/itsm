@@ -72,6 +72,15 @@ type TxTicketReopener interface {
 	ReopenTicketWithTxHook(ctx context.Context, ticketID int, version int, tenantID int, status string, hook TxTicketReopenHook) (*Ticket, error)
 }
 
+// TxTicketEscalater 按升级阶梯改写工单，并在同一事务内执行重开 hook。
+// 存在的理由：升级固定把状态写成 in_progress，而仓储对 in_progress 一律
+// ClearResolvedAt —— 对已解决工单而言升级**就是一次重开**。仓储边界必须和
+// TxTicketReopener 一样持有事务，否则 SLA 复活与工单写入分叉，重开的工单
+// 停留在已收口的 sla_states 上。
+type TxTicketEscalater interface {
+	EscalateTicketWithTxHook(ctx context.Context, ticketID int, reason string, tenantID int, escalatedBy int, hook TxTicketReopenHook) (*Ticket, error)
+}
+
 // TxTicketLifecycleUpdater 在一个事务内按完整 UpdateParams 更新工单并执行 hook。
 // 供 PUT /tickets/:id 的生命周期分派使用：该入口会把 status 与其余字段
 // （title/priority/description/…）一起提交，收敛到状态钩子时必须保全整个字段集，
