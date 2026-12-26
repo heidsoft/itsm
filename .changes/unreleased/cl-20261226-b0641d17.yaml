@@ -1,0 +1,10 @@
+kind: Fixed
+body: 构建完整性治理（O-6/G2 观察项）：build-images.sh 增加 O-6 工作区门禁（脏工作区拒绝构建，ALLOW_DIRTY_BUILD=1 显式逃生并打印脏文件清单）、OCI revision/source/created 标签（容器可回溯到确切构建 commit）、构建清单 .build-manifest.txt 追加 tag↔SHA 映射。背景：QA-0437 首次镜像复验失败根因即「从主树脏工作区构建导致 tag 与内容不符」。
+time: 2026-12-26T23:45:00.000000+08:00
+custom:
+    Breaking: "false"
+    Domain: platform
+    ID: cl-20261226-b0641d17
+    PR: TBD
+    QA: QA-0437
+    Upgrade: ""
