@@ -3,7 +3,7 @@ body: 构建完整性治理（O-6/G2 观察项）：build-images.sh 增加 O-6 �
 time: 2026-12-26T23:45:00.000000+08:00
 custom:
     Breaking: "false"
-    Domain: infra
+    Domain: platform
     ID: cl-20261226-b0641d17
     PR: TBD
     QA: QA-0437
