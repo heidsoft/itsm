@@ -192,17 +192,9 @@ func (e *CustomProcessEngine) HandleBPMNServiceTaskCommand(ctx context.Context, 
 	}
 	current.Variables["_serviceTaskReceipts"] = receipts
 
-	// 变量写入必须走 version 条件更新（codex 审计 P1-04）：
-	// 本事务只锁了自己的命令行（lockServiceTaskCommandLease 锁谓词绑定
-	// cmd.ID），不锁同实例的其他 ServiceTask 命令、人工 CompleteTask 或
-	// 变量 PATCH——它们各自以 version CAS 写同一行。SQL 行锁只序列化写
-	// 语句，不能保护「写前读到的旧 JSON」：若此处无条件写回，A/B 两分支
-	// 各自读到同一旧版本时，后提交者会把先提交者的 receipt/occurrence/
-	// _done_ 整体覆掉，随后再做自己的 CAS 也补不回已丢字段。因此以读到的
-	// current.Version 做条件更新：并发写者已提交时条件不成立 → 本事务
-	// 整体回滚，worker 重试时重读最新 JSON 再合并，不丢任何分支凭据。
+	// 实例先于命令加锁，写入时仍校验租户、运行态和读取版本。
 	if _, err := txc.ProcessInstance.UpdateOneID(current.ID).
-		Where(processinstance.VersionEQ(current.Version)).
+		Where(processinstance.TenantID(cmd.TenantID), processinstance.Status("running"), processinstance.VersionEQ(current.Version)).
 		SetVariables(current.Variables).
 		SetVersion(current.Version + 1).
 		Save(workflowCtx); err != nil {
@@ -330,10 +322,18 @@ func (e *CustomProcessEngine) saveServiceTaskOutput(ctx context.Context, cmd *en
 }
 
 // clearServiceTaskExecuting 清除副作用执行权登记（handler 明确失败时调用），
-// 使命令重试时重新执行副作用。仅动实例变量，不重新锁定租约——调用方持有租约。
+// 重试前也必须遵守实例 → 命令锁顺序，禁止失租后清理新执行者的标记。
 func (e *CustomProcessEngine) clearServiceTaskExecuting(ctx context.Context, cmd *ent.OperationalCommand, elementID string) error {
 	instanceID := cmd.AggregateID
-	if _, err := updateProcessInstanceVariablesCAS(ctx, e.client, instanceID, cmd.TenantID, func(vars map[string]interface{}) error {
+	tx, err := e.client.Tx(ctx)
+	if err != nil {
+		return err
+	}
+	defer func() { _ = tx.Rollback() }()
+	if err := e.lockServiceTaskCommandLease(ctx, tx.Client(), cmd); err != nil {
+		return err
+	}
+	if _, err := updateProcessInstanceVariablesCAS(ctx, tx.Client(), instanceID, cmd.TenantID, func(vars map[string]interface{}) error {
 		executing := intMapVariable(vars, "_serviceTaskExecuting")
 		if _, ok := executing[elementID]; !ok {
 			return nil
@@ -344,14 +344,24 @@ func (e *CustomProcessEngine) clearServiceTaskExecuting(ctx context.Context, cmd
 	}); err != nil {
 		return fmt.Errorf("清除 ServiceTask 执行权失败: %w", err)
 	}
-	return nil
+	return tx.Commit()
 }
 
 func (e *CustomProcessEngine) lockServiceTaskCommandLease(ctx context.Context, client *ent.Client, cmd *ent.OperationalCommand) error {
 	if cmd.LeaseOwner == "" || cmd.FencingToken <= 0 || cmd.LeaseExpiresAt == nil {
 		return commandbus.ErrLeaseLost
 	}
-	_, err := client.OperationalCommand.UpdateOneID(cmd.ID).Where(
+	// 与人工终止、发布取消相同，先锁实例再锁命令，消除相反锁序。
+	inst, err := client.ProcessInstance.Query().Where(processinstance.ID(cmd.AggregateID), processinstance.TenantID(cmd.TenantID), forUpdateIfPG).Only(ctx)
+	if err != nil {
+		return fmt.Errorf("lock service task instance: %w", err)
+	}
+	if inst.Status != "running" {
+		return fmt.Errorf("ServiceTask 实例状态为 %s，停止推进", inst.Status)
+	}
+	_, err = client.OperationalCommand.UpdateOneID(cmd.ID).Where(
+		operationalcommand.AggregateTypeEQ("process_instance"), operationalcommand.AggregateID(inst.ID),
+		operationalcommand.CommandTypeEQ(commandbus.CommandExecuteBPMNServiceTask),
 		operationalcommand.TenantIDEQ(cmd.TenantID),
 		operationalcommand.StatusEQ(commandbus.StatusProcessing),
 		operationalcommand.LeaseOwnerEQ(cmd.LeaseOwner),

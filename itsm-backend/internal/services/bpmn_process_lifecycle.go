@@ -198,45 +198,8 @@ func (e *CustomProcessEngine) TerminateProcess(ctx context.Context, processInsta
 	defer func() { _ = tx.Rollback() }()
 	txc := tx.Client()
 
-	// 条件更新：load 到提交之间可能被并发完成/再次终止改态（同 suspend）。
-	_, err = txc.ProcessInstance.UpdateOneID(instance.ID).
-		Where(processinstance.StatusIn("running", "suspended")).
-		SetStatus("terminated").
-		SetEndTime(time.Now()).
-		Save(ctx)
-	if err != nil {
-		if ent.IsNotFound(err) {
-			return lifecycleStateChangedError(instance.Status, "终止", "running/suspended")
-		}
-		return fmt.Errorf("终止流程实例失败: %w", err)
-	}
-
-	_, err = txc.ProcessTask.Update().
-		Where(processtask.ProcessInstanceID(instance.ID)).
-		Where(processtask.StatusNEQ("completed")).
-		Where(processtask.StatusNEQ("cancelled")).
-		SetStatus("cancelled").
-		SetCompletedTime(time.Now()).
-		Save(ctx)
-	if err != nil {
-		return fmt.Errorf("取消流程任务失败: %w", err)
-	}
-
-	// 同事务取消该实例未执行的命令（pending/processing）：
-	//   - pending：不再被 worker 认领执行；
-	//   - processing：在飞命令的 lease心跳/成功/失败更新都带
-	//     StatusEQ(processing) 谓词，状态被改成 cancelled 后这些更新全部
-	//     落空（ErrLeaseLost），旧 worker 不得再推进已终止的流程。
-	if _, err := txc.OperationalCommand.Update().
-		Where(
-			operationalcommand.AggregateTypeEQ("process_instance"),
-			operationalcommand.AggregateIDEQ(instance.ID),
-			operationalcommand.StatusIn(commandbus.StatusPending, commandbus.StatusProcessing),
-		).
-		SetStatus(commandbus.StatusCancelled).
-		SetCompletedAt(time.Now()).
-		Save(ctx); err != nil {
-		return fmt.Errorf("取消流程服务命令失败: %w", err)
+	if err := terminateInstanceTx(ctx, txc, instance); err != nil {
+		return err
 	}
 
 	if err := tx.Commit(); err != nil {
@@ -386,4 +349,64 @@ func (e *CustomProcessEngine) lifecycleActor(ctx context.Context) (int, string) 
 		userName = actor.Name
 	}
 	return userID, userName
+}
+
+// terminateInstanceTx 不提交事务，不调用外部调度器。调用方拥有事务与审计边界。
+func terminateInstanceTx(ctx context.Context, txc *ent.Client, instance *ent.ProcessInstance) error {
+	// 条件更新：load 到提交之间可能被并发完成/再次终止改态（同 suspend）。
+	key := processinstance.BusinessKey(instance.BusinessKey)
+	if instance.BusinessKey == "" {
+		// Manually started processes may have no business binding.
+		key = processinstance.Or(key, processinstance.BusinessKeyIsNil())
+	}
+	_, err := txc.ProcessInstance.UpdateOneID(instance.ID).
+		Where(processinstance.TenantID(instance.TenantID), key,
+			processinstance.VersionEQ(instance.Version), processinstance.StatusIn("running", "suspended")).
+		AddVersion(1).
+		SetStatus("terminated").
+		SetEndTime(time.Now()).
+		Save(ctx)
+	if err != nil {
+		if ent.IsNotFound(err) {
+			return lifecycleStateChangedError(instance.Status, "终止", "running/suspended")
+		}
+		return fmt.Errorf("终止流程实例失败: %w", err)
+	}
+
+	return cancelInstanceWorkTx(ctx, txc, instance)
+}
+
+// 发布审批拒绝可能已经正常结束流程，仍需收回并行待办和命令。
+func cancelInstanceWorkTx(ctx context.Context, txc *ent.Client, instance *ent.ProcessInstance) error {
+	_, err := txc.ProcessTask.Update().
+		Where(processtask.TenantID(instance.TenantID)).
+		Where(processtask.ProcessInstanceID(instance.ID)).
+		Where(processtask.StatusNEQ("completed")).
+		Where(processtask.StatusNEQ("cancelled")).
+		SetStatus("cancelled").
+		SetCompletedTime(time.Now()).
+		Save(ctx)
+	if err != nil {
+		return fmt.Errorf("取消流程任务失败: %w", err)
+	}
+
+	// 同事务取消该实例未执行的命令（pending/processing）：
+	//   - pending：不再被 worker 认领执行；
+	//   - processing：在飞命令的 lease心跳/成功/失败更新都带
+	//     StatusEQ(processing) 谓词，状态被改成 cancelled 后这些更新全部
+	//     落空（ErrLeaseLost），旧 worker 不得再推进已终止的流程。
+	if _, err := txc.OperationalCommand.Update().
+		Where(
+			operationalcommand.TenantID(instance.TenantID),
+			operationalcommand.AggregateTypeEQ("process_instance"),
+			operationalcommand.AggregateIDEQ(instance.ID),
+			operationalcommand.StatusIn(commandbus.StatusPending, commandbus.StatusProcessing),
+		).
+		SetStatus(commandbus.StatusCancelled).ClearLeaseOwner().ClearLeaseExpiresAt().
+		SetCompletedAt(time.Now()).
+		Save(ctx); err != nil {
+		return fmt.Errorf("取消流程服务命令失败: %w", err)
+	}
+
+	return nil
 }

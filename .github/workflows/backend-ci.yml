@@ -313,6 +313,16 @@ jobs:
           createdb -h 127.0.0.1 -p 55414 -U postgres itsm_v104_pg
           bash ../scripts/ci/v104-consistency.sh
 
+      - name: Verify release lifecycle on PostgreSQL (QA-0431)
+        working-directory: itsm-backend
+        env:
+          ITSM_RELEASE_LIFECYCLE_DSN: postgres://postgres@127.0.0.1:55414/itsm_v106_pg?sslmode=disable
+        run: |
+          set -euo pipefail
+          bash ../scripts/ci/release-lifecycle.sh --self-test
+          createdb -h 127.0.0.1 -p 55414 -U postgres itsm_v106_pg
+          bash ../scripts/ci/release-lifecycle.sh
+
       - name: Run tests with coverage
         # Exclude ent-generated `migrations` packages from `go test`:
         # - They contain no _test.go files of their own (verified via
