@@ -1,0 +1,5 @@
+# RC-1 init 幂等性验证 (镜像 itsm-backend:rc-v132-039b1d1e1, 空卷 PG17)
+run1: created 15:34:59Z, LOG_LEVEL=error, exit 0; 噪声 7 行(空库期索引/序列前置尝试,预期内)
+run2: restarted 15:35:59Z -> finished 15:36:03Z, exit 0, 新增日志 0 行(全部前置噪声消失)
+不变量(run2 后): tables=186 tenants=1 users=1 roles=20 schema_migrations=102 (无翻倍/重复种子)
+证据源: docker inspect itsm-v132-rc-init-1 + psql /tmp/inv.sql + docker logs

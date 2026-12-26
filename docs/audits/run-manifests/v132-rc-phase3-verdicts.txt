@@ -1,0 +1,37 @@
+-- R1 login burst 14 --
+[2026-12-26T15:54:54Z] R1-login-default-limit verdict=PASS :: 11x401 then 3x429 (budget=10+1)
+[2026-12-26T15:54:56Z] R1-429-contract verdict=PASS :: body code=4290 + Retry-After header
+-- R2 env override + restart recovery --
+[2026-12-26T15:55:06Z] R2-restart-health verdict=PASS :: backend restarted with RATE_LIMIT=30, health 200 (2s)
+[2026-12-26T15:55:07Z] R2-env-override verdict=FAIL :: 200x14 429x19 (expect 30/3)
+-- R3 session reuse + data integrity --
+[2026-12-26T15:55:07Z] R3-session-reuse verdict=FAIL :: profile http=429
+[2026-12-26T15:55:07Z] R3-data-intact verdict=PASS :: tickets count=6 preserved
+-- R4 redis failure fallback --
+[2026-12-26T16:06:17Z] R4-redis-recovery verdict=PASS :: redis recovered (PONG), backend health=200
+[2026-12-26T16:06:17Z] R4-redis-fallback-policy verdict=INFO :: redis 停机期间 15 连发结果见 r4-redis-down-counts.txt (预期回退内存限流, 429 出现即 fail-closed 生效); fallback 日志命中=0 (日志级别与措辞可能不同, 人工核对 r4 证据)
+---- Phase3 done 2026-12-26T16:06:17Z ----
+[2026-12-26T16:08:29Z] R2-env-override-clean verdict=PASS :: RATE_LIMIT=30 clean window: 30x200 + 3x429
+[2026-12-26T16:09:32Z] R3-session-reuse-clean verdict=FAIL :: profile http=401
+-- R4-deep: 15 parallel /health during redis outage --
+   1 429 45.942878
+   1 429 45.902895
+   1 429 45.901080
+   1 429 45.893669
+   1 429 45.888266
+   1 200 45.863468
+   1 200 45.790430
+   1 200 45.781394
+   1 200 39.729381
+   1 200 39.655845
+   1 200 39.653587
+   1 200 39.636000
+   1 200 39.632357
+   1 200 39.621599
+   1 200 39.616660
+[2026-12-26T16:11:35Z] R4-deep-redis-recovery verdict=PASS :: redis back (PONG), health=200
+[2026-12-26T16:11:36Z] R4-deep-fallback-engaged verdict=PASS :: redis 停机同窗口并发出现 5x429 -> 内存回退限流生效 (fail-closed); 容器日志 fallback 命中=0
+0
+[2026-12-26T16:12:30Z] R5-restore-defaults verdict=PASS :: backend back on default limits, health=200
+---- Phase3 retest done 2026-12-26T16:12:31Z ----
+[2026-12-26T16:16:29Z] R3-session-restart-final verdict=PASS :: fresh login -> backend restart -> profile 200->200

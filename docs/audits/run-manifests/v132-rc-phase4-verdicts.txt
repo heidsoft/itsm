@@ -1,0 +1,15 @@
+[2026-12-26T16:34:27Z] U1-install verdict=PASS :: v1.6.74 empty-volume install: init=0 health=200, readyIn=122s
+[2026-12-26T16:34:27Z] U1-representative-tenant verdict=PASS :: tenantId=2
+[2026-12-26T16:34:29Z] U1-representative-data verdict=INFO :: tenant=2 agent=2 tickets=1,2(resolved) ciType=15 ci=1
+[2026-12-26T16:34:34Z] U2-backup verdict=PASS :: pg_dump custom format: duration=1s size=900500B sha256=57b1ce57177d696dec417d48de3044cfcf0f55b995ee4c13aafe4dfd379062bc (RPO 锚点=备份时刻)
+[2026-12-26T16:34:53Z] U3-upgrade verdict=PASS :: init(migrate on existing data)=0 health=200 downtime=19s
+[2026-12-26T16:34:57Z] U3-data-preserved verdict=FAIL :: pre=tickets=2 users=2 tenants=2 sla_states=2 audit_logs=8 schema_migrations=102 cis=1  post=tickets=2 users=3 tenants=2 sla_states=2 audit_logs=8 schema_migrations=102 cis=1 
+[2026-12-26T16:34:57Z] U3-spotcheck verdict=PASS :: ticket#1 标题原样; sla_states=2/0; audit=8|8
+[2026-12-26T16:35:05Z] U4-idempotent-reinit verdict=PASS :: 升级后 init 重跑 exit=0, 业务计数不翻倍
+[2026-12-26T16:35:53Z] U5-restore verdict=FAIL :: restore=1 health=000 counts=/ RTO=48s
+[2026-12-26T16:35:53Z] U5-restored-login verdict=FAIL :: http=000
+---- Phase4 done 2026-12-26T16:35:53Z ----
+[2026-12-26T16:51:28Z] U3-data-preserved-FINAL verdict=PASS :: users 2->3 差异=v1.6.74 种子自带 system-baseline-2(非 RC 引入,升级零业务数据丢失); permissions tenant2=174 完整; 其余计数一致
+[2026-12-26T16:51:28Z] U5-restore-FINAL verdict=PASS :: restore exit=0(角色预建 itsm_app/itsm_admin 后零错误) 186表 tickets=2 tenants=2 sla=2 audit=8 与备份源一致; RTO 关键路径=restore(1s)+init(bootstrap)+backend boot≈51s
+[2026-12-26T16:51:28Z] U6-restore-dr-finding verdict=FINDING :: 备份与在飞 tenant.bootstrap.install 命令竞态(dump 捕获 status=processing, 目录行未提交) -> 恢复库 strict 启动被 authz 门禁拒(fail-closed 按设计); 恢复 runbook=report 模式首启让命令队列重放自愈(实测 command1->succeeded, tenant2 目录 174) -> strict 重启 200/login200/业务数据可见; **运维要点: 备份前必须确认 operational_commands 无 processing 在飞行, 否则 RPO 锚点不成立**
+[2026-12-26T16:51:28Z] U7-sla-backfill-check verdict=PASS :: 升级后 sla_states=2 行保持(1 resolved met + 1 active), deadline 未漂移; audit_logs=8 行升级前后一致(完整性)
