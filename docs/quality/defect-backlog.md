@@ -1289,3 +1289,15 @@ fix(incident): keep business recovery confirmation retryable)
 - 复现于 a329cb185 基线及 #424 原分支。普通终态查询可读到并发写入前的状态。另在终止锁住实例后，完成任务先写任务再更新实例，与取消待办形成死锁，PG17 实报 40P01。
 - 事务级起流守卫锁定同租户业务行。完成任务及事务内置作业认领先锁同租户流程实例，再更新任务，等待后复核实例状态。正常完成与人工终止保持不同结果。
 - 详细锁矩阵、边界和反向验证见 [V10.5 验收记录](v105-workflow-consistency.md)。V10.4 报告曾标 QA-0422，台账该号归事件任务 #422。起流先提交再终结的五域清理、审批组合和重放验收仍 OPEN。
+
+## QA-0432 — 备份恢复演练把恢复失败降级为警告并报告虚假 PASSED（P0 恢复能力真实性，V12.0 · 基准 `origin/main@7d6aa3012`）
+
+- **状态**：FIXED（本轮 PR 待合并；未部署）。
+- **来源**：V12.0 专项 §19 指定优先核实「P0：备份恢复假成功」。基准 SHA `7d6aa3012` 即任务书给定的历史审查基线，说明该发现至今未被修复；台账中无同类条目（QA-0414 为 CMDB 类），`scripts/prod-restore-drill.sh` 与 `scripts/prod-backup.sh` 无活跃会话认领（`2026-12-12-restore-integrity-1` 账本已不存在，`2026-11-28-false-success-restore-4` 认领的是 `prod-post-deploy-verify.sh`）。
+- **严重程度**：P0（备份是交付底线能力；恢复演练报 PASSED 会让运维在备份已损坏、恢复已中断的情况下得到虚假安全感，直接影响「数据可恢复」这一商业交付门禁项）。
+- **影响范围**：`scripts/prod-restore-drill.sh`（恢复执行 + 断言 + PASS 判定）、`scripts/prod-backup.sh`（备份产物元数据）；新增 `scripts/prod-backup-lib.sh`（共享判定库）、`scripts/prod-restore-drill.test.sh`（判定层反向注入）、`scripts/prod-restore-drill.e2e.sh`（真实 PG 端到端反向注入）。
+- **根因（四处独立缺陷）**：①恢复错误被显式降级——`docker exec ... psql -f /tmp/drill.sql > /dev/null 2>&1 || log_warn "restore emitted errors..."`，且 psql 未启用 `ON_ERROR_STOP`（默认遇错继续执行剩余语句并最终返回 0），任何 SQL 错误都不影响最终判定；②断言死代码——`FAIL=0` 配合管道内 `exit 1`，`while` 在子 shell 中执行，`exit` 只退子 shell，外层 `FAIL` 恒为 0（源码注释显示作者已察觉该问题，但只补了 users/roles 二次断言）；③断言覆盖不足——`tickets`/`incidents`/`changes`/`problems` 查了行数却从不断言，恢复目标表为空照样 PASSED，且结构完整性（索引/约束/序列）与业务关联完整性（孤儿记录）完全不校验；④并发不安全——演练库名与临时 SQL 文件用秒级时间戳（`itsm_drill_<TS>` / `.drill_<TS>.sql`），同秒启动的两个演练互相撞库撞文件，结论不可信。产物侧无 Manifest（缺 Git SHA / 版本 / PG 版本 / Schema 版本 / 文件 SHA-256 / 关键表行数），恢复时无法判断「恢复的是不是期望的那个版本」。
+- **修复**：判定逻辑抽到 `scripts/prod-backup-lib.sh`（可注入执行器的纯判定函数，失败原因累积到全局数组，由调用方统一影响退出码，消除管道子 shell 死代码）；恢复改用 `psql -v ON_ERROR_STOP=1 -1`（首个错误即中止 + 单事务保证失败不留半恢复残留）；断言扩为「关键表存在性 + users/roles 非零基线 + 索引/约束/序列结构完整性 + 跨表孤儿记录为 0」四层，全部失败一律 `exit 1` 且禁止输出 PASSED；演练标识改为 PID+纳秒+随机串（并发安全）；`prod-backup.sh` 生成同名 `.manifest`（Git SHA / 产品版本 / PG 版本 / Schema 版本 / 备份时间 / 一致性快照说明 / 文件 SHA-256 / 字节数 / 关键业务表行数 / 关联完整性摘要），剪枝时同步删除 manifest。
+- **回归用例**：`scripts/prod-restore-drill.test.sh` 13 例（判定层确定性注入：表缺失 / 查询失败 / 空表 / 结构缺失 / 孤儿记录 / psql 非零退出 / 并发标识唯一性 / Manifest 字段完整性与 SHA-256 真实性，含「断言不是恒失败」的反向验证）；`scripts/prod-restore-drill.e2e.sh` 11 例（真实 PostgreSQL 17 容器：基线恢复成功 / 损坏备份 / 关键表缺失 / 非法 SQL / 恢复中途失败 / 无索引约束序列 / users-roles 为空 / 三个演练并发且临时库零残留）。
+- **验收证据**：判定层 13/13 PASS、端到端 11/11 PASS（真实 PG17 `pgvector/pgvector:pg17`，独立容器 `v12-restore-pg` + 独立库，16 张关键表 + 22 索引 + 28 约束 + 17 序列的真实 schema）；三路反向验证精确命中——摘掉 `ON_ERROR_STOP` → 含非法 SQL 的备份恢复变 EXIT=0 且输出 `RESTORE DRILL PASSED`（精确复现旧假成功）、中和全部断言 → 缺表备份同样变 EXIT=0 且 `tickets: (missing)` 被忽略（证明断言是判定唯一来源）、摘掉表存在性断言 → 仍 FAIL（多重防线生效）；修复版缺表场景给出可行动原因（`missing tables after restore: tickets` / `tables present in manifest but not queryable after restore:tickets`）而非静默退出。
+- **未闭合**：真实 prod 库（`itsm_prod` 全量业务数据）上的备份/恢复演练 NOT_RUN（本轮为隔离测试库，16 表简化 schema）；恢复后**启动独立应用实例**并执行登录/工单查询/流程查询/CMDB 查询与新增业务操作 NOT_RUN（任务书 §3 目标 6-7）；RTO/RPO 指标尚未在真实数据量下测量；`scripts/backup.sh`（旧版备份脚本）未纳入本轮改动范围；正式部署/发布 BLOCKED（无授权）。
