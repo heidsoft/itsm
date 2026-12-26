@@ -93,4 +93,28 @@ describe('CreateTicketPage 提交双击幂等守卫', () => {
     await userEvent.click(submit);
     await waitFor(() => expect(mockedCreate).toHaveBeenCalledTimes(2));
   });
+
+  it('必填校验失败后补填再提交应成功（校验失败分支必须复位守卫）', async () => {
+    mockedCreate.mockResolvedValueOnce({ id: 3 } as never);
+
+    renderPage();
+
+    const submit = screen.getByTestId('ticket-submit-button');
+    // 第一次提交：description 留空 → validateFields 抛 errorFields → 走校验失败分支。
+    await userEvent.type(screen.getByTestId('ticket-title-input'), 'VPN 无法连接');
+    await userEvent.click(submit);
+    await waitFor(() => expect(mockedCreate).not.toHaveBeenCalled());
+
+    // 用户补填漏掉的必填项后重试：守卫必须已复位，请求必须真正发出。
+    // 若校验失败分支忘记复位 submittingRef，这次点击会被闸门静默吞掉（P0：表单永久锁死）。
+    await userEvent.type(
+      screen.getByTestId('ticket-description-input'),
+      '上海办公室全员无法连接 VPN，影响远程办公，请尽快排查。',
+    );
+    await userEvent.click(submit);
+    await waitFor(
+      () => expect(mockedCreate).toHaveBeenCalledTimes(1),
+      { timeout: 3000 },
+    );
+  });
 });

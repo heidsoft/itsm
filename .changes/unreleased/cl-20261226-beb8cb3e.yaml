@@ -1,0 +1,10 @@
+kind: Fixed
+body: 工单创建表单校验失败后 submittingRef 未复位导致表单永久锁死：漏填必填项一次后补填再点击被静默吞掉（无请求、无提示，仅刷新可逃逸）；校验失败分支现正确复位守卫放行重试（QA-0437，V13.0 G2 验收发现）。
+time: 2026-12-26T18:34:51.332917+08:00
+custom:
+    Breaking: "false"
+    Domain: ticket
+    ID: cl-20261226-beb8cb3e
+    PR: "434"
+    QA: QA-0437
+    Upgrade: ""
