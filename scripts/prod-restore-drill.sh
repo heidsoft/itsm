@@ -135,7 +135,9 @@ ${out}"
 }
 
 # 4.1 关键表存在性（存在性失败 = 恢复断裂 = FAIL）
-CRITICAL_TABLES="users roles tenants permissions tickets incidents problems changes process_instances process_tasks sla_states operational_commands cmdb_configuration_items"
+# 关键表清单以**真实生产 schema** 为准（表名已在真实 prod 库上逐一核对：
+# configuration_items / ticket_ccs 均为复数形式，写错会让断言恒失败或漏检）。
+CRITICAL_TABLES="users roles tenants permissions tickets incidents problems changes process_instances process_tasks sla_states operational_commands configuration_items ci_types ci_relationships ticket_approvals approval_records"
 restore_assert_tables_exist "${CRITICAL_TABLES}" query_runner || true
 
 # 4.2 关键表行数（记录进 Manifest；users/roles 必须非零）
@@ -143,7 +145,7 @@ restore_assert_tables_exist "${CRITICAL_TABLES}" query_runner || true
 # 逐表独立查询而非一个大 UNION ALL：UNION ALL 里任一表缺失会让整条查询
 # 报错，导致**所有**表的行数都取不到（连存在的 users/roles 也一并丢失），
 # 报错信息还会淹没真实失败点。
-ROW_COUNT_TABLES="users roles tenants tickets incidents problems changes process_instances process_tasks sla_states operational_commands"
+ROW_COUNT_TABLES="users roles tenants tickets incidents problems changes process_instances process_tasks sla_states operational_commands configuration_items"
 ROW_COUNTS=""
 for tbl in ${ROW_COUNT_TABLES}; do
   # 查询失败（表不存在等）必须被容忍 —— 否则 set -e 会让脚本在第一张缺表处

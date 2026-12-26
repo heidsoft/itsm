@@ -230,7 +230,7 @@ restore_assert_referential_integrity() {
   local -a checks=(
     "orphan_ticket_approver|SELECT count(*) FROM ticket_approvals ta LEFT JOIN tickets t ON t.id=ta.ticket_id WHERE t.id IS NULL;"
     "orphan_process_task|SELECT count(*) FROM process_tasks pt LEFT JOIN process_instances pi ON pi.id=pt.process_instance_id WHERE pi.id IS NULL;"
-    "orphan_ticket_cc|SELECT count(*) FROM ticket_cc cc LEFT JOIN tickets t ON t.id=cc.ticket_id WHERE t.id IS NULL;"
+    "orphan_ticket_cc|SELECT count(*) FROM ticket_ccs cc LEFT JOIN tickets t ON t.id=cc.ticket_id WHERE t.id IS NULL;"
   )
   local entry name sql_part cnt
 

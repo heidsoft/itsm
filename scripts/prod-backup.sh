@@ -113,7 +113,8 @@ UNION ALL SELECT 'changes', count(*) FROM changes
 UNION ALL SELECT 'process_instances', count(*) FROM process_instances
 UNION ALL SELECT 'process_tasks', count(*) FROM process_tasks
 UNION ALL SELECT 'sla_states', count(*) FROM sla_states
-UNION ALL SELECT 'operational_commands', count(*) FROM operational_commands;")"
+UNION ALL SELECT 'operational_commands', count(*) FROM operational_commands
+UNION ALL SELECT 'configuration_items', count(*) FROM configuration_items;")"
 MANIFEST_INTEGRITY_SUMMARY="indexes=$(pg_query "SELECT count(*) FROM pg_indexes WHERE schemaname='public';")
 constraints=$(pg_query "SELECT count(*) FROM pg_constraint c JOIN pg_namespace n ON n.oid=c.connamespace WHERE n.nspname='public';")
 sequences=$(pg_query "SELECT count(*) FROM information_schema.sequences WHERE sequence_schema='public';")
