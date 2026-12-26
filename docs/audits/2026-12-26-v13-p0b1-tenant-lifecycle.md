@@ -114,6 +114,7 @@ ok  itsm-backend/internal/services  106.884s
 - `scripts/parallel/gate-at-head.sh`（Gate C.6 产品漂移守卫）→ `0 FAIL, 0 WARN, 0 WAIVED`
 - changelog 分片 `.changes/unreleased/cl-20261226-561c974c.yaml`（Fixed/workflow/QA-0447）→ `validate.js PASS`（101 分片全量校验）
 - ledger：`claude-v13-p0b-20261226` 认领 6 文件，`check --commit` PASS 后提交（无 --no-verify）
+- **CI 补课（PR #437 首轮 CI）**：`internal/layering` 读面护栏棘轮 `TestReadFaceEnrichmentScopeRatchet` FAIL——本簇向 `handlers/common/service.go` 插入 24 行登录校验，使 `GetUserTenants` 的 Get 调用自 :356 平移至 :380（指纹 `c69f27777…` 不变、代码未改）。处置：`internal/layering/testdata/user_enrichment_exceptions.tsv` 行位平移并在 reason 注明平移来源；本地复跑 `go test ./internal/layering/` → ok。教训：改共享 handler 文件后，本地回归必须包含 `internal/layering` 等行位敏感护栏包，已入记忆。
 
 ## 四、生产镜像运行时复验（八场景矩阵）
 
