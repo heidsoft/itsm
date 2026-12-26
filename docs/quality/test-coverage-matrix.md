@@ -415,3 +415,35 @@
 | 单元回归（主干树） | `go test ./handlers/ticket -run TestEscalate -v`：`ReopenRevivesSLA` / `ReopenHookFailureRollsBack` / `OnInProgressTicketKeepsSLA` + 既有 `RaisesPriority`(5 子例)/`KeepsUnknownPriority`/`RejectsCrossTenantTicket` | — | **6/6 PASS**；包全绿 2.741s；`go build ./...` + `go vet` exit 0 |
 
 - 红绿归因：同一 HTTP 流程与同一构造下，J5/J6 仅由镜像是否包含 PR #432 修复决定（base 红腿 verdict `2026-12-26T10:47:28Z`，main 绿腿 verdict `2026-12-26T10:48:15Z`），满足「先证明问题真实存在」与反向验证要求。
+
+## QA-0435 限流可配置化红绿与生产镜像验收（V13.1 G1 · 2026-12-26）
+
+> 基准 `origin/main@017ca93f1`，分支 `fix/v131-rate-limit-config`（修复提交 rebase 前为 `72c05a3554`，后为 `8ac699069`；两树后端代码零差异，差异仅 #436 质量文档）。镜像 `itsm-backend:v131qa0435-72c05a3554`（ID `74d746a4f10c`）。栈：PG17（pgvector）+ Redis7，空卷 `itsm-init` 迁移+seed；独立项目 `itsm-v131-rl`（55522/56522/18081/13082，与其他会话栈零交叉）。证据 `docs/audits/run-manifests/qa0435-*`（已入库）。
+
+### 单元层（middleware 包，真实 gin 路由 + 真实 ulule memory store）
+
+| 用例 | 判据 | 结果 |
+|:--|:--|:--:|
+| TestLoginRateLimiterEnvOverrideBudget | LOGIN_RATE_LIMIT=2 → 预算 3，第 4 发 429 | 修复前精确红（5×200，env 被忽略）→ 修复后 PASS |
+| TestRateLimitFromEnv | 10 子例：未设置/空白/合法/裁剪/非法/零/负/护栏边界 | PASS（非法一律显式报错） |
+| TestLoginRateLimiterPerIPIsolation | 双 IP 独立预算互不挤占 | PASS |
+| TestLoginRateLimiterRecoversAfterWindow | 秒级窗口注入，滑动后恢复 | PASS |
+| TestRedisFallbackMiddleware*（4 例） | 放行/明确拒绝/故障切内存严格回退/回退按 IP 独立 | PASS |
+| 回归 | middleware 全量套件、router 包、internal/layering、build/vet | 全绿 |
+
+### 生产镜像层（九场景 + 浏览器）
+
+| 场景 | 口径 | 结果 |
+|:--|:--|:--:|
+| S1 默认与历史一致 | 未注入 env：health 520 发 = 500×200+20×429；登录 12 发 = 11×401+1×429 | PASS |
+| S2 自定义生效 | RATE_LIMIT=100 → 100×200+10×429；LOGIN_RATE_LIMIT=3 → 4×401+1×429 | PASS |
+| S3 429 契约 | HTTP 429 + Retry-After 头 + retryAfterSeconds + code 4290 | PASS |
+| S4 窗口恢复 | 预算耗尽 → 窗口滑动（62s）→ 恢复 200 | PASS |
+| S5 非法配置明确失败 | RATE_LIMIT=abc → 容器 exit=1，日志含明确报错（fail-fast） | PASS |
+| S6 可信代理可配置 | TRUSTED_PROXIES=10.99.0.0/16 → 启动 cidrs 实测含追加网段 | PASS |
+| S7 多实例共享窗口 | 同 Redis 双实例分摊 120 发，合计放行=100（≤100±1） | PASS |
+| S8 资源采样 | burst 期间 CPU 0.55% / MEM 26.94MiB | PASS（采集完成） |
+| 浏览器黄金路径 | login.spec（chromium）：登录表单/空提交校验/成功登录跳转仪表盘/未认证重定向，真实 cookie+CSRF 经前端代理 | **8/8 PASS** |
+| E2E 会话复用 | harness storageState 复用未实现 | NOT_RUN（G1 跟进项，见台账） |
+
+> 首轮脚本记账缺陷（共享全局窗口未隔离、`--rm` 丢失退出容器日志、uniq 输出锚点不匹配）造成的中间 FAIL 已如实留档于 verdicts.jsonl，修正后复测全绿——修正的是验收脚本，不是产品代码。
