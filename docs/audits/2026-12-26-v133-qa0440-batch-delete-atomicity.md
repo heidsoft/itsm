@@ -1,7 +1,8 @@
 # V13.3 QA-0440 — 工单批量删除的全有或全无与结果真实性
 
-- 日期：2026-12-26（UTC 15:20–16:20 执行）
-- 分支 / 提交：`fix/v133-qa0440-batch-delete-atomic` @ `8b3ce151b`（已 rebase 到 `origin/main@039b1d1e1`）
+- 日期：2026-12-26（UTC 15:20 起，收尾 rebase 与双腿重跑至 17:0x）
+- 分支 / 提交：`fix/v133-qa0440-batch-delete-atomic` = 代码 `de2f2e0e8` + 本证据文档，rebase 到
+  `origin/main@55ba2bf78`（#438 合并提交）
 - 状态：**代码与证据已在本地提交，未推送、未建 PR、未合并、未部署**；人工验收待办
 - 缺陷：QA-0440（批量删除部分执行 + 结果失真）
 - 本轮唯一实施对象的选择依据见 §2
@@ -28,7 +29,13 @@
 - `origin/main` 开工时为 `039b1d1e1`（#439 合并提交），其中已含 **#437 QA-0447 租户生命周期**
   （合并提交 `56f56baa9`）。按任务书「PR 已合并不得重复建立修复分支」，本轮不再为 #437 建分支，
   只做 §3.1 的实测复核（§8）与 P0-B2 的独立证据（§9）。
-- **#438 G2 验收报告** 属另一会话产出，本轮未介入其门禁修复。
+- 收尾时 main 已推进到 `55ba2bf78`（#438 G2 验收报告）。本分支 rebase 后**全部验证重跑**：
+  三包单测（`qa0440-green-rebased2.log`）、全树构建（`qa0440-build-rebased2.log`，空输出、rc=0）、
+  两张镜像重建与红绿双腿仪表（§6/§7），结论与 rebase 前逐行一致。
+- **#438 G2 验收报告** 属另一会话产出，本轮未介入其门禁修复。但该报告（`origin/main` 上的
+  `docs/audits/2026-12-26-v13-g2-ticket-lifecycle-acceptance.md`）已独立登记 QA-0440 为 P1、
+  维持不升 P0 的理由，并要求「Ent Tx 贯穿 + PG 确定性屏障测试」与 `QA-0322` 断言翻转——
+  本分支的实现与之一致（修复 §4、断言翻转 §5、屏障用例 §6 的 Q9）。
 - `session-ledger.py status`（2026-12-26T16:20Z 复核）：
   `claude-v13-p0b-20261226` claims=0；`claude-v13-g2-spine` 仅认领 `scripts/build-images.sh`；
   本会话 `v133-qa0440-batch-atomic` claims=10。
@@ -71,7 +78,7 @@
 | 证据 | 内容 |
 |:--|:--|
 | `reports/v133/unit/qa0440-red.log` | 修复前 4 项失败：MissingID / CrossTenant / AlreadyDeleted / DuplicateID 的「零写入」断言 |
-| `reports/v133/unit/qa0440-green-rebased.log` | rebase 后 `handlers/ticket`、`repository/ticket`、`internal/layering` 全部 `ok` |
+| `reports/v133/unit/qa0440-green-rebased.log` / `qa0440-green-rebased2.log` | rebase 后 `repository/ticket`、`handlers/ticket`、`internal/layering` 全部 `ok`（第二次为最终 head） |
 | `reports/v133/unit/qa0440-http-contract.log` | 中间态：HTTP 契约测试抓到文案被吞（`"操作失败" does not contain "请求 2 条，实际删除 0 条"`），据此把路由从 `failTicketOperation` 改为 `RespondError` |
 | `reports/v133/unit/qa0440-restore-green.log` | 中和实验后按备份还原，三包再次 `ok` |
 
@@ -101,28 +108,32 @@ API 容器关闭自动迁移）。仪表 `reports/v133/flow_qa0440.py` 每项同
 探针轮询 `pg_locks` 观察到 `ExclusiveLock` 后才发请求；栅栏自身的落库效果单独断言
 （`Q9-barrier-effect` 双腿均 PASS，未观察到时脚本判 NOT_RUN 而不归因产品）。
 
-红腿（`reports/v133/red-flow.log`，`fails=7`）与绿腿（`green-flow.log`，`fails=0`）的逐场景
-数据库事实已列在 §1 表格。审计面度量：`audit_logs` 按 `path like '%batch-delete%'` 计数
-红 8→9、绿 8→9（每次请求含被拒请求各留一行），总行数红 58→62、绿 62→66。
+红腿（`reports/v133/red-flow.log`，`SUMMARY fails=7 not_run=[]`）与绿腿（`green-flow.log`，
+`fails=0 not_run=[]`）的逐场景数据库事实已列在 §1 表格；两腿均为 rebase 到 `55ba2bf78` 后重建镜像重跑，
+结论与 rebase 前一致。审计面度量：`audit_logs` 按 `path like '%batch-delete%'` 计数
+红 8→9、绿 8→9（每次请求含被拒请求各留一行），总行数红 60→64、绿 60→64（每腿从零重建同一份 seed）。
 
 ## 7 镜像来源证明
 
 | 腿 | tag | IMAGE_ID | label `itsm.git-sha` | 构建上下文工作树 | 构建 UTC | `BIN_SHA` | `M_ATOMIC_EN` | `M_CONFLICT_BASE` |
 |:--|:--|:--|:--|:--|:--|:--|:--|:--|
-| 红 | `itsm-backend:v133-red-039b1d1e1` | `sha256:423127a62fd5…66dae990` | `039b1d1e147f…` | `/private/tmp/itsm-v133-base`，dirty 0 | 15:40:52–15:41:01 | `31a35881532672fb0293f40073ab9ccd` | 0 | 1 |
-| 绿 | `itsm-backend:v133-green-8b3ce151b` | `sha256:47da5ce03489…4a294c6880` | `8b3ce151bb02…` | `.worktrees/v133-qa0440`，dirty 0 | 15:41:01–15:44:50 | `771fc2b38dd945d44591c7d9a3676f42` | 1 | 1 |
+| 红 | `itsm-backend:v133-red-55ba2bf78` | `sha256:0e01648b359a…d2737a74` | `55ba2bf78234…` | `/private/tmp/itsm-v133-base`，dirty 0 | 16:42:44–16:42:55 | `a2e7c13ab002d8cb7effb7ea995394c9` | 0 | 1 |
+| 绿 | `itsm-backend:v133-green-7b765e318` | `sha256:5c23ba60b301…a8098f054` | `7b765e318521…` | `.worktrees/v133-qa0440`，dirty 0 | 16:42:56–16:48:07 | `d36515924e9e28b9d2d1c088bde268c6` | 1 | 1 |
 
 标记取自容器内 `/app/main`，用 `LC_ALL=C grep -c -a`（`strings` 不输出中文会造成假 0）。
+本轮计数以 `docker run --rm --entrypoint sh <image>` 直接度量为准——`stack.sh` 在红腿曾输出
+`M_CONFLICT_BASE=`（空行），属容器内 exec 取数抖动，不改变结论，故记录为两次实测的差异。
 两点如实说明，避免误读：
 
-- 红镜像 `CREATED=15:27:47Z` 早于本次构建起点 `15:40:52Z`：BuildKit 全层命中缓存保留了旧时间戳。
+- 红镜像 `CREATED=16:33:28Z` 早于本次构建起点 `16:42:44Z`：BuildKit 全层命中缓存保留了旧时间戳。
   因此来源判定依据是 label + `BIN_SHA` + 标记计数，而非 tag 名或时间戳。
 - `M_ATOMIC_ZH`（中文注释串）双腿皆为 0：注释不进二进制。有效标记是英文错误串
   `begin batch delete tickets`（仅绿镜像为 1）。
 
 ## 8 #437 租户生命周期复核（任务书 §3.1 六项）
 
-脚本 `reports/v133/probe_tenant.py`，对红绿两镜像各跑一次，判定完全一致（本修复不影响租户域）。
+脚本 `reports/v133/probe_tenant.py`，对红绿两镜像各跑一次（rebase 后重跑为
+`red-tenant-final.log` / `green-tenant-final.log`），判定完全一致（本修复不影响租户域）。
 
 | 场景 | 实测 | 判定 |
 |:--|:--|:--|
@@ -140,13 +151,15 @@ API 容器关闭自动迁移）。仪表 `reports/v133/flow_qa0440.py` 每项同
 ## 9 P0-B2 并发一致性 — 确定性证据（未修复，移交）
 
 任务书 §4 要求用真实 PostgreSQL 与确定性事务栅栏证明 `internal/services/tenant_service.go` 的
-Check-Then-Act。证据（红腿 `red-tenant5.log`、绿腿 `green-tenant.log` 结论相同）：
+Check-Then-Act。证据（rebase 后重跑：红腿 `reports/v133/red-tenant-final.log`、
+绿腿 `green-tenant-final.log`，两腿 `SUMMARY fails=1` 且唯一失败即本项）：
 
-- 新租户 38（绿腿：10）仅有 `system-baseline-*` 账号，删除守卫只看真实用户。
+- 新租户 10（两腿相同，因每腿从零重建同一份 seed）仅有 `system-baseline-*` 账号，删除守卫只看真实用户。
 - 栅栏会话内 `pg_advisory_xact_lock(6140)` + `INSERT INTO users …`（真实用户
   `pbt8race…`，显式 `id` 因该列无 DB 默认值、由应用侧分配）后 `pg_sleep` 挂起未提交。
-- 观察到咨询锁后发 `DELETE /tenants/38` → **HTTP 200**，`tenants.status` 变为 `deleted`。
-- 栅栏提交后：`users` 中存在 `active=true` 的真实用户 `1061/pbt8race…/tenant=38`，
+- 观察到咨询锁后发 `DELETE /tenants/10` → **HTTP 200**，`tenants.status` 变为 `deleted`。
+- 栅栏提交后：`users` 中存在 `active=true` 的真实用户
+  （红 `1016/pbt8race1226170008/tenant=10/active=true`，绿 `1016/pbt8race1226170619/tenant=10/active=true`），
   即**已删除租户下遗留活跃用户**（孤儿）。
 
 因此 P0-B2 的竞争窗口在真实入口下可确定性赢得，`DeleteTenant` 仍为「查询计数 → 无条件 UPDATE」，
@@ -181,9 +194,15 @@ T8 也同理修正：首版 `insert_user_sql` 因未覆盖 `id/created_at/update
 第二次运行又因在语句内用 `max(id)+1` 与租户基线初始化抢号而 `duplicate key users_pkey`——
 两次都没有把失败归因给产品，改为脚本侧预算 `max(id)+1000` 并在写入失败时判 NOT_RUN。
 
+rebase 重跑时 T6 又暴露同类问题：红腿报 `DEFECT_REPRODUCED`（重新 active 后登录被拒），
+逐条日志显示实际返回 `4290 登录请求过于频繁`——是夹具自身触发的限流，不是租户状态判定。
+把 T6 两次登录改为「退避重试，仍限流即 NOT_RUN」后红绿双腿重跑，两侧均为
+`suspended DENIED / active OK`。仪表侧另一处改进：`M_CONFLICT_BASE` 改由
+`docker run --rm --entrypoint sh <image>` 直接度量，避免 `docker exec` 取到空值。
+
 ## 12 未执行与边界
 
-- 未推送、未建 PR、未合并、未部署、未打 tag；`8b3ce151b` 仅存在于本地 worktree。
+- 未推送、未建 PR、未合并、未部署、未打 tag；`de2f2e0e8` 与本文档提交仅存在于本地 worktree。
 - 前端无改动，故未跑 Jest / type-check / `lint:antd`。
 - 存量工单数据未做任何回填或修复（需人工审批）。
 - QA-0438 的绑定优先级收口需产品决策，本轮只交付根因校正叙述与守卫保留，未改绑定选择逻辑。
