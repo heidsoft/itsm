@@ -393,6 +393,9 @@ function CreateTicketPageContent() {
       if (e && typeof e === 'object' && 'errorFields' in e && Array.isArray(e.errorFields)) {
         const first = e.errorFields[0];
         if (first) form.scrollToField(first.name, { focus: true });
+        // 校验失败同样是可重试路径：必须放行重试，否则补填后点击被
+        // submittingRef 闸门永久吞掉（用户被锁死，无任何提示）。
+        submittingRef.current = false;
         return;
       }
       const errorObj = e as { message?: string; error?: { message?: string } };
