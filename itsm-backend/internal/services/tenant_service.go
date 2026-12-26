@@ -33,6 +33,38 @@ func NewTenantService(client *ent.Client, logger *zap.SugaredLogger) *TenantServ
 // 租户生命周期（如删除守卫）需要把它与真实用户区分开。
 const BaselineSystemAccountPrefix = "system-baseline-"
 
+// validateTenantStatusChange 是租户生命周期统一状态机（P0-B1，V13.1）。
+//
+// 契约（HTTP 语义）：
+//   - target == deleted → 409：经普通更新入口发起删除 = 走错门的删除请求，
+//     与「删除必须经 DELETE /tenants/:id（带仍有用户守卫+审计）」的资源状态冲突，
+//     与 DELETE 用户守卫同为 409。此前 UpdateTenant（PUT /tenants/:id）对 status
+//     无白名单，DTO binding 又允许 deleted，导致有真实用户的租户被普通 PUT
+//     直接软删除（守卫被绕过）。
+//   - target 为其它非法值 → 400：纯参数错误（HTTP 边界 binding 通常先拦，
+//     这里是 service 层纵深防御）。
+//   - current == deleted → 409：deleted 是终态，已删除租户禁止任何状态变更
+//     （普通 PUT 与专用 status 接口此前均可把 deleted 租户改回 active，非法恢复）。
+//
+// 返回 BusinessError，handler 经 FailWithErr/classifyError 透传状态码。
+func validateTenantStatusChange(current, target string) error {
+	if target == "deleted" {
+		return common.NewBusinessError(common.ConflictCode,
+			"删除租户请走 DELETE /tenants/:id（普通更新入口禁止直写 deleted）", target)
+	}
+	switch target {
+	case "active", "suspended", "expired":
+	default:
+		return common.NewBusinessError(common.ParamErrorCode,
+			fmt.Sprintf("无效的租户状态: %s（允许值: active/suspended/expired）", target), target)
+	}
+	if current == "deleted" {
+		return common.NewBusinessError(common.ConflictCode,
+			"租户已删除，禁止变更状态（终态不可恢复）", fmt.Sprintf("currentStatus=%s", current))
+	}
+	return nil
+}
+
 // CreateTenant 创建租户，并在同一事务中投递产品基线安装命令。
 // 命令入队失败必须回滚租户创建：否则会留下一个"存在但不可用"的租户
 // （无角色/权限/菜单），且没有可追踪的补装入口。
@@ -64,6 +96,12 @@ func (s *TenantService) CreateTenant(ctx context.Context, req *dto.CreateTenantR
 	}
 
 	// 创建租户
+	// P0-B1：创建即删除（status=deleted）必须拒绝——删除只能经 DeleteTenant
+	// 专用路径，否则绕过「仍有用户拒绝删除」守卫与审计语义（与更新入口同源收口）。
+	if defaultTenantStatus(req.Status) == "deleted" {
+		return nil, common.NewBusinessError(common.ParamErrorCode,
+			"租户不得以 deleted 状态创建；删除请通过 DELETE /tenants/:id 执行", req.Code)
+	}
 	tenantEntity, err := tx.Tenant.
 		Create().
 		SetName(req.Name).
@@ -140,16 +178,25 @@ func (s *TenantService) GetTenantByCode(ctx context.Context, code string) (*ent.
 }
 
 // UpdateTenantStatus 更新租户状态。
-// service 层第二道白名单：deleted 不允许经此接口设置——软删除必须走 DeleteTenant
-// （带「租户下还有用户拒绝删除」守卫），任意字符串直写会绕过删除防护。
+// P0-B1：白名单并入统一状态机 validateTenantStatusChange——目标值仅
+// active/suspended/expired（deleted 必须走 DeleteTenant 守卫路径），
+// 且 deleted 是终态，非 active 租户不得经此接口恢复。
 func (s *TenantService) UpdateTenantStatus(ctx context.Context, tenantID int, status string) error {
-	switch status {
-	case "active", "suspended", "expired":
-	default:
-		return fmt.Errorf("无效的租户状态: %s（允许值: active/suspended/expired）", status)
+	existing, err := s.client.Tenant.Query().
+		Where(tenant.ID(tenantID)).
+		First(ctx)
+	if err != nil {
+		if ent.IsNotFound(err) {
+			return fmt.Errorf("租户不存在: %d", tenantID)
+		}
+		s.logger.Errorf("检查租户失败: %v", err)
+		return fmt.Errorf("检查租户失败: %w", err)
+	}
+	if err := validateTenantStatusChange(existing.Status, status); err != nil {
+		return err
 	}
 
-	err := s.client.Tenant.
+	err = s.client.Tenant.
 		UpdateOneID(tenantID).
 		SetStatus(status).
 		SetUpdatedAt(time.Now()).
@@ -291,18 +338,29 @@ func (s *TenantService) GetTenant(ctx context.Context, tenantID int) (*ent.Tenan
 	return tenantEntity, nil
 }
 
-// UpdateTenant 更新租户
+// UpdateTenant 更新租户。
+// P0-B1：deleted 是终态，已删除租户的一切写操作拒绝；status 变更必须过
+// 统一状态机（目标白名单 + 终态守卫），堵住普通更新入口绕过专用删除守卫的路径。
 func (s *TenantService) UpdateTenant(ctx context.Context, tenantID int, req *dto.UpdateTenantRequest) (*ent.Tenant, error) {
-	// 检查租户是否存在
-	exists, err := s.client.Tenant.Query().
+	// 加载当前实体：状态机需要 current；NotFound 与读后写漂移都由租户谓词兜底。
+	tenantEntity, err := s.client.Tenant.Query().
 		Where(tenant.ID(tenantID)).
-		Exist(ctx)
+		First(ctx)
 	if err != nil {
+		if ent.IsNotFound(err) {
+			return nil, fmt.Errorf("租户不存在: %d", tenantID)
+		}
 		s.logger.Errorf("检查租户失败: %v", err)
 		return nil, fmt.Errorf("检查租户失败: %w", err)
 	}
-	if !exists {
-		return nil, fmt.Errorf("租户不存在: %d", tenantID)
+	if tenantEntity.Status == "deleted" {
+		return nil, common.NewBusinessError(common.ConflictCode,
+			"租户已删除，禁止修改", fmt.Sprintf("tenantId=%d", tenantID))
+	}
+	if req.Status != nil && *req.Status != "" {
+		if err := validateTenantStatusChange(tenantEntity.Status, *req.Status); err != nil {
+			return nil, err
+		}
 	}
 
 	// 构建更新操作
@@ -351,7 +409,7 @@ func (s *TenantService) UpdateTenant(ctx context.Context, tenantID int, req *dto
 		update = update.SetNillableOwnerContact(req.OwnerContact)
 	}
 
-	tenantEntity, err := update.Save(ctx)
+	tenantEntity, err = update.Save(ctx)
 	if err != nil {
 		s.logger.Errorf("更新租户失败: %v", err)
 		return nil, fmt.Errorf("更新租户失败: %w", err)
@@ -365,16 +423,20 @@ func (s *TenantService) UpdateTenant(ctx context.Context, tenantID int, req *dto
 // 安全约束：走软删除以保留审计痕迹，状态置为 deleted。下游数据由后台清理任务接管，
 // 业务要求 上层调用在执行前必须确保租户已处于无活跃用户的状态，否则拒绝。
 func (s *TenantService) DeleteTenant(ctx context.Context, tenantID int) error {
-	// 检查租户是否存在
-	exists, err := s.client.Tenant.Query().
+	// 加载当前实体：deleted 是终态，重复删除幂等拒绝（不再二次刷审计）。
+	tenantEntity, err := s.client.Tenant.Query().
 		Where(tenant.ID(tenantID)).
-		Exist(ctx)
+		First(ctx)
 	if err != nil {
+		if ent.IsNotFound(err) {
+			return common.NewBusinessError(common.NotFoundCode, "租户不存在或已被删除", fmt.Sprintf("tenantId=%d", tenantID))
+		}
 		s.logger.Errorf("检查租户失败: %v", err)
 		return fmt.Errorf("检查租户失败: %w", err)
 	}
-	if !exists {
-		return common.NewBusinessError(common.NotFoundCode, "租户不存在或已被删除", fmt.Sprintf("tenantId=%d", tenantID))
+	if tenantEntity.Status == "deleted" {
+		return common.NewBusinessError(common.ConflictCode,
+			"租户已删除，无需重复删除", fmt.Sprintf("tenantId=%d", tenantID))
 	}
 
 	// 检查租户下是否有真实用户。产品基线安装的 system-baseline-* 账号
