@@ -111,6 +111,8 @@ jobs:
       ITSM_ON_CALL_ACK_DSN: 'postgres://postgres:postgres@127.0.0.1:5432/itsm_init_test_on_call_ack?sslmode=disable'
       # QA-0386：域配置字段级来源解释 + 审批策略消费闭环（真实 PG）。
       ITSM_QA0386_CONFIG_DSN: 'postgres://postgres:postgres@127.0.0.1:5432/itsm_init_test_config_inherit?sslmode=disable'
+      # P0-B2（V13.3）：租户删除/恢复与开户的行锁并发一致性守卫（真实 PG）。
+      ITSM_TENANT_LIFECYCLE_PG_DSN: 'postgres://postgres:postgres@127.0.0.1:5432/itsm_init_test_tenant_lifecycle?sslmode=disable'
     steps:
       - name: Checkout
         uses: actions/checkout@v7
@@ -164,7 +166,8 @@ jobs:
             itsm_init_test_actor_username \
             itsm_init_test_bpmn_task_auth \
             itsm_init_test_on_call_ack \
-            itsm_init_test_config_inherit; do
+            itsm_init_test_config_inherit \
+            itsm_init_test_tenant_lifecycle; do
             docker exec pg-integration-guard-pg psql -U postgres -d postgres \
               -c "CREATE DATABASE ${db};" >/dev/null
             docker exec pg-integration-guard-pg psql -U postgres -d "${db}" -Atc "SELECT 1;" >/dev/null
@@ -197,7 +200,7 @@ jobs:
           go test ./handlers/learning/ -count=1 -timeout 10m -v \
             -run 'TestPGIntegration|TestTwoTenantWorkerActions_Postgres|TestTwoTenantApprovalActions_Postgres|TestTwoTenantReadsAndLists_Postgres'
           go test ./internal/services/ -count=1 -timeout 10m -v \
-            -run 'TestCITicketLinkTenantPostgres|TestTicketWorkflowResolve|TestTicketSuspensionPostgres|TestTicketSuspensionRestPostgres|TestTicketSuspensionRestPostgresConcurrent|TestTaskActorUsernameCollision_Postgres|TestTaskObjectAuth_TenantScope_Postgres'
+            -run 'TestCITicketLinkTenantPostgres|TestTicketWorkflowResolve|TestTicketSuspensionPostgres|TestTicketSuspensionRestPostgres|TestTicketSuspensionRestPostgresConcurrent|TestTaskActorUsernameCollision_Postgres|TestTaskObjectAuth_TenantScope_Postgres|TestTenantLifecycle.*Postgres'
           go test ./service/bpmn/ -count=1 -timeout 10m -v \
             -run 'TestPostgresBPMNSRCreateReplayIdempotent'
           # 值班确认回执（QA-0303）：四态状态机闭集 + 幂等唯一键 + 乐观锁 CAS +
