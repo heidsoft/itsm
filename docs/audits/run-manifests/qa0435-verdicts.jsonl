@@ -1,0 +1,20 @@
+{"scenario":"S1-login-default","verdict":"PASS","detail":"11x401+1x429","at":"2026-12-26T14:27:17Z"}
+{"scenario":"S1-global-default","verdict":"FAIL","detail":" 487 200   33 429 ","at":"2026-12-26T14:27:25Z"}
+{"scenario":"S5-invalid-config-fails","verdict":"FAIL","detail":"state=
+gone,日志未含预期报错","at":"2026-12-26T14:27:35Z"}
+{"scenario":"S6-trusted-proxies","verdict":"FAIL","detail":"启动日志未见追加网段(默认 500/min 与 S1 共享窗口可能 429,属预期,不影响判定)","at":"2026-12-26T14:27:47Z"}
+{"scenario":"S2-login-custom","verdict":"FAIL","detail":"   4 401    1 429 ","at":"2026-12-26T14:29:02Z"}
+{"scenario":"S2-global-custom","verdict":"FAIL","detail":"  95 200   15 429 ","at":"2026-12-26T14:29:03Z"}
+{"scenario":"S3-429-contract","verdict":"FAIL","detail":"契约字段缺失(登录窗口可能已滑过,检查 s3 日志)","at":"2026-12-26T14:29:03Z"}
+{"scenario":"S7-multi-instance","verdict":"PASS","detail":"合计放行=99(共享窗口 ≤100±1)","at":"2026-12-26T14:30:11Z"}
+{"scenario":"S4-recovery","verdict":"PASS","detail":"窗口滑过后恢复 200","at":"2026-12-26T14:31:14Z"}
+{"scenario":"S5-invalid-config-fails","verdict":"PASS","detail":"state=exited exit=1,启动日志含明确报错","at":"2026-12-26T14:33:19Z"}
+{"scenario":"S6-trusted-proxies","verdict":"FAIL","detail":"","at":"2026-12-26T14:33:46Z"}
+{"scenario":"S1-global-default","verdict":"PASS","detail":"500x200+20x429(预算=limit)","at":"2026-12-26T14:34:54Z"}
+{"scenario":"S1-login-default","verdict":"PASS","detail":"11x401+1x429(有效预算=limit+1)","at":"2026-12-26T14:35:57Z"}
+{"scenario":"S2-login-custom","verdict":"PASS","detail":"4x401+1x429(预算=3+1)","at":"2026-12-26T14:37:11Z"}
+{"scenario":"S3-429-contract","verdict":"PASS","detail":"HTTP 429 + Retry-After + retryAfterSeconds + code 4290","at":"2026-12-26T14:37:12Z"}
+{"scenario":"S2-global-custom","verdict":"PASS","detail":"100x200+10x429(预算=limit)","at":"2026-12-26T14:38:15Z"}
+{"scenario":"S7-multi-instance","verdict":"PASS","detail":"合计放行=100(共享窗口 ≤100±1)","at":"2026-12-26T14:40:25Z"}
+{"scenario":"S4-recovery","verdict":"PASS","detail":"窗口滑过后恢复 200","at":"2026-12-26T14:41:28Z"}
+{"scenario":"S6-trusted-proxies","verdict":"PASS","detail":"LOG_LEVEL=info 复核:cidrs=[127.0.0.1,::1,10/8,172.16/12,192.168/16,10.99.0.0/16],TRUSTED_PROXIES 追加生效;初测 FAIL 系 Info 日志仅写容器文件 sink 非证据缺陷","at":"2026-12-26T14:43:11Z"}

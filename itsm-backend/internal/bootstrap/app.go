@@ -1493,8 +1493,13 @@ func NewApplication() *Application {
 			redisRateLimiter = nil
 		} else {
 			sugar.Info("Redis connection established, using distributed rate limiter")
-			// 默认每分钟 500 次请求
-			redisRateLimiter = middleware.NewRedisRateLimiter(redisClient, 500, time.Minute)
+			// 每分钟每 IP 全局限流:默认 500(与历史一致),RATE_LIMIT 可调;
+			// 非法配置启动期直接失败(见 middleware.RateLimitFromEnv)。
+			globalRateLimit, err := middleware.RateLimitFromEnv(middleware.RateLimitEnv, middleware.DefaultGlobalRateLimitPerMinute)
+			if err != nil {
+				sugar.Fatalw("Invalid rate limit configuration, refusing to start", "error", err)
+			}
+			redisRateLimiter = middleware.NewRedisRateLimiter(redisClient, globalRateLimit, middleware.RateLimitWindow)
 			// 系统健康卡的缓存命中率数据源；未注入时接口返回 unconfigured 而不是 0%。
 			dashboardService.SetRedisClient(redisClient)
 		}

@@ -1,0 +1,2 @@
+2026-12-26T14:32:58.201Z	error	bootstrap/app.go:766	AI_SERVICE_TOKEN is not set: guidance sidecar is FAIL-CLOSED and will reject every triage call (401). Set AI_SERVICE_TOKEN on both itsm-backend and itsm-ai-service (dev override: AI_SERVICE_AUTH_MODE=disabled on the sidecar).	{"component": "guidance_client"}
+2026-12-26T14:32:58.290Z	fatal	./main.go:40	Invalid rate limit configuration, refusing to start	{"error": "RATE_LIMIT=\"abc\" 不是合法整数: strconv.Atoi: parsing \"abc\": invalid syntax"}

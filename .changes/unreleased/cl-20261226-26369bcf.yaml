@@ -1,0 +1,10 @@
+kind: Fixed
+body: 限流可配置化:全局(RATE_LIMIT,默认500/分钟/IP)与登录类端点(LOGIN_RATE_LIMIT,默认10/分钟/IP)支持环境变量配置,生产默认行为不变;非法配置启动期明确失败;Redis 故障回退为每实例 10/min 严格内存限流并提取为可测中间件。
+time: 2026-12-26T20:25:31.587297+08:00
+custom:
+    Breaking: "false"
+    Domain: platform
+    ID: cl-20261226-26369bcf
+    PR: TBD
+    QA: QA-0435
+    Upgrade: ""
