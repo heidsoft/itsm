@@ -331,34 +331,23 @@ func SetupRoutes(r *gin.Engine, config *RouterConfig) {
 	if config.RedisRateLimiter != nil {
 		// 使用 Redis 限流器（分布式环境）
 		config.Logger.Info("Using Redis-based distributed rate limiter")
-		// Redis 故障时使用更严格的本地限制（10/min），禁止故障放行。
-		fallbackLimiter := middleware.NewRateLimiter(10, time.Minute)
-		r.Use(func(limiter RateLimiterInterface) gin.HandlerFunc {
-			return func(c *gin.Context) {
-				clientIP := c.ClientIP()
-				allowed, err := limiter.Allow(c.Request.Context(), clientIP)
-				if err != nil {
-					config.Logger.Warnw("Redis rate limiter unavailable, using strict in-memory fallback", "error", err)
-					allowed = fallbackLimiter.Allow(clientIP)
-				}
-				if !allowed {
-					common.Fail(c, common.RateLimitCode, "请求过于频繁，请稍后再试")
-					c.Abort()
-					return
-				}
-				c.Next()
-			}
-		}(config.RedisRateLimiter))
+		// Redis 故障时使用更严格的本地限制，禁止故障放行（fail-closed）。
+		fallbackLimiter := middleware.NewRateLimiter(middleware.DefaultRedisFallbackRateLimitPerMinute, middleware.RateLimitWindow)
+		r.Use(middleware.RedisRateLimitMiddlewareWithFallback(
+			config.RedisRateLimiter,
+			fallbackLimiter,
+			config.Logger.Warnw,
+		))
 	} else {
 		// 使用内存限流器（单机环境）
 		config.Logger.Warn("Redis rate limiter not configured, using in-memory rate limiter (not suitable for distributed deployment)")
-		rateLimit := 500
-		if envLimit := os.Getenv("RATE_LIMIT"); envLimit != "" {
-			if parsed, err := strconv.Atoi(envLimit); err == nil && parsed > 0 {
-				rateLimit = parsed
-			}
+		rateLimit, err := middleware.RateLimitFromEnv(middleware.RateLimitEnv, middleware.DefaultGlobalRateLimitPerMinute)
+		if err != nil {
+			// 非法限流配置在启动期直接失败，禁止静默回落（fail-fast）。
+			config.Logger.Errorw("Invalid rate limit configuration, refusing to start", "error", err)
+			panic(err)
 		}
-		rateLimiter := middleware.NewRateLimiter(rateLimit, time.Minute)
+		rateLimiter := middleware.NewRateLimiter(rateLimit, middleware.RateLimitWindow)
 		r.Use(middleware.RateLimitMiddleware(rateLimiter))
 	}
 

@@ -187,6 +187,10 @@ services:
       # 服务配置
       - SERVER_ENV=production
       - SERVER_HOST=0.0.0.0
+      # 限流(QA-0435):次/分钟/IP,留空 = 产品默认(全局 500、登录 10)。
+      # 非法值会在启动期直接失败(fail-fast),不会静默回落。
+      - RATE_LIMIT=${RATE_LIMIT:-}
+      - LOGIN_RATE_LIMIT=${LOGIN_RATE_LIMIT:-}
       # Reported by GET /api/v1/version. Tied to the image tag so the API, the
       # running image and the release version cannot drift apart.
       - APP_VERSION=${VERSION:?VERSION must be set}

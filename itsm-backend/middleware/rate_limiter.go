@@ -11,15 +11,25 @@ import (
 )
 
 // LoginRateLimiter middleware for login endpoint
-// 10 attempts per minute per IP address using ulule/limiter v3
+// 默认 10 次/分钟/IP(经 LOGIN_RATE_LIMIT 环境变量可调,启动期读取)。
 //
-// 从 5/分钟提到 10/分钟（真实用户首次输错常试 2-3 次）。
-// 命中时返回 retry_after_seconds，前端可展示倒计时；同时设 Retry-After HTTP 头。
+// ulule 语义说明:本中间件先 Peek(只读)后 Get(自增),memory store 的
+// Reached 判据为 count > limit(见 drivers/store/common/context.go,
+// `reached = !(count <= limit)`)。因此第 k 次请求在第 k-1 > limit 时被拒,
+// **有效放行预算 = limit + 1**(默认配置实测 11 次/min/IP,第 12 次 429)。
+// 注释里的 limit 值是配置语义,不是精确放行数;历史行为保持不变。
+// 命中时返回 retry_after_seconds,前端可展示倒计时;同时设 Retry-After HTTP 头。
 func LoginRateLimiter() gin.HandlerFunc {
-	rate := limiter.Rate{
-		Limit:  10,              // 10 attempts（UAT 后从 5 提到 10）
-		Period: 1 * time.Minute, // per minute
-	}
+	return newLoginRateLimiterWithRate(limiter.Rate{
+		Limit:  int64(mustRateLimitFromEnv(LoginRateLimitEnv, DefaultLoginRateLimitPerMinute)),
+		Period: RateLimitWindow,
+	})
+}
+
+// newLoginRateLimiterWithRate 按给定速率构造登录限流中间件。
+// 独立成构造器是为了测试可注入秒级窗口,做确定性的预算与恢复断言,
+// 不必依赖整分钟的墙钟等待。
+func newLoginRateLimiterWithRate(rate limiter.Rate) gin.HandlerFunc {
 	store := memoryStore.NewStore()
 	limiterInstance := limiter.New(store, rate)
 
