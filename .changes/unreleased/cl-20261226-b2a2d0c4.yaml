@@ -1,0 +1,10 @@
+kind: Docs
+body: V13.0 G2 专项一(工单与服务台完整性)双账号全生命周期验收报告入库：12 环节 API 证据、10 项 charter 检查判定、QA-0437~0445 缺陷登记与根因定位；QA-0437 已随 PR #434 合并并完成主干镜像复验(CLOSED_VERIFIED)。
+time: 2026-12-26T22:15:26.394311+08:00
+custom:
+    Breaking: "false"
+    Domain: docs
+    ID: cl-20261226-b2a2d0c4
+    PR: TBD
+    QA: QA-0437
+    Upgrade: ""
