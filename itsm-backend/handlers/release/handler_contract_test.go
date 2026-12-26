@@ -415,3 +415,31 @@ func TestReleaseHandlers_BadJSON(t *testing.T) {
 	assert.Equal(t, http.StatusBadRequest, w.Code)
 	assert.False(t, called, "非法 JSON 不得进入 service")
 }
+
+func TestCreateReleaseNumberContract(t *testing.T) {
+	calls := 0
+	svc := okStub()
+	svc.createRelease = func(_ context.Context, req *dto.CreateReleaseRequest, actor, tenant int) (*dto.ReleaseResponse, error) {
+		calls++
+		require.Equal(t, "上线", req.Title)
+		require.Equal(t, 42, actor)
+		require.Equal(t, 10, tenant)
+		return &dto.ReleaseResponse{ID: 7, ReleaseNumber: "REL-20261226-000007"}, nil
+	}
+	router := releaseRouter(svc, withTenant(10, 42, "admin"))
+	for _, body := range []map[string]string{{"title": "上线"}, {"title": "上线", "releaseNumber": "legacy"}} {
+		w := doJSON(router, http.MethodPost, "/api/v1/releases", body)
+		require.Equal(t, http.StatusOK, w.Code, w.Body.String())
+		var resp struct {
+			Code int
+			Data map[string]any
+		}
+		require.NoError(t, json.Unmarshal(w.Body.Bytes(), &resp))
+		require.Zero(t, resp.Code)
+		require.Equal(t, "REL-20261226-000007", resp.Data["releaseNumber"])
+		require.NotContains(t, resp.Data, "release_number")
+	}
+	w := doJSON(router, http.MethodPost, "/api/v1/releases", map[string]string{"releaseNumber": "legacy"})
+	require.Equal(t, http.StatusBadRequest, w.Code)
+	require.Equal(t, 2, calls)
+}

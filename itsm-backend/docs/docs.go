@@ -27152,7 +27152,6 @@ const docTemplate = `{
         "dto.CreateReleaseRequest": {
             "type": "object",
             "required": [
-                "releaseNumber",
                 "title"
             ],
             "properties": {
@@ -27219,7 +27218,7 @@ const docTemplate = `{
                     "type": "string"
                 },
                 "releaseNumber": {
-                    "description": "发布编号",
+                    "description": "兼容旧客户端，实际编号由服务端生成",
                     "type": "string"
                 },
                 "requiresApproval": {

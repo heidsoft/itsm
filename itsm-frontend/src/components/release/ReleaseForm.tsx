@@ -30,7 +30,6 @@ import type { Dayjs } from 'dayjs';
 const { TextArea } = Input;
 
 interface ReleaseFormValues {
-  releaseNumber: string;
   title: string;
   description?: string;
   type?: Release['type'];
@@ -114,7 +113,6 @@ const ReleaseForm: React.FC = () => {
     setLoading(true);
     try {
       const data: ReleaseRequest = {
-        releaseNumber: values.releaseNumber,
         title: values.title,
         description: values.description,
         type: values.type,
@@ -192,13 +190,10 @@ const ReleaseForm: React.FC = () => {
 
         <Divider>基本信息</Divider>
 
-        <Form.Item
-          name="releaseNumber"
-          label="发布编号"
-          rules={[{ required: true, message: '请输入发布编号' }]}
-        >
+        <Form.Item label="发布编号">
           <Input
-            placeholder="例如: REL-20260222-001"
+            readOnly
+            value={isEdit ? detail?.releaseNumber ?? '' : '创建后由系统自动生成'}
             data-testid="release-number-input"
           />
         </Form.Item>

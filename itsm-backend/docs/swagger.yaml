@@ -2829,7 +2829,7 @@ definitions:
         description: 发布说明
         type: string
       releaseNumber:
-        description: 发布编号
+        description: 兼容旧客户端，实际编号由服务端生成
         type: string
       requiresApproval:
         description: 是否需要审批
@@ -2865,7 +2865,6 @@ definitions:
         description: 验证标准
         type: string
     required:
-    - releaseNumber
     - title
     type: object
   dto.CreateRoleRequest:
