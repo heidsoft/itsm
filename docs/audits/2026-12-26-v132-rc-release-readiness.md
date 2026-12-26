@@ -26,7 +26,7 @@
 | 3 | 稳定性: 默认限流契约(11×401+3×429+4290+Retry-After)、RATE_LIMIT=30 覆盖阳性对照(30×200+3×429)、会话跨重启、Redis 宕机并发 5×429=回退 fail-closed 实证、容器重启恢复 | PASS | `v132-rc-phase3-verdicts.txt`, `v132-rc-resource-peak-report.md`; QA-0435 归档证据沿用 |
 | 4 | v1.6.74→RC 升级(停机 19s, 数据零丢失, SLA/审计完整)+init 幂等+备份恢复(RTO≈51s)+DR 竞态发现与 runbook 实证 | PASS | `v132-rc-upgrade-restore-report.md`, `v132-rc-phase4-verdicts.txt` |
 | 5 | 真实浏览器 4 角色黄金路径(员工提单/服务台受理+解决/经理审批中心/租户管理员隔离), 会话隔离, 截图 6 张 | PASS | `v132-rc-business-golden-path-matrix.md`, `docs/audits/v132-rc-evidence/phase5/` |
-| 6 | 缺陷收敛: 开放 P0=0; 本轮未新增 P0/P1; P1×3 开放(2 在飞) | N/A(无 P0 可收敛) | §3 |
+| 6 | 缺陷收敛: 开放 P0=0; 本轮未新增 P0/P1; P1×3 开放(2 在飞) | N/A(开放 P0 计数=0, 无可收敛项) | §3 |
 | 7 | 证据归档: 本文件 + run-manifests 9 件 + 截图 6 张, 全部脱敏(无密码/Token/Cookie/客户数据) | 完成 | `docs/audits/run-manifests/v132-rc-*` |
 
 ## 2. 本轮新增事实
