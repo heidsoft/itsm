@@ -69,6 +69,12 @@
 - **证据**：`POST /tickets/batch-delete {ticketIds:[7,8,999]}` → API 409"操作失败"，**DB 中 7/8 已软删**（deleted_at 落库，未回滚）；响应无逐项结果；`handlers/ticket/service.go:482-494` 计数不匹配即抛 StateConflictError，单语句 UPDATE 已生效不存在回滚。
 - **charter 检查项 10 直接 FAIL**。调用方（前端/集成方）误判全败→重试语义混乱、审计失真。
 - **修复建议**：返回逐项结果 `{succeeded:[7,8], failed:[{id:999, reason:"not_found"}]}`；或改真事务全有全无（回滚 7/8）；透出具体错误文案。
+- **契约评审（2026-12-26 深夜补充，V13.2 执行约束）**：
+  - **现状契约确认：非原子**。单条 UPDATE 本身原子执行，但批次语义允许「部分命中谓词的行提交、其余跳过」并返回 409——与权限预检的「全有或全无」语义（任一无权限整体拒绝，`handlers/ticket/service.go:479` 附近）分裂：同一入口，校验阶段全有或全无、执行阶段部分提交。
+  - **P0 评审**：建议维持 **P1**、不升 P0。理由：①删除为软删（deleted_at 置空），可 SQL 恢复，无不可逆数据损坏；②非 admin 路径逐单 GetByID 天然零副作用，缺陷面仅 admin 快路径（`BatchDeleteWithCount` 直达）；③无越权（权限预检在先）；④重复提交幂等（谓词过滤已删行，不产生二次破坏）。但「409 假失败 + 数据已变」破坏操作可信性与重试语义，属数据完整性信号失真，P1 修复完成前不得关闭。
+  - **修复方向（采纳原子语义）**：权限校验 + 可删除性校验 + UPDATE 全部纳入同一 Ent Tx（Tx Client 贯穿 Service 与 Repository，禁止事务内外 Client 混用）；任一成员不满足谓词 → 整批回滚 + 409 并列出具体成员；并发 TOCTOU 用真实 PostgreSQL 确定性屏障测试验证（Read Committed 下 UPDATE 谓词重评估 + 计数兜底）。**不允许事务外预检替代原子性保证**。
+  - **QA-0322 断言调整记录（契约变更登记）**：`batch_delete_honesty_test.go` TestBatchDelete_RejectsSilentCrossTenantNoop 81-85 行断言「409 后本租户两张必须已被软删」——钉住的是 QA-0440 认定的缺陷行为本身（部分执行）。修复后将翻转为「409 后零副作用」。属业务契约变更（部分提交 → 全有或全无），变更原因：删除批次执行语义与同入口权限预检语义对齐 + 消除假失败；全部成功路径 200 的正向行为不变；非降低质量门禁。
+  - **RED 证据**：TestBatchDelete_ConflictReportDeletesNothing 修复前红——409 后 own1.DeletedAt 非空（假失败=真丢失），断言行 `batch_delete_honesty_test.go:137`。
 
 ### QA-0441（P2）— escalate 提升优先级后 SLA 定义/截止不重算
 - **证据**：ticket 2 high→urgent 后 `slaDefinitionId=2 (SLA-P1-高)`、deadlines 不变；urgent 应命中 P0（15/120min）。
