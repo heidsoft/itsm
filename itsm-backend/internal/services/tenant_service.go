@@ -5,6 +5,8 @@ import (
 	"fmt"
 	"time"
 
+	"entgo.io/ent/dialect"
+	entsql "entgo.io/ent/dialect/sql"
 	"itsm-backend/common"
 	"itsm-backend/common/tenantctx"
 	"itsm-backend/dto"
@@ -177,14 +179,46 @@ func (s *TenantService) GetTenantByCode(ctx context.Context, code string) (*ent.
 	return tenantEntity, nil
 }
 
+// lockTenantRowTx 在事务内以 SELECT ... FOR UPDATE 锁定租户行并加载当前实体。
+//
+// P0-B2 统一并发控制协议的串行化点：删除、状态变更、恢复与「守卫资源（用户）
+// 创建」都先取同一把租户行锁，再在锁内复检生命周期状态，最后在同一事务提交。
+// 行级锁等待在 pg_locks 里是 transactionid/tuple 锁——即删除守卫与终写之间的
+// 竞争窗口被锁跨度闭合，check-then-act 不再可能被并发插入穿透。
+//
+// SQLite（单元测试内存库）不支持 FOR UPDATE，与 process_guard.go 同款按
+// Dialect 门控：单测走普通读，真实 PG 守卫（tenant_lifecycle_concurrency_postgres_test.go）
+// 验证锁语义。
+func lockTenantRowTx(ctx context.Context, txClient *ent.Client, tenantID int) (*ent.Tenant, error) {
+	return txClient.Tenant.Query().
+		Where(tenant.ID(tenantID), func(sel *entsql.Selector) {
+			if sel.Dialect() == dialect.Postgres {
+				sel.ForUpdate()
+			}
+		}).
+		First(ctx)
+}
+
 // UpdateTenantStatus 更新租户状态。
 // P0-B1：白名单并入统一状态机 validateTenantStatusChange——目标值仅
 // active/suspended/expired（deleted 必须走 DeleteTenant 守卫路径），
 // 且 deleted 是终态，非 active 租户不得经此接口恢复。
+// P0-B2：事务 + 租户行锁 + 锁内复检——「First 快照合法 → 删除并发提交 →
+// 恢复覆盖复活」的窗口被锁跨度闭合。
 func (s *TenantService) UpdateTenantStatus(ctx context.Context, tenantID int, status string) error {
-	existing, err := s.client.Tenant.Query().
-		Where(tenant.ID(tenantID)).
-		First(ctx)
+	tx, err := s.client.Tx(ctx)
+	if err != nil {
+		s.logger.Errorf("开启租户状态变更事务失败: %v", err)
+		return fmt.Errorf("开启租户状态变更事务失败: %w", err)
+	}
+	committed := false
+	defer func() {
+		if !committed {
+			_ = tx.Rollback()
+		}
+	}()
+
+	existing, err := lockTenantRowTx(ctx, tx.Client(), tenantID)
 	if err != nil {
 		if ent.IsNotFound(err) {
 			return fmt.Errorf("租户不存在: %d", tenantID)
@@ -196,15 +230,20 @@ func (s *TenantService) UpdateTenantStatus(ctx context.Context, tenantID int, st
 		return err
 	}
 
-	err = s.client.Tenant.
+	if err := tx.Tenant.
 		UpdateOneID(tenantID).
 		SetStatus(status).
 		SetUpdatedAt(time.Now()).
-		Exec(ctx)
-	if err != nil {
+		Exec(ctx); err != nil {
 		s.logger.Errorf("更新租户状态失败: %v", err)
 		return fmt.Errorf("更新租户状态失败: %w", err)
 	}
+
+	if err := tx.Commit(); err != nil {
+		s.logger.Errorf("提交租户状态变更失败: %v", err)
+		return fmt.Errorf("提交租户状态变更失败: %w", err)
+	}
+	committed = true
 
 	s.logger.Infof("成功更新租户状态: %d -> %s", tenantID, status)
 	return nil
@@ -341,11 +380,23 @@ func (s *TenantService) GetTenant(ctx context.Context, tenantID int) (*ent.Tenan
 // UpdateTenant 更新租户。
 // P0-B1：deleted 是终态，已删除租户的一切写操作拒绝；status 变更必须过
 // 统一状态机（目标白名单 + 终态守卫），堵住普通更新入口绕过专用删除守卫的路径。
+// P0-B2：事务 + 租户行锁 + 锁内复检，与删除/恢复同协议（同一把锁、同一顺序）。
 func (s *TenantService) UpdateTenant(ctx context.Context, tenantID int, req *dto.UpdateTenantRequest) (*ent.Tenant, error) {
-	// 加载当前实体：状态机需要 current；NotFound 与读后写漂移都由租户谓词兜底。
-	tenantEntity, err := s.client.Tenant.Query().
-		Where(tenant.ID(tenantID)).
-		First(ctx)
+	tx, err := s.client.Tx(ctx)
+	if err != nil {
+		s.logger.Errorf("开启租户更新事务失败: %v", err)
+		return nil, fmt.Errorf("开启租户更新事务失败: %w", err)
+	}
+	committed := false
+	defer func() {
+		if !committed {
+			_ = tx.Rollback()
+		}
+	}()
+
+	// 加载并锁定当前实体：状态机需要 current；锁内复检消除 deleted 拒改守卫的
+	// check-then-act 窗口。
+	tenantEntity, err := lockTenantRowTx(ctx, tx.Client(), tenantID)
 	if err != nil {
 		if ent.IsNotFound(err) {
 			return nil, fmt.Errorf("租户不存在: %d", tenantID)
@@ -364,7 +415,7 @@ func (s *TenantService) UpdateTenant(ctx context.Context, tenantID int, req *dto
 	}
 
 	// 构建更新操作
-	update := s.client.Tenant.UpdateOneID(tenantID).SetUpdatedAt(time.Now())
+	update := tx.Client().Tenant.UpdateOneID(tenantID).SetUpdatedAt(time.Now())
 
 	if req.Name != nil && *req.Name != "" {
 		update = update.SetName(*req.Name)
@@ -415,6 +466,12 @@ func (s *TenantService) UpdateTenant(ctx context.Context, tenantID int, req *dto
 		return nil, fmt.Errorf("更新租户失败: %w", err)
 	}
 
+	if err := tx.Commit(); err != nil {
+		s.logger.Errorf("提交租户更新失败: %v", err)
+		return nil, fmt.Errorf("提交租户更新失败: %w", err)
+	}
+	committed = true
+
 	s.logger.Infof("成功更新租户: %d", tenantID)
 	return tenantEntity, nil
 }
@@ -423,10 +480,24 @@ func (s *TenantService) UpdateTenant(ctx context.Context, tenantID int, req *dto
 // 安全约束：走软删除以保留审计痕迹，状态置为 deleted。下游数据由后台清理任务接管，
 // 业务要求 上层调用在执行前必须确保租户已处于无活跃用户的状态，否则拒绝。
 func (s *TenantService) DeleteTenant(ctx context.Context, tenantID int) error {
-	// 加载当前实体：deleted 是终态，重复删除幂等拒绝（不再二次刷审计）。
-	tenantEntity, err := s.client.Tenant.Query().
-		Where(tenant.ID(tenantID)).
-		First(ctx)
+	// P0-B2：事务 + 租户行锁 + 锁内复检。此前「Count 用户守卫」与「SetStatus
+	// deleted」是两条独立自动提交语句，守卫通过后、终写之前并发提交的用户创建
+	// 会造成「带真实用户的已删除租户」（孤儿数据）。锁跨度闭合该窗口：并发开户
+	// 路径（UserService.createUser）在同一协议下先取同一把租户行锁。
+	tx, err := s.client.Tx(ctx)
+	if err != nil {
+		s.logger.Errorf("开启租户删除事务失败: %v", err)
+		return fmt.Errorf("开启租户删除事务失败: %w", err)
+	}
+	committed := false
+	defer func() {
+		if !committed {
+			_ = tx.Rollback()
+		}
+	}()
+
+	// 锁定并加载当前实体：deleted 是终态，重复删除幂等拒绝（不再二次刷审计）。
+	tenantEntity, err := lockTenantRowTx(ctx, tx.Client(), tenantID)
 	if err != nil {
 		if ent.IsNotFound(err) {
 			return common.NewBusinessError(common.NotFoundCode, "租户不存在或已被删除", fmt.Sprintf("tenantId=%d", tenantID))
@@ -439,10 +510,10 @@ func (s *TenantService) DeleteTenant(ctx context.Context, tenantID int) error {
 			"租户已删除，无需重复删除", fmt.Sprintf("tenantId=%d", tenantID))
 	}
 
-	// 检查租户下是否有真实用户。产品基线安装的 system-baseline-* 账号
+	// 检查租户下是否有真实用户（锁内复检）。产品基线安装的 system-baseline-* 账号
 	// 不可登录，只是模板行的审计归属，不应阻止租户删除（否则开通过基线的
 	// 租户永远删不掉）。
-	userCount, err := s.client.User.Query().
+	userCount, err := tx.Client().User.Query().
 		Where(
 			user.TenantIDEQ(tenantID),
 			user.Not(user.UsernameHasPrefix(BaselineSystemAccountPrefix)),
@@ -458,14 +529,19 @@ func (s *TenantService) DeleteTenant(ctx context.Context, tenantID int) error {
 		return common.NewBusinessError(common.ConflictCode, "租户下还有用户，无法删除", fmt.Sprintf("userCount=%d", userCount))
 	}
 
-	err = s.client.Tenant.UpdateOneID(tenantID).
+	if err := tx.Tenant.UpdateOneID(tenantID).
 		SetStatus("deleted").
 		SetUpdatedAt(time.Now()).
-		Exec(ctx)
-	if err != nil {
+		Exec(ctx); err != nil {
 		s.logger.Errorf("软删除租户失败: %v", err)
 		return fmt.Errorf("删除租户失败: %w", err)
 	}
+
+	if err := tx.Commit(); err != nil {
+		s.logger.Errorf("提交租户删除失败: %v", err)
+		return fmt.Errorf("删除租户失败: %w", err)
+	}
+	committed = true
 
 	s.logger.Infow(
 		"tenant soft-deleted",

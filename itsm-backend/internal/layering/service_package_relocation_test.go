@@ -262,7 +262,12 @@ func TestSPRGatesStayStrongAfterRelocation(t *testing.T) {
 	// escalate 落 records/时间单调/请求者姓名/未知操作者容忍/跨租户隔离，配套
 	// GetTicketActivity 读侧重写与 EscalateTicket 补写 record），零新增生产文件，
 	// 实测 388→389，基线与钉值同 commit 同步。
-	for _, needle := range []string{"service_go_files=0", "shared_services_go_files=389"} {
+	// 2026-12-27 QA-0448 P0-B2 租户生命周期并发守卫新增
+	// internal/services/tenant_lifecycle_concurrency_postgres_test.go（真实 PG 6 例：
+	// 空租户删除控制组/删除vs并发开户 TOCTOU/删除vs并发恢复/重复删除控制组/
+	// 开户角色边失败整体回滚/非 active 租户拒开户；DSN=ITSM_TENANT_LIFECYCLE_PG_DSN），
+	// 零新增生产文件，实测 389→390，基线与钉值同 commit 同步。
+	for _, needle := range []string{"service_go_files=0", "shared_services_go_files=390"} {
 		if !strings.Contains(pb, needle) {
 			t.Errorf("C.6.4 基线缺少 %q（不得留旧上界或漏登记新目录）", needle)
 		}

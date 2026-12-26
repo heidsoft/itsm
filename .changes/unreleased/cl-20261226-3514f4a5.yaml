@@ -1,0 +1,10 @@
+kind: Fixed
+body: 租户删除/恢复与开户并发一致性：删除与状态变更事务化+租户行锁+锁内复检，开户纳入同一并发协议（非 active 租户拒绝开户、角色边失败整体回滚），杜绝带真实用户的已删除租户与已删租户复活（QA-0448，P0-B2）
+time: 2026-12-27T00:55:53.323693+08:00
+custom:
+    Breaking: "false"
+    Domain: workflow
+    ID: cl-20261226-3514f4a5
+    PR: TBD
+    QA: QA-0448
+    Upgrade: ""

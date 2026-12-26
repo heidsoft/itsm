@@ -95,9 +95,42 @@ func withCrossTenantProvisioningCtx(ctx context.Context, targetTenantID int) con
 }
 
 func (s *UserService) createUser(ctx context.Context, req *dto.CreateUserRequest, tenantID int) (*ent.User, error) {
+	// P0-B2 统一并发控制协议（与 TenantService.DeleteTenant 同一把租户行锁、
+	// 同一锁顺序「先租户后用户」）：事务 + FOR UPDATE + 锁内复检。
+	//   - 复检 status==active：非 active 租户 fail-closed 拒绝开户（此前对
+	//     deleted/suspended 租户可直接插用户——守卫资源口径漏面）。
+	//   - 锁跨度闭合「删除守卫通过后、终写前并发开户」的 TOCTOU：开户必须等
+	//     删除事务提交（或删除被拒），任何交错下不会再出现「带真实用户的
+	//     已删除租户」。
+	//   - 全程同一 Tx Client：任何一步失败（含角色边）整体回滚，不再产生
+	//     「用户已落库但角色边缺失」的部分状态。
+	tx, err := s.client.Tx(ctx)
+	if err != nil {
+		return nil, fmt.Errorf("开启用户创建事务失败: %w", err)
+	}
+	committed := false
+	defer func() {
+		if !committed {
+			_ = tx.Rollback()
+		}
+	}()
+
+	tenantEntity, err := lockTenantRowTx(ctx, tx.Client(), tenantID)
+	if err != nil {
+		if ent.IsNotFound(err) {
+			return nil, common.NewBusinessError(common.ConflictCode,
+				"目标租户不存在，无法创建用户", fmt.Sprintf("tenantId=%d", tenantID))
+		}
+		return nil, fmt.Errorf("检查目标租户失败: %w", err)
+	}
+	if tenantEntity.Status != "active" {
+		return nil, common.NewBusinessError(common.ConflictCode,
+			"目标租户已删除、暂停或过期，禁止新增用户", fmt.Sprintf("tenantId=%d,status=%s", tenantID, tenantEntity.Status))
+	}
+
 	// 用户名按租户查重：唯一键是 (tenant_id, username)，每个租户都可以有自己的 admin。
 	// 邮箱仍按全局查重，因为找回密码只按 email 定位账号（handlers/auth/service.go）。
-	exists, err := s.client.User.Query().
+	exists, err := tx.Client().User.Query().
 		Where(user.UsernameEQ(req.Username), user.TenantIDEQ(tenantID)).
 		Exist(ctx)
 	if err != nil {
@@ -108,7 +141,7 @@ func (s *UserService) createUser(ctx context.Context, req *dto.CreateUserRequest
 	}
 
 	// 检查邮箱是否已存在
-	exists, err = s.client.User.Query().
+	exists, err = tx.Client().User.Query().
 		Where(user.EmailEQ(req.Email)).
 		Exist(ctx)
 	if err != nil {
@@ -132,7 +165,7 @@ func (s *UserService) createUser(ctx context.Context, req *dto.CreateUserRequest
 	}
 
 	// 创建用户
-	uc := s.client.User.Create().
+	uc := tx.Client().User.Create().
 		SetUsername(req.Username).
 		SetEmail(req.Email).
 		SetName(req.Name).
@@ -170,7 +203,7 @@ func (s *UserService) createUser(ctx context.Context, req *dto.CreateUserRequest
 	// 使按角色解析审批人/M2M 权限链路能命中新用户。
 	roleIDs := req.RoleIDs
 	if len(roleIDs) == 0 && primaryRole != "" {
-		if id, err := s.resolveRoleID(ctx, tenantID, primaryRole); err == nil {
+		if id, err := resolveRoleIDWithClient(ctx, tx.Client(), tenantID, primaryRole); err == nil {
 			roleIDs = []int{id}
 		} else {
 			// 主角色无对应 roles 表实体（如 legacy "security"），仅告警不阻断建用户。
@@ -179,18 +212,22 @@ func (s *UserService) createUser(ctx context.Context, req *dto.CreateUserRequest
 		}
 	}
 	if len(roleIDs) > 0 {
-		if err := s.SyncUserRoles(ctx, userEntity.ID, tenantID, roleIDs); err != nil {
+		if err := syncUserRolesWithClient(ctx, tx.Client(), userEntity.ID, tenantID, roleIDs); err != nil {
 			return nil, fmt.Errorf("写入用户角色边失败: %w", err)
 		}
 	}
+
+	if err := tx.Commit(); err != nil {
+		return nil, fmt.Errorf("提交用户创建事务失败: %w", err)
+	}
+	committed = true
 
 	s.logger.Infof("用户创建成功: ID=%d, Username=%s", userEntity.ID, userEntity.Username)
 	return userEntity, nil
 }
 
-// resolveRoleID 按租户与 code 解析 roles 表实体 ID。
-func (s *UserService) resolveRoleID(ctx context.Context, tenantID int, code string) (int, error) {
-	r, err := s.client.Role.Query().
+func resolveRoleIDWithClient(ctx context.Context, client *ent.Client, tenantID int, code string) (int, error) {
+	r, err := client.Role.Query().
 		Where(entrole.CodeEQ(code), entrole.TenantIDEQ(tenantID)).
 		Only(ctx)
 	if err != nil {
@@ -201,12 +238,16 @@ func (s *UserService) resolveRoleID(ctx context.Context, tenantID int, code stri
 
 // SyncUserRoles 整体替换用户的 user_roles M2M 边（仅接受本租户内的角色 ID，防跨租户提权）。
 func (s *UserService) SyncUserRoles(ctx context.Context, userID, tenantID int, roleIDs []int) error {
+	return syncUserRolesWithClient(ctx, s.client, userID, tenantID, roleIDs)
+}
+
+func syncUserRolesWithClient(ctx context.Context, client *ent.Client, userID, tenantID int, roleIDs []int) error {
 	if len(roleIDs) == 0 {
-		_, err := s.client.User.UpdateOneID(userID).ClearRoles().Save(ctx)
+		_, err := client.User.UpdateOneID(userID).ClearRoles().Save(ctx)
 		return err
 	}
 	// 校验全部角色属于同一租户，避免恶意 roleIds 跨租户挂角色。
-	n, err := s.client.Role.Query().
+	n, err := client.Role.Query().
 		Where(entrole.IDIn(roleIDs...), entrole.TenantIDEQ(tenantID)).
 		Count(ctx)
 	if err != nil {
@@ -215,7 +256,7 @@ func (s *UserService) SyncUserRoles(ctx context.Context, userID, tenantID int, r
 	if n != len(roleIDs) {
 		return fmt.Errorf("存在不属于当前租户的角色: 期望 %d 个，匹配 %d 个", len(roleIDs), n)
 	}
-	_, err = s.client.User.UpdateOneID(userID).ClearRoles().AddRoleIDs(roleIDs...).Save(ctx)
+	_, err = client.User.UpdateOneID(userID).ClearRoles().AddRoleIDs(roleIDs...).Save(ctx)
 	return err
 }
 

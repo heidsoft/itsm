@@ -348,3 +348,4 @@ dump.rdb
 itsm-learning/runs/
 itsm-learning/.cache/
 itsm-learning/**/__pycache__/
+.build-manifest.txt
