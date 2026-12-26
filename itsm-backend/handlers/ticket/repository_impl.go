@@ -589,22 +589,56 @@ func escalatePriorityLadder(current string) string {
 	}
 }
 
-func (r *EntRepository) EscalateTicket(ctx context.Context, id int, reason string, tenantID int, escalatedBy int) (*Ticket, error) {
-	current, err := r.repo.GetByID(ctx, id, tenantID)
-	if err != nil {
-		return nil, err
-	}
+// escalateUpdateParams 是升级写库的唯一字段源：状态固定 in_progress（对已解决工单
+// 即隐式重开）、CAS 用刚读到的 version、优先级沿阶梯抬档。
+// 两条入口（普通升级 / 带钩子升级）共用，避免阶梯在仓储里出现第二份实现。
+func escalateUpdateParams(current *ticket.Ticket) *ticket.UpdateParams {
 	escalated := ticket.StatusInProgress
 	params := &ticket.UpdateParams{Status: &escalated, Version: current.Version}
 	if next := escalatePriorityLadder(string(current.Priority)); next != string(current.Priority) {
 		priority := ticket.Priority(next)
 		params.Priority = &priority
 	}
-	t, err := r.repo.Update(ctx, id, params, tenantID)
+	return params
+}
+
+func (r *EntRepository) EscalateTicket(ctx context.Context, id int, reason string, tenantID int, escalatedBy int) (*Ticket, error) {
+	current, err := r.repo.GetByID(ctx, id, tenantID)
+	if err != nil {
+		return nil, err
+	}
+	t, err := r.repo.Update(ctx, id, escalateUpdateParams(current), tenantID)
 	if err != nil {
 		return nil, err
 	}
 	return r.toDomain(t), nil
+}
+
+// EscalateTicketWithTxHook 与 EscalateTicket 写完全相同的字段，但把工单写入与
+// hook 收进同一个事务，供「升级即重开」时同事务复活 sla_states。
+// 底层仓储不支持事务钩子时返回 ErrTxCloserUnavailable，不静默降级成只改工单。
+func (r *EntRepository) EscalateTicketWithTxHook(
+	ctx context.Context, id int, reason string, tenantID int, escalatedBy int, hook TxTicketReopenHook,
+) (*Ticket, error) {
+	updater, ok := r.repo.(ticket.TransactionalUpdater)
+	if !ok {
+		return nil, ErrTxCloserUnavailable
+	}
+	current, err := r.repo.GetByID(ctx, id, tenantID)
+	if err != nil {
+		return nil, err
+	}
+	updated, err := updater.UpdateWithTxHook(ctx, id, escalateUpdateParams(current), tenantID,
+		func(tx *ent.Tx, t *ticket.Ticket) error {
+			if hook == nil {
+				return nil
+			}
+			return hook(ctx, tx, r.toDomain(t))
+		})
+	if err != nil {
+		return nil, err
+	}
+	return r.toDomain(updated), nil
 }
 
 func (r *EntRepository) UpdateSLADeadlines(ctx context.Context, id int, responseDeadline, resolutionDeadline *time.Time, slaDefinitionID *int, tenantID int) error {

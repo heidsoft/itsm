@@ -535,6 +535,22 @@ func (s *Service) EscalateTicket(ctx context.Context, ticketID int, reason strin
 	if !common.IsValidTicketStatusTransition(current.Status, "in_progress") {
 		return nil, lifecycleError(fmt.Errorf("%w: from '%s' to 'in_progress'", ErrTicketInvalidTransition, current.Status))
 	}
+	// 升级把状态写成 in_progress，仓储对该状态一律 ClearResolvedAt —— 对已解决工单
+	// 而言升级就是一次重开，必须与 PUT /tickets/:id/status、/tickets/workflow/reopen
+	// 同源：状态写入与 SLA 复活同事务。漏掉这道钩子会让 sla_states 停留在 met，
+	// 工单永久退出逾期扫描分母，且下一次解决被已-resolved 幂等早退吞掉。
+	if isTicketReopen(current.Status, "in_progress") {
+		escalator, supportsHook := s.repo.(TxTicketEscalater)
+		recorder, hasRecorder := s.slaMonitor.(TicketSLAReopenRecorder)
+		if supportsHook && hasRecorder {
+			return escalator.EscalateTicketWithTxHook(ctx, ticketID, reason, tenantID, escalatedBy,
+				func(ctx context.Context, tx *ent.Tx, _ *Ticket) error {
+					return recorder.ReopenTx(ctx, tx, tenantID, ticketID)
+				})
+		}
+		s.logger.Warnw("工单升级重开未回写 SLA：缺少事务升级记录器，sla_states 会停留在已收口状态",
+			"ticket_id", ticketID, "tenant_id", tenantID)
+	}
 	return s.repo.EscalateTicket(ctx, ticketID, reason, tenantID, escalatedBy)
 }
 
