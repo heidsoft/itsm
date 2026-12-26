@@ -1,0 +1,10 @@
+kind: Fixed
+body: 租户生命周期统一状态机：普通 PUT/专用 status 接口不得直写 deleted，deleted 终态禁止恢复与重复删除，创建即删除拒绝，非 active 租户禁止登录（QA-0447，P0-B1）
+time: 2026-12-26T19:24:57.934404+08:00
+custom:
+    Breaking: "false"
+    Domain: workflow
+    ID: cl-20261226-561c974c
+    PR: TBD
+    QA: QA-0447
+    Upgrade: ""

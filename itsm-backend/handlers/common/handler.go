@@ -100,6 +100,13 @@ func (h *Handler) Login(c *gin.Context) {
 			common.ParamError(c, "该用户名在多个租户下存在，请选择租户后登录")
 			return
 		}
+		// 非 active 租户（deleted/suspended/expired）的用户登录：403 + 可行动文案，
+		// 不得伪装成「用户名或密码错误」——那会让用户反复试密码（P0-B1 缺陷 C）。
+		if errors.Is(err, ErrLoginTenantInactive) {
+			h.svc.logger.Warnw("login rejected: tenant not active")
+			common.Forbidden(c, "所属租户已被暂停、过期或删除，禁止登录，请联系管理员")
+			return
+		}
 		// 数据库等基础设施故障必须返回 503，不能伪装成凭证错误：
 		// 否则真实宕机会被误判为撞库/输错密码，掩盖根因（QA-0360）。
 		// 原始错误只进服务端日志，响应仅给安全文案。

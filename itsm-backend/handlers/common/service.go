@@ -25,6 +25,13 @@ var ErrLoginTenantRequired = errors.New("login tenant is required")
 // 否则运维会把数据库宕机误判为撞库/输错密码，掩盖真实故障根因（QA-0360）。
 var ErrAuthInfrastructure = errors.New("authentication infrastructure unavailable")
 
+// ErrLoginTenantInactive 表示用户所属租户处于非 active 生命周期状态
+// （deleted/suspended/expired）。P0-B1 缺陷 C：登录此前不校验租户状态，
+// 已删除租户的用户可正常取得 token，凭证有效性与租户生命周期脱钩；
+// 业务 API 虽被 TenantMiddleware fail-closed，但不经租户中间件的端点
+// （如 /auth/me）仍可读。handler 据此返回 403 可行动文案。
+var ErrLoginTenantInactive = errors.New("login tenant is not active")
+
 type Service struct {
 	repo      Repository
 	jwtSecret string
@@ -144,6 +151,23 @@ func (s *Service) Login(ctx context.Context, username, password string, tenantID
 	if !u.Active {
 		middleware.RecordLoginAudit(ctx, s.client, 0, entUser.TenantID, username, "LOGIN_FAILED", "账户锁定")
 		return nil, fmt.Errorf("user account is inactive")
+	}
+
+	// P0-B1 缺陷 C：登录入口校验租户生命周期状态（fail-closed）。
+	// 非 active（deleted/suspended/expired）租户的用户一律拒绝签发 token：
+	// 与 TenantMiddleware 的运行时 fail-closed 组成完整防线，凭证签发
+	// 与租户生命周期不再脱钩。NotFound 与基础设施故障分口径（QA-0360 同源）。
+	entTenant, terr := s.client.Tenant.Query().Where(enttenant.ID(entUser.TenantID)).First(ctx)
+	if terr != nil {
+		if ent.IsNotFound(terr) {
+			middleware.RecordLoginAudit(ctx, s.client, 0, entUser.TenantID, username, "LOGIN_FAILED", "租户不存在")
+			return nil, fmt.Errorf("invalid credentials")
+		}
+		return nil, fmt.Errorf("%w: load tenant for lifecycle check: %v", ErrAuthInfrastructure, terr)
+	}
+	if entTenant.Status != "active" {
+		middleware.RecordLoginAudit(ctx, s.client, 0, entUser.TenantID, username, "LOGIN_FAILED", "租户状态:"+entTenant.Status)
+		return nil, fmt.Errorf("%w: tenant status %s", ErrLoginTenantInactive, entTenant.Status)
 	}
 
 	// 对于 MSP 用户，需要将 MSP 角色转换为 RBAC 角色
