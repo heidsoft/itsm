@@ -159,3 +159,37 @@
 **复验过程发现（流程观察项 O-6，QA-0436 同族）**：`scripts/build-images.sh` 从**当前工作区**构建——主树工作区被还原为无修复版本期间构建的 `main-qa0437-78662988` 前端镜像**tag 与内容不符**（首次复验死锁复现即此因）。已改从 clean worktree 重建镜像后复验通过。**建议**：镜像构建前强制 `git status --porcelain` 校验或改 CI 构建；该风险与本日 QA-0436（构建溯源不符）同根。
 
 **环境注记**：共享栈 itsm-v13-mainline 本轮被并行会话改作他用（p0a/p0b 数据）；其 backend 当前因租户 7/8/9 权限目录不完整被 authz 启动门禁拒绝（fail-closed 按设计工作），归占用会话处理。
+
+---
+
+## 9. QA-0439 主干生产镜像复验（2026-12-27 00:3x–01:0x，V13.2 G2 收敛轮）— **FAIL（3/9），不满足 CLOSED_VERIFIED**
+
+**环境**：主干 `55ba2bf78`（#440+#438 合并）；clean worktree `.worktrees/qa0439-image`（dirty=0）构建镜像 `main-qa0439-55ba2bf78`（backend ID `e335d1c00b3b` 271MB；frontend 命中构建缓存——frontend 源码自 QA-0437 轮未变，内容同源）；qa0437 隔离栈三容器（backend/worker/frontend）换镜像后 healthy，运行容器身份逐一核实为该 tag。复用前核实：旧镜像 `main-qa0437-78662988`（无 revision label）、tickets=2、workflow_records=0、账号 admin(1)/employee01(2)/agent01(3) 齐全；复验全部新建工单，不误用旧状态。
+
+**场景**：employee01 创建 TKT-202612-000004（id=3，high，类型 12）→ agent01 `POST /tickets/workflow/accept` → `POST /tickets/3/escalate`（high→urgent 生效）→ `POST /tickets/3/resolve` → employee01 `POST /tickets/3/close` → `POST /tickets/3/rating`（5 分，ratedBy=2 落库）；SQL 注入脏 record（operator_id=99999 的 escalate + 租户 B 用户 uid=4 的 comment，经 admin API 建租户 qa0439-b 与 agentb01）；并发 6 路 accept（admin×3+agent01×3）于第二工单 TKT-202612-000005（id=4）。
+
+### 9.1 九项判定
+
+| # | 验证点 | 判定 | 证据 |
+|---|---|---|---|
+| 1 | 真实动作入 history | **FAIL** | 真实 HTTP escalate 后 `/history` 无 escalate 条目、DB `ticket_workflow_records` 无 escalate record（仅有注入的测试 record）。根因见 9.2-① |
+| 2 | 操作者身份一致（DB=API=UI） | **FAIL** | created(uid=2 员工一号)/accept(uid=3 坐席一号)/assigned/first_response 三面一致 ✓；**resolved/closed 条目 uid=0、userName 空**→UI fallback 显示「系统」。根因见 9.2-② |
+| 3 | 脏操作者 ID 容忍 | PASS | operator_id=99999 条目：uid=99999、userName 空、接口不报错、不影响其余条目 |
+| 4 | 稳定排序 | PASS | 8 条目 createdAt 严格单调递减（含注入的 30/20 分钟前条目） |
+| 5 | 跨租户操作者不泄漏 | PASS | uid=4（租户 qa0439-b 的 agentb01）条目 userName 空——租户谓词生效，API 与 UI 双面确认不回显他租户姓名 |
+| 6 | 真实 record 与兜底合成可区分 | PASS | records 命中→富化（accept 坐席一号）；records 未覆盖→合成（created 申请人富化）；两条来源路径行为可辨 |
+| 7 | 并发受理防重 | PASS | 6 并发 accept 恰 1 个 200（admin 赢家 assignee=1），5 个 409（1×版本冲突 4090 + 4×状态门禁 4090）；落库 version 1→2、status=in_progress |
+| 8 | 浏览器与 DB/API 一致 | PASS | 员工视角 /tickets/3 历史 tab 8 条目与 API 响应、DB records 逐条一致（空名→「系统」fallback 行为三面一致） |
+| 9 | rated 操作者富化 | **FAIL** | DB `rated_at/rated_by/rating/rating_comment` 全部落库（rated_by=2），但 `/history` **无 rated 条目**。根因见 9.2-③ |
+
+### 9.2 三项 FAIL 根因（行号级）
+
+1. **escalate 补写改错层**：QA-0439 将 `WorkflowActionEscalate` record 写入加在 `internal/services/ticket_service.go EscalateTicket`（约 :1890），但 HTTP 主链路 `POST /tickets/:id/escalate` → `handlers/ticket/service.go:530 Service.EscalateTicket` → 普通场景 `s.repo.EscalateTicket`（:553 附近）直达 repo，**不经 internal/services 版本**（该函数仅重开场景经 `EscalateTicketWithTxHook` 走 repo 钩子，亦无 record 写入）。PR #440 的单测（internal/services harness）验证了函数本身，未覆盖 HTTP 链路。
+2. **resolved/closed 合成条目无操作者源**：`internal/services/ticket_service.go` GetTicketActivity 兜底合成段（约 :2113-2121）resolved/closed 条目仅写 action/details/ts，未写 userID/userName（QA-0439 修复声明「写侧 record 化留后续」——ResolveTicket/CloseTicket 至今不落 workflow_records，合成无源可用）。此为已知留待项，本轮复验按验收口径仍判 FAIL。
+3. **internal repo 领域映射漏 rated 字段**：`repository/ticket/repository_impl.go toDomainModel`（:1145-1230）映射了 ResolvedAt/ClosedAt 但**未映射 RatedAt/RatedBy/Rating/RatingComment**（`model.go:75-76` 字段已定义）；GetTicketActivity 依赖 `tkt.RatedAt` 判定合成 rated 条目（:2129-2140，富化逻辑本身完整），恒 nil→条目永不出现。
+
+### 9.3 判定与后续
+
+- **QA-0439 判定 FAIL**：G2 主目标（userName 全空→富化、排序乱序→稳定倒序）已达成并三面验证，但「动作全量入历史+操作者完整富化」未闭环，**不满足 CLOSED_VERIFIED**。
+- **修复路径（红前置→绿后置，下轮执行）**：①escalate record 写入下沉到 HTTP 实际链路（repo 层或 handlers 层事务钩子，与 EscalateTicketWithTxHook 同源）；②ResolveTicket/CloseTicket 落 `WorkflowActionResolve/WorkflowActionClose` records（QA-0366 同族收口）；③toDomainModel 补 4 个 rated 字段映射；每项配 RED 用例（HTTP 链路级，非 internal harness 级）。
+- **复验数据**：qa0437 栈内工单 3/4 与注入脏 record 保留作审计样本；测试账号密码已统一为 admin 同款（.env ADMIN_PASSWORD；`PUT /users/:id` 的 password 字段被忽略，改密须 SQL 复制 hash——登记为观察项）。
