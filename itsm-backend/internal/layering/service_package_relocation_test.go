@@ -257,7 +257,12 @@ func TestSPRGatesStayStrongAfterRelocation(t *testing.T) {
 	// 2026-12-11 任务对象级授权按请求租户 fail-closed 守卫新增
 	// internal/services/bpmn_task_object_auth_tenant_scope_test.go（sqlite + 真实 PG，
 	// DSN=ITSM_BPMN_TASK_AUTH_DSN），零新增生产文件，实测 387→388，基线与钉值同 commit 同步。
-	for _, needle := range []string{"service_go_files=0", "shared_services_go_files=388"} {
+	// 2026-12-26 QA-0439 工单历史操作者守卫新增
+	// internal/services/ticket_service_activity_test.go（sqlite 6 例：操作者归属/
+	// escalate 落 records/时间单调/请求者姓名/未知操作者容忍/跨租户隔离，配套
+	// GetTicketActivity 读侧重写与 EscalateTicket 补写 record），零新增生产文件，
+	// 实测 388→389，基线与钉值同 commit 同步。
+	for _, needle := range []string{"service_go_files=0", "shared_services_go_files=389"} {
 		if !strings.Contains(pb, needle) {
 			t.Errorf("C.6.4 基线缺少 %q（不得留旧上界或漏登记新目录）", needle)
 		}

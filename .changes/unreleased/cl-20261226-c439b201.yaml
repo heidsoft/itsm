@@ -1,0 +1,10 @@
+kind: Fixed
+body: 工单历史操作者失真修复（QA-0439）：读侧以 ticket_workflow_records 为第一事实源并富化真实操作者姓名（带租户谓词），created/assigned/first_response/rating 合成条目补齐操作者，assigned 时间改用受理记录时间修复历史乱序，escalate 动作落 workflow_records（激活死枚举 WorkflowActionEscalate），全表按时间稳定倒序。
+time: 2026-12-26T22:59:07.758842+08:00
+custom:
+    Breaking: "false"
+    Domain: ticket
+    ID: cl-20261226-c439b201
+    PR: TBD
+    QA: QA-0439
+    Upgrade: ""
