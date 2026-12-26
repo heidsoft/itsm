@@ -4,6 +4,7 @@ import (
 	"context"
 	"fmt"
 	"testing"
+	"time"
 
 	"itsm-backend/common"
 	"itsm-backend/dto"
@@ -559,4 +560,58 @@ func TestWorkflowStart_RemainingAggregateTerminalCommitDuringConsumption(t *test
 		processinstance.BusinessKeyEQ(fmt.Sprintf("release:%d", rel.ID)),
 	).CountX(ctx), "并发终结后不得补建 release 流程实例")
 	require.Zero(t, client.ProcessTask.Query().CountX(ctx), "不得产生遗留待办")
+}
+
+// TestWorkflowStart_TicketTypeBinding_ServiceRequestFlow (QA-0438)
+// ticket_types.workflow_definition_key 绑定 service_request_flow 的工单必须真实启动该流程:
+// 服务请求在本产品即工单域(tickets.type=service_request, 类型挂 ticket_types), 且
+// service_request_flow v2.1.0 无任何跨域变量写入(仅 ##WebService 占位 + 审批/执行用户任务)。
+// 现状: ticketProcessCategories 白名单缺 service_request → 域守卫把它当跨域流程回退
+// ticket_general_flow, 配置面与运行时双面误导(G2 现场 2026-12-26 在 RC 栈 HTTP 复现)。
+func TestWorkflowStart_TicketTypeBinding_ServiceRequestFlow(t *testing.T) {
+	client, ctx, tenantID, requesterID := newTicketRouteFixture(t)
+	deployTicketDefinitionWithCategory(t, client, ctx, tenantID, "service_request_flow", "service_request")
+
+	// 生产等价: PUT /ticket-types/:id {workflowDefinitionKey:"service_request_flow"}
+	seq := nextRouteTestSeq()
+	tt, err := client.TicketType.Create().
+		SetCode(fmt.Sprintf("svc_type_%d", seq)).
+		SetName("服务请求绑定类型").
+		SetDescription("QA-0438 类型绑定复现夹具").
+		SetIcon("User").
+		SetColor("#52c41a").
+		SetCustomFields(map[string]interface{}{}).
+		SetApprovalChain([]interface{}{}).
+		SetAssignmentRules([]interface{}{}).
+		SetNotificationConfig(map[string]interface{}{}).
+		SetPermissionConfig(map[string]interface{}{}).
+		SetCreatedBy(int64(requesterID)).
+		SetCreatedAt(time.Now()).
+		SetUpdatedAt(time.Now()).
+		SetWorkflowDefinitionKey("service_request_flow").
+		SetStatus("active").
+		SetTenantID(int64(tenantID)).
+		Save(ctx)
+	require.NoError(t, err)
+
+	tkt := createTicketForRouteTest(t, client, ctx, tenantID, requesterID, "medium")
+	tkt, err = client.Ticket.UpdateOneID(tkt.ID).SetTicketTypeID(tt.ID).Save(ctx)
+	require.NoError(t, err)
+
+	// 生产等价: 创建链已把类型绑定解析进 workflow.start payload(实测命令 69)。
+	payload := map[string]interface{}{
+		"businessType":          "ticket",
+		"businessId":            tkt.ID,
+		"workflowDefinitionKey": "service_request_flow",
+	}
+	cmd := createTicketRouteCommand(t, client, ctx, tkt.ID, tenantID, payload)
+
+	trigger := &fakeWorkflowTrigger{}
+	handler := NewWorkflowStartCommandHandler(client, trigger, NewProcessResolver(client, nil), zaptest.NewLogger(t).Sugar())
+	require.NoError(t, handler.Handle(ctx, cmd))
+
+	require.Len(t, trigger.reqs, 1)
+	assert.Equal(t, "service_request_flow", trigger.reqs[0].ProcessDefinitionKey,
+		"类型绑定的服务请求流程必须真实启动,不得被域守卫静默回退")
+	assert.Equal(t, tkt.ID, trigger.reqs[0].Variables["ticket_id"])
 }

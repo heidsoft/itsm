@@ -480,7 +480,11 @@ func (h *WorkflowStartCommandHandler) definitionAvailable(ctx context.Context, t
 
 // ticketProcessCategories 是能承载统一工单聚合的流程类别。工单与 incident/change/... 是
 // 独立领域：域流程的服务任务按各自域表的 ID 写库，工单聚合跑它们只会读到 0 并死信。
-var ticketProcessCategories = map[string]bool{"": true, "default": true, "ticket": true}
+// service_request 例外（QA-0438）：本产品的服务请求就是工单（tickets.type=service_request，
+// 类型挂 ticket_types 并可绑定 workflow_definition_key），service_request_flow v2.1.0
+// 不含任何跨域变量写入（仅 ##WebService 占位任务 + 审批/执行用户任务），在工单聚合上
+// 运行安全——放行以兑现「工单类型绑定流程」配置面的承诺，否则配置与运行时双面误导。
+var ticketProcessCategories = map[string]bool{"": true, "default": true, "ticket": true, "service_request": true}
 
 // definitionCategory 返回租户下该流程定义最新启用版本的类别；定义不存在时 found=false。
 func (h *WorkflowStartCommandHandler) definitionCategory(ctx context.Context, tenantID int, key string) (category string, found bool, err error) {
