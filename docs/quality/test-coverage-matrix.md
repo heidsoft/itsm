@@ -363,3 +363,11 @@
 ## QA-0430 六域起流及流程任务锁顺序
 
 必需 Test 作业执行 scripts/ci/v104-consistency.sh。六域各覆盖终结提交、终结回滚、起流先持锁后业务回滚。另以实际引擎验证终止先行和完成先行，要求失败方返回业务冲突，成功方保留正确实例和任务状态。所有 20 个子例均需观察 PostgreSQL 指定阻塞关系，缺项或 SKIP 即失败。[锁矩阵与证据](v105-workflow-consistency.md)
+
+## QA-0431 与 QA-0433 发布生命周期及编号
+
+| 入口 | 不变量 | 回归证据 |
+|---|---|---|
+| 取消、拒绝、专用回滚 | 收回活动工作，保留已完成决定，失租 Worker 不得推进 | [PostgreSQL A–L、CAS 与锁矩阵](v106-release-lifecycle.md)，[主干 Test](https://github.com/heidsoft/itsm/actions/runs/51871026255/job/160370934434) |
+| POST /api/v1/releases | 省略编号和旧请求均可创建，标题必填；响应返回服务端编号 | handlers/release 的 TestCreateReleaseNumberContract，internal/services 的 TestReleaseNumberIsIDDerivedAndUnique |
+| 创建、列表刷新、编辑 | 页面不发送编号，编号后缀匹配返回 ID，同一标题所在行及编辑页编号与响应一致 | itsm-frontend/tests/e2e/releases.spec.ts，使用隔离环境的管理员凭据 |

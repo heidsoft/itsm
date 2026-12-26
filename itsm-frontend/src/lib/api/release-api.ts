@@ -25,7 +25,8 @@ export type ReleaseEnvironment = 'dev' | 'staging' | 'production';
 
 // 发布请求接口
 export interface ReleaseRequest {
-  releaseNumber: string;
+  /** 兼容旧客户端，实际编号由服务端生成。 */
+  releaseNumber?: string;
   title: string;
   description?: string;
   type?: ReleaseType;

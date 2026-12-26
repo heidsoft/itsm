@@ -1304,3 +1304,11 @@ fix(incident): keep business recovery confirmation retryable)
 - **恢复后启动独立应用实例（任务书 §3 目标 6-7，已执行）**：用**真实生产镜像** `itsm-backend:r112base-7d6aa3012`（基准同 SHA）启动独立容器连恢复库 → `Up (healthy)`，`tenant_guard` 扫描 186 张表通过；`/api/v1/health` 200、`/api/v1/readyz` 200；**登录 200**（super_admin，`permissions:["*"]`）；工单查询 200（30 条）、流程实例查询 200（34 个，含 running/terminated 真实状态）、CMDB 查询 200（2 个 CI，真实路径是 `/configuration-items`，`/cmdb/configuration-items` 为不存在的臆想别名）；**新增业务操作成功**（POST /tickets → 200，工单 id=31 / TKT-202612-000028），DB 侧逐字核对落库，审计日志完整（user_action/create/tickets/200），**源生产库零污染**（同名工单 count=0）。
 - **本轮发现并修复的自身缺陷**：断言清单最初用了臆想表名 `cmdb_configuration_items` 与 `ticket_cc`（真实为 `configuration_items` / `ticket_ccs`，均复数形式）—— 在真实 prod 库上首次演练即被自身的存在性断言抓出（`missing tables after restore: cmdb_configuration_items`）。这是断言「宁可误报不可漏报」的直接体现；若当时用简化测试库则会静默通过。已按真实 prod schema 逐一核对 17 张关键表并同步修正测试夹具。
 - **未闭合**：RTO/RPO 在真实数据量下的测量（本次恢复耗时已记录但未做基线对比）；`scripts/backup.sh`（旧版备份脚本）未纳入本轮（本轮为隔离测试库，16 表简化 schema）；恢复后**启动独立应用实例**并执行登录/工单查询/流程查询/CMDB 查询与新增业务操作 NOT_RUN（任务书 §3 目标 6-7）；RTO/RPO 指标尚未在真实数据量下测量；`scripts/backup.sh`（旧版备份脚本）未纳入本轮改动范围；正式部署/发布 BLOCKED（无授权）。
+
+## QA-0431 — 发布终结后残留活动流程及待办（P0，OPEN，PR #429）
+
+主干 7d6aa3012 已包含同事务终结与 Worker 回写保护。PostgreSQL 15 项通过，隔离生产镜像 5 张单据在 Worker 重启后均为 0 活动任务、0 活动命令，每实例一条终止审计。专项浏览器拒绝、批准后回滚通过。L1 串行复跑通过，L2、L3 未通过，保留 OPEN。详见[锁矩阵和回归契约](v106-release-lifecycle.md)及 [PR 验收记录](https://github.com/heidsoft/itsm/pull/429)。
+
+## QA-0433 — 创建发布要求手填编号，落库时却被自动编号覆盖（P1，OPEN）
+
+在 7d6aa3012 的生产镜像上，只有标题的创建请求返回 HTTP 400、业务码 1001。手填编号则创建成功，但列表显示按发布 ID 生成的编号。创建表单与请求 DTO 误将兼容字段设为必填。保留既有事务内发号逻辑，表单改为只读，旧客户端仍可传入编号。按测试矩阵核对创建、刷新、编辑及旧客户端请求。既有号码无需迁移。

@@ -1717,10 +1717,12 @@ Content-Type: application/json
 {
   "title": "v1.1.0 发布",
   "description": "新功能发布",
-  "version": "1.1.0",
-  "plannedAt": "2024-01-20T00:00:00Z"
+  "type": "minor",
+  "plannedReleaseDate": "2026-12-30T00:00:00Z"
 }
 ```
+
+标题必填。创建时无需提交 `releaseNumber`。服务端在创建事务中按日期与发布 ID 自动生成编号，ID 部分至少六位。兼容旧客户端传入的编号，实际编号以响应的 `data.releaseNumber` 为准。列表、详情及编辑页均使用该编号，编辑时不可修改。
 
 ### 获取发布详情
 

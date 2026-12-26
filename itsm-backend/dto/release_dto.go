@@ -56,7 +56,7 @@ const (
 
 // CreateReleaseRequest 创建发布请求
 type CreateReleaseRequest struct {
-	ReleaseNumber      string     `json:"releaseNumber" binding:"required"`                             // 发布编号
+	ReleaseNumber      string     `json:"releaseNumber"`                                                // 兼容旧客户端，实际编号由服务端生成
 	Title              string     `json:"title" binding:"required"`                                     // 发布标题
 	Description        string     `json:"description"`                                                  // 发布描述
 	Type               string     `json:"type" binding:"omitempty,oneof=major minor patch hotfix"`      // 发布类型

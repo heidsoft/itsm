@@ -1,0 +1,10 @@
+kind: Fixed
+body: 创建发布时无需手填编号。系统自动生成编号，列表刷新和编辑时显示同一编号。旧客户端仍可携带编号，实际编号以创建响应为准。
+time: 2026-12-26T11:49:00+08:00
+custom:
+    Breaking: "false"
+    Domain: workflow
+    ID: cl-20261226-10604320
+    PR: TBD
+    QA: QA-0433
+    Upgrade: ""
