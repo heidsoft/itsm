@@ -610,16 +610,32 @@ func (r *EntRepository) List(ctx context.Context, tenantID int, filters *FilterP
 	return result, nil
 }
 
-// BatchDeleteWithCount 批量软删除工单，并返回真正被 UPDATE 命中的行数。
+// BatchDeleteWithCount 批量软删除工单，全有或全无（QA-0440）。
 //
-// UPDATE 带 TenantID / DeletedAtIsNil 谓词：越权 ID、不存在 ID、已软删 ID 都会被
-// 静默跳过。丢弃 Save 的 affected rows 会让上层把「一行未删」当成「全部删除成功」，
-// 因此这里把落库事实直接交给调用方，由调用方决定如何诚实反馈。
+// UPDATE 带 TenantID / DeletedAtIsNil 谓词会静默跳过越权、不存在、已软删和重复的 ID。
+// 修复前直接把这条语句的影响行数交给上层：上层据此报 409「整体失败」，可那部分合法行
+// 已经随语句提交 —— API 说失败、数据库删了一半，运维无从回退，客户端重试又会再删一批。
+// 现在把 UPDATE 放进事务，affected rows 与请求条数不符即回滚，让「拒绝」真的等于零写入。
+//
+// 不需要 SELECT FOR UPDATE：拒绝靠回滚保证零副作用，命中行的锁由 UPDATE 自己取得；
+// 并发对手先提交时谓词不再命中，affected rows 变小，同样落到回滚分支。
+// 返回值只会是 0（被拒绝）或 len(ids)（全部删除），调用方可直接据此判定。
 func (r *EntRepository) BatchDeleteWithCount(ctx context.Context, ids []int, tenantID int) (int, error) {
 	if len(ids) == 0 {
 		return 0, nil
 	}
-	n, err := r.Client().Ticket.Update().
+
+	tx, err := r.Client().Tx(ctx)
+	if err != nil {
+		return 0, fmt.Errorf("begin batch delete tickets: %w", err)
+	}
+	rb := func(cause string) {
+		if rbErr := tx.Rollback(); rbErr != nil {
+			r.logger.Errorf("rollback batch delete tickets (%s): %v", cause, rbErr)
+		}
+	}
+
+	n, err := tx.Client().Ticket.Update().
 		Where(
 			ticket.IDIn(ids...),
 			ticket.TenantID(tenantID),
@@ -628,12 +644,23 @@ func (r *EntRepository) BatchDeleteWithCount(ctx context.Context, ids []int, ten
 		SetDeletedAt(time.Now()).
 		Save(ctx)
 	if err != nil {
+		rb("save failed")
 		return 0, fmt.Errorf("batch delete tickets: %w", err)
+	}
+	if n != len(ids) {
+		rb("partial match")
+		return 0, nil
+	}
+	if err := tx.Commit(); err != nil {
+		return 0, fmt.Errorf("commit batch delete tickets: %w", err)
 	}
 	return n, nil
 }
 
 // BatchDelete 批量软删除工单（只关心错误、不关心影响行数的调用方）。
+//
+// 被 QA-0440 的全有或全无拒绝拦下时这里同样返回 nil —— 调用方拿不到行数，
+// 无法如实反馈。需要诚实结果的入口必须用 BatchDeleteWithCount。
 func (r *EntRepository) BatchDelete(ctx context.Context, ids []int, tenantID int) error {
 	_, err := r.BatchDeleteWithCount(ctx, ids, tenantID)
 	return err
