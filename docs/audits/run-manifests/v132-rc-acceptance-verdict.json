@@ -1,0 +1,39 @@
+{
+  "round": "V13.2 RC 候选版本收敛与生产交付验收",
+  "rc_baseline": "039b1d1e1 (images: itsm-backend/rc-v132-039b1d1e1 = sha256:8b85fd07f047, itsm-frontend/rc-v132-039b1d1e1 = sha256:5bd213d43538)",
+  "generated_at": "2026-12-27T00:55:00Z",
+  "release_gate": {
+    "p0_closed": true,
+    "no_blocking_p1": false,
+    "ci_green_on_main": true,
+    "golden_paths_pass": true,
+    "tenant_permission_gates_pass": true,
+    "fresh_install_pass": true,
+    "upgrade_pass": true,
+    "backup_restore_pass": true,
+    "stability_standards_met": true,
+    "evidence_same_sha_image": true
+  },
+  "verdict": "CONDITIONAL_READY",
+  "blockers": [
+    "QA-0438(P1): 工单类型 workflow_definition_key 死字段, 配置面与运行时流程选择脱节(双面误导), 无在飞修复",
+    "QA-0439(P1): 工单历史操作者失真+动作缺失+排序乱序 — 修复 PR #440 在飞(CI 中), 合并+复验后解除",
+    "QA-0440(P1): 批量删除部分执行报整体失败无逐项结果 — 他窗修复在飞"
+  ],
+  "next_priorities": [
+    "1. 合并 #440(QA-0439)与 QA-0440 在飞修复, 补 QA-0438 修复(process_resolver 读类型绑定或移除误导配置入口), 三项 P1 清零后 RC 复验升级 READY",
+    "2. 恢复演练 runbook 固化: 备份前确认 operational_commands 无 processing 在飞; 恢复后以 ITSM_AUTHZ_BOOTSTRAP_VALIDATION=report 首启让命令队列重放, 再切 strict(本轮已实证)",
+    "3. 呈现层一致性收敛: O-11 同工单双角色流程口径不一致 + O-12 版本常量滞后 + 在册文案退化族(QA-0366 家族)"
+  ],
+  "evidence_index": {
+    "manifest": "docs/audits/run-manifests/v132-rc-rc-release-manifest.json",
+    "phase2": "docs/audits/run-manifests/v132-rc-phase2-verdicts.txt",
+    "phase3": "docs/audits/run-manifests/v132-rc-phase3-verdicts.txt",
+    "phase4": "docs/audits/run-manifests/v132-rc-phase4-verdicts.txt",
+    "phase5": "docs/audits/run-manifests/v132-rc-phase5-verdicts.md",
+    "screenshots": "docs/audits/v132-rc-evidence/phase5/01-06*.png",
+    "idempotency": "docs/audits/run-manifests/v132-rc-init-idempotency-invariants.txt",
+    "resource": "docs/audits/run-manifests/v132-rc-resource-stats-steady.txt"
+  },
+  "sanitization": "全部证据不含密码/Token/Cookie/客户数据; 测试账号口令仅存于本地隔离 .env(chmod 600, 不入库)"
+}

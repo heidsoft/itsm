@@ -1,0 +1,39 @@
+[2026-12-26T15:52:08Z] S0-login-admin verdict=PASS :: seed admin
+[2026-12-26T15:52:09Z] S0-create-employee verdict=PASS :: id=8
+[2026-12-26T15:52:09Z] S0-create-agent verdict=PASS :: id=9
+[2026-12-26T15:52:09Z] S0-login-employee verdict=PASS :: role=end_user
+[2026-12-26T15:52:09Z] S0-login-agent verdict=PASS :: role=agent
+[2026-12-26T15:52:09Z] B1-create verdict=PASS :: ticketId=5
+[2026-12-26T15:52:10Z] B1-sla-bound verdict=PASS :: deadlines=2026-12-26T16:22:09.850688Z|2026-12-26T19:52:09.850688Z
+[2026-12-26T15:52:10Z] B1-accept verdict=PASS :: http=200
+[2026-12-26T15:52:10Z] B1-first-response verdict=PASS :: tickets.first_response_at=2026-12-26 15:52:10.11205+00
+[2026-12-26T15:52:10Z] O-7-slastate-firstresp-null verdict=OBSERVATION :: sla_states.first_response_at 未随接单镜像(tickets 已落戳); 设计口径待确认
+[2026-12-26T15:52:10Z] B1-resolve-sla-met verdict=PASS :: sla_states=met
+[2026-12-26T15:52:11Z] B1-reopen-sla-reactive verdict=PASS :: sla=active|null (QA-0434 regression guard)
+[2026-12-26T15:52:11Z] B1-close verdict=PASS :: status=closed
+[2026-12-26T15:52:11Z] B1-closed-reopen-409 verdict=PASS :: http=409 no side effect status=closed
+[2026-12-26T15:52:12Z] B2-create-probe verdict=PASS :: ticketId=6
+[2026-12-26T15:52:13Z] B2-enduser-accept-deny verdict=PASS :: http=403 status/version/records unchanged (new|1 -> new|1)
+[2026-12-26T15:52:13Z] B2-enduser-resolve-deny verdict=OBSERVATION :: http=409 state-machine block (RBAC ticket:update allowed for end_user?), body={"code":4090,"message":"当前工单状态不允许此操作"}, no side effect
+[2026-12-26T15:52:13Z] B3-create-tenant verdict=PASS :: tenantId=3
+[2026-12-26T15:52:13Z] B3-login-tenantb verdict=PASS :: uid=10 tenantId=3
+[2026-12-26T15:52:14Z] B3-cross-read-deny verdict=PASS :: http=404 no data leak
+[2026-12-26T15:52:14Z] B3-cross-list-isolated verdict=PASS :: tenantB list has no tenantA tickets
+[2026-12-26T15:52:14Z] B3-cross-write-deny-nosideeffect verdict=PASS :: http=404 state unchanged (closed|6)
+[2026-12-26T15:52:14Z] B4-suspend verdict=PASS :: http=200
+[2026-12-26T15:52:14Z] B4-login-failclosed verdict=PASS :: suspended login http=403 (fail-closed)
+[2026-12-26T15:52:15Z] B4-reactivate-login verdict=PASS :: login OK after reactivate
+[2026-12-26T15:52:15Z] B5-QA0439-history-operator verdict=OPEN :: still repro: 5 entries empty userName
+[2026-12-26T15:52:15Z] B5-QA0440-batch-partial verdict=OPEN :: still repro: http=409 but soft-deleted 1
+[2026-12-26T15:52:15Z] B6-ci-type-create verdict=PASS :: typeId=29
+[2026-12-26T15:52:16Z] B6-ci-create verdict=FAIL :: resp={"code":1001,"message":"请求参数错误"}
+400
+[2026-12-26T15:52:16Z] B6-ci-readback verdict=FAIL :: <a href="/api/v1/cmdb/cis">Moved Permanently</a>.
+
+
+301
+[2026-12-26T15:52:16Z] B7-ai-nokey verdict=PASS :: http=400 rejected without key, service alive (health=200)
+---- Phase2 done 2026-12-26T15:52:16Z ----
+[2026-12-26T15:53:00Z] B6-ci-create+readback verdict=PASS :: typeId=29 ciId=1 readback-consistent
+[2026-12-26T15:53:17Z] B8-cmdb-cross-tenant verdict=PASS :: http=404 no CI leak
+[2026-12-26T15:53:17Z] B8-workflow-state verdict=PASS :: bpmn PI-ticket_general_flow 真实实例,currentStatus=closed,availableActions=[] 终态收敛

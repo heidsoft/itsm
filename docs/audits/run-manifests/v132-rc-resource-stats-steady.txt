@@ -1,0 +1,4 @@
+itsm-v132-rc-backend-1 cpu=71.52% mem=30.48MiB / 6.765GiB net=1.83MB / 830kB block=2.21MB / 0B
+itsm-v132-rc-frontend-1 cpu=0.00% mem=148.8MiB / 6.765GiB net=9.75kB / 258kB block=414kB / 315kB
+itsm-v132-rc-pg-1 cpu=208.72% mem=64.15MiB / 6.765GiB net=20.4MB / 26.5MB block=5.22MB / 141MB
+itsm-v132-rc-redis-1 cpu=4.23% mem=4.539MiB / 6.765GiB net=88.9kB / 48kB block=561kB / 0B

@@ -1,0 +1,96 @@
+{
+  "rc_id": "RC-1",
+  "generated_at": "2026-12-26T15:38:30Z",
+  "round": "V13.2 RC 候选版本收敛与生产交付验收",
+  "baseline": {
+    "git_sha": "039b1d1e147f1ff0546616b17cf970cbbef8cb45",
+    "sha_short": "039b1d1e1",
+    "branch": "rc/v13.2-baseline (isolated worktree /private/tmp/itsm-v130-ratelimit)",
+    "main_history": [
+      "PR #433 (V13 章程) merged",
+      "PR #435 (P0-A QA-0446) merged",
+      "PR #436 (QA-0434 主干镜像验收) merged",
+      "PR #437 (P0-B1 QA-0447 租户生命周期) merged",
+      "PR #439 (QA-0435 限流可配置化) merged -> 039b1d1e1"
+    ],
+    "in_flight_docs_only": {
+      "pr": "#441",
+      "scope": "1 行 QA-0435 审计文档证据引用修正 (.log→.txt)",
+      "image_impact": "无(backend 镜像 final stage 仅含 docs/swagger.*, frontend 不含 backend docs)",
+      "sha": "ff95705ef"
+    }
+  },
+  "images": {
+    "backend": {
+      "tag": "itsm-backend:rc-v132-039b1d1e1",
+      "id": "sha256:8b85fd07f047faeb532e53666a16da252da8802f5b2344c36230b5f3bdabf2a1",
+      "created": "2026-12-26T15:27:47Z",
+      "size": "271MB",
+      "arch": "amd64",
+      "build": "scripts/build-images.sh rc-v132-039b1d1e1 \"\" backend (itsm-backend/Dockerfile.prod)",
+      "pushed": false,
+      "repo_digest": "本地构建未推送,无 RepoDigest"
+    },
+    "frontend": {
+      "tag": "itsm-frontend:rc-v132-039b1d1e1",
+      "id": "sha256:5bd213d435380f4266cb0bf9a49aef8e779dffac890f3bf18e8d13cfd36231ca",
+      "created": "2026-12-26T13:23:53Z",
+      "size": "365MB",
+      "arch": "amd64",
+      "build": "scripts/build-images.sh rc-v132-039b1d1e1 \"\" frontend; 全量缓存复用(内容与前次构建逐层一致)",
+      "cache_reuse_proof": "git diff 56f56baa9..039b1d1e1 -- itsm-frontend/ 为 0 行; 同镜像 ID 亦被 main-qa0437-78662988 / qa0447-final-56f56baa9 标签引用",
+      "pushed": false
+    }
+  },
+  "dependencies": {
+    "go": "1.26.12",
+    "node_runtime": "v22.24.0",
+    "next": "15.5.28",
+    "antd": "6.2.2",
+    "postgres": "pgvector/pgvector:pg17",
+    "redis": "redis:7-alpine"
+  },
+  "stack_rc1": {
+    "compose_project": "itsm-v132-rc",
+    "compose_file": "/private/tmp/itsm-v130-ratelimit/stack/rc-compose.yml",
+    "ports": { "postgres": "127.0.0.1:55523", "redis": "127.0.0.1:56523", "api": "127.0.0.1:18083", "frontend": "127.0.0.1:13083" },
+    "db_name": "itsm_v132rc",
+    "volume": "pg_v132rc (全新空卷)",
+    "init": {
+      "run1": "15:34:59Z exit 0, 7 行空库前置索引噪声(预期)",
+      "run2_idempotency": "15:35:59Z 重启执行 4s exit 0, 新增日志 0 行",
+      "invariants_after_run2": "tables=186 tenants=1 users=1 roles=20 schema_migrations=102",
+      "evidence": "reports/v132-rc/init-idempotency-invariants.txt, init-run1-full-sanitized.txt"
+    },
+    "health": {
+      "api": "GET /api/v1/health -> 200 {\"status\":\"ok\"}",
+      "frontend": "GET / -> 200; GET /login -> 200"
+    },
+    "login_smoke": {
+      "method": "GET /api/v1/csrf-token -> POST /api/v1/auth/login (Cookie+X-CSRF-Token 双提交)",
+      "result": "200 code=0 user=admin role=super_admin tenantId=1",
+      "cookies": ["access_token", "refresh_token", "csrf_token"]
+    }
+  },
+  "phase1_verdict": "PASS",
+  "main_advance_during_round": {
+    "pr": "#441",
+    "sha": "ea2f94607",
+    "scope": "docs-only(1 行 QA-0435 审计文档证据引用修正)",
+    "image_impact": "无(final stage 不含 docs/audits/)"
+  },
+  "phases": {
+    "phase1_install": "PASS — 空卷 init×2 幂等(186表/1租户/102迁移不变), health+登录冒烟",
+    "phase2_business": "PASS — 34 判定: B1 生命周期+SLA 复活全 PASS; B2/B3 越权与跨租户零副作用 PASS; B4 租户 suspend→fail-closed→恢复 PASS(#437 实证); B6 CMDB PASS; B7 AI 无 key 400 fail-closed PASS; QA-0439/0440 在 RC SHA 复现如实登记 OPEN; 观察项 O-7/O-8",
+    "phase3_stability": "PASS — 默认限流契约实测(11×401+3×429, 4290+Retry-After); RATE_LIMIT=30 干净窗口阳性对照(30×200+3×429); 会话跨重启(200→200); Redis 宕机并发 5×429=内存回退 fail-closed 实证(~40s 超时延迟观察项); 容器重启恢复+数据完好",
+    "phase4_upgrade_restore": "PASS — v1.6.74(官方 Latest, 干净 worktree 构建 7f791c465b11)→RC 停机 19s, 业务数据零丢失(sla_states/audit 完整); init 重跑幂等; 备份→干净恢复环境 restore exit 0 + RTO≈51s; **DR 发现: 备份与在飞 tenant.bootstrap.install 竞态→恢复库 strict 拒启(fail-closed), report 模式首启队列重放自愈→strict 重启 200; 运维要点=备份前确认 operational_commands 无 processing**",
+    "phase5_browser": "PASS — 4 角色真实浏览器黄金路径(员工提单 TKT-202612-000008/服务台 UI 受理+解决/经理审批中心真实渲染/租户管理员用户列表隔离), 截图 docs/audits/v132-rc-evidence/phase5/; 审批写路径引用 CI business-flows 规格; 观察项 O-11 双视角流程口径不一致/O-12 版本常量滞后",
+    "phase6_convergence": "N/A-OPEN-P0-COUNT=0 — P0 全部 CLOSED_VERIFIED(0437/0446/0447); 最大影响开放缺陷 QA-0438(P1,无在飞修复)/QA-0439(P1,PR #440 在飞)/QA-0440(P1,他窗在飞)"
+  },
+  "known_open_defects_on_rc": {
+    "P0": [],
+    "P1": ["QA-0438 类型→流程绑定死字段(无在飞修复)", "QA-0439 历史操作者失真(PR #440 在飞)", "QA-0440 批量删除部分执行报整体失败(他窗在飞)"],
+    "P2": ["QA-0441 escalate 不重算 SLA(需产品确认)", "QA-0442 pending 不联动 SLA 暂停(需产品确认)"],
+    "P3": ["QA-0443 /sla paused 无感知", "QA-0444 executionCount 恒 0", "QA-0445 WS 通知 403(功能降级非中断)"]
+  }
+}
