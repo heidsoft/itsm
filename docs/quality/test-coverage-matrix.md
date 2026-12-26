@@ -372,7 +372,7 @@
 | POST /api/v1/releases | 省略编号和旧请求均可创建，标题必填；响应返回服务端编号 | handlers/release 的 TestCreateReleaseNumberContract，internal/services 的 TestReleaseNumberIsIDDerivedAndUnique |
 | 创建、列表刷新、编辑 | 页面不发送编号，编号后缀匹配返回 ID，同一标题所在行及编辑页编号与响应一致 | itsm-frontend/tests/e2e/releases.spec.ts，使用隔离环境的管理员凭据 |
 
-## r112 执行记录（QA-0433 升级隐式重开不复活权威 SLA 计时）
+## r112 执行记录（QA-0434 升级隐式重开不复活权威 SLA 计时）
 
 > 隔离树 `.worktrees/r112-escalate-parity`，分支 `fix/v112-escalate-reopen-sla`，基线 `origin/main@7d6aa3012`，修复提交 `952082ecc`；零 schema / 迁移 / 路由 / 权限码 / API 契约 / 前端变更；表面棘轮 71/0/388/173 不变。[实测报告](../audits/2026-12-26-v10.4-r112-escalate-parity.md)
 

@@ -1313,7 +1313,9 @@ fix(incident): keep business recovery confirmation retryable)
 
 在 7d6aa3012 的生产镜像上，只有标题的创建请求返回 HTTP 400、业务码 1001。手填编号则创建成功，但列表显示按发布 ID 生成的编号。创建表单与请求 DTO 误将兼容字段设为必填。保留既有事务内发号逻辑，表单改为只读，旧客户端仍可传入编号。按测试矩阵核对创建、刷新、编辑及旧客户端请求。既有号码无需迁移。
 
-## QA-0433 — 升级把已解决工单隐式重开却不复活权威 SLA，工单永久退出逾期分母（P1，V11.0 · 基准 `origin/main@7d6aa3012`）
+## QA-0434 — 升级把已解决工单隐式重开却不复活权威 SLA，工单永久退出逾期分母（P1，V11.0 · 基准 `origin/main@7d6aa3012`）
+
+- **编号说明**：本项最初登记为 QA-0433，与同期开放 PR #431（创建发布自动发号）撞号，2026-12-26 按「先占先得」让号改为 QA-0434；提交 `c91d45785` 的信息仍写旧号，以本台账为准。
 
 - **严重程度**：P1（业务事实失真 + SLA 契约失效：不越权、不崩服务，但逾期看板、SLA 达成率与下一次解决的幂等判断全部基于错误的已收口状态，且没有任何告警）。
 - **影响范围**：`POST /api/v1/tickets/:id/escalate`（`handlers/ticket/service.go:530` → `handlers/ticket/repository_impl.go:605`）。升级固定写 `status=in_progress`，而仓储层 `repository/ticket/repository_impl.go:318` 对 `in_progress` 一律 `ClearResolvedAt().ClearClosedAt()`，因此对 `resolved` 工单而言**升级本身就是一次重开**；但只有 `PUT /tickets/:id`（`service.go:342`）、`PUT /tickets/:id/status`（`service.go:685`）与 `/tickets/workflow/reopen`（`internal/services/ticket_workflow_service.go:108/1282`）三条入口挂了 `TicketSLAReopenRecorder.ReopenTx`，升级入口漏了。
