@@ -54,7 +54,7 @@
 | 证据 | 位置 |
 |:--|:--|
 | verdicts(两轮全量) | `docs/audits/run-manifests/qa0435-verdicts.jsonl` |
-| S1-S8 原始输出 | `docs/audits/run-manifests/qa0435-s*.log/json/txt` |
+| S1-S8 原始输出 | `docs/audits/run-manifests/qa0435-s*.txt/json`(仓库零 .log 惯例,故以 .txt 入库) |
 | 单元与镜像审计 | 本文档 + `docs/quality/test-coverage-matrix.md` QA-0435 节 |
 | 临时目录留档 | `/private/tmp/itsm-v130-ratelimit/reports/v131-qa0435/`(pw trace 等) |
 
