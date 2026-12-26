@@ -398,3 +398,20 @@
 | 浏览器 E2E | — | **NOT_RUN**（本次为后端事务内钩子补齐，零前端与契约变更） |
 
 - 业务闭环载体：单元三例走真实 `POST /api/v1/tickets/:id/escalate` 路由入口与真实 ent 事务；持久化、并发、重启恢复与逾期分母四类事实全部落在真实 PostgreSQL 17 生产镜像上（非 Mock、非未接线 helper）。
+
+## QA-0434 合并后主干镜像验收（V13.0 G0 · 2026-12-26）
+
+> 基准 `origin/main@ee8ad9085`（PR #432 合并后）。真实生产镜像对照栈：PG17（pgvector）+ Redis7，空卷经 `itsm-init`（`ITSM_BOOTSTRAP_ONLY` + `ITSM_AUTO_MIGRATE` + `ITSM_AUTO_SEED`）迁移与基线 seed 后起服务；缺陷对照镜像 `itsm-backend:v130base-6732c0c12a`（修复前主干），主干镜像 `itsm-backend:v130main-ee8ad9085`。r112 节中「合并后主干镜像验收」一项由本节解除 BLOCKED（远程生产部署仍 BLOCKED，未获授权）。逐条流程与 SQL 证据见 `docs/audits/2026-12-26-v13-g0-qa0434-main-accept.md`，原始日志 `reports/v130-main-qa0434/`（隔离树 `/private/tmp/itsm-v130-ratelimit`）。
+
+| 判据 | 口径 | base（无修复） | main（修复） |
+|:--|:--|:--:|:--:|
+| J0 就绪 | `GET /readyz` 200 | PASS | PASS |
+| J1 管理员登录 | `POST /auth/login` → 200/code=0（HttpOnly cookie；CSRF 经 `/csrf-token` 配对） | PASS | PASS |
+| J2 建单 | `POST /tickets` → id=1 | PASS | PASS |
+| J3 解决收口（前置） | PG `sla_states` = `met` + `resolved_at` 有值（`aggregate_type='ticket'`） | PASS | PASS |
+| J4 升级 | `POST /:id/escalate` → 200，`tickets` = `in_progress|null` | PASS | PASS |
+| J5 权威复活 | PG `sla_states` = `active` + `resolved_at` 空 | **FAIL**（`met|有值`，缺陷复现） | **PASS**（`active|null`） |
+| J6 逾期分母（K18 口径：仅拨 `response_deadline`/`resolution_deadline` 到过去，不动产品写路径） | `GET /tickets/overdue` 含该单 | **FAIL**（缺单） | **PASS**（含单） |
+| 单元回归（主干树） | `go test ./handlers/ticket -run TestEscalate -v`：`ReopenRevivesSLA` / `ReopenHookFailureRollsBack` / `OnInProgressTicketKeepsSLA` + 既有 `RaisesPriority`(5 子例)/`KeepsUnknownPriority`/`RejectsCrossTenantTicket` | — | **6/6 PASS**；包全绿 2.741s；`go build ./...` + `go vet` exit 0 |
+
+- 红绿归因：同一 HTTP 流程与同一构造下，J5/J6 仅由镜像是否包含 PR #432 修复决定（base 红腿 verdict `2026-12-26T10:47:28Z`，main 绿腿 verdict `2026-12-26T10:48:15Z`），满足「先证明问题真实存在」与反向验证要求。
