@@ -1,0 +1,10 @@
+kind: Docs
+body: QA-0439 主干生产镜像复验报告入库（9 项 3 FAIL，不满足 CLOSED_VERIFIED）：PASS 六项（脏ID容忍/稳定排序/跨租户不泄漏/真实vs合成可辨/并发受理恰1赢家/浏览器-API-DB 三面一致）；FAIL 三项行号级根因——escalate record 补写改错层（HTTP 链路走 repo 直达不经 internal/services）、resolved/closed 合成条目无操作者源（ResolveTicket/CloseTicket 不落 records）、internal repo toDomainModel 漏映射 rated 四字段；附三项修复路径（红前置下轮执行）。
+time: 2026-12-27T00:54:54.016965+08:00
+custom:
+    Breaking: "false"
+    Domain: docs
+    ID: cl-20261227-9e0439f2
+    PR: TBD
+    QA: QA-0439
+    Upgrade: ""
