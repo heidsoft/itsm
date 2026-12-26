@@ -13,6 +13,10 @@ import (
 type ApprovalChainResolver interface {
 	ResolveApprovalPlan(ctx context.Context, tenantID int, entityType string, evalCtx dto.ApprovalEvalContext, approvals map[int][]int) (*dto.ApprovalChainEvaluation, error)
 	ShadowCompare(ctx context.Context, tenantID int, entityType string, evalCtx dto.ApprovalEvalContext, approvals map[int][]int, directPlan *dto.ApprovalChainEvaluation, directErr error) *dto.ShadowResult
+	// FindActiveChainByEntityType 区分「租户无激活链」与「解析基础设施异常」：
+	// 前者 (nil, nil) 允许回退存量默认三级；后者必须失败关闭，
+	// 不得借「解析失败回退默认链」绕过已配置审批（P0-A 规则一致性）。
+	FindActiveChainByEntityType(ctx context.Context, tenantID int, entityType string) (*ent.ApprovalChain, error)
 }
 
 // SRApprovalBridge 把服务请求生命周期动作推进到 BPMN 流程待办。
