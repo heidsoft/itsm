@@ -1,0 +1,10 @@
+kind: Fixed
+body: 服务请求取消原因持久化并在详情展示（QA-0458）
+time: 2026-12-27T17:32:06.573759+08:00
+custom:
+    Breaking: "false"
+    Domain: service_catalog
+    ID: cl-20261227-0ef5158d
+    PR: TBD
+    QA: QA-0458
+    Upgrade: ""

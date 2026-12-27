@@ -435,7 +435,7 @@ func (r *EntRepository) List(ctx context.Context, tenantID int, filters ListFilt
 	return results, total, nil
 }
 
-func (r *EntRepository) UpdateStatus(ctx context.Context, req *ServiceRequest, status string, actorID int) error {
+func (r *EntRepository) UpdateStatus(ctx context.Context, req *ServiceRequest, status string, actorID int, comment ...string) error {
 	update := r.client.ServiceRequest.UpdateOneID(req.ID).
 		Where(
 			servicerequest.TenantIDEQ(req.TenantID),
@@ -450,6 +450,17 @@ func (r *EntRepository) UpdateStatus(ctx context.Context, req *ServiceRequest, s
 		update.SetProcessorID(actorID).SetStartedAt(now)
 	case SRStatusDelivered:
 		update.SetCompletedAt(now)
+	case SRStatusCancelled:
+		if len(comment) > 0 {
+			if trimmed := strings.TrimSpace(comment[0]); trimmed != "" {
+				formData := make(map[string]any, len(req.FormData)+1)
+				for k, v := range req.FormData {
+					formData[k] = v
+				}
+				formData["cancelReason"] = trimmed
+				update.SetFormData(formData)
+			}
+		}
 	}
 	return update.Exec(ctx)
 }

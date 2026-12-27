@@ -92,3 +92,13 @@ describe('服务请求详情取消动作', () => {
     }
   );
 });
+
+it('已取消请求展示后端持久化的取消原因', async () => {
+  mockGetServiceRequest.mockResolvedValue({
+    ...detailWith('cancelled'),
+    formData: { cancelReason: '需求变更，推迟采购' },
+  });
+  renderPage();
+  expect(await screen.findByText('取消原因')).toBeInTheDocument();
+  expect(screen.getByText('需求变更，推迟采购')).toBeInTheDocument();
+});

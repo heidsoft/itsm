@@ -1392,6 +1392,8 @@ Authorization: Bearer <accessToken>
 
 `PUT /service-requests/{id}/status` 用请求体 `{"status":"provisioning"}` 或 `{"status":"delivered"}` 提交。接口校验写权限、操作人及合法迁移。越级交付返回 HTTP 409，重复提交当前状态不会重写办理时间或重复推进流程。确认前应核对服务请求编号及交付结果。
 
+取消请求（QA-0458）提交 `{"status":"cancelled","comment":"..."}`：`comment` 可选且不超过 500 个字符，超长返回 HTTP 400 / code 1001 且不改变请求状态。非空原因会保留原有表单字段并持久化到 `formData.cancelReason`，取消响应与后续 `GET /service-requests/{id}` 均返回该值。
+
 ### 交付任务失败恢复
 
 ```http

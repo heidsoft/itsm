@@ -38,6 +38,7 @@ interface ServiceRequestDetail {
   reason?: string;
   dataClassification?: string;
   costCenter?: string;
+  formData?: { cancelReason?: string } & Record<string, unknown>;
   catalog?: { name?: string; serviceType?: string };
   approvals?: ApprovalRecord[];
   /**
@@ -269,6 +270,13 @@ export default function MyRequestDetailPage() {
               {detail?.dataClassification || '-'}
             </Descriptions.Item>
             <Descriptions.Item label='成本中心'>{detail?.costCenter || '-'}</Descriptions.Item>
+            {detail?.status === 'cancelled' &&
+              typeof detail.formData?.cancelReason === 'string' &&
+              detail.formData.cancelReason.trim() !== '' && (
+              <Descriptions.Item label='取消原因' span={2}>
+                {detail.formData.cancelReason}
+              </Descriptions.Item>
+            )}
           </Descriptions>
 
           <Divider />

@@ -37,7 +37,8 @@ type CreateServiceRequestRequest struct {
 
 // UpdateServiceRequestStatusRequest 更新服务请求状态请求
 type UpdateServiceRequestStatusRequest struct {
-	Status string `json:"status" binding:"required"`
+	Status  string `json:"status" binding:"required"`
+	Comment string `json:"comment" binding:"omitempty,max=500"`
 }
 
 // UpdateServiceRequestRequest 更新服务请求请求
