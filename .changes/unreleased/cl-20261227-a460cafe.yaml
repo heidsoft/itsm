@@ -5,6 +5,6 @@ custom:
     Breaking: "false"
     Domain: service_catalog
     ID: cl-20261227-a460cafe
-    PR: TBD
+    PR: "#459"
     QA: QA-0460
     Upgrade: ""
