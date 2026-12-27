@@ -1,0 +1,10 @@
+kind: Fixed
+body: 服务请求列表、我的请求与审批待办在富化所属服务目录时改为按当前页去重后单次批量查询，消除按目录逐条查询的 N+1；租户过滤与查询失败降级行为保持不变，并增加批量查询计数回归。
+time: 2026-12-27T20:53:43.284985+08:00
+custom:
+    Breaking: "false"
+    Domain: service_catalog
+    ID: cl-20261227-60c8b5c8
+    PR: TBD
+    QA: QA-0460
+    Upgrade: ""
