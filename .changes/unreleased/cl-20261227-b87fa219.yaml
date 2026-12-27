@@ -1,0 +1,10 @@
+kind: Security
+body: SSO 回调在开户前复核租户状态和到期时间，身份绑定失败时回滚开户并拒绝登录。
+time: 2026-12-27T10:37:29.102854+08:00
+custom:
+    Breaking: "false"
+    Domain: security
+    ID: cl-20261227-b87fa219
+    PR: TBD
+    QA: N/A
+    Upgrade: ""

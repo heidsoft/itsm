@@ -20,6 +20,8 @@ import (
 	"itsm-backend/ent/user"
 	"itsm-backend/middleware"
 
+	"entgo.io/ent/dialect"
+	entsql "entgo.io/ent/dialect/sql"
 	"go.uber.org/zap"
 	"golang.org/x/crypto/bcrypt"
 )
@@ -170,14 +172,19 @@ func (s *SSOService) Callback(ctx context.Context, providerCode, code, state str
 		return nil, err
 	}
 
-	userEntity, provisioned, err := s.resolveUser(ctx, provider, identity)
+	// IdP 网络交互已结束。与租户删除共用租户行锁，开户与绑定一起提交。
+	tx, err := s.client.Tx(ctx)
 	if err != nil {
-		return nil, err
+		return nil, fmt.Errorf("开启登录事务失败")
 	}
-	if !userEntity.Active {
-		return nil, fmt.Errorf("账号已被停用，请联系管理员")
-	}
-	tenantEntity, err := s.client.Tenant.Get(ctx, userEntity.TenantID)
+	defer func() { _ = tx.Rollback() }()
+	scoped := *s
+	scoped.client = tx.Client()
+	tenantEntity, err := scoped.client.Tenant.Query().Where(tenant.ID(provider.TenantID), func(sel *entsql.Selector) {
+		if sel.Dialect() == dialect.Postgres {
+			sel.ForUpdate()
+		}
+	}).Only(ctx)
 	if err != nil {
 		return nil, fmt.Errorf("租户不存在")
 	}
@@ -188,6 +195,16 @@ func (s *SSOService) Callback(ctx context.Context, providerCode, code, state str
 		return nil, fmt.Errorf("租户已过期")
 	}
 
+	userEntity, provisioned, err := scoped.resolveUser(ctx, provider, identity)
+	if err != nil {
+		return nil, err
+	}
+	if !userEntity.Active {
+		return nil, fmt.Errorf("账号已被停用，请联系管理员")
+	}
+	if !tenantEntity.ExpiresAt.IsZero() && !time.Now().Before(tenantEntity.ExpiresAt) {
+		return nil, fmt.Errorf("租户已过期")
+	}
 	accessToken, err := middleware.GenerateAccessToken(userEntity.ID, userEntity.Username, string(userEntity.Role), userEntity.TenantID, s.jwtSecret, middleware.AccessTokenTTL)
 	if err != nil {
 		return nil, fmt.Errorf("生成访问令牌失败")
@@ -197,6 +214,14 @@ func (s *SSOService) Callback(ctx context.Context, providerCode, code, state str
 		return nil, fmt.Errorf("生成刷新令牌失败")
 	}
 
+	if err := tx.Commit(); err != nil {
+		return nil, fmt.Errorf("提交登录事务失败")
+	}
+	tenantEntity.Unwrap()
+	userEntity.Unwrap()
+	if provisioned {
+		s.logger.Infow("sso jit user provisioned", "user_id", userEntity.ID, "provider_id", provider.ID, "tenant_id", provider.TenantID)
+	}
 	if err := s.touchIdentity(ctx, provider, userEntity.ID, identity); err != nil {
 		// 会话已签发，登录元数据写失败只记录：回滚会话比丢一条 last_login_at 更糟。
 		s.logger.Errorw("failed to record sso identity login", "user_id", userEntity.ID, "provider_id", provider.ID, "error", err)
@@ -432,7 +457,7 @@ func (s *SSOService) resolveUser(ctx context.Context, provider *ent.SSOProvider,
 			Only(ctx)
 		if emailErr == nil {
 			if _, upsertErr := s.upsertIdentity(ctx, provider, existing.ID, identity); upsertErr != nil {
-				s.logger.Errorw("failed to auto-link sso identity by verified email", "user_id", existing.ID, "error", upsertErr)
+				return nil, false, fmt.Errorf("保存身份绑定失败")
 			}
 			return existing, false, nil
 		}
@@ -452,7 +477,7 @@ func (s *SSOService) resolveUser(ctx context.Context, provider *ent.SSOProvider,
 		return nil, false, provisionErr
 	}
 	if _, upsertErr := s.upsertIdentity(ctx, provider, userEntity.ID, identity); upsertErr != nil {
-		s.logger.Errorw("failed to persist sso identity after provisioning", "user_id", userEntity.ID, "error", upsertErr)
+		return nil, false, fmt.Errorf("保存身份绑定失败")
 	}
 	return userEntity, true, nil
 }
@@ -493,7 +518,6 @@ func (s *SSOService) provisionUser(ctx context.Context, provider *ent.SSOProvide
 		}
 		return nil, fmt.Errorf("创建用户失败")
 	}
-	s.logger.Infow("sso jit user provisioned", "user_id", userEntity.ID, "provider_id", provider.ID, "tenant_id", provider.TenantID)
 	return userEntity, nil
 }
 
