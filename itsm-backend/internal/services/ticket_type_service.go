@@ -154,7 +154,7 @@ func (s *TicketTypeService) CreateTicketType(ctx context.Context, req *dto.Creat
 	if req.AssignmentRuleID != nil {
 		create.SetAssignmentRuleID(*req.AssignmentRuleID)
 	}
-	if err := s.validateBindings(ctx, tenantID, req.CategoryID, req.WorkflowDefinitionKey, req.DefaultSLAID, req.AssignmentRuleID); err != nil {
+	if err := s.validateBindings(ctx, tenantID, req.CategoryID, req.WorkflowDefinitionKey, req.DefaultSLAID, req.AssignmentRuleID, req.AutoAssignEnabled); err != nil {
 		return nil, err
 	}
 	obj, err := create.Save(ctx)
@@ -277,7 +277,11 @@ func (s *TicketTypeService) updateTicketType(ctx context.Context, id int, req *d
 	if req.AssignmentRuleID != nil {
 		assignmentRuleID = req.AssignmentRuleID
 	}
-	if err := s.validateBindings(ctx, tenantID, categoryID, workflowKey, slaID, assignmentRuleID); err != nil {
+	autoAssignEnabled := existing.AutoAssignEnabled
+	if req.AutoAssignEnabled != nil {
+		autoAssignEnabled = *req.AutoAssignEnabled
+	}
+	if err := s.validateBindings(ctx, tenantID, categoryID, workflowKey, slaID, assignmentRuleID, autoAssignEnabled); err != nil {
 		return nil, err
 	}
 	if req.AutoAssignEnabled != nil {
@@ -520,7 +524,7 @@ func (s *TicketTypeService) checkCodeExists(ctx context.Context, code string, te
 	return count > 0, nil
 }
 
-func (s *TicketTypeService) validateBindings(ctx context.Context, tenantID int, categoryID *int, workflowKey string, slaID, assignmentRuleID *int) error {
+func (s *TicketTypeService) validateBindings(ctx context.Context, tenantID int, categoryID *int, workflowKey string, slaID, assignmentRuleID *int, autoAssignEnabled bool) error {
 	if categoryID != nil {
 		exists, err := s.client.TicketCategory.Query().Where(ticketcategory.IDEQ(*categoryID), ticketcategory.TenantIDEQ(tenantID), ticketcategory.IsActiveEQ(true)).Exist(ctx)
 		if err != nil || !exists {
@@ -539,7 +543,15 @@ func (s *TicketTypeService) validateBindings(ctx context.Context, tenantID int, 
 			return common.NewValidationError("SLA不存在、已停用或不属于当前租户", nil)
 		}
 	}
-	if assignmentRuleID != nil {
+	// assignmentRuleId=0 表示解除绑定：与未绑定同义，不再查库（此前会按规则 ID 0 查询并
+	// 报「分配规则不存在」，导致已绑定规则的类型无法通过 API 解绑）。
+	if assignmentRuleID != nil && *assignmentRuleID != 0 {
+		// 绑定规则但未开启自动分派时，CreateTicket 的自动分派闸门（AutoAssignEnabled）
+		// 会直接跳过规则——配置看似生效实则永不执行且无任何提示（QA-0444）。
+		// 保存时强制「绑定规则 ⇒ 开启自动分派」，拒绝而不是静默保存死配置。
+		if !autoAssignEnabled {
+			return common.NewValidationError("已绑定分派规则但未开启自动分派：该规则在创建工单时不会执行；请同时开启自动分派，或解除规则绑定（assignmentRuleId 置 0）", nil)
+		}
 		exists, err := s.client.TicketAssignmentRule.Query().Where(ticketassignmentrule.IDEQ(*assignmentRuleID), ticketassignmentrule.TenantIDEQ(tenantID), ticketassignmentrule.IsActiveEQ(true)).Exist(ctx)
 		if err != nil || !exists {
 			return common.NewValidationError("分配规则不存在、已停用或不属于当前租户", nil)

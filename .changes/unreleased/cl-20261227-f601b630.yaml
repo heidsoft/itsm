@@ -1,0 +1,10 @@
+kind: Fixed
+body: 工单类型绑定分派规则自动分派：绑定规则入口执行成功落库规则执行统计（execution_count/last_executed_at），修复规则执行次数恒 0 与 round_robin 绑定规则永不轮转；保存工单类型时强制「绑定规则 ⇒ 开启自动分派」并支持 assignmentRuleId=0 解绑，前端关闭自动分派时显式解绑。
+time: 2026-12-27T11:01:44.217265+08:00
+custom:
+    Breaking: "false"
+    Domain: ticket
+    ID: cl-20261227-f601b630
+    PR: TBD
+    QA: QA-0444
+    Upgrade: ""

@@ -280,6 +280,9 @@ export const TicketTypeFormModal: React.FC<TicketTypeFormModalProps> = ({
 
     const submitData = {
       ...values,
+      // 自动分派关闭时必须显式解除规则绑定（0 = 解绑）：后端强制「绑定规则 ⇒ 开启自动分派」，
+      // 关闭后表单隐藏规则选择器但表单值仍残留旧规则 ID，直接提交会被拒绝（QA-0444）。
+      assignmentRuleId: values.autoAssignEnabled ? values.assignmentRuleId : 0,
       customFields: customFields.map((field, index) => ({ ...field, order: index })),
       assignmentRules,
     };
