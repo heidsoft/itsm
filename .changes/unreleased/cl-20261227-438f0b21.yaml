@@ -1,5 +1,5 @@
 kind: Docs
-body: QA-0438 复核证伪销账（V13.3 P1-C）：原「类型绑定死字段」判定根因定位有误——process_resolver 仅为兜底链，创建主链路 ticket_service.go:322-335 已按 请求显式>类型绑定>分类绑定>绑定表>兜底 完整消费；V10.4 销账轮双租户实测 fails=0（probe_flow_select.py FS-1~5）。同步更新 §2 检查项表与 §6 后续项；原复现观察混淆展示面与实例 key，以 V10.4 实例级证据为准。
+body: QA-0438 复核结论修正（V13.5，取代「证伪销账」表述）：原根因定位（process_resolver 死字段）确系误诊——创建链自 d80ae263f 已消费 ticket_types.workflow_definition_key；但 G2 原复现（绑定 service_request_flow 而实例 general_flow）是真实缺陷：workflow_start_command_handler.ticketProcessCategories 白名单缺 service_request 静默回退。V10.4 证伪仅对白名单内 ticket 域 key 成立，两组证据不矛盾。真实修复=PR #448；销账以 #448 合并+V13.5 镜像复验为准。
 time: 2026-12-27T08:06:48.499622+08:00
 custom:
     Breaking: "false"
