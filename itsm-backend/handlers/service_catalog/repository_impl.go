@@ -117,7 +117,7 @@ func (r *EntRepository) List(ctx context.Context, tenantID int, filters ListFilt
 	filters.Page, filters.PageSize = common.ValidatePagination(filters.Page, filters.PageSize)
 
 	entList, err := query.
-		Order(ent.Desc(servicecatalog.FieldCreatedAt), ent.Asc(servicecatalog.FieldID)).
+		Order(ent.Asc(servicecatalog.FieldSortOrder), ent.Desc(servicecatalog.FieldCreatedAt), ent.Asc(servicecatalog.FieldID)).
 		Offset((filters.Page - 1) * filters.PageSize).
 		Limit(filters.PageSize).
 		All(ctx)
@@ -279,7 +279,7 @@ func (r *EntRepository) Search(ctx context.Context, tenantID int, keyword string
 	filters.Page, filters.PageSize = common.ValidatePagination(filters.Page, filters.PageSize)
 	offset := (filters.Page - 1) * filters.PageSize
 	catalogs, err := query.
-		Order(ent.Desc(servicecatalog.FieldCreatedAt), ent.Asc(servicecatalog.FieldID)).
+		Order(ent.Asc(servicecatalog.FieldSortOrder), ent.Desc(servicecatalog.FieldCreatedAt), ent.Asc(servicecatalog.FieldID)).
 		Offset(offset).
 		Limit(filters.PageSize).
 		All(ctx)

@@ -179,3 +179,62 @@ func TestCreate_RejectsUnknownCITypeWithFieldMessage(t *testing.T) {
 	assert.Equal(t, "关联的 CI 类型不存在或未启用", resp.Message)
 	assert.NotContains(t, w.Body.String(), "not found or inactive", "英文仓储错误不得透给页面")
 }
+
+// TestHandler_ListAndSearchHonorSortOrder 证明管理页配置的 sortOrder 真正决定列表与搜索顺序，
+// 而不是仅落库展示；相同 sortOrder 时分页之间也不得重排漏项。
+func TestHandler_ListAndSearchHonorSortOrder(t *testing.T) {
+	r, _, _ := scSetup(t)
+	prefix := "SortOrder" + scUID()
+
+	createWithSort := func(suffix string, sortOrder int) {
+		resp := scDoReq(t, r, http.MethodPost, "/api/v1/service-catalogs",
+			dto.CreateServiceCatalogRequest{
+				Name: prefix + "-" + suffix, Category: "it_service",
+				Description: prefix + " 排序验收", SortOrder: sortOrder,
+			})
+		require.Equal(t, common.SuccessCode, resp.Code, "body=%s", mustSC(resp))
+	}
+
+	// 创建顺序刻意不同于 sortOrder 顺序，使按 created_at 倒序的旧实现必红。
+	createWithSort("s0a", 0)
+	createWithSort("s20", 20)
+	disabledIDResp := scDoReq(t, r, http.MethodPost, "/api/v1/service-catalogs",
+		dto.CreateServiceCatalogRequest{
+			Name: prefix + "-disabled1", Category: "it_service", SortOrder: 1,
+		})
+	require.Equal(t, common.SuccessCode, disabledIDResp.Code)
+	disabledID := int(disabledIDResp.Data.(map[string]any)["id"].(float64))
+	scSetStatus(t, r, disabledID, "disabled")
+	createWithSort("s0b", 0)
+	createWithSort("s5", 5)
+
+	sortOrdersOf := func(data map[string]json.RawMessage) []int {
+		var items []struct {
+			SortOrder int `json:"sortOrder"`
+		}
+		require.NoError(t, json.Unmarshal(data["items"], &items))
+		out := make([]int, 0, len(items))
+		for _, it := range items {
+			out = append(out, it.SortOrder)
+		}
+		return out
+	}
+
+	q := url.QueryEscape(prefix)
+	full := scListData(t, r, "/api/v1/service-catalogs?status=enabled&q="+q+"&pageSize=20")
+	assert.Equal(t, []int{0, 0, 5, 20}, sortOrdersOf(full), "List 应按 sortOrder 升序，禁用项不出现")
+	fullNames := scNames(t, full)
+	require.Len(t, fullNames, 4)
+	assert.ElementsMatch(t, []string{prefix + "-s0a", prefix + "-s0b"}, fullNames[:2])
+	assert.Equal(t, prefix+"-s5", fullNames[2])
+	assert.Equal(t, prefix+"-s20", fullNames[3])
+
+	page1 := scListData(t, r, "/api/v1/service-catalogs?status=enabled&q="+q+"&page=1&pageSize=2")
+	page2 := scListData(t, r, "/api/v1/service-catalogs?status=enabled&q="+q+"&page=2&pageSize=2")
+	assert.Equal(t, fullNames[:2], scNames(t, page1), "第 1 页必须与整页前两项一致")
+	assert.Equal(t, fullNames[2:], scNames(t, page2), "第 2 页不得重复或漏项")
+
+	searched := scListData(t, r, "/api/v1/service-catalogs/search?q="+q+"&pageSize=20")
+	assert.Equal(t, []int{0, 0, 5, 20}, sortOrdersOf(searched), "Search 同样按 sortOrder 升序且只含启用目录")
+	assert.Equal(t, fullNames, scNames(t, searched))
+}
