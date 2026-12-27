@@ -1,0 +1,10 @@
+kind: Docs
+body: QA-0438 复核证伪销账（V13.3 P1-C）：原「类型绑定死字段」判定根因定位有误——process_resolver 仅为兜底链，创建主链路 ticket_service.go:322-335 已按 请求显式>类型绑定>分类绑定>绑定表>兜底 完整消费；V10.4 销账轮双租户实测 fails=0（probe_flow_select.py FS-1~5）。同步更新 §2 检查项表与 §6 后续项；原复现观察混淆展示面与实例 key，以 V10.4 实例级证据为准。
+time: 2026-12-27T08:06:48.499622+08:00
+custom:
+    Breaking: "false"
+    Domain: docs
+    ID: cl-20261227-438f0b21
+    PR: TBD
+    QA: QA-0438
+    Upgrade: ""
