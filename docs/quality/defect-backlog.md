@@ -1344,3 +1344,74 @@ fix(incident): keep business recovery confirmation retryable)
 - **回归用例**：`TestRateLimitFromEnv`（10 子例：未设置/空白/合法/裁剪/非整数/浮点/零/负/护栏内/超护栏）、`TestLoginRateLimiterEnvOverrideBudget`（修复前精确红：env 被忽略 5×200）、`TestLoginRateLimiterPerIPIsolation`、`TestLoginRateLimiterRecoversAfterWindow`（秒级窗口注入，确定性断言）、`TestRedisFallbackMiddleware*` 4 例（放行/拒绝/故障回退/按 IP 独立）。middleware 包全量套件绿；router 包、internal/layering 回归绿；build/vet exit 0。
 - **生产镜像验收（2026-12-26，镜像 `itsm-backend:v131qa0435-72c05a3554` ID `74d746a4f10c`；该提交树与合并后代码零差异）**：九场景 PASS——S1 默认与历史一致（500×200+20×429 / 11×401+1×429）；S2 自定义生效（LOGIN_RATE_LIMIT=3 → 4×401+1×429；RATE_LIMIT=100 → 100×200+10×429）；S3 429 契约（HTTP 429 + Retry-After + retryAfterSeconds + code 4290）；S4 窗口滑动恢复；S5 非法配置启动失败（exit=1，日志明确报错）；S6 `TRUSTED_PROXIES` 追加生效（cidrs 实测）；S7 双实例共享 Redis 窗口（120 发合计放行=100）；S8 资源采样（CPU 0.55% / MEM 26.94MiB）；浏览器黄金路径 login.spec **8/8**（真实 Chromium，HttpOnly cookie + CSRF 双提交，经前端代理）。首轮脚本记账缺陷（共享窗口未隔离/`--rm` 丢日志/uniq 锚点）导致的 FAIL 已如实留档并修正脚本后复测。证据：`docs/audits/run-manifests/qa0435-*`（已入库）与隔离树 `/private/tmp/itsm-v130-ratelimit/reports/v131-qa0435/`；审计 `docs/audits/2026-12-26-v13-g1-qa0435-rate-limit-config.md`。
 - **未闭合/跟进**：①E2E 会话复用（harness storageState）未实现，是登录 429 的长期解，登记为 G1 跟进（本轮 NOT_RUN）；②登录阈值注释语义（limit）与有效预算（limit+1）存在 ±1 差异，产品口径待拍板，本轮如实注释不擅改；③XFF 仅信任回环+RFC1918+`TRUSTED_PROXIES` 追加，内网发起方理论可轮换限流键，属部署信任边界（已在代码注释与 .env 文档化），不另立案。
+
+## QA-0437~QA-0448 — V13.0 G2/P0 专项缺陷批次补登（2026-12-26 编号 · 2026-12-27 入册）
+
+> 本批缺陷由 V13.0 G2 双账号全生命周期验收（判定 FAIL，`docs/audits/2026-12-26-v13-g2-ticket-lifecycle-acceptance.md` §3）
+> 与 P0 专项（QA-0446/0447/0448）产出。编号登记时本文件被并行会话认领未及时入册，本节为合并后补登；
+> 各缺陷的完整影响范围/复现/根因细节以引用的验收报告为事实源，本节登记状态与证据指针。
+> QA-0436 为预留空号（见 QA-0435 编号说明），无对应缺陷。
+
+### QA-0437（P0，前端阻断）— 创建工单表单校验失败后 submittingRef 永久锁死 — **CLOSED_VERIFIED**
+
+- **影响范围/根因**：`itsm-frontend/src/app/(main)/tickets/create/page.tsx:392-397` 校验失败分支不复位 `submittingRef`，一次校验失败后表单永久锁死（0 条 POST）。
+- **修复/回归**：PR #434（merge `78662988f`，2026-12-26）；`submit-guard.test.tsx` 新用例，CI Frontend PASS。
+- **验收证据**：主干镜像 `main-qa0437-78662988` 独立栈（:13081/:18094）真实浏览器复验 **10/10 PASS**（G2 报告 §8）。
+
+### QA-0438（P1）— 工单类型绑定流程运行时不生效 — **CLOSED_VERIFIED**
+
+- **影响范围/根因（复核后）**：原「resolver 不读 `workflow_definition_key`」诊断为误诊（创建链自 `d80ae263f` 起即正确读取并写入 payload）；真实根因 = `workflow_start_command_handler.ticketProcessCategories` 域守卫白名单缺 `service_request`，已部署无跨域变量写入的 `service_request_flow` 静默回落 `general`。
+- **修复/回归**：PR #448（merge `5c0c72bac`）白名单加 `service_request`；红→绿 `TestWorkflowStart_TicketTypeBinding_ServiceRequestFlow`；负向 `RejectsOtherDomainFlow` 保留（incident 类仍拒）；复核结论修正随 PR #449 入库。
+- **验收证据**：生产镜像红绿对照（RC 镜像缺陷现场 ↔ 修复镜像 `85b2c7f1dc33` 正向绑定真实启动 + 负向仍回退）；证据 `docs/audits/2026-12-27-v132-qa0438-acceptance.md` + run-manifests。
+
+### QA-0439（P1）— 工单历史操作者失真 + 生命周期动作缺失 + 排序乱序 — **部分闭环（残留 OPEN）**
+
+- **影响范围/根因**：`/history` 全条目 `userName=""`、`first_response` userId=0、escalate/pending/resume 不入历史、排序乱序（G2 报告 §3 / §6）。
+- **修复/回归**：PR #440（merge `637636c3d`，2026-12-26）——records 第一事实源 + 操作者富化 + escalate 落库 + 排序；SPR/C.6 守卫钉值随 `a5f3b286b` 入账。
+- **验收证据**：主干镜像（`55ba2bf78`）复验 9 项 **3 FAIL**，判定不满足 CLOSED_VERIFIED（PR #444 报告 §9：escalate 补写落在 `internal/services` 层而 HTTP 主链路直达 repo 层等）；**残留续修 `081f34568`（生命周期动作落历史 + 评价字段映射 + recordedActions 去重，含 `history_lifecycle_records_test.go` 334 行）仅存本地分支 `fix/v134-qa0439-history`，未推送、未合并、未验收** → 残留 OPEN，待交付与主干复验。
+
+### QA-0440（P1）— 批量删除无逐项结果且部分执行报整体失败 — **CLOSED（代码级 + HTTP 契约）**
+
+- **影响范围/根因**：`POST /api/v1/tickets/batch-delete` 单条 `UPDATE ... WHERE id IN (...) AND tenant_id=? AND deleted_at IS NULL` 静默跳过越权/不存在/已软删行；上层 `affected < len(ids)` 抛 409 但合法行已提交（G2 实测 `[7,8,999]` → 7/8 已软删 + 响应 409「操作失败」）；真实文案被 `FailWithErr` 兜底吞掉。
+- **修复/回归**：PR #450（merge `301035215`，2026-12-27）——`repository/ticket.EntRepository.BatchDeleteWithCount` 事务化：`n != len(ids)` 即回滚返回 0（拒绝批次零写入），全命中才 commit；handler 409 改 `common.RespondError` 透传真实原因；`repository_batch_delete_atomic_test.go` 7 例 + `batch_delete_http_contract_test.go` 3 例（真实 Router + Ent）；`batch_delete_honesty_test.go` 校正 QA-0322 两条把「部分执行」当契约的旧断言（业务契约变更：部分提交 → 全有或全无，已在 G2 报告 §3 登记变更原因）。
+- **验收证据**：单元 + HTTP 契约 + layering + build/vet + docs-gate 9/9 全绿（PR #450 CI 全绿后合并）；镜像级红绿双腿证据来自前序会话基线 `55ba2bf78`（与本修复零文件交集，见 `docs/audits/2026-12-26-v133-qa0440-batch-delete-atomicity.md` §6/§7）；**PR head 镜像级红绿重跑 NOT_RUN**（如实在档）；浏览器 E2E NOT_RUN。
+
+### QA-0441（P2）— escalate 提升优先级后 SLA 定义/截止不重算 — **OPEN**
+
+复现/根因见 G2 报告 §3；与 QA-0442 同属 SLA 语义批次，需产品先拍板升级是否重算 SLA（`UpdateSLADeadlines` 全仓仅建单时调用，与 QA-0434 未闭合项 K11b 同族）。
+
+### QA-0442（P2，需产品确认）— pending 挂起不联动 SLA 暂停 — **OPEN**
+
+复现/根因见 G2 报告 §3（挂起不写 `paused_at`、恢复不顺延）；pending↔pause 联动语义待产品确认后修复。
+
+### QA-0443（P3）— GET /:id/sla 对 paused 无感知 — **OPEN**
+
+复现/根因见 G2 报告 §3；修复涉及 `handlers/ticket/service.go`（编写时曾由 v134 会话认领，该会话残留续修亦未交付，见 QA-0439）。
+
+### QA-0444（P3）— 分派规则 executionCount 恒 0 + autoAssignEnabled 静默依赖 — **CLOSED（代码级）**
+
+- **影响范围/根因**：①类型绑定规则运行时入口 `AutoAssignWithRule` 写完 assignee 直接返回，漏统计写入——`round_robin` 以 `rule.ExecutionCount % len(users)` 轮转，绑定规则永不计数 → 永远命中第一候选人；②`validateBindings` 只校验规则存在/激活/同租，不校验 `autoAssignEnabled`——开关关闭时绑定静默永不执行且无提示；③附带发现 `assignmentRuleId: 0` 解绑按规则 ID 0 查库报「分配规则不存在」。
+- **修复/回归**：PR #452（merge `b02cafc7e`，2026-12-27）——新增 `applyRuleAssignment` + `recordRuleExecution`（绑定入口落库统计 + 钉租户谓词，统计写入失败不阻断分派仅告警）；`validateBindings` 增加 `autoAssignEnabled` 校验（`assignmentRuleId != 0 && !autoAssignEnabled` 返回 400/4000 可操作文案）；`assignmentRuleId == 0` 视为解绑不再查库；前端关闭自动分派提交时显式传 `assignmentRuleId: 0` 解绑。红前置两用例精确红（`expected 1 actual 0`、`LastExecutedAt nil`、未轮转到 agentB、创建/更新未拒绝、解绑红）+ 反向注入 A/B/C/D 各自独立变红后逐字恢复。
+- **验收证据**：单元红绿 + 反向注入四条、整包 `internal/services` 126.147s PASS、`handlers/ticket_type` / `handlers/assignment_smart` / `internal/layering` PASS、门禁全绿（PR #452 CI 全绿后合并）；**真实 PostgreSQL 集成与浏览器 E2E NOT_RUN**（变更仅为 ent 更新谓词与统计字段，SQLite ent 回归覆盖，如实在档于 PR 描述）。
+
+### QA-0445（P3）— WebSocket 通知握手 403，实时推送不可用 — **OPEN**
+
+复现/根因见 G2 报告 §3（浏览器 network/console：WS 403）；无在飞修复。
+
+### QA-0446（P0）— 审批规则一致性：超三级截断 / 会签阈值钳制 / 解析异常回退默认链 — **CLOSED_VERIFIED**
+
+- **影响范围/根因**：`ResolveApprovalPlan` 把「无链」与「异常」都折成 error → 失败关闭语义被破坏（超三级链截断执行、会签阈值被钳制放行、解析异常静默回退默认三级链）。
+- **修复/回归**：PR #435（merge `017ca93f1`，2026-12-26）——失败关闭（fail-closed）；红绿测试 5 例（3 红转绿 + 2 对照）走真实 gin Router。
+- **验收证据**：镜像 `p0a-fix-fc677c267` 重建 `itsm-v13-mainline` 复验四场景 PASS（S1' 四级链 409 零落库 / S2' 阈值 2 可批 1 → 409 零落库 / C2' 阈值 2 可批 2 → 200 保留 / S3' 无链 → 默认三级 200）；changelog 分片 `cl-20261226-917da985`。
+
+### QA-0447（P0）— 租户生命周期统一状态机与登录租户状态校验 — **CLOSED_VERIFIED**
+
+- **影响范围/根因**：缺陷 A/B/C + 变体 D（暂停/过期/删除租户仍可登录开户，见 `docs/audits/2026-12-26-v13-qa0447-final-acceptance.md`）。
+- **修复/回归**：PR #437（merge `56f56baa9`，2026-12-26）租户生命周期统一状态机；归档 PR #442（merge `15377ebf3`）。
+- **验收证据**：空卷生产镜像 F1-F15 全 PASS（409/400/403 语义 + 零副作用 + 审计 LOGIN×7 + 并发边界 8 写 + 中途 suspended=3×200+5×403 落库恰 3 行零幽灵写）；认证入口矩阵登录/切租 PASS。遗留观察：Refresh 链无租户状态校验（既有缺口，另有会话 `claude-v14-refresh-tenant-20261227` 在飞处理）；SSO 入口 NOT_RUN（无 IdP）——已于 PR #451 补齐原子提交与租户行锁（见下）。
+
+### QA-0448（P0）— 租户删除/恢复/状态变更与开户并发一致性 — **CLOSED_VERIFIED**
+
+- **影响范围/根因**：并发开户 vs 删除竞态（G2/P0-B2 验收登记）。
+- **修复/回归**：PR #446（merge `73a3bc7cf`，2026-12-26）——租户行锁 + 锁内复检 + 事务贯穿。
+- **验收证据**：验收 P1 并发开户 vs 删除 8×200 + 删除 409（不变式成立）/ P2 串行化合法交错 / P3 幂等 / P4 非 active 开户 409 零落库；空卷生产镜像复验 PASS（P0-B2 全链闭环）；归档 PR #447（merge `cca03fdf7`，2026-12-27）证据 `docs/audits/2026-12-27-v13-p0b2-final-acceptance.md`。
