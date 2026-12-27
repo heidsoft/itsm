@@ -467,3 +467,22 @@
 | QA-0446 审批失败关闭（P0） | PR #435（`017ca93f1`） | 已合并 | 镜像四场景 PASS（S1'/S2'/C2'/S3'）→ **CLOSED_VERIFIED** | PR #435 描述 + changelog 分片 |
 | QA-0447 租户生命周期状态机（P0） | PR #437（`56f56baa9`）+ 归档 #442（`15377ebf3`） | 已合并 | 空卷生产镜像 F1-F15 全 PASS → **CLOSED_VERIFIED**；Refresh 链缺口另案在飞（v14-refresh-tenant） | `docs/audits/2026-12-26-v13-qa0447-final-acceptance.md` |
 | QA-0448 开户并发一致性（P0） | PR #446（`73a3bc7cf`）+ 归档 #447（`cca03fdf7`） | 已合并 | P1-P4 并发场景 + 空卷镜像 → **CLOSED_VERIFIED** | `docs/audits/2026-12-27-v13-p0b2-final-acceptance.md` |
+
+## PR #451 SSO 回调原子提交 —— 真实 PostgreSQL 并发复验（V14 · 2026-12-27）
+
+> PR #451（merge `7cbf183f9`）交付时「真实 PG 并发 NOT_RUN」；本轮补齐。PG 专属事实：`ForUpdate()` 行锁仅在
+> `dialect.Postgres` 分支生效，SQLite 既有用例不覆盖锁面。环境：本地 Docker `pgvector/pgvector:pg17`
+> （容器 `itsm-qa451-pg`，:55433），每场景独立库，测试文件 `handlers/auth/sso_atomic_pg_test.go`
+> （门控 `ITSM_SSO_ATOMIC_PG_DSN`，未设置整组 SKIP）随本报告入库。三轮工具红腿（r4/r5）如实留档。
+
+| 判据 | 口径 | 结果 |
+|:---|:---|:---:|
+| 九场景顺序复跑（active/suspended/expired/deleted/pastDeadline/bindingFailure/existingFailure/inactiveUser/existing） | 真实 PG17 + 固定 RoundTripper IdP 替身 + PG 版拒绝触发器 | PASS（9/9：成功=200+1用户+1绑定；拒绝=401+零写入；**绑定失败→已建用户随事务回滚零残留**） |
+| 并发双 state 回调（行锁串行化） | 同租户同 subject 双 state 并发 | PASS（200/200、users=1、bindings=1，无重复开户） |
+| 暂停与回调交错 | 确定性先手 12 轮（偶数轮先暂停 / 奇数轮先锁 + 300ms 迟到方） | PASS（12/12：先暂停→401 零写入；先锁→200+1+1 且暂停行锁阻塞至提交后生效） |
+| 连接池自锁对照（BPMN ReassignTask 缺陷类） | `MaxOpenConns=1` 单次 + 并发双回调 | PASS（均 200 完成；事务内不混用根 client） |
+| 稳定性 | 两次连续全绿（r6 34.6s / r7 71.6s，后者 CPU 争抢下不变式依旧成立） | PASS |
+| `-race` 构建 | 宿主机内存临界被系统终止两次 | NOT_RUN（如实留档；断言基于 DB 状态与 HTTP 事实） |
+| 生产镜像级 / 浏览器 E2E / pg-integration-guard 接线 | — | NOT_RUN / NOT_RUN / NOT_RUN（建议后续把 `ITSM_SSO_ATOMIC_PG_DSN` 加入 pg-integration-guard 常驻 CI） |
+
+判定：**PASS → CLOSED_VERIFIED（PG 并发面）**。证据：`docs/audits/2026-12-27-v14-sso-atomic-pg-reverify.md`。
