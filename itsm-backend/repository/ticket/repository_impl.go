@@ -1235,6 +1235,20 @@ func toDomainModel(e *ent.Ticket) *Ticket {
 	if e.ClosedAt != nil {
 		t.ClosedAt = e.ClosedAt
 	}
+	// QA-0439：满意度评价字段同样必须映射——GetTicketActivity 依赖 RatedAt 判定
+	// rated 历史条目，漏映射会让已落库的评价永远不出现在 /tickets/:id/history。
+	if e.Rating != 0 {
+		t.Rating = &e.Rating
+	}
+	if e.RatingComment != "" {
+		t.RatingComment = &e.RatingComment
+	}
+	if !e.RatedAt.IsZero() {
+		t.RatedAt = &e.RatedAt
+	}
+	if e.RatedBy != 0 {
+		t.RatedBy = &e.RatedBy
+	}
 	if e.DeletedAt != nil {
 		t.DeletedAt = e.DeletedAt
 	}

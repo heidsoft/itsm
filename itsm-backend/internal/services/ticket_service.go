@@ -2046,7 +2046,9 @@ func (s *TicketService) GetTicketActivity(ctx context.Context, ticketID int, ten
 	}
 
 	acceptRecordedAt := time.Time{}
+	recordedActions := make(map[string]bool, len(records))
 	for _, r := range records {
+		recordedActions[r.Action] = true
 		if r.Action == string(dto.WorkflowActionAccept) && acceptRecordedAt.IsZero() {
 			acceptRecordedAt = r.CreatedAt
 		}
@@ -2117,12 +2119,15 @@ func (s *TicketService) GetTicketActivity(ctx context.Context, ticketID int, ten
 			userID: frUser, userName: frName,
 		})
 	}
-	if tkt.ResolvedAt != nil {
+	// QA-0439 复验：resolve/close 已由状态写入事务落 workflow_records（带真实操作者）。
+	// 兜底合成只在 records 未覆盖该动作时生效，否则同一动作会出现两条——一条带操作者、
+	// 一条 uid=0 的合成条目，前端仍会把后者显示为「系统」。
+	if tkt.ResolvedAt != nil && !recordedActions[string(dto.WorkflowActionResolve)] {
 		entries = append(entries, activityEntry{
 			action: "resolved", details: "工单已解决", ts: *tkt.ResolvedAt,
 		})
 	}
-	if tkt.ClosedAt != nil {
+	if tkt.ClosedAt != nil && !recordedActions[string(dto.WorkflowActionClose)] {
 		entries = append(entries, activityEntry{
 			action: "closed", details: "工单已关闭", ts: *tkt.ClosedAt,
 		})

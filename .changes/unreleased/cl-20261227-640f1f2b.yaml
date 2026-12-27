@@ -1,0 +1,10 @@
+kind: Fixed
+body: 工单生命周期动作（升级/解决/关闭/状态更新）现在真实落 /tickets/:id/history：此前 escalate 等动作经 HTTP 主链路直达仓储层、不写任何历史记录，操作者痕迹完全丢失（QA-0439 主干镜像复验 3/9 FAIL 残留）；同时已落库的满意度评价四字段（rating/rating_comment/rated_at/rated_by）补齐领域模型映射，已评价工单不再从历史中消失。
+time: 2026-12-27T19:21:09.304154+08:00
+custom:
+    Breaking: "false"
+    Domain: ticket
+    ID: cl-20261227-640f1f2b
+    PR: 'TBD'
+    QA: QA-0439
+    Upgrade: ""
