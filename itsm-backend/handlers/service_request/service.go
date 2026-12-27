@@ -15,6 +15,7 @@ import (
 	"itsm-backend/dto"
 	"itsm-backend/ent"
 	"itsm-backend/ent/provisioningtask"
+	entuser "itsm-backend/ent/user"
 	"itsm-backend/handlers/cmdb"
 	"itsm-backend/handlers/service_catalog"
 	"itsm-backend/internal/datascope"
@@ -1314,6 +1315,35 @@ func (s *Service) ListPendingApprovals(ctx context.Context, tenantID, userID int
 
 func (s *Service) List(ctx context.Context, tenantID int, filters ListFilters) ([]*ServiceRequest, int, error) {
 	return s.repo.List(ctx, tenantID, filters)
+}
+
+// RequestersByID 批量返回同租户用户的展示信息，供列表与详情补齐申请人。
+// 不按 active 过滤：历史申请仍需显示已停用员工的姓名。查询失败返回空映射，
+// 调用方保留缺省字段降级，不影响请求主数据。
+func (s *Service) RequestersByID(ctx context.Context, tenantID int, userIDs []int) map[int]*dto.UserResponse {
+	out := make(map[int]*dto.UserResponse, len(userIDs))
+	if s.client == nil || len(userIDs) == 0 {
+		return out
+	}
+	users, err := s.client.User.Query().
+		Where(entuser.TenantIDEQ(tenantID), entuser.IDIn(userIDs...)).
+		All(ctx)
+	if err != nil {
+		if s.logger != nil {
+			s.logger.Warnw("查询服务请求申请人信息失败", "tenant_id", tenantID, "error", err)
+		}
+		return out
+	}
+	for _, u := range users {
+		out[u.ID] = &dto.UserResponse{
+			ID:       u.ID,
+			Username: u.Username,
+			Name:     u.Name,
+			Email:    u.Email,
+			Role:     string(u.Role),
+		}
+	}
+	return out
 }
 
 // Update updates a service request

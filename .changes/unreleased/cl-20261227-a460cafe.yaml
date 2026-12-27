@@ -1,0 +1,10 @@
+kind: Fixed
+body: '服务请求列表、我的请求、审批待办与详情补齐所属服务目录与申请人信息：此前接口只返回 catalogId/requesterId，审批队列与请求列表退化为「用户 #N / 服务 #N / 未知服务」，分类显示为「其他」。补齐按认证租户限定、批量查询、失败降级，并增加真实 HTTP 入口回归与跨租户隔离测试。'
+time: 2026-12-27T18:07:55.533118+08:00
+custom:
+    Breaking: "false"
+    Domain: service_catalog
+    ID: cl-20261227-a460cafe
+    PR: TBD
+    QA: QA-0460
+    Upgrade: ""

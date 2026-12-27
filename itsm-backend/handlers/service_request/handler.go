@@ -111,11 +111,20 @@ func (h *Handler) attachCatalog(ctx context.Context, tenantID int, resp *dto.Ser
 	if resp == nil || resp.CatalogID <= 0 {
 		return
 	}
-	catalog, err := h.service.scRepo.Get(ctx, tenantID, resp.CatalogID)
-	if err != nil || catalog == nil {
-		return
+	if catalogDTO := h.catalogForRequest(ctx, tenantID, resp.CatalogID); catalogDTO != nil {
+		resp.Catalog = catalogDTO
 	}
-	resp.Catalog = &dto.ServiceCatalogResponse{
+}
+
+func (h *Handler) catalogForRequest(ctx context.Context, tenantID, catalogID int) *dto.ServiceCatalogResponse {
+	if catalogID <= 0 {
+		return nil
+	}
+	catalog, err := h.service.scRepo.Get(ctx, tenantID, catalogID)
+	if err != nil || catalog == nil {
+		return nil
+	}
+	return &dto.ServiceCatalogResponse{
 		ID:                catalog.ID,
 		Name:              catalog.Name,
 		Category:          catalog.Category,
@@ -140,6 +149,45 @@ func (h *Handler) attachCatalog(ctx context.Context, tenantID int, resp *dto.Ser
 		SortOrder:         catalog.SortOrder,
 		CreatedAt:         catalog.CreatedAt,
 		UpdatedAt:         catalog.UpdatedAt,
+	}
+}
+
+func (h *Handler) attachRequester(ctx context.Context, tenantID int, resp *dto.ServiceRequestResponse) {
+	if resp == nil || resp.RequesterID <= 0 {
+		return
+	}
+	if requester := h.service.RequestersByID(ctx, tenantID, []int{resp.RequesterID})[resp.RequesterID]; requester != nil {
+		resp.Requester = requester
+	}
+}
+
+// enrichRequestList 批量补齐列表行的所属目录项与申请人：前端列表按
+// catalog/requester 渲染，缺字段时会退化成「服务 #N / 用户 #N / 未知服务」。
+// 目录或申请人查不到（含跨租户不可见）时保留缺省字段，不影响列表主数据返回。
+func (h *Handler) enrichRequestList(ctx context.Context, tenantID int, dtos []dto.ServiceRequestResponse) {
+	if len(dtos) == 0 {
+		return
+	}
+	catalogCache := make(map[int]*dto.ServiceCatalogResponse)
+	userIDSet := make(map[int]struct{}, len(dtos))
+	userIDs := make([]int, 0, len(dtos))
+	for i := range dtos {
+		if catalogID := dtos[i].CatalogID; catalogID > 0 {
+			if _, ok := catalogCache[catalogID]; !ok {
+				catalogCache[catalogID] = h.catalogForRequest(ctx, tenantID, catalogID)
+			}
+			dtos[i].Catalog = catalogCache[catalogID]
+		}
+		if requesterID := dtos[i].RequesterID; requesterID > 0 {
+			if _, ok := userIDSet[requesterID]; !ok {
+				userIDSet[requesterID] = struct{}{}
+				userIDs = append(userIDs, requesterID)
+			}
+		}
+	}
+	requesters := h.service.RequestersByID(ctx, tenantID, userIDs)
+	for i := range dtos {
+		dtos[i].Requester = requesters[dtos[i].RequesterID]
 	}
 }
 
@@ -287,6 +335,7 @@ func (h *Handler) Get(c *gin.Context) {
 		return
 	}
 	resp := h.toDTOForActorWithCatalog(c.Request.Context(), tenantID, req, approvals, c.GetInt("user_id"))
+	h.attachRequester(c.Request.Context(), tenantID, resp)
 	if resp.Catalog != nil {
 		resp.ManualDeliveryTarget = manualDeliveryTarget(req.Status, resp.Catalog.ServiceType, c.GetString("role"))
 	}
@@ -421,6 +470,7 @@ func (h *Handler) List(c *gin.Context) {
 	for i, v := range list {
 		dtos[i] = *h.toDTO(v, nil)
 	}
+	h.enrichRequestList(c.Request.Context(), tenantID, dtos)
 
 	common.SuccessWithPagination(c, dtos, page, pageSize, int64(total))
 }
@@ -565,6 +615,7 @@ func (h *Handler) ListPending(c *gin.Context) {
 		// 待办明细由 GET /service-requests/:id/approvals 单独取。
 		dtos[i] = *h.toDTO(v, nil)
 	}
+	h.enrichRequestList(c.Request.Context(), tenantID, dtos)
 
 	common.SuccessWithPagination(c, dtos, pagination.Page, pagination.PageSize, int64(total))
 }
