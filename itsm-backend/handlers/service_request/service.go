@@ -1317,6 +1317,28 @@ func (s *Service) List(ctx context.Context, tenantID int, filters ListFilters) (
 	return s.repo.List(ctx, tenantID, filters)
 }
 
+// CatalogsByID 批量返回同租户下的服务目录项，供列表补齐。
+// 查询失败返回空映射，调用方保留缺省字段降级。
+func (s *Service) CatalogsByID(ctx context.Context, tenantID int, catalogIDs []int) map[int]*service_catalog.ServiceCatalog {
+	out := make(map[int]*service_catalog.ServiceCatalog, len(catalogIDs))
+	if s.scRepo == nil || len(catalogIDs) == 0 {
+		return out
+	}
+	catalogs, err := s.scRepo.ListByIDs(ctx, tenantID, catalogIDs)
+	if err != nil {
+		if s.logger != nil {
+			s.logger.Warnw("查询服务请求关联服务目录失败", "tenant_id", tenantID, "error", err)
+		}
+		return out
+	}
+	for _, catalog := range catalogs {
+		if catalog != nil {
+			out[catalog.ID] = catalog
+		}
+	}
+	return out
+}
+
 // RequestersByID 批量返回同租户用户的展示信息，供列表与详情补齐申请人。
 // 不按 active 过滤：历史申请仍需显示已停用员工的姓名。查询失败返回空映射，
 // 调用方保留缺省字段降级，不影响请求主数据。
