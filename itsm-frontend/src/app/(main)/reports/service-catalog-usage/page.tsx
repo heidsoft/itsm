@@ -1,7 +1,7 @@
 'use client';
 
 import React, { useState, useEffect, useMemo } from 'react';
-import { Alert, Card, Col, Empty, Row, Select, Space, Spin, Typography } from 'antd';
+import { Alert, Button, Card, Col, Empty, Row, Select, Space, Spin, Typography } from 'antd';
 import {
   PieChart,
   Pie,
@@ -45,24 +45,29 @@ interface ChartDataItem {
   color: string;
 }
 
+const REPORT_FETCH_LIMIT = 500;
+
 const ServiceCatalogUsagePage = () => {
   // 数据加载初值必须为 true：mount 必定发起首次拉取，初值 false 会让首帧先渲染
   // 「暂无服务目录使用数据」结论，再被真实数据覆盖。
   const [listLoading, setListLoading] = useState(true);
   const [services, setServices] = useState<ServiceItem[]>([]);
+  const [totalCount, setTotalCount] = useState(0);
+  const [complete, setComplete] = useState(true);
+  const [loadError, setLoadError] = useState<string | null>(null);
   const [statusFilter, setStatusFilter] = useState<'all' | ServiceStatus>('all');
 
   const loadData = async () => {
     setListLoading(true);
+    setLoadError(null);
     try {
-      const { services: servicesData } = await ServiceCatalogApi.getServices({
-        page: 1,
-        pageSize: 100,
-      });
-      setServices(servicesData ?? []);
+      const result = await ServiceCatalogApi.getAllServices(undefined, REPORT_FETCH_LIMIT);
+      setServices(result.services ?? []);
+      setTotalCount(result.total ?? 0);
+      setComplete(result.complete !== false);
     } catch (error) {
-      console.error('加载服务目录数据失败:', error);
       setServices([]);
+      setLoadError(error instanceof Error ? error.message : '网络异常，请稍后重试');
     } finally {
       setListLoading(false);
     }
@@ -152,7 +157,6 @@ const ServiceCatalogUsagePage = () => {
                 options={[
                   { value: 'all', label: '全部服务' },
                   { value: ServiceStatus.PUBLISHED, label: '已发布' },
-                  { value: ServiceStatus.DRAFT, label: '草稿' },
                   { value: ServiceStatus.RETIRED, label: '已下线' },
                 ]}
               />
@@ -178,10 +182,28 @@ const ServiceCatalogUsagePage = () => {
         description="请求量统计（每个服务被申请的次数）依赖后端采集，当前尚未提供；本页展示服务目录的存量结构，不含请求数据。"
       />
 
+      {!listLoading && !loadError && !complete && (
+        <Alert
+          className="mb-6"
+          type="warning"
+          showIcon
+          title={`目录共 ${totalCount} 个服务，已载入 ${services.length} 个`}
+          description="分类与状态统计仅覆盖已载入部分。"
+        />
+      )}
+
       {listLoading ? (
         <div className="flex items-center justify-center h-64">
           <Spin size="large" description="加载报表数据..." />
         </div>
+      ) : loadError ? (
+        <Alert
+          type="error"
+          showIcon
+          title="服务目录报表加载失败"
+          description={loadError}
+          action={<Button onClick={loadData}>重新加载</Button>}
+        />
       ) : (
         <>
           {/* 统计卡片 */}
@@ -189,17 +211,17 @@ const ServiceCatalogUsagePage = () => {
             <Col xs={24} sm={8}>
               <Card>
                 <div className="text-center">
-                  <div className="text-3xl font-bold text-blue-600">
+                  <div data-testid="usage-total-count" className="text-3xl font-bold text-blue-600">
                     {filteredServices.length}
                   </div>
-                  <div className="text-gray-500">服务总数</div>
+                  <div className="text-gray-500">{complete ? '服务总数' : '已载入服务数'}</div>
                 </div>
               </Card>
             </Col>
             <Col xs={24} sm={8}>
               <Card>
                 <div className="text-center">
-                  <div className="text-3xl font-bold text-green-600">
+                  <div data-testid="usage-published-count" className="text-3xl font-bold text-green-600">
                     {filteredServices.filter((s) => s.status === ServiceStatus.PUBLISHED).length}
                   </div>
                   <div className="text-gray-500">已发布服务</div>
@@ -209,16 +231,16 @@ const ServiceCatalogUsagePage = () => {
             <Col xs={24} sm={8}>
               <Card>
                 <div className="text-center">
-                  <div className="text-3xl font-bold text-orange-600">
-                    {filteredServices.filter((s) => s.status === ServiceStatus.DRAFT).length}
+                  <div data-testid="usage-retired-count" className="text-3xl font-bold text-orange-600">
+                    {filteredServices.filter((s) => s.status === ServiceStatus.RETIRED).length}
                   </div>
-                  <div className="text-gray-500">草稿服务</div>
+                  <div className="text-gray-500">已下线服务</div>
                 </div>
               </Card>
             </Col>
           </Row>
 
-          {/* 图表区域 */}
+      {/* 图表区域 */}
           <Row gutter={[16, 16]}>
             <Col xs={24} lg={12}>
               <Card title="按服务分类分布">

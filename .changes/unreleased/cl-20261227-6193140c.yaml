@@ -1,0 +1,10 @@
+kind: Fixed
+body: 修正服务目录使用报表的状态口径、截断提示与加载失败误报为零（QA-0459）
+time: 2026-12-27T17:43:00.226736+08:00
+custom:
+    Breaking: "false"
+    Domain: service_catalog
+    ID: cl-20261227-6193140c
+    PR: TBD
+    QA: QA-0459
+    Upgrade: ""
