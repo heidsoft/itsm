@@ -1,0 +1,10 @@
+kind: Fixed
+body: 服务目录列表与搜索现在按管理页配置的 sortOrder 升序排列（同值保持原创建时间次序），修复 sortOrder 已保存但列表忽略该值的问题。
+time: 2026-12-27T17:02:46.647868+08:00
+custom:
+    Breaking: "false"
+    Domain: service_catalog
+    ID: cl-20261227-717dcfdf
+    PR: TBD
+    QA: QA-0456
+    Upgrade: ""
