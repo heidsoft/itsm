@@ -49,7 +49,7 @@ func TestCancelServiceRequestPersistsReason(t *testing.T) {
 	assert.Equal(t, reason, gotForm["cancelReason"], "数据库读回必须保留取消原因")
 	assert.Equal(t, "keep-me", gotForm["businessTag"])
 
-	code, create2 := srDoHTTPReq(t, r, http.MethodPost, "/api/v1/service-requests",
+	_, create2 := srDoHTTPReq(t, r, http.MethodPost, "/api/v1/service-requests",
 		dto.CreateServiceRequestRequest{
 			CatalogID: catID, Title: "TooLongCancel-" + srUID(), Reason: "initial", ComplianceAck: true,
 		})
