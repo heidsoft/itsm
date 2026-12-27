@@ -1,0 +1,4 @@
+[2026-12-27T00:40:10Z] A1-config-binding verdict=PASS :: PUT ticket-types/5 {service_request_flow} -> 200, DB wf=service_request_flow
+[2026-12-27T00:40:10Z] A2-positive-runtime verdict=PASS :: fix image qa0438-26fb8812b4: ticketTypeId=5 建单 -> process_instances flow=service_request_flow (修复前同现场= ticket_general_flow, 红绿对照成立)
+[2026-12-27T00:40:10Z] A3-negative-guard verdict=PASS :: ticketTypeId=1 绑定 incident_emergency_flow -> 仍回退 ticket_general_flow (域守卫本职保留, r87 防护不变)
+[2026-12-27T00:40:10Z] A4-unit verdict=PASS :: TestWorkflowStart_TicketTypeBinding_ServiceRequestFlow 红->绿; internal/services 全包 ok 164s + internal/layering ok

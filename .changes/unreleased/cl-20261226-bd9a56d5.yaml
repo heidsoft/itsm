@@ -1,0 +1,10 @@
+kind: Fixed
+body: 工单类型绑定 service_request 类流程被域守卫误回退:workflowDefinitionKey 已正确进入 workflow.start payload,但 ticketProcessCategories 白名单缺 service_request,运行时静默回落 ticket_general_flow,配置面与运行时双面误导。白名单放行 service_request(服务请求即工单域,该流程无跨域变量写入),类型绑定流程真实生效(QA-0438,V13.2 RC 收敛发现;并修正 G2 对根因层的误诊——resolver 链自 d80ae263f 起已读类型绑定)
+time: 2026-12-27T07:51:10.616938+08:00
+custom:
+    Breaking: "false"
+    Domain: workflow
+    ID: cl-20261226-bd9a56d5
+    PR: TBD
+    QA: QA-0438
+    Upgrade: ""
