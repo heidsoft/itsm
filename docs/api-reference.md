@@ -1891,8 +1891,9 @@ Authorization: Bearer <accessToken>
   此前仓储用 `> 0` 守卫，清空返回 HTTP 200 却把旧关联留在库里，页面显示「未关联」而新申请仍按旧 CI 类型履约。
 - 云服务必须与 CI 类型成对存在：只把 `ciTypeId` 置 0 而保留 `cloudServiceId` 会被拒绝
   （HTTP 400 / code 1001「关联云服务时必须选择 CI 类型」），且一行不改；两者同时置 0 才合法。
-- `approvers`、`availableRegions`、`availableSpecs` 目前是裸切片，只支持非空覆盖，
-  **清空这三项尚无契约**，前端不得提交空数组来假装清除。
+- `approvers`、`availableRegions`、`availableSpecs` 为指针切片：字段缺席保持原值，
+  显式提交 `[]` 真正清空（含数据库读回），非空数组按值覆盖；响应中这三项恒为数组（空集合返回 `[]`）。
+  2026-12-27 之前 DTO 用裸切片加 `len > 0` 守卫，提交 `[]` 会返回 200 但保留旧值（QA-0449，已修复）。
 
 ### 删除服务目录
 

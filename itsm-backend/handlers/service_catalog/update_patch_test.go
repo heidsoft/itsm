@@ -404,3 +404,62 @@ func TestCreate_ValidationMessagesComeFromService(t *testing.T) {
 	require.Equal(t, common.ParamErrorCode, resp.Code)
 	assert.Equal(t, "交付天数必须在 1 到 3650 之间", resp.Message)
 }
+
+func TestUpdate_ClearsSliceFieldsOnlyWhenExplicitlyEmpty(t *testing.T) {
+	r, _, _ := scSetup(t)
+	w, resp := scDoRaw(t, r, "POST", "/api/v1/service-catalogs", map[string]any{
+		"name":             "Slice-" + scUID(),
+		"category":         "cloud",
+		"approvers":        []int{11, 22},
+		"availableRegions": []string{"cn-hangzhou"},
+		"availableSpecs":   []string{"ecs.g6.large"},
+	})
+	require.Equal(t, 200, w.Code, "body=%s", w.Body.String())
+	require.Equal(t, common.SuccessCode, resp.Code, "body=%s", mustSC(&resp))
+	id := int(scGetInt(t, w, "id"))
+	path := "/api/v1/service-catalogs/" + strconv.Itoa(id)
+
+	type slices struct {
+		Approvers        []int    `json:"approvers"`
+		AvailableRegions []string `json:"availableRegions"`
+		AvailableSpecs   []string `json:"availableSpecs"`
+	}
+	readSlices := func() slices {
+		t.Helper()
+		wGet, _ := scDoRaw(t, r, "GET", path, nil)
+		keys := scDataKeys(t, wGet)
+		blob, err := json.Marshal(map[string]json.RawMessage{
+			"approvers":        keys["approvers"],
+			"availableRegions": keys["availableRegions"],
+			"availableSpecs":   keys["availableSpecs"],
+		})
+		require.NoError(t, err)
+		var out slices
+		require.NoError(t, json.Unmarshal(blob, &out))
+		return out
+	}
+
+	// 未提交数组字段的局部更新必须保留原值。
+	w, _ = scDoRaw(t, r, "PUT", path, map[string]any{"description": "只改描述"})
+	require.Equal(t, 200, w.Code, "body=%s", w.Body.String())
+	got := readSlices()
+	assert.Equal(t, []int{11, 22}, got.Approvers)
+	assert.Equal(t, []string{"cn-hangzhou"}, got.AvailableRegions)
+	assert.Equal(t, []string{"ecs.g6.large"}, got.AvailableSpecs)
+
+	// 显式提交空数组必须清空并持久化，且响应返回空数组而不是 null 或省略。
+	w, cleared := scDoRaw(t, r, "PUT", path, map[string]any{
+		"approvers":        []int{},
+		"availableRegions": []string{},
+		"availableSpecs":   []string{},
+	})
+	require.Equal(t, 200, w.Code, "body=%s", w.Body.String())
+	require.Equal(t, common.SuccessCode, cleared.Code, "body=%s", mustSC(&cleared))
+	for _, key := range []string{"approvers", "availableRegions", "availableSpecs"} {
+		assert.Equal(t, json.RawMessage("[]"), scDataKeys(t, w)[key], "key=%s body=%s", key, w.Body.String())
+	}
+	got = readSlices()
+	assert.Empty(t, got.Approvers)
+	assert.Empty(t, got.AvailableRegions)
+	assert.Empty(t, got.AvailableSpecs)
+}

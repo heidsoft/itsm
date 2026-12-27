@@ -408,6 +408,18 @@ func serviceCatalogListResponse(items []dto.ServiceCatalogResponse, total, page,
 }
 
 func (h *Handler) toDTO(c *ServiceCatalog) dto.ServiceCatalogResponse {
+	approvers := c.Approvers
+	if approvers == nil {
+		approvers = []int{}
+	}
+	regions := c.AvailableRegions
+	if regions == nil {
+		regions = []string{}
+	}
+	specs := c.AvailableSpecs
+	if specs == nil {
+		specs = []string{}
+	}
 	return dto.ServiceCatalogResponse{
 		ID:                c.ID,
 		Name:              c.Name,
@@ -420,14 +432,14 @@ func (h *Handler) toDTO(c *ServiceCatalog) dto.ServiceCatalogResponse {
 		Unit:              c.Unit,
 		RequiresApproval:  c.RequiresApproval,
 		ApprovalLevel:     c.ApprovalLevel,
-		Approvers:         c.Approvers,
+		Approvers:         approvers,
 		SLAResponseTime:   c.SLAResponseTime,
 		SLAResolutionTime: c.SLAResolutionTime,
 		CITypeID:          c.CITypeID,
 		CloudServiceID:    c.CloudServiceID,
 		FormSchema:        c.FormSchema,
-		AvailableRegions:  c.AvailableRegions,
-		AvailableSpecs:    c.AvailableSpecs,
+		AvailableRegions:  regions,
+		AvailableSpecs:    specs,
 		Status:            c.Status,
 		IsActive:          c.IsActive,
 		SortOrder:         c.SortOrder,
