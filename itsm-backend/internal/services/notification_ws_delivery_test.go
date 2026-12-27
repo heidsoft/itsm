@@ -2,6 +2,9 @@ package service
 
 import (
 	"context"
+	"net/http/httptest"
+	"os"
+	"regexp"
 	"sync"
 	"testing"
 	"time"
@@ -177,4 +180,57 @@ func TestEnqueueResourceNotificationTxRequiresValidRecipient(t *testing.T) {
 	})
 	require.Error(t, err)
 	_ = tx.Rollback()
+}
+
+func TestNotificationProxyOrigin(t *testing.T) {
+	t.Setenv("WEBSOCKET_ALLOWED_ORIGINS", "")
+	conf, err := os.ReadFile("../../../nginx/conf.d/default.conf")
+	if err != nil {
+		t.Fatal(err)
+	}
+	match := regexp.MustCompile(`(?s)location\s+/api/\s*\{[^}]*?proxy_set_header\s+Host\s+(\$\w+);`).FindSubmatch(conf)
+	if match == nil {
+		t.Fatal("API proxy Host directive missing")
+	}
+	for _, tc := range []struct {
+		origin string
+		want   bool
+	}{
+		{"http://127.0.0.1:13080", true},
+		{"http://127.0.0.1:13081", false},
+		{"https://other.example", false},
+	} {
+		r := httptest.NewRequest("GET", "http://127.0.0.1:13080/api/v1/ws/notifications", nil)
+		switch string(match[1]) {
+		case "$http_host":
+		case "$host":
+			r.Host = r.URL.Hostname()
+		default:
+			t.Fatalf("unknown Host mapping %s", match[1])
+		}
+		r.Header.Set("Origin", tc.origin)
+		if got := upgrader.CheckOrigin(r); got != tc.want {
+			t.Errorf("Host %s Origin %s allowed=%v", r.Host, tc.origin, got)
+		}
+	}
+}
+
+func TestNotificationUnicastTenant(t *testing.T) {
+	hub := NewWebSocketHub(nil)
+	svc := &WebSocketService{hub: hub}
+	for _, pair := range [][2]int{{1, 10}, {2, 10}, {1, 11}, {0, 10}} {
+		c := &WebSocketClient{TenantID: pair[0], UserID: pair[1], Send: make(chan []byte, 4)}
+		hub.clients[c] = true
+	}
+	svc.NotifyWorkflowTask(1, 10, nil)
+	svc.NotifyApprovalRequired(0, 10, nil)
+	for c := range hub.clients {
+		want := 0
+		if c.TenantID == 1 && c.UserID == 10 {
+			want = 1
+		}
+		if len(c.Send) != want {
+			t.Errorf("tenant=%d user=%d got %d want %d", c.TenantID, c.UserID, len(c.Send), want)
+		}
+	}
 }

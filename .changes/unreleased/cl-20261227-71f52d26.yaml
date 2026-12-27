@@ -1,0 +1,10 @@
+kind: Fixed
+body: 修复浏览器经 nginx 访问 WebSocket 通知握手 403：/api/ 代理保留客户端 Host:port 以通过同源校验，并按租户边界单播通知防止跨租户消息泄漏
+time: 2026-12-27T20:47:36.080204+08:00
+custom:
+    Breaking: "false"
+    Domain: platform
+    ID: cl-20261227-71f52d26
+    PR: '#463'
+    QA: QA-0445
+    Upgrade: ""

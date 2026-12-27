@@ -32,4 +32,9 @@ type TicketSLAInfo struct {
 	IsResolutionBreached bool       `json:"isResolutionBreached"`
 	FirstResponseAt      *time.Time `json:"firstResponseAt,omitempty"`
 	ResolvedAt           *time.Time `json:"resolvedAt,omitempty"`
+	// Paused 表示计时是否处于暂停态；暂停时剩余时间以暂停时刻为基准冻结，
+	// 与前端展示一致（QA-0443）。
+	Paused bool `json:"paused"`
+	// PausedAt 仅用于服务内部把剩余时间冻结在暂停时刻，不进入 JSON 契约。
+	PausedAt time.Time `json:"-"`
 }

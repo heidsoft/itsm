@@ -1,0 +1,10 @@
+kind: Fixed
+body: 工单升级按新优先级匹配 SLA 定义并从原始起算时间重算截止时间，保留已累计暂停时长与首次响应记录，重复升级不重复累加
+time: 2026-12-27T20:46:34.890151+08:00
+custom:
+    Breaking: "false"
+    Domain: ticket
+    ID: cl-20261227-cb0193c3
+    PR: '#463'
+    QA: QA-0441
+    Upgrade: ""
