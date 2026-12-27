@@ -142,7 +142,7 @@ func (s *TicketAssignmentSmartService) AutoAssignWithRule(ctx context.Context, t
 	if err = s.validateRuleAssignee(ctx, tenantID, *assignedTo); err != nil {
 		return nil, err
 	}
-	if _, err = s.client.Ticket.UpdateOneID(ticketID).SetAssigneeID(*assignedTo).Save(ctx); err != nil {
+	if err = s.applyRuleAssignment(ctx, ticketID, tenantID, rule.ID, *assignedTo); err != nil {
 		return nil, err
 	}
 	return &dto.AutoAssignResponse{TicketID: ticketID, AssignedTo: assignedTo, AssignmentType: "ticket_type_rule", Reason: fmt.Sprintf("工单类型绑定规则 '%s'", rule.Name), Score: score}, nil
@@ -264,6 +264,7 @@ func (s *TicketAssignmentSmartService) tryRuleBasedAssignment(
 
 			// 更新工单
 			_, err = s.client.Ticket.UpdateOneID(ticketEntity.ID).
+				Where(ticket.TenantIDEQ(tenantID)).
 				SetAssigneeID(*assignedTo).
 				Save(ctx)
 			if err != nil {
@@ -271,14 +272,7 @@ func (s *TicketAssignmentSmartService) tryRuleBasedAssignment(
 			}
 
 			// 更新规则执行统计
-			now := time.Now()
-			_, err = s.client.TicketAssignmentRule.UpdateOneID(rule.ID).
-				AddExecutionCount(1).
-				SetLastExecutedAt(now).
-				Save(ctx)
-			if err != nil {
-				s.logger.Warnw("Failed to update rule execution count", "error", err)
-			}
+			s.recordRuleExecution(ctx, tenantID, rule.ID)
 
 			return &dto.AutoAssignResponse{
 				TicketID:       ticketEntity.ID,
@@ -342,4 +336,33 @@ func joinStrings(strs []string, sep string) string {
 		result += sep + strs[i]
 	}
 	return result
+}
+
+// applyRuleAssignment 落库绑定规则的分派结果并记录规则执行统计（QA-0444）。
+// 工单更新钉租户谓词；统计写入失败不阻断已落库的分派结果，仅告警留痕。
+func (s *TicketAssignmentSmartService) applyRuleAssignment(ctx context.Context, ticketID, tenantID, ruleID, assigneeID int) error {
+	if _, err := s.client.Ticket.UpdateOneID(ticketID).
+		Where(ticket.TenantIDEQ(tenantID)).
+		SetAssigneeID(assigneeID).
+		Save(ctx); err != nil {
+		return err
+	}
+	s.recordRuleExecution(ctx, tenantID, ruleID)
+	return nil
+}
+
+// recordRuleExecution 记录规则真实执行统计（execution_count / last_executed_at）。
+// 工单类型绑定规则入口（AutoAssignWithRule）与自动分配规则入口（tryRuleBasedAssignment）
+// 共用同一份写入：此前绑定入口只写 assignee_id 不计数，导致 executionCount 恒 0、
+// lastExecutedAt 为空，且 round_robin 依赖 ExecutionCount 轮转——不计数会让绑定到
+// 工单类型的轮询规则永远命中第一个候选人（QA-0444）。
+func (s *TicketAssignmentSmartService) recordRuleExecution(ctx context.Context, tenantID, ruleID int) {
+	_, err := s.client.TicketAssignmentRule.UpdateOneID(ruleID).
+		Where(ticketassignmentrule.TenantIDEQ(tenantID)).
+		AddExecutionCount(1).
+		SetLastExecutedAt(time.Now()).
+		Save(ctx)
+	if err != nil {
+		s.logger.Warnw("Failed to update rule execution count", "error", err, "rule_id", ruleID)
+	}
 }

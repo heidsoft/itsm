@@ -203,6 +203,47 @@ describe('TicketTypeFormModal', () => {
     expect(onSubmit).not.toHaveBeenCalled();
   });
 
+  // QA-0444：关闭自动分派时表单隐藏规则选择器但表单值仍残留 assignmentRuleId，
+  // 后端强制「绑定规则 ⇒ 开启自动分派」后必须显式传 0 解绑，否则保存被拒绝。
+  it('clears the bound assignment rule when auto-assign is switched off', async () => {
+    const onSubmit = jest.fn().mockResolvedValue(undefined);
+    const editingType: TicketTypeDefinition = {
+      id: 2,
+      code: 'qa0444_bound',
+      name: '绑定规则类型',
+      status: TicketTypeStatus.ACTIVE,
+      defaultPriority: 'medium',
+      sortOrder: 0,
+      customFields: [],
+      approvalEnabled: false,
+      slaEnabled: false,
+      autoAssignEnabled: true,
+      assignmentRuleId: 9,
+      createdBy: 1,
+      createdByName: 'admin',
+      createdAt: '2026-01-01T00:00:00Z',
+      updatedAt: '2026-01-01T00:00:00Z',
+      tenantId: 1,
+    };
+    render(
+      <TicketTypeFormModal
+        visible
+        editingType={editingType}
+        onCancel={jest.fn()}
+        onSubmit={onSubmit}
+      />,
+    );
+
+    fireEvent.click(screen.getByRole('tab', { name: /自动分派/ }));
+    fireEvent.click(screen.getByRole('switch'));
+    fireEvent.click(screen.getByRole('button', { name: /更\s*新/ }));
+
+    await waitFor(() => expect(onSubmit).toHaveBeenCalledTimes(1));
+    const payload = onSubmit.mock.calls[0][0] as Record<string, unknown>;
+    expect(payload.autoAssignEnabled).toBe(false);
+    expect(payload.assignmentRuleId).toBe(0);
+  });
+
   it('keeps the modal open when submit fails so users can retry', async () => {
     const onSubmit = jest.fn().mockRejectedValue(new Error('network error'));
     renderModal(onSubmit);

@@ -4,8 +4,10 @@ import (
 	"context"
 	"testing"
 
+	"itsm-backend/dto"
 	"itsm-backend/ent"
 	"itsm-backend/ent/enttest"
+	"itsm-backend/ent/tickettype"
 
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
@@ -226,5 +228,151 @@ func TestRuleAutoAssignRejectsForeignAndInactiveAssignee(t *testing.T) {
 		}
 		fresh := client.Ticket.GetX(ctx, tk.ID)
 		require.NotEqual(t, foreignInB.ID, fresh.AssigneeID, "auto-assign 入口同样不得写入他租 assignee")
+	})
+}
+
+// QA-0444 — 工单类型绑定分派规则执行成功却不落执行统计（executionCount 恒 0、
+// lastExecutedAt 为空）。`AutoAssignWithRule` 是工单类型绑定规则的运行时入口
+// （ticket_service.CreateTicket → AutoAssignWithRule），它在写入 assignee_id 后直接返回，
+// 漏掉了与 tryRuleBasedAssignment 相同的规则执行统计更新；更严重的是 round_robin 动作
+// 以 `rule.ExecutionCount % len(users)` 轮转，不计数会让绑定到工单类型的轮询规则
+// 永远命中第一个候选人。本用例走真实绑定规则入口断言统计落库与轮询轮转。
+func TestBoundAssignmentRuleRecordsExecutionStatsAndRotatesRoundRobin(t *testing.T) {
+	client := enttest.Open(t, "sqlite3", testDSN())
+	defer client.Close()
+	ctx := context.Background()
+	logger := zaptest.NewLogger(t).Sugar()
+
+	tenant := client.Tenant.Create().SetName("qa0444").SetCode("qa0444").
+		SetDomain("qa0444.example.com").SetStatus("active").SaveX(ctx)
+	mkAgent := func(username string) *ent.User {
+		return client.User.Create().
+			SetUsername(username).SetEmail(username + "@example.com").SetName(username).
+			SetPasswordHash("hash").SetRole("agent").SetActive(true).SetTenantID(tenant.ID).SaveX(ctx)
+	}
+	agentA := mkAgent("qa0444-agent-a")
+	agentB := mkAgent("qa0444-agent-b")
+
+	rule := client.TicketAssignmentRule.Create().
+		SetName("qa0444-round-robin").SetPriority(10).SetConditions(nil).
+		SetActions(map[string]interface{}{
+			"type":  "round_robin",
+			"value": []interface{}{float64(agentA.ID), float64(agentB.ID)},
+		}).
+		SetIsActive(true).SetTenantID(tenant.ID).SaveX(ctx)
+
+	ruleSvc := NewTicketAssignmentRuleService(client, logger)
+	smartSvc := NewTicketAssignmentSmartService(client, logger,
+		NewTicketAssignmentService(client, logger), ruleSvc)
+
+	newTicket := func(number string) *ent.Ticket {
+		return client.Ticket.Create().SetTicketNumber(number).SetTitle("QA0444").
+			SetStatus("open").SetPriority("high").SetRequesterID(agentA.ID).
+			SetTenantID(tenant.ID).SaveX(ctx)
+	}
+
+	first := newTicket("QA0444-1")
+	resp1, err := smartSvc.AutoAssignWithRule(ctx, first.ID, tenant.ID, rule.ID)
+	require.NoError(t, err)
+	require.NotNil(t, resp1.AssignedTo)
+	assert.Equal(t, agentA.ID, *resp1.AssignedTo, "首次执行应命中轮询列表第一个候选人")
+
+	afterFirst := client.TicketAssignmentRule.GetX(ctx, rule.ID)
+	assert.Equal(t, 1, afterFirst.ExecutionCount, "绑定规则入口执行成功必须累加 execution_count")
+	assert.False(t, afterFirst.LastExecutedAt.IsZero(), "绑定规则入口执行成功必须记录 last_executed_at")
+	listed, err := ruleSvc.GetAssignmentRule(ctx, rule.ID, tenant.ID)
+	require.NoError(t, err)
+	assert.Equal(t, 1, listed.ExecutionCount, "规则详情 API 必须回显真实执行次数")
+	require.NotNil(t, listed.LastExecutedAt, "规则详情 API 必须回显真实最后执行时间")
+
+	second := newTicket("QA0444-2")
+	resp2, err := smartSvc.AutoAssignWithRule(ctx, second.ID, tenant.ID, rule.ID)
+	require.NoError(t, err)
+	require.NotNil(t, resp2.AssignedTo)
+	assert.Equal(t, agentB.ID, *resp2.AssignedTo, "第二次执行应轮转到下一个候选人（依赖 execution_count 递增）")
+
+	afterSecond := client.TicketAssignmentRule.GetX(ctx, rule.ID)
+	assert.Equal(t, 2, afterSecond.ExecutionCount)
+}
+
+// QA-0444 — 工单类型绑定分派规则但未开启自动分派时，CreateTicket 的自动分派闸门
+// （configuredType.AutoAssignEnabled）直接跳过规则，规则永不执行且保存时没有任何提示。
+// 修复后在工单类型保存时强制「绑定规则 ⇒ 开启自动分派」：非法组合拒绝保存（零副作用），
+// 关闭自动分派必须先解除规则绑定；合法绑定与无关字段更新不受影响。
+func TestTicketTypeRejectsRuleBindingWithoutAutoAssign(t *testing.T) {
+	client := enttest.Open(t, "sqlite3", testDSN())
+	defer client.Close()
+	ctx := context.Background()
+	logger := zaptest.NewLogger(t).Sugar()
+
+	tenant := client.Tenant.Create().SetName("qa0444-type").SetCode("qa0444-type").
+		SetDomain("qa0444-type.example.com").SetStatus("active").SaveX(ctx)
+	operator := client.User.Create().
+		SetUsername("qa0444-operator").SetEmail("qa0444-operator@example.com").SetName("operator").
+		SetPasswordHash("hash").SetRole("admin").SetActive(true).SetTenantID(tenant.ID).SaveX(ctx)
+	agent := client.User.Create().
+		SetUsername("qa0444-type-agent").SetEmail("qa0444-type-agent@example.com").SetName("agent").
+		SetPasswordHash("hash").SetRole("agent").SetActive(true).SetTenantID(tenant.ID).SaveX(ctx)
+	rule := client.TicketAssignmentRule.Create().
+		SetName("qa0444-type-rule").SetPriority(10).SetConditions(nil).
+		SetActions(map[string]interface{}{"type": "user", "value": float64(agent.ID)}).
+		SetIsActive(true).SetTenantID(tenant.ID).SaveX(ctx)
+	typeSvc := NewTicketTypeService(client, logger)
+
+	createBound := func(code string) *dto.TicketTypeDefinition {
+		created, err := typeSvc.CreateTicketType(ctx, &dto.CreateTicketTypeRequest{
+			Code: code, Name: code, DefaultPriority: "medium",
+			AutoAssignEnabled: true, AssignmentRuleID: &rule.ID,
+		}, tenant.ID, operator.ID)
+		require.NoError(t, err)
+		return created
+	}
+
+	t.Run("create bound rule with auto assign disabled is rejected", func(t *testing.T) {
+		_, err := typeSvc.CreateTicketType(ctx, &dto.CreateTicketTypeRequest{
+			Code: "qa0444_bound_off", Name: "QA0444 Bound Off", DefaultPriority: "medium",
+			AutoAssignEnabled: false, AssignmentRuleID: &rule.ID,
+		}, tenant.ID, operator.ID)
+		require.Error(t, err, "绑定规则却未开启自动分派必须被拒绝，而不是保存后静默不执行")
+		exists, qerr := client.TicketType.Query().Where(tickettype.CodeEQ("qa0444_bound_off")).Exist(ctx)
+		require.NoError(t, qerr)
+		assert.False(t, exists, "被拒绝的创建不得落库")
+	})
+
+	t.Run("create bound rule with auto assign enabled still accepted", func(t *testing.T) {
+		created := createBound("qa0444_bound_on")
+		require.NotNil(t, created)
+		assert.True(t, created.AutoAssignEnabled)
+	})
+
+	t.Run("update disabling auto assign while rule stays bound is rejected", func(t *testing.T) {
+		created := createBound("qa0444_bound_disable")
+		disabled := false
+		_, err := typeSvc.UpdateTicketType(ctx, created.ID, &dto.UpdateTicketTypeRequest{
+			AutoAssignEnabled: &disabled,
+		}, tenant.ID, operator.ID)
+		require.Error(t, err, "规则仍绑定时关闭自动分派必须被拒绝")
+		stored := client.TicketType.GetX(ctx, created.ID)
+		assert.True(t, stored.AutoAssignEnabled, "被拒绝的更新不得落库")
+		assert.Equal(t, rule.ID, stored.AssignmentRuleID)
+	})
+
+	t.Run("update clearing rule binding and disabling auto assign together is accepted", func(t *testing.T) {
+		created := createBound("qa0444_bound_clear")
+		disabled := false
+		zero := 0
+		updated, err := typeSvc.UpdateTicketType(ctx, created.ID, &dto.UpdateTicketTypeRequest{
+			AutoAssignEnabled: &disabled, AssignmentRuleID: &zero,
+		}, tenant.ID, operator.ID)
+		require.NoError(t, err)
+		assert.False(t, updated.AutoAssignEnabled)
+	})
+
+	t.Run("unrelated update of valid bound type is accepted", func(t *testing.T) {
+		created := createBound("qa0444_bound_rename")
+		name := "QA0444 Renamed"
+		updated, err := typeSvc.UpdateTicketType(ctx, created.ID, &dto.UpdateTicketTypeRequest{Name: &name}, tenant.ID, operator.ID)
+		require.NoError(t, err)
+		assert.Equal(t, name, updated.Name)
 	})
 }
