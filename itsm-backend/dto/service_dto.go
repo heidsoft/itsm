@@ -96,7 +96,7 @@ type ServiceCatalogResponse struct {
 	Unit              string                 `json:"unit,omitempty"`
 	RequiresApproval  bool                   `json:"requiresApproval"`
 	ApprovalLevel     int                    `json:"approvalLevel,omitempty"`
-	Approvers         []int                  `json:"approvers,omitempty"`
+	Approvers         []int                  `json:"approvers"`
 	SLAResponseTime   int                    `json:"slaResponseTime,omitempty"`
 	SLAResolutionTime int                    `json:"slaResolutionTime,omitempty"`
 	SLAID             int                    `json:"slaId,omitempty"`
@@ -104,8 +104,8 @@ type ServiceCatalogResponse struct {
 	CITypeID          int                    `json:"ciTypeId"`
 	CloudServiceID    int                    `json:"cloudServiceId"`
 	FormSchema        map[string]interface{} `json:"formSchema,omitempty"`
-	AvailableRegions  []string               `json:"availableRegions,omitempty"`
-	AvailableSpecs    []string               `json:"availableSpecs,omitempty"`
+	AvailableRegions  []string               `json:"availableRegions"`
+	AvailableSpecs    []string               `json:"availableSpecs"`
 	Status            string                 `json:"status"`
 	IsActive          bool                   `json:"isActive"`
 	SortOrder         int                    `json:"sortOrder,omitempty"`
@@ -357,14 +357,14 @@ type UpdateServiceCatalogRequest struct {
 	Unit              *string                 `json:"unit" binding:"omitempty,max=20"`
 	RequiresApproval  *bool                   `json:"requiresApproval"`
 	ApprovalLevel     *int                    `json:"approvalLevel"`
-	Approvers         []int                   `json:"approvers"`
+	Approvers         *[]int                  `json:"approvers"`
 	SLAResponseTime   *int                    `json:"slaResponseTime"`
 	SLAResolutionTime *int                    `json:"slaResolutionTime"`
 	CITypeID          *int                    `json:"ciTypeId"`
 	CloudServiceID    *int                    `json:"cloudServiceId"`
 	FormSchema        *map[string]interface{} `json:"formSchema"`
-	AvailableRegions  []string                `json:"availableRegions"`
-	AvailableSpecs    []string                `json:"availableSpecs"`
+	AvailableRegions  *[]string               `json:"availableRegions"`
+	AvailableSpecs    *[]string               `json:"availableSpecs"`
 	Status            *string                 `json:"status" binding:"omitempty,max=20"`
 	SortOrder         *int                    `json:"sortOrder"`
 }

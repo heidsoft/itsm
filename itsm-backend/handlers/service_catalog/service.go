@@ -188,14 +188,14 @@ func (s *Service) Update(ctx context.Context, tenantID int, id int, patch *Catal
 		}
 		current.SortOrder = *patch.SortOrder
 	}
-	if len(patch.Approvers) > 0 {
-		current.Approvers = patch.Approvers
+	if patch.Approvers != nil {
+		current.Approvers = *patch.Approvers
 	}
-	if len(patch.AvailableRegions) > 0 {
-		current.AvailableRegions = patch.AvailableRegions
+	if patch.AvailableRegions != nil {
+		current.AvailableRegions = *patch.AvailableRegions
 	}
-	if len(patch.AvailableSpecs) > 0 {
-		current.AvailableSpecs = patch.AvailableSpecs
+	if patch.AvailableSpecs != nil {
+		current.AvailableSpecs = *patch.AvailableSpecs
 	}
 
 	// 云服务依赖 CI 类型：解绑 CI 会让已关联的云服务失去归属，必须一起拒绝。

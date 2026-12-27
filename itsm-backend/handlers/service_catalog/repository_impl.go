@@ -296,6 +296,18 @@ func (r *EntRepository) Search(ctx context.Context, tenantID int, keyword string
 }
 
 func (r *EntRepository) toDomain(e *ent.ServiceCatalog) *ServiceCatalog {
+	approvers := e.Approvers
+	if approvers == nil {
+		approvers = []int{}
+	}
+	regions := e.AvailableRegions
+	if regions == nil {
+		regions = []string{}
+	}
+	specs := e.AvailableSpecs
+	if specs == nil {
+		specs = []string{}
+	}
 	return &ServiceCatalog{
 		ID:                e.ID,
 		Name:              e.Name,
@@ -308,14 +320,14 @@ func (r *EntRepository) toDomain(e *ent.ServiceCatalog) *ServiceCatalog {
 		Unit:              e.Unit,
 		RequiresApproval:  e.RequiresApproval,
 		ApprovalLevel:     e.ApprovalLevel,
-		Approvers:         e.Approvers,
+		Approvers:         approvers,
 		SLAResponseTime:   e.SLAResponseTime,
 		SLAResolutionTime: e.SLAResolutionTime,
 		CITypeID:          e.CiTypeID,
 		CloudServiceID:    e.CloudServiceID,
 		FormSchema:        e.FormSchema,
-		AvailableRegions:  e.AvailableRegions,
-		AvailableSpecs:    e.AvailableSpecs,
+		AvailableRegions:  regions,
+		AvailableSpecs:    specs,
 		Status:            e.Status,
 		TenantID:          e.TenantID,
 		IsActive:          e.IsActive,

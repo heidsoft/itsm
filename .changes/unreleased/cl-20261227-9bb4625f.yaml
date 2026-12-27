@@ -1,0 +1,10 @@
+kind: Fixed
+body: 修复服务目录编辑提交空审批人/可用地域/规格数组时返回成功但未清空的问题，未提交字段仍保持原值
+time: 2026-12-27T16:44:24.675994+08:00
+custom:
+    Breaking: "false"
+    Domain: service_catalog
+    ID: cl-20261227-9bb4625f
+    PR: TBD
+    QA: QA-0455
+    Upgrade: ""
