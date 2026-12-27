@@ -2990,7 +2990,7 @@ definitions:
       needsPublicIp:
         type: boolean
       reason:
-        maxLength: 500
+        maxLength: 2000
         type: string
       requestId:
         description: |-
@@ -7840,7 +7840,7 @@ definitions:
       needsPublicIp:
         type: boolean
       reason:
-        maxLength: 500
+        maxLength: 2000
         type: string
       sourceIpWhitelist:
         items:

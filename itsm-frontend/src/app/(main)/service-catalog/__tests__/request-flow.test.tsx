@@ -78,3 +78,18 @@ it('详情页明确展示审批要求，停用服务禁用申请入口', async (
   expect(screen.getByText('已停用')).toBeVisible();
   expect(screen.getByRole('button', { name: '申请服务' })).toBeDisabled();
 });
+
+it('申请理由超过 2000 字时在提交前给出明确长度提示且不发起请求', async () => {
+  mockLoad.mockResolvedValue(service);
+  mockCreate.mockClear();
+  render(<RequestPage />);
+  await screen.findByText('开发环境');
+  fireEvent.change(screen.getByLabelText('申请标题'), { target: { value: '临时环境' } });
+  fireEvent.change(screen.getByLabelText('申请理由'), { target: { value: '字'.repeat(2001) } });
+  fireEvent.change(screen.getByLabelText('资源过期时间'), { target: { value: '2099-01-01' } });
+  fireEvent.click(screen.getByText(/我已知悉/));
+  const submit = screen.getByRole('button', { name: '提交申请' });
+  fireEvent.submit(submit.closest('form')!);
+  expect(await screen.findByText('申请理由不能超过 2000 个字符')).toBeVisible();
+  expect(mockCreate).not.toHaveBeenCalled();
+});
