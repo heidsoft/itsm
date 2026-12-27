@@ -1796,7 +1796,7 @@ Query Parameters:
 
 响应是标准分页信封 `{items, total, page, pageSize, totalPages}`，`total` 为过滤后的全量条数；
 `items` 元素是 `dto.ServiceCatalogResponse`（camelCase）。空结果序列化为 `[]`。
-排序固定为 `sort_order ASC, created_at DESC, id ASC`（2026-12-27 QA-0450 起真正按管理页配置的 `sortOrder` 升序，
+排序固定为 `sort_order ASC, created_at DESC, id ASC`（2026-12-27 QA-0456 起真正按管理页配置的 `sortOrder` 升序，
 此前忽略 `sortOrder` 只按 `created_at DESC, id ASC`；相同 `sortOrder` 内仍保持原次序，分页稳定不重复）。
 三个 URL 是同一个 handler，契约完全一致。
 
@@ -1820,7 +1820,7 @@ Query Parameters:
 ```
 
 `search` 只返回当前租户 `enabled`/`active` 的服务目录，响应信封与列表端点一致。
-排序与列表端点一致：`sort_order ASC, created_at DESC, id ASC`（QA-0450 起生效）。
+排序与列表端点一致：`sort_order ASC, created_at DESC, id ASC`（QA-0456 起生效）。
 
 ### 获取服务项详情
 
