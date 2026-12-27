@@ -570,7 +570,7 @@ func (h *Handler) UpdateTicketStatus(c *gin.Context) {
 
 // BatchDelete handles POST /api/v1/tickets/batch-delete
 // @Summary 批量删除工单
-// @Description 按 ID 列表批量软删工单；任一记录越权即整批拒绝（fail-closed），返回实际删除条数。需要 ticket:delete 权限。
+// @Description 按 ID 列表批量软删工单；全有或全无——任一条越权、不存在或已软删即整批拒绝且不写入任何行（fail-closed）。需要 ticket:delete 权限。
 // @Tags 工单管理
 // @Accept json
 // @Produce json
@@ -578,6 +578,7 @@ func (h *Handler) UpdateTicketStatus(c *gin.Context) {
 // @Success 200 {object} common.Response "data.deletedCount"
 // @Failure 400 "参数错误"
 // @Failure 403 "越权"
+// @Failure 409 "整批被拒绝：请求条数与实际可删条数不一致（含跨租户/不存在/已删除/重复 ID）"
 // @Failure 500 "后端故障"
 // @Security BearerAuth
 // @Router /api/v1/tickets/batch-delete [post]
@@ -596,11 +597,10 @@ func (h *Handler) BatchDeleteTickets(c *gin.Context) {
 	actorRole := c.GetString("role")
 
 	if err := h.service.BatchDelete(c.Request.Context(), req.TicketIDs, tenantID, actorID, actorRole); err != nil {
-		if isForbiddenErr(err) {
-			common.RespondError(c, err, "操作失败")
-			return
-		}
-		common.FailWithErr(c, err, "操作失败")
+		// 只能用 RespondError：failTicketOperation 与 FailWithErr 都会把兜底文案当响应
+		// 消息，「请求 N 条、实际删除 M 条」这类可操作提示会被吞成「操作失败」，
+		// 客户端只看响应无从判断是整批拒绝还是服务端故障。
+		common.RespondError(c, err, "操作失败")
 		return
 	}
 

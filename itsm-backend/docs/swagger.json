@@ -20877,7 +20877,7 @@
                         "BearerAuth": []
                     }
                 ],
-                "description": "按 ID 列表批量软删工单；任一记录越权即整批拒绝（fail-closed），返回实际删除条数。需要 ticket:delete 权限。",
+                "description": "按 ID 列表批量软删工单；全有或全无——任一条越权、不存在或已软删即整批拒绝且不写入任何行（fail-closed）。需要 ticket:delete 权限。",
                 "consumes": [
                     "application/json"
                 ],
@@ -20911,6 +20911,9 @@
                     },
                     "403": {
                         "description": "越权"
+                    },
+                    "409": {
+                        "description": "整批被拒绝：请求条数与实际可删条数不一致（含跨租户/不存在/已删除/重复 ID）"
                     },
                     "500": {
                         "description": "后端故障"

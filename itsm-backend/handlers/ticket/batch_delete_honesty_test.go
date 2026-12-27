@@ -72,7 +72,7 @@ func TestBatchDelete_RejectsSilentCrossTenantNoop(t *testing.T) {
 	require.Error(t, err, "实际删除行数少于请求行数时必须报错，禁止把静默跳过伪装成删除成功")
 	require.Contains(t, err.Error(), "批量删除未完成")
 
-	// 他租户工单必须仍在；本租户两张必须已被软删。
+	// 他租户工单必须仍在；本租户两张也必须一条都没被删（QA-0440）。
 	stillThere, getErr := fx.client.Ticket.Query().Where(ticket.ID(fx.foreign), ticket.TenantID(fx.tenantBID)).Only(fx.ctx)
 	require.NoError(t, getErr, "跨租户工单不得被删除")
 	require.Equal(t, fx.foreign, stillThere.ID)
@@ -81,7 +81,8 @@ func TestBatchDelete_RejectsSilentCrossTenantNoop(t *testing.T) {
 	for _, id := range []int{fx.own1, fx.own2} {
 		deleted, qErr := fx.client.Ticket.Query().Where(ticket.ID(id)).Only(fx.ctx)
 		require.NoError(t, qErr)
-		require.NotNil(t, deleted.DeletedAt, "本租户行必须真的被软删")
+		require.Nil(t, deleted.DeletedAt,
+			"整批拒绝必须是零业务副作用：QA-0440 之前这里会被部分软删，API 却报失败")
 	}
 }
 
@@ -106,10 +107,17 @@ func TestRepository_BatchDeleteWithCount_OnlyCountsRowsItDeleted(t *testing.T) {
 	require.True(t, ok, "shared repository must expose the affected-row counter")
 	n, err := counter.BatchDeleteWithCount(fx.ctx, []int{fx.own1, fx.own2, fx.foreign, 99999999}, fx.tenantA)
 	require.NoError(t, err)
-	require.Equal(t, 2, n, "只应计入真正被本租户 UPDATE 命中的两行")
+	// QA-0440 后返回值只有两种真相：0（整批拒绝，零写入）或 len(ids)（全部删除）。
+	// 计数与落库必须一致——既不能把没删的行算成删了，也不能删一半再报失败。
+	require.Equal(t, 0, n, "含不可删 ID 的批次必须整批拒绝并报告零删除")
 
-	// 计数必须与落库一致：他租户行未被触碰。
+	// 未命中的他租户行不得被触碰。
 	other, err := fx.client.Ticket.Query().Where(ticket.ID(fx.foreign)).Only(fx.ctx)
 	require.NoError(t, err)
 	require.Nil(t, other.DeletedAt, "未命中的他租户行不得被软删")
+	for _, id := range []int{fx.own1, fx.own2} {
+		own, qErr := fx.client.Ticket.Query().Where(ticket.ID(id)).Only(fx.ctx)
+		require.NoError(t, qErr)
+		require.Nil(t, own.DeletedAt, "拒绝批次里的本租户行必须保持未删")
+	}
 }
