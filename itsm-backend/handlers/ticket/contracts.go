@@ -143,3 +143,33 @@ type TxTicketCloser interface {
 // 参数是事务内的 ent client（*ent.Client 视图），不是裸 ctx：拿到它才能保证
 // 流程终止与工单状态写入同生共死。
 type TxCloseHook func(ctx context.Context, txc *ent.Client) error
+
+// TicketWorkflowRecordInput 描述一条工单生命周期动作的历史记录。
+// 操作者必须来自认证上下文（handler 传入的 actorID），不得由客户端请求体决定。
+type TicketWorkflowRecordInput struct {
+	TicketID   int
+	TenantID   int
+	OperatorID int
+	Action     string
+	FromStatus string
+	ToStatus   string
+	Reason     string
+	Comment    string
+	CreatedAt  time.Time
+}
+
+// TxTicketWorkflowRecorder 在调用方事务内写入 ticket_workflow_records（工单历史第一事实源）。
+//
+// 存在的理由（QA-0439 复验三项 FAIL）：handlers/ticket 的 /resolve、/close、/escalate
+// 与 PUT /status、PUT /tickets/:id 都只改工单行，不落 workflow_records；而
+// GET /tickets/:id/history 以 records 为第一事实源、字段合成仅兜底，于是：
+//   - 真实 escalate 不入历史（写侧补写只在 internal/services 的版本里，HTTP 链路不经过它）；
+//   - resolved/closed 只剩无操作者的合成条目（uid=0、userName 空）；
+//   - 前端只能显示「系统」，审计证据链断裂。
+//
+// 用事务内钩子而不是提交后补写：状态写入与历史记录同生共死，杜绝「动作成功但无留痕」
+// 与「留痕成功但状态回滚」两种半截事实。与 TxTicketCloser 同款窄接口，不加入
+// Repository 主接口，未实现的测试替身走告警跳过分支。
+type TxTicketWorkflowRecorder interface {
+	RecordTicketWorkflowActionTx(ctx context.Context, txc *ent.Client, in TicketWorkflowRecordInput) error
+}

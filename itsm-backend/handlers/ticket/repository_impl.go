@@ -706,3 +706,32 @@ func (r *EntRepository) GetUserNamesByIDs(ctx context.Context, tenantID int, ids
 func ptrTicketStatus(v ticket.Status) *ticket.Status {
 	return &v
 }
+
+// RecordTicketWorkflowActionTx 在调用方事务内写入 ticket_workflow_records。
+// txc 必须是状态写入所在事务的 ent client：历史记录与业务动作同生共死，
+// 另开连接会在回滚时留下「动作没生效但历史已写入」的反向脏数据。
+func (r *EntRepository) RecordTicketWorkflowActionTx(
+	ctx context.Context, txc *ent.Client, in TicketWorkflowRecordInput,
+) error {
+	if txc == nil {
+		return fmt.Errorf("record ticket workflow action: nil transaction client")
+	}
+	createdAt := in.CreatedAt
+	if createdAt.IsZero() {
+		createdAt = time.Now()
+	}
+	if _, err := txc.TicketWorkflowRecord.Create().
+		SetAction(in.Action).
+		SetTicketID(in.TicketID).
+		SetOperatorID(in.OperatorID).
+		SetTenantID(in.TenantID).
+		SetFromStatus(in.FromStatus).
+		SetToStatus(in.ToStatus).
+		SetReason(in.Reason).
+		SetComment(in.Comment).
+		SetCreatedAt(createdAt).
+		Save(ctx); err != nil {
+		return fmt.Errorf("record ticket workflow action: %w", err)
+	}
+	return nil
+}

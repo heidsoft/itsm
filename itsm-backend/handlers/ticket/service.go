@@ -315,30 +315,53 @@ func (s *Service) applyUpdate(
 	switch {
 	case *params.Status == common.TicketStatusClosed:
 		// 关闭：字段写入与「终止关联 BPMN 流程实例」同事务（与 UpdateStatus(closed)、
-		// CloseTicket 同源）。
+		// CloseTicket 同源），并在同一事务补写 close 历史记录（QA-0439）。
 		return updater.UpdateTicketWithTxHook(ctx, current.ID, params, tenantID,
 			func(ctx context.Context, txc *ent.Tx, updated *Ticket) error {
+				if err := s.recordWorkflowActionTx(ctx, txc.Client(), TicketWorkflowRecordInput{
+					TicketID: current.ID, TenantID: tenantID, OperatorID: actorID,
+					Action:     string(dto.WorkflowActionClose),
+					FromStatus: current.Status, ToStatus: "closed",
+				}); err != nil {
+					return err
+				}
 				return s.terminateWorkflowTx(ctx, txc, updated, tenantID, actorID, "工单更新为关闭")
 			})
 	case *params.Status == common.TicketStatusResolved:
-		// 解决：字段写入与 SLA 收口同事务（与 /resolve、UpdateStatus(resolved) 同源）。
+		// 解决：字段写入与 SLA 收口同事务（与 /resolve、UpdateStatus(resolved) 同源），
+		// 同一事务补写 resolve 历史记录（QA-0439）。
 		recorder, hasRecorder := s.slaMonitor.(TicketSLAResolutionRecorder)
-		if hasRecorder {
-			if params.Resolution == nil && current.Resolution != nil {
-				// 客户端未重新提交解决方案时保留既有值，与 status-only 钩子行为一致。
-				params.Resolution = current.Resolution
-			}
-			return updater.UpdateTicketWithTxHook(ctx, current.ID, params, tenantID,
-				func(ctx context.Context, tx *ent.Tx, updated *Ticket) error {
-					at := time.Now()
-					if updated.ResolvedAt != nil {
-						at = *updated.ResolvedAt
-					}
-					return recorder.RecordResolutionTx(ctx, tx, tenantID, current.ID, at)
-				})
+		if params.Resolution == nil && current.Resolution != nil {
+			// 客户端未重新提交解决方案时保留既有值，与 status-only 钩子行为一致。
+			params.Resolution = current.Resolution
 		}
-		s.logger.Warnw("工单更新未回写 SLA：组装根未注入 TicketSLAResolutionRecorder，sla_states 会停留在 active",
-			"ticket_id", current.ID, "tenant_id", tenantID)
+		if !hasRecorder {
+			s.logger.Warnw("工单更新未回写 SLA：组装根未注入 TicketSLAResolutionRecorder，sla_states 会停留在 active",
+				"ticket_id", current.ID, "tenant_id", tenantID)
+		}
+		return updater.UpdateTicketWithTxHook(ctx, current.ID, params, tenantID,
+			func(ctx context.Context, tx *ent.Tx, updated *Ticket) error {
+				at := time.Now()
+				if updated.ResolvedAt != nil {
+					at = *updated.ResolvedAt
+				}
+				resolution := ""
+				if params.Resolution != nil {
+					resolution = *params.Resolution
+				}
+				if err := s.recordWorkflowActionTx(ctx, tx.Client(), TicketWorkflowRecordInput{
+					TicketID: current.ID, TenantID: tenantID, OperatorID: actorID,
+					Action:     string(dto.WorkflowActionResolve),
+					FromStatus: current.Status, ToStatus: "resolved",
+					Comment: resolution, CreatedAt: at,
+				}); err != nil {
+					return err
+				}
+				if !hasRecorder {
+					return nil
+				}
+				return recorder.RecordResolutionTx(ctx, tx, tenantID, current.ID, at)
+			})
 	case isTicketReopen(current.Status, *params.Status):
 		// 重开：字段写入与 SLA 重新激活同事务（与 UpdateStatus(open)、
 		// /tickets/workflow/reopen 同源）。
@@ -539,16 +562,34 @@ func (s *Service) EscalateTicket(ctx context.Context, ticketID int, reason strin
 	// 而言升级就是一次重开，必须与 PUT /tickets/:id/status、/tickets/workflow/reopen
 	// 同源：状态写入与 SLA 复活同事务。漏掉这道钩子会让 sla_states 停留在 met，
 	// 工单永久退出逾期扫描分母，且下一次解决被已-resolved 幂等早退吞掉。
-	if isTicketReopen(current.Status, "in_progress") {
-		escalator, supportsHook := s.repo.(TxTicketEscalater)
-		recorder, hasRecorder := s.slaMonitor.(TicketSLAReopenRecorder)
-		if supportsHook && hasRecorder {
-			return escalator.EscalateTicketWithTxHook(ctx, ticketID, reason, tenantID, escalatedBy,
-				func(ctx context.Context, tx *ent.Tx, _ *Ticket) error {
-					return recorder.ReopenTx(ctx, tx, tenantID, ticketID)
-				})
+	//
+	// QA-0439 复验：escalate 是生命周期关键动作，历史记录（workflow_records）同样
+	// 必须落在 HTTP 实际链路的状态事务内——此前补写只在 internal/services 版本，
+	// HTTP 链路直达 repo，真实升级在 /history 里完全不可见。
+	reopen := isTicketReopen(current.Status, "in_progress")
+	recorder, hasRecorder := s.slaMonitor.(TicketSLAReopenRecorder)
+	if escalator, supportsHook := s.repo.(TxTicketEscalater); supportsHook {
+		if reopen && !hasRecorder {
+			s.logger.Warnw("工单升级重开未回写 SLA：缺少事务升级记录器，sla_states 会停留在已收口状态",
+				"ticket_id", ticketID, "tenant_id", tenantID)
 		}
-		s.logger.Warnw("工单升级重开未回写 SLA：缺少事务升级记录器，sla_states 会停留在已收口状态",
+		return escalator.EscalateTicketWithTxHook(ctx, ticketID, reason, tenantID, escalatedBy,
+			func(ctx context.Context, tx *ent.Tx, updated *Ticket) error {
+				if err := s.recordWorkflowActionTx(ctx, tx.Client(), TicketWorkflowRecordInput{
+					TicketID: ticketID, TenantID: tenantID, OperatorID: escalatedBy,
+					Action:     string(dto.WorkflowActionEscalate),
+					FromStatus: current.Status, ToStatus: updated.Status, Reason: reason,
+				}); err != nil {
+					return err
+				}
+				if reopen && hasRecorder {
+					return recorder.ReopenTx(ctx, tx, tenantID, ticketID)
+				}
+				return nil
+			})
+	}
+	if reopen {
+		s.logger.Warnw("工单升级重开未回写 SLA：缺少事务升级钩子或记录器，sla_states 会停留在已收口状态",
 			"ticket_id", ticketID, "tenant_id", tenantID)
 	}
 	return s.repo.EscalateTicket(ctx, ticketID, reason, tenantID, escalatedBy)
@@ -569,26 +610,49 @@ func (s *Service) ResolveTicket(ctx context.Context, ticketID int, resolution st
 	}
 	resolver, supportsHook := s.repo.(TxTicketResolver)
 	recorder, hasRecorder := s.slaMonitor.(TicketSLAResolutionRecorder)
-	if supportsHook && hasRecorder {
+	if supportsHook {
+		if !hasRecorder {
+			s.logger.Warnw("工单解决未回写 SLA：组装根未注入 TicketSLAResolutionRecorder，sla_states 会停留在 active",
+				"ticket_id", ticketID, "tenant_id", tenantID)
+		}
 		return resolver.ResolveTicketWithTxHook(ctx, ticketID, current.Version, tenantID, resolution,
-			slaResolutionHook(recorder, tenantID, ticketID))
+			func(ctx context.Context, tx *ent.Tx, updated *Ticket) error {
+				at := time.Now()
+				if updated.ResolvedAt != nil {
+					at = *updated.ResolvedAt
+				}
+				if err := s.recordWorkflowActionTx(ctx, tx.Client(), TicketWorkflowRecordInput{
+					TicketID: ticketID, TenantID: tenantID, OperatorID: actorID,
+					Action:     string(dto.WorkflowActionResolve),
+					FromStatus: current.Status, ToStatus: "resolved",
+					Comment: resolution, CreatedAt: at,
+				}); err != nil {
+					return err
+				}
+				if !hasRecorder {
+					return nil
+				}
+				return recorder.RecordResolutionTx(ctx, tx, tenantID, ticketID, at)
+			})
 	}
-	if s.slaMonitor == nil {
+	if !hasRecorder {
 		s.logger.Warnw("工单解决未回写 SLA：组装根未注入 TicketSLAResolutionRecorder，sla_states 会停留在 active",
 			"ticket_id", ticketID, "tenant_id", tenantID)
 	}
 	return s.repo.ResolveTicket(ctx, ticketID, resolution, tenantID)
 }
 
-// slaResolutionHook 把 SLA 收口挂进工单解决事务，供 /resolve 与 PUT /status 两条入口复用。
-func slaResolutionHook(recorder TicketSLAResolutionRecorder, tenantID, ticketID int) TxTicketResolutionHook {
-	return func(ctx context.Context, tx *ent.Tx, updated *Ticket) error {
-		at := time.Now()
-		if updated.ResolvedAt != nil {
-			at = *updated.ResolvedAt
-		}
-		return recorder.RecordResolutionTx(ctx, tx, tenantID, ticketID, at)
+// recordWorkflowActionTx 在状态写入同一事务内补写 ticket_workflow_records。
+// 仓储未实现 TxTicketWorkflowRecorder（仅测试替身）时显式告警并跳过——生产装配的
+// EntRepository 恒实现该窄接口。写入失败返回错误，由事务回滚保证「动作与历史」同生共死。
+func (s *Service) recordWorkflowActionTx(ctx context.Context, txc *ent.Client, in TicketWorkflowRecordInput) error {
+	recorder, ok := s.repo.(TxTicketWorkflowRecorder)
+	if !ok {
+		s.logger.Warnw("工单生命周期动作未写入历史：仓储不支持事务记录器",
+			"ticket_id", in.TicketID, "action", in.Action)
+		return nil
 	}
+	return recorder.RecordTicketWorkflowActionTx(ctx, txc, in)
 }
 
 // isTicketReopen 判定是否为「已解决工单回到在办态」的重开动作。
@@ -631,7 +695,7 @@ func (s *Service) closeWithWorkflowTermination(
 	ctx context.Context, current *Ticket, tenantID, actorID int, reason string,
 ) (*Ticket, error) {
 	closer, supportsHook := s.repo.(TxTicketCloser)
-	if !supportsHook || s.terminator == nil {
+	if !supportsHook {
 		if s.terminator == nil {
 			s.logger.Warnw("工单关闭未触发流程收口：组装根未注入 TicketWorkflowTerminator，"+
 				"工单已置 closed 但关联 BPMN 实例可能仍在运行（F1 分叉）",
@@ -642,8 +706,25 @@ func (s *Service) closeWithWorkflowTermination(
 		}
 		return s.repo.CloseTicket(ctx, current.ID, tenantID)
 	}
+	if s.terminator == nil {
+		s.logger.Warnw("工单关闭未触发流程收口：组装根未注入 TicketWorkflowTerminator，"+
+			"工单已置 closed 但关联 BPMN 实例可能仍在运行（F1 分叉）",
+			"ticket_id", current.ID, "tenant_id", tenantID)
+	}
 
 	hook := func(c context.Context, txc *ent.Client) error {
+		// 历史记录（QA-0439）与流程终止都必须在同一事务里写：状态、留痕、流程收口
+		// 三者同生共死，避免「已关闭但历史无 close 操作者」的半截事实。
+		if err := s.recordWorkflowActionTx(c, txc, TicketWorkflowRecordInput{
+			TicketID: current.ID, TenantID: tenantID, OperatorID: actorID,
+			Action:     string(dto.WorkflowActionClose),
+			FromStatus: current.Status, ToStatus: "closed", Reason: reason,
+		}); err != nil {
+			return err
+		}
+		if s.terminator == nil {
+			return nil
+		}
 		// 把事务 client 原样交给终止器：它必须在这同一个事务里读写流程实例表，
 		// 否则「状态回滚、实例已终止」是反方向的脏状态。
 		return s.terminator.TerminateTicketWorkflowTx(c, txc, tenantID, actorID, current.ID, reason)
@@ -673,13 +754,30 @@ func (s *Service) UpdateStatus(ctx context.Context, ticketID int, status string,
 		// 共用同一 SLA 收口事务，不能只给其中一条路径打补丁。
 		resolver, supportsHook := s.repo.(TxTicketResolver)
 		recorder, hasRecorder := s.slaMonitor.(TicketSLAResolutionRecorder)
-		if supportsHook && hasRecorder {
+		if supportsHook {
 			resolution := ""
 			if current.Resolution != nil {
 				resolution = *current.Resolution
 			}
 			return resolver.ResolveTicketWithTxHook(ctx, ticketID, current.Version, tenantID, resolution,
-				slaResolutionHook(recorder, tenantID, ticketID))
+				func(ctx context.Context, tx *ent.Tx, updated *Ticket) error {
+					at := time.Now()
+					if updated.ResolvedAt != nil {
+						at = *updated.ResolvedAt
+					}
+					if err := s.recordWorkflowActionTx(ctx, tx.Client(), TicketWorkflowRecordInput{
+						TicketID: ticketID, TenantID: tenantID, OperatorID: userID,
+						Action:     string(dto.WorkflowActionResolve),
+						FromStatus: current.Status, ToStatus: "resolved",
+						Comment: resolution, CreatedAt: at,
+					}); err != nil {
+						return err
+					}
+					if !hasRecorder {
+						return nil
+					}
+					return recorder.RecordResolutionTx(ctx, tx, tenantID, ticketID, at)
+				})
 		}
 	}
 	if isTicketReopen(current.Status, status) {
