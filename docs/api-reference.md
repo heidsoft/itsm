@@ -1941,6 +1941,11 @@ Query Parameters:
   `security_approved`/`provisioning`/`delivered`/`failed`/`rejected`/`cancelled`。
 - **行级数据权限**：`super_admin`/`admin`/`manager`/`sysadmin` 可见全租户，其余角色按
   DataScope（本人创建或本人处理）收敛。
+- **列表项富化 `catalog` 与 `requester`**（2026-12-27，QA-0460）：每个 `items` 元素按
+  `catalogId`/`requesterId` 补齐所属服务目录项（`name`/`category` 等）与申请人展示信息
+  （`id`/`username`/`name`/`email`/`role`，不含凭据字段）。两类查询都按认证租户限定，
+  查不到（含跨租户、已删除）时对应字段缺省，不影响列表主数据返回。此前列表只回裸 ID，
+  前端只能退化成「用户 #N / 服务 #N / 未知服务」。
 - **分页夹紧只有一个所有者。** 此前请求 DTO 的 `binding:"min=1,max=100"`、handler 私有默认 10、
   repository 的 `>100→100` 三处同时生效，越界值先在绑定阶段返回 **HTTP 400 / code 1001**，
   与 handler 的「补默认值」是两种结局。现在 HTTP 入口单点夹紧，响应元数据由
@@ -1959,8 +1964,10 @@ Query Parameters:
 ```
 
 收件箱**不接受任何查询过滤条件**：待办范围由审批记录的 pending 状态与认证上下文里的审批人、
-角色决定，响应同样是五键分页信封，元素为请求单本身（不含审批步骤）。待办明细请另取
-`GET /service-requests/{id}/approvals`。
+角色决定，响应同样是五键分页信封，元素为请求单本身（不含审批步骤）并同样富化 `catalog` 与
+`requester`（同 `GET /service-requests` 口径），审批队列才能展示服务名称与申请人姓名。
+待办明细请另取 `GET /service-requests/{id}/approvals`；`GET /service-requests/{id}` 也补齐
+`catalog` 与 `requester`。
 
 ### 创建/审批服务请求
 
