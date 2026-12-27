@@ -32,7 +32,7 @@
 
 | # | charter 检查项 | 判定 | 关键证据 |
 |---|---|---|---|
-| 1 | 不同工单类型绑定正确流程 | **FAIL** → QA-0438（**2026-12-27 复核证伪销账**，见 §3 QA-0438） | 类型绑定 `service_request_flow` 落库成功，运行时仍启动 `ticket_general_flow`；UI 却显示绑定流程（双面误导）。复核：创建主链路消费类型绑定（`ticket_service.go:322-335`），V10.4 双租户实测 `fails=0`，原观察混淆了展示面与实例 key |
+| 1 | 不同工单类型绑定正确流程 | **FAIL** → QA-0438（**2026-12-27 复核：真实根因=域守卫白名单回退，修复=PR #448**，见 §3 QA-0438） | 类型绑定 `service_request_flow` 落库成功，运行时仍启动 `ticket_general_flow`；UI 却显示绑定流程（双面误导）。复核：创建链 payload 正确读取绑定（自 `d80ae263f`），真实根因是 `ticketProcessCategories` 白名单缺 `service_request` 静默回落；#448 红→绿修复，镜像复验随 V13.5 §6 |
 | 2 | 动态表单数据真实持久化 | PASS | `tickets.form_fields` jsonb 落库（`{"location":"3楼东区",...}`）；类型 customFields 定义→UI 渲染→提交校验→详情回显全链一致 |
 | 3 | 分派规则真正参与运行时决策 | PASS* | 规则条件引擎正确（test 端点正负对照）；类型开启 `autoAssignEnabled` 后创建即自动分派 assigneeId=3；*缺陷：executionCount 恒 0、开关关闭时静默不生效 → QA-0444 |
 | 4 | 工单状态与 BPMN 当前任务一致 | PASS | new=Activity_Assign(任务分配)→accept=Activity_Handle(工单处理)；availableActions 与状态联动；UI 流转进度同步（当前节点/下一步/网关 0/3） |
@@ -55,11 +55,15 @@
 - **修复（本轮已做，TDD）**：errorFields 分支 return 前补 `submittingRef.current = false`。回归用例 `submit-guard.test.tsx::必填校验失败后补填再提交应成功`（修复前精确红：`toHaveBeenCalledTimes(1)` 实际 0；修复后绿）。`tickets/create` 3 suites / 10 tests 全绿，tsc 干净。
 - **待办**：提交 PR（fix/v130-g2-submit-deadlock）；镜像重建后浏览器复验。
 
-### QA-0438（P1）— 工单类型 workflow_definition_key 为死字段，运行时流程选择不读它 【已证伪销账，2026-12-27 V13.3 复核】
+### QA-0438（P1）— 工单类型 workflow_definition_key 为死字段，运行时流程选择不读它 【2026-12-27 复核：原根因误诊，真实根因=域守卫白名单回退，已由 PR #448 修复】
 - **复现**：admin `PUT /ticket-types/5 {workflowDefinitionKey:"service_request_flow"}` 落库成功（DB 确认）→ 员工建类型 5 工单 → workflow/state 显示 **ticket_general_flow**；同时创建页 UI 显示"审批流程: service_request_flow"。
-- **根因**：`itsm-backend/internal/services/process_resolver.go:27-50` 解析链 = 请求指定 → ProcessBinding 表（按 `tickets.type` 枚举）→ 兜底 `ticket_general_flow`；**完全不读 ticket_types.workflow_definition_key**。配置面与运行时引擎脱节。
-- **修复建议**：Resolver 增加优先级 1.5：按 TicketTypeID 读类型绑定；或移除类型配置面的绑定入口避免误导。禁止两处事实源（AGENTS.md 单一事实源）。
-- **【2026-12-27 V13.3 复核：证伪销账】**本判定的根因定位有误——`process_resolver.go` 只是**兜底链**，工单**创建主链路**（`internal/services/ticket_service.go:322-335` CreateTicket）在触发流程前已按完整优先级解析 key：请求显式指定 > TicketType 配置的 WorkflowDefinitionKey > TicketCategory 分类绑定 > resolver 绑定表 > 兜底。**类型绑定在主链路被真实消费**。V10.4 销账轮已做双租户实测证伪（`docs/audits/2026-12-27-v10.4-writeoff-acceptance.md` §7，probe 脚本 `reports/v104/probe_flow_select.py`，commit `b3b94ccc6`）：FS-1 类型绑定落库 → FS-2 该类型建单实例 key=绑定值命中 → FS-3/5 请求显式优先 → FS-4 未绑定走兜底，`fails=0`。本节原复现中「workflow/state 显示 ticket_general_flow」的观察未能区分流程实例真实 key 与展示面，以 V10.4 的实例级证据为准。**状态：不构成发行阻断**（V10.4 文档 PR 合并前证据在 `docs/v104-writeoff-acceptance` 分支）。
+- **根因（原判定）**：`itsm-backend/internal/services/process_resolver.go:27-50` 解析链 = 请求指定 → ProcessBinding 表（按 `tickets.type` 枚举）→ 兜底 `ticket_general_flow`；**完全不读 ticket_types.workflow_definition_key**。配置面与运行时引擎脱节。
+- **修复建议（原）**：Resolver 增加优先级 1.5：按 TicketTypeID 读类型绑定；或移除类型配置面的绑定入口避免误导。禁止两处事实源（AGENTS.md 单一事实源）。
+- **【2026-12-27 复核更新，以本节为准】**两阶段复核后完整结论：
+  1. **原根因定位确实误诊**：`process_resolver.go` 仅为兜底链；创建主链路自 `d80ae263f`（2026-09）起已按「请求显式 > TicketType 绑定 > TicketCategory 分类绑定」读取 `ticket_types.workflow_definition_key` 并写入 workflow.start payload（`internal/services/ticket_service.go:322-335`）。
+  2. **但「绑定不生效」的观察是真实缺陷，非展示面混淆**（修正本报告早先的复核表述）：真实根因 = `workflow_start_command_handler.ticketProcessCategories` 域白名单 `{""/default/ticket}` **缺 `service_request`**——域守卫把已部署、无跨域变量的 service_request_flow 静默回落通用流程。G2 原复现（绑 service_request_flow → 实例 general_flow）即此缺陷的准确表现。V10.4 轮测的 `ticket_assignment_flow` 在白名单内故 `fails=0`——**两组证据不矛盾，测的 key 域不同**。
+  3. **修复 = PR #448**（`fix/v132-qa0438-type-flow-binding`，红→绿 `TestWorkflowStart_TicketTypeBinding_ServiceRequestFlow`，负向 `RejectsOtherDomainFlow` 保留）：白名单追加 `service_request` +6 行论证注释；证据 `docs/audits/2026-12-27-v132-qa0438-acceptance.md`（RC 栈命令 #69 payload 正确而 flow 回落的实证）。
+  4. **状态：等 #448 合并后销账**；生产镜像复验（绑定→建单→flow=service_request_flow）随 V13.5 §6 独立容器验收执行。
 
 ### QA-0439（P1）— 工单历史操作者失真 + 动作缺失 + 排序乱序
 - **证据**：ticket 2 /history：`created uid=2 userName=""`、`assigned uid=3 userName=""`、`first_response uid=0 userName=""`（真实操作者是 agent01）；escalate、pending、resume、rating、close 均不入 /history（DB `ticket_workflow_records` 亦无 escalate）；UI 历史 tab 所有操作者显示"系统"，顺序 18:10→18:10→18:05→18:10→18:03 非单调。
@@ -125,7 +129,7 @@
 
 **后续**：
 1. QA-0437 提交 PR（改动已就绪：page.tsx 一处复位 + submit-guard.test.tsx 新用例，10/10 绿）
-2. QA-0438/0439/0440 立项修复（P1×3，根因行号已定位）——**2026-12-27 更新：QA-0438 经 V10.4 复核证伪销账（见 §3）；QA-0439 复验 3/9 FAIL 残留缺口归 v134-qa0439-history 修复；QA-0440 归 v133-qa0440-batch-atomic**
+2. QA-0438/0439/0440 立项修复（P1×3，根因行号已定位）——**2026-12-27 更新：QA-0438 真实根因（域守卫白名单缺 service_request）由 PR #448 修复、销账标注 PR #449 待两者合并；QA-0439 复验 3/9 FAIL 残留缺口归 v134-qa0439-history 修复；QA-0440 归 v133-qa0440-batch-atomic**
 3. 缺陷条目并入 defect-backlog.md（等台账会话释放）
 4. QA-0441/0442 需产品确认 SLA 语义后修复
 5. 章程 G2 状态：验收执行完毕，判定 FAIL（待 QA-0437 PR 合并 + P1 修复后复验）
