@@ -447,3 +447,23 @@
 | E2E 会话复用 | harness storageState 复用未实现 | NOT_RUN（G1 跟进项，见台账） |
 
 > 首轮脚本记账缺陷（共享全局窗口未隔离、`--rm` 丢失退出容器日志、uniq 输出锚点不匹配）造成的中间 FAIL 已如实留档于 verdicts.jsonl，修正后复测全绿——修正的是验收脚本，不是产品代码。
+
+## QA-0437~QA-0448 G2/P0 批次收敛登记（V13.x · 2026-12-26/27）
+
+> G2 双账号全生命周期验收（判定 FAIL）产出的缺陷批次与 P0 专项的状态收敛；逐项验收细节见
+> `defect-backlog.md`「QA-0437~QA-0448 批次补登」节与各 PR / 审计报告。本节登记主干收敛状态。
+
+| 缺陷 | 修复（merge commit） | 状态 | 验收等级与残留 | 证据 |
+|:---|:---|:---|:---|:---|
+| QA-0437 提交死锁（P0） | PR #434（`78662988f`） | 已合并 | 主干镜像真实浏览器 10/10 PASS → **CLOSED_VERIFIED** | G2 报告 §8 |
+| QA-0438 类型绑定死字段（P1） | PR #448（`5c0c72bac`）+ 销账 #449 | 已合并 | 生产镜像红绿对照（真实根因=域守卫白名单回退）→ **CLOSED_VERIFIED** | `docs/audits/2026-12-27-v132-qa0438-acceptance.md` |
+| QA-0439 历史操作者失真（P1） | PR #440（`637636c3d`） | 部分闭环 | 主干镜像复验 9 项 **3 FAIL**（PR #444）→ **残留 OPEN**；续修 `081f34568` 存本地分支 `fix/v134-qa0439-history` 未交付 | `docs/audits/2026-12-26-v13-qa0439-reverify`（#444） |
+| QA-0440 批量删除假失败（P1） | PR #450（`301035215`） | 已合并 | 单元 7 例 + HTTP 契约 3 例 + layering + docs-gate 9/9；**PR-head 镜像复跑 NOT_RUN** → CLOSED（代码级） | `docs/audits/2026-12-26-v133-qa0440-batch-delete-atomicity.md` |
+| QA-0441 升级不重算 SLA（P2） | — | OPEN | 需产品确认 SLA 语义 | G2 报告 §3 |
+| QA-0442 pending 不联动暂停（P2） | — | OPEN | 需产品确认 SLA 语义 | G2 报告 §3 |
+| QA-0443 /sla paused 无感知（P3） | — | OPEN | 无在飞修复 | G2 报告 §3 |
+| QA-0444 分派规则统计恒 0（P3） | PR #452（`b02cafc7e`） | 已合并 | 单元红绿 + 反向注入 A/B/C/D + 整包回归；**真实 PG / 浏览器 E2E NOT_RUN** → CLOSED（代码级） | PR #452 描述 |
+| QA-0445 WS 通知 403（P3） | — | OPEN | 无在飞修复 | G2 报告 §3 |
+| QA-0446 审批失败关闭（P0） | PR #435（`017ca93f1`） | 已合并 | 镜像四场景 PASS（S1'/S2'/C2'/S3'）→ **CLOSED_VERIFIED** | PR #435 描述 + changelog 分片 |
+| QA-0447 租户生命周期状态机（P0） | PR #437（`56f56baa9`）+ 归档 #442（`15377ebf3`） | 已合并 | 空卷生产镜像 F1-F15 全 PASS → **CLOSED_VERIFIED**；Refresh 链缺口另案在飞（v14-refresh-tenant） | `docs/audits/2026-12-26-v13-qa0447-final-acceptance.md` |
+| QA-0448 开户并发一致性（P0） | PR #446（`73a3bc7cf`）+ 归档 #447（`cca03fdf7`） | 已合并 | P1-P4 并发场景 + 空卷镜像 → **CLOSED_VERIFIED** | `docs/audits/2026-12-27-v13-p0b2-final-acceptance.md` |
