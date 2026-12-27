@@ -1958,7 +1958,10 @@ Query Parameters:
 
 ### 创建/审批服务请求
 
-`POST /service-requests`（`service_request:write`）创建请求单；审批动作为
+`POST /service-requests`（`service_request:write`）创建请求单。`reason`（申请理由）在创建
+`POST /service-requests` 与编辑 `PUT /service-requests/{id}` 中均最长 **2000** 字符
+（`dto` 校验 `max=2000`，数据库列为 `text`；QA-0457 前 DTO 为 `max=500` 而前端输入框为 `2000`，
+导致填写 501–2000 字提交返回 400 `code=1001 请求参数错误`，现对齐为 2000，超出时 400）。审批动作为
 `POST /service-requests/{id}/approvals`（`service_request:approve`），body 为
 `{action, comment}`。⚠️ 实测 `/:id/approval` 与 `/:id/approvals` 两条路径注册到同一个
 handler，而前端两个客户端各用其中一条（台账 E4-19）；新代码统一使用复数形式 `/:id/approvals`。

@@ -236,12 +236,16 @@ function RequestForm({ id }: { id: number }) {
           <Form.Item
             name='reason'
             label='申请理由'
-            rules={[{ required: true, whitespace: true, message: '请输入申请理由' }]}
+            rules={[
+              { required: true, whitespace: true, message: '请输入申请理由' },
+              { max: 2000, message: '申请理由不能超过 2000 个字符' },
+            ]}
           >
             <TextArea
               rows={4}
               placeholder='请详细说明申请原因、业务场景、紧急程度'
               maxLength={2000}
+              showCount
             />
           </Form.Item>
 

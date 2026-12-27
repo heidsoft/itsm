@@ -1,0 +1,10 @@
+kind: Fixed
+body: 服务请求申请理由长度上限前后端统一为 2000 字符，修复页面允许填 2000 字但后端只收 500 字导致提交报参数错误的问题，并在输入框显示字数统计。
+time: 2026-12-27T17:19:13.188149+08:00
+custom:
+    Breaking: "false"
+    Domain: service_catalog
+    ID: cl-20261227-464e38af
+    PR: TBD
+    QA: QA-0457
+    Upgrade: ""
