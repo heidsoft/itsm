@@ -34281,6 +34281,10 @@ const docTemplate = `{
                 "status"
             ],
             "properties": {
+                "comment": {
+                    "type": "string",
+                    "maxLength": 500
+                },
                 "status": {
                     "type": "string"
                 }

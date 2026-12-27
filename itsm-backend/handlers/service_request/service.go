@@ -1403,7 +1403,7 @@ func (s *Service) classifyWriteFailure(ctx context.Context, req *ServiceRequest,
 }
 
 // UpdateStatus updates a service request status with tenant isolation.
-func (s *Service) UpdateStatus(ctx context.Context, id, tenantID, actorID int, actorRole, status string) error {
+func (s *Service) UpdateStatus(ctx context.Context, id, tenantID, actorID int, actorRole, status string, comment ...string) error {
 	req, _, err := s.repo.GetWithApprovals(ctx, id, tenantID)
 	if err != nil {
 		return common.NewNotFoundError("Service Request")
@@ -1435,7 +1435,7 @@ func (s *Service) UpdateStatus(ctx context.Context, id, tenantID, actorID int, a
 			return err
 		}
 	}
-	if err := s.repo.UpdateStatus(ctx, req, status, actorID); err != nil {
+	if err := s.repo.UpdateStatus(ctx, req, status, actorID, comment...); err != nil {
 		return s.classifyWriteFailure(ctx, req, err, "Failed to update service request status")
 	}
 	switch status {

@@ -7852,6 +7852,9 @@ definitions:
     type: object
   dto.UpdateServiceRequestStatusRequest:
     properties:
+      comment:
+        maxLength: 500
+        type: string
       status:
         type: string
     required:

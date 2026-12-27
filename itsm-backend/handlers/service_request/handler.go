@@ -693,7 +693,7 @@ func (h *Handler) UpdateStatus(c *gin.Context) {
 
 	userID := c.GetInt("user_id")
 	role := c.GetString("role")
-	if err := h.service.UpdateStatus(c.Request.Context(), id, tenantID, userID, role, status); err != nil {
+	if err := h.service.UpdateStatus(c.Request.Context(), id, tenantID, userID, role, status, req.Comment); err != nil {
 		failServiceRequest(c, err)
 		return
 	}

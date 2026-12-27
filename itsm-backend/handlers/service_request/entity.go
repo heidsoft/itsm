@@ -87,7 +87,7 @@ type Repository interface {
 	Get(ctx context.Context, id, tenantID int) (*ServiceRequest, error)
 	GetWithApprovals(ctx context.Context, id, tenantID int) (*ServiceRequest, []*ServiceRequestApproval, error)
 	List(ctx context.Context, tenantID int, filters ListFilters) ([]*ServiceRequest, int, error)
-	UpdateStatus(ctx context.Context, req *ServiceRequest, status string, actorID int) error
+	UpdateStatus(ctx context.Context, req *ServiceRequest, status string, actorID int, comment ...string) error
 	Update(ctx context.Context, req *ServiceRequest) error
 	Delete(ctx context.Context, req *ServiceRequest) error
 
