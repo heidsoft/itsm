@@ -188,6 +188,33 @@ func (h *WebSocketHub) SendToUser(userID int, message WebSocketMessage) {
 	}
 }
 
+// SendToTenantUser 在租户边界内单播给指定用户。
+// 用户 ID 在数据库里并非全局唯一；只按 userID 匹配会把 A 租户的通知推给
+// B 租户中同 ID 的在线连接，构成跨租户消息泄漏。
+func (h *WebSocketHub) SendToTenantUser(tenantID, userID int, message WebSocketMessage) {
+	if tenantID <= 0 || userID <= 0 {
+		return
+	}
+	h.mu.RLock()
+	defer h.mu.RUnlock()
+
+	msgBytes, err := json.Marshal(message)
+	if err != nil {
+		h.logger.Errorw("Failed to marshal websocket message", "error", err)
+		return
+	}
+
+	for client := range h.clients {
+		if client.TenantID == tenantID && client.UserID == userID && !client.IsClosed {
+			select {
+			case client.Send <- msgBytes:
+			default:
+				h.logger.Warnw("Failed to send message to tenant user", "tenant_id", tenantID, "user_id", userID)
+			}
+		}
+	}
+}
+
 // SendToTenant 发送消息给租户所有用户
 func (h *WebSocketHub) SendToTenant(tenantID int, message WebSocketMessage) {
 	h.mu.RLock()
@@ -398,10 +425,10 @@ func (s *WebSocketService) NotifyTicketAssigned(tenantID int, ticket *dto.Ticket
 		},
 	}
 	// 发送给创建者
-	s.hub.SendToUser(ticket.RequesterID, msg)
+	s.hub.SendToTenantUser(tenantID, ticket.RequesterID, msg)
 	// 发送给被分配人
 	if assigneeID != ticket.RequesterID {
-		s.hub.SendToUser(assigneeID, msg)
+		s.hub.SendToTenantUser(tenantID, assigneeID, msg)
 	}
 }
 
@@ -428,9 +455,9 @@ func (s *WebSocketService) NotifySLABreached(tenantID int, ticket *dto.TicketRes
 	}
 	// 发送给相关人员
 	if ticket.AssigneeID > 0 {
-		s.hub.SendToUser(ticket.AssigneeID, msg)
+		s.hub.SendToTenantUser(tenantID, ticket.AssigneeID, msg)
 	}
-	s.hub.SendToUser(ticket.RequesterID, msg)
+	s.hub.SendToTenantUser(tenantID, ticket.RequesterID, msg)
 }
 
 // NotifyWorkflowTask 通知工作流任务
@@ -439,7 +466,7 @@ func (s *WebSocketService) NotifyWorkflowTask(tenantID int, userID int, task map
 		Type:    "workflow_task",
 		Payload: task,
 	}
-	s.hub.SendToUser(userID, msg)
+	s.hub.SendToTenantUser(tenantID, userID, msg)
 }
 
 // NotifyApprovalRequired 通知需要审批
@@ -448,5 +475,5 @@ func (s *WebSocketService) NotifyApprovalRequired(tenantID int, userID int, appr
 		Type:    "approval_required",
 		Payload: approvalInfo,
 	}
-	s.hub.SendToUser(userID, msg)
+	s.hub.SendToTenantUser(tenantID, userID, msg)
 }

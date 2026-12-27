@@ -376,9 +376,39 @@ func (s *Service) applyUpdate(
 			"ticket_id", current.ID, "tenant_id", tenantID, "status", *params.Status)
 	}
 
-	// 其余状态（new / assigned / pending / cancelled / rejected / approved）
+	// pending 联动：进入 pending 自动暂停、退出 pending 到在办态恢复自动暂停，
+	// 与工单字段写入同事务，失败则整笔状态变更回滚。
+	if hook := s.pendingLifecycleHook(tenantID, current.ID, current.Status, *params.Status); hook != nil {
+		updater, supportsHook := s.repo.(TxTicketLifecycleUpdater)
+		if supportsHook {
+			return updater.UpdateTicketWithTxHook(ctx, current.ID, params, tenantID, hook)
+		}
+		s.logger.Warnw("工单状态变更缺少事务钩子：pending SLA 联动未生效",
+			"ticket_id", current.ID, "tenant_id", tenantID, "status", *params.Status)
+	}
+	// 其余状态（new / assigned / cancelled / rejected / approved）
 	// 不涉及 SLA 收口与流程终止，走普通更新（同样带完整字段与客户端 version）。
 	return s.repo.Update(ctx, current.ID, params, tenantID)
+}
+
+// pendingLifecycleHook 返回 pending 进入/退出时与工单写入同事务的 SLA 联动钩子。
+// 只恢复由 pending 自动暂停的计时，不提前解除人工暂停，也不复活终态计时。
+func (s *Service) pendingLifecycleHook(tenantID, ticketID int, current, next string) TxTicketLifecycleHook {
+	hooks, ok := s.slaMonitor.(TicketSLAPendingHooks)
+	if !ok {
+		return nil
+	}
+	switch {
+	case next == common.TicketStatusPending && current != common.TicketStatusPending:
+		return func(ctx context.Context, tx *ent.Tx, _ *Ticket) error {
+			return hooks.PausePendingTx(ctx, tx, tenantID, ticketID, PendingSLAReason)
+		}
+	case current == common.TicketStatusPending && (next == common.TicketStatusInProgress || next == common.TicketStatusOpen):
+		return func(ctx context.Context, tx *ent.Tx, _ *Ticket) error {
+			return hooks.ResumePendingTx(ctx, tx, tenantID, ticketID, PendingSLAReason)
+		}
+	}
+	return nil
 }
 
 // terminateWorkflowTx 在已开启的事务内终止关联流程实例；未接线终止器时
@@ -560,16 +590,16 @@ func (s *Service) EscalateTicket(ctx context.Context, ticketID int, reason strin
 	}
 	// 升级把状态写成 in_progress，仓储对该状态一律 ClearResolvedAt —— 对已解决工单
 	// 而言升级就是一次重开，必须与 PUT /tickets/:id/status、/tickets/workflow/reopen
-	// 同源：状态写入与 SLA 复活同事务。漏掉这道钩子会让 sla_states 停留在 met，
-	// 工单永久退出逾期扫描分母，且下一次解决被已-resolved 幂等早退吞掉。
+	// 同源：状态写入与 SLA 复活/重算同事务。
 	//
 	// QA-0439 复验：escalate 是生命周期关键动作，历史记录（workflow_records）同样
 	// 必须落在 HTTP 实际链路的状态事务内——此前补写只在 internal/services 版本，
 	// HTTP 链路直达 repo，真实升级在 /history 里完全不可见。
 	reopen := isTicketReopen(current.Status, "in_progress")
-	recorder, hasRecorder := s.slaMonitor.(TicketSLAReopenRecorder)
+	reprice, hasReprice := s.slaMonitor.(TicketSLAEscalationRecorder)
+	recorder, hasReopen := s.slaMonitor.(TicketSLAReopenRecorder)
 	if escalator, supportsHook := s.repo.(TxTicketEscalater); supportsHook {
-		if reopen && !hasRecorder {
+		if reopen && !hasReprice && !hasReopen {
 			s.logger.Warnw("工单升级重开未回写 SLA：缺少事务升级记录器，sla_states 会停留在已收口状态",
 				"ticket_id", ticketID, "tenant_id", tenantID)
 		}
@@ -582,8 +612,19 @@ func (s *Service) EscalateTicket(ctx context.Context, ticketID int, reason strin
 				}); err != nil {
 					return err
 				}
-				if reopen && hasRecorder {
-					return recorder.ReopenTx(ctx, tx, tenantID, ticketID)
+				// 重开复活沿用既有 TicketSLAReopenRecorder 钩子（含其失败注入与回滚语义），
+				// 重算只负责按新优先级从原始起算时间重定截止时间。
+				if reopen && hasReopen {
+					if err := recorder.ReopenTx(ctx, tx, tenantID, ticketID); err != nil {
+						return err
+					}
+				}
+				if hasReprice {
+					nextPriority := updated.Priority
+					if nextPriority == "" {
+						nextPriority = current.Priority
+					}
+					return reprice.EscalateRepriceTx(ctx, tx, tenantID, ticketID, nextPriority, updated.Type, false)
 				}
 				return nil
 			})
@@ -793,6 +834,15 @@ func (s *Service) UpdateStatus(ctx context.Context, ticketID int, status string,
 				})
 		}
 		s.logger.Warnw("工单重开未回写 SLA：缺少事务重开钩子或记录器，sla_states 会停留在已收口状态",
+			"ticket_id", ticketID, "tenant_id", tenantID, "status", status)
+	}
+	if hook := s.pendingLifecycleHook(tenantID, ticketID, current.Status, status); hook != nil {
+		updater, supportsHook := s.repo.(TxTicketLifecycleUpdater)
+		if supportsHook {
+			st := status
+			return updater.UpdateTicketWithTxHook(ctx, ticketID, &UpdateParams{Status: &st, Version: current.Version}, tenantID, hook)
+		}
+		s.logger.Warnw("工单状态变更缺少事务钩子：pending SLA 联动未生效",
 			"ticket_id", ticketID, "tenant_id", tenantID, "status", status)
 	}
 	return s.repo.UpdateStatus(ctx, ticketID, status, tenantID)
@@ -1140,6 +1190,10 @@ func (s *Service) GetTicketSLAInfo(ctx context.Context, ticketID int, tenantID i
 			if !slaSt.ResolvedAt.IsZero() {
 				info.ResolvedAt = &slaSt.ResolvedAt
 			}
+			if slaSt.Status == "paused" && !slaSt.PausedAt.IsZero() {
+				info.Paused = true
+				info.PausedAt = slaSt.PausedAt
+			}
 			s.fillSLAComputedFields(ctx, tenantID, info)
 			return info, nil
 		}
@@ -1163,6 +1217,7 @@ func (s *Service) GetTicketSLAInfo(ctx context.Context, ticketID int, tenantID i
 
 // fillSLAComputedFields 补齐 SLA 定义名称与响应/解决的剩余分钟数与违约标记。
 // 定义名称按租户查询，避免跨租户名称泄漏；定义已删除时留空，由响应显示 "-"。
+// 暂停时把计算基准冻结在 PausedAt，剩余时间与后端权威计时一致（QA-0443）。
 func (s *Service) fillSLAComputedFields(ctx context.Context, tenantID int, info *dto.TicketSLAInfo) {
 	if info.SLADefinitionID > 0 {
 		if name, err := s.repo.GetSLADefinitionName(ctx, tenantID, info.SLADefinitionID); err == nil {
@@ -1173,6 +1228,9 @@ func (s *Service) fillSLAComputedFields(ctx context.Context, tenantID int, info 
 	}
 
 	now := time.Now()
+	if info.Paused && !info.PausedAt.IsZero() {
+		now = info.PausedAt
+	}
 	if info.FirstResponseAt != nil {
 		info.ResponseTimeLeft = 0
 		info.IsResponseBreached = false

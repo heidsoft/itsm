@@ -51,7 +51,14 @@ func (h *NotificationDeliveryCommandHandler) pushInAppNotification(userID int, p
 	if h.wsHub == nil || userID <= 0 {
 		return
 	}
-	h.wsHub.SendToUser(userID, WebSocketMessage{Type: "notification", Payload: payload})
+	msg := WebSocketMessage{Type: "notification", Payload: payload}
+	if scoped, ok := h.wsHub.(interface {
+		SendToTenantUser(tenantID, userID int, message WebSocketMessage)
+	}); ok {
+		scoped.SendToTenantUser(payload.TenantID, userID, msg)
+		return
+	}
+	h.wsHub.SendToUser(userID, msg)
 }
 
 func (h *NotificationDeliveryCommandHandler) Handle(ctx context.Context, cmd *ent.OperationalCommand) error {

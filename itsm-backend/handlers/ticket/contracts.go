@@ -58,6 +58,23 @@ type TxTicketResolver interface {
 // 权威 ResolvedAt（而非 handler 的本地 now），确保 SLA 与工单使用同一时间戳。
 type TxTicketResolutionHook func(ctx context.Context, tx *ent.Tx, updated *Ticket) error
 
+// PendingSLAReason 是 pending 自动暂停 SLA 的原因标记，与
+// internal/services.SLAMonitorService.PendingAutoPauseReason 保持一致。
+// 域包不反向依赖 internal/services，故在此定义镜像常量。
+const PendingSLAReason = "auto:pending"
+
+// TicketSLAPendingHooks 在工单状态流转事务内联动 pending 自动暂停/恢复。
+// 窄接口只暴露 pending 语义，生产装配由 SLAMonitorService 满足。
+type TicketSLAPendingHooks interface {
+	PausePendingTx(ctx context.Context, tx *ent.Tx, tenantID, ticketID int, reason string) error
+	ResumePendingTx(ctx context.Context, tx *ent.Tx, tenantID, ticketID int, reason string) error
+}
+
+// TicketSLAEscalationRecorder 在升级事务内按新优先级重算 SLA 截止时间。
+type TicketSLAEscalationRecorder interface {
+	EscalateRepriceTx(ctx context.Context, tx *ent.Tx, tenantID, ticketID int, escalatedPriority, ticketType string, reopen bool) error
+}
+
 // TicketSLAReopenRecorder 在工单重开事务内重新激活 sla_states。
 // 与 TicketSLAResolutionRecorder 对称：解决时收口，重开时复原计时。
 // 独立窄接口让测试替身无需实现整个监控服务；生产装配由 SLAMonitorService 满足。

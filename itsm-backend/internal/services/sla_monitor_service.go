@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"strings"
 	"time"
 
 	"itsm-backend/common"
@@ -72,6 +73,204 @@ func (s *SLAMonitorService) ReopenTx(ctx context.Context, tx *ent.Tx, tenantID, 
 		return err
 	}
 	return s.slaStore.ReopenInTx(ctx, tx, tenantID, "ticket", ticketID)
+}
+
+// PendingAutoPauseReason 是进入 pending 时自动暂停 SLA 的权威原因标记。
+// 退出 pending 只解除该原因的自动暂停，避免提前解除人工暂停。
+const PendingAutoPauseReason = "auto:pending"
+
+// PausePendingTx 在工单状态写入同一事务内自动暂停 SLA（QA-0442 / D2-A）。
+// 幂等：已暂停（含人工暂停）与已收口状态不动；无 sla_states 行合法跳过。
+// 权威 sla_states 与工单内嵌 SLA 字段同事务双写，杜绝显示与计时分叉。
+func (s *SLAMonitorService) PausePendingTx(ctx context.Context, tx *ent.Tx, tenantID, ticketID int, reason string) error {
+	if err := s.requireSLAStore(); err != nil {
+		return err
+	}
+	state, err := tx.SLAState.Query().
+		Where(
+			slastate.TenantID(tenantID),
+			slastate.AggregateType("ticket"),
+			slastate.AggregateID(ticketID),
+		).
+		Only(ctx)
+	if err != nil {
+		if ent.IsNotFound(err) {
+			return nil
+		}
+		return err
+	}
+	if state.Status != "active" {
+		return nil
+	}
+	now := time.Now()
+	if err := s.slaStore.PauseInTx(ctx, tx, tenantID, "ticket", ticketID, reason, now); err != nil {
+		return err
+	}
+	return tx.Ticket.UpdateOneID(ticketID).
+		Where(ticket.TenantID(tenantID), ticket.DeletedAtIsNil()).
+		SetSLAStatus("paused").
+		SetSLAPausedAt(now).
+		SetSLAPauseReason(reason).
+		Exec(ctx)
+}
+
+// ResumePendingTx 在退出 pending 的同一事务内恢复由 pending 自动暂停的 SLA。
+// 只恢复 PauseReason == reason 的自动暂停；人工暂停保持不动，终态不复活。
+// 自动暂停元数据缺失（PausedAt 零值）时返回 409，整笔状态变更回滚。
+func (s *SLAMonitorService) ResumePendingTx(ctx context.Context, tx *ent.Tx, tenantID, ticketID int, reason string) error {
+	if err := s.requireSLAStore(); err != nil {
+		return err
+	}
+	state, err := tx.SLAState.Query().
+		Where(
+			slastate.TenantID(tenantID),
+			slastate.AggregateType("ticket"),
+			slastate.AggregateID(ticketID),
+		).
+		Only(ctx)
+	if err != nil {
+		if ent.IsNotFound(err) {
+			return nil
+		}
+		return err
+	}
+	if state.Status != "paused" || state.PauseReason != reason {
+		return nil
+	}
+	if state.PausedAt.IsZero() {
+		return common.NewBusinessError(common.ConflictCode, "工单 SLA 自动暂停元数据缺失，无法恢复计时", "")
+	}
+	now := time.Now()
+	respDeadline, resDeadline, err := s.slaStore.ResumeInTx(ctx, tx, tenantID, "ticket", ticketID, now)
+	if err != nil {
+		return err
+	}
+	upd := tx.Ticket.UpdateOneID(ticketID).
+		Where(ticket.TenantID(tenantID), ticket.DeletedAtIsNil()).
+		SetSLAStatus("active").
+		ClearSLAPausedAt().
+		ClearSLAPauseReason()
+	if !respDeadline.IsZero() {
+		upd.SetSLAResponseDeadline(respDeadline)
+	}
+	if !resDeadline.IsZero() {
+		upd.SetSLAResolutionDeadline(resDeadline)
+	}
+	return upd.Exec(ctx)
+}
+
+// EscalateRepriceTx 在升级事务内按新优先级重算 SLA（QA-0441 / D1-A）。
+// 从工单原始 created_at 起算，保留已累计暂停时长与首次响应记录；不重置暂停状态。
+// 未找到目标优先级的有效 SLA 定义时保持原截止时间，仅处理重开复活。
+func (s *SLAMonitorService) EscalateRepriceTx(ctx context.Context, tx *ent.Tx, tenantID, ticketID int, escalatedPriority, ticketType string, reopen bool) error {
+	if err := s.requireSLAStore(); err != nil {
+		return err
+	}
+	state, err := tx.SLAState.Query().
+		Where(
+			slastate.TenantID(tenantID),
+			slastate.AggregateType("ticket"),
+			slastate.AggregateID(ticketID),
+		).
+		Only(ctx)
+	if err != nil {
+		if ent.IsNotFound(err) {
+			return nil
+		}
+		return err
+	}
+	if reopen {
+		if err := s.slaStore.ReopenInTx(ctx, tx, tenantID, "ticket", ticketID); err != nil {
+			return err
+		}
+		// 重新读取以取得清掉 resolved_at 后的权威状态。
+		state, err = tx.SLAState.Get(ctx, state.ID)
+		if err != nil {
+			return err
+		}
+	}
+	// 已收口（met/breached 且 resolved_at 有值）的计时为历史事实，不被升级改写。
+	if !state.ResolvedAt.IsZero() || state.Status == "breached" {
+		return nil
+	}
+	def, err := s.findEscalationSLADefinition(ctx, tx, tenantID, ticketType, escalatedPriority)
+	if err != nil || def == nil {
+		return err
+	}
+	tkt, err := tx.Ticket.Query().
+		Where(ticket.ID(ticketID), ticket.TenantID(tenantID), ticket.DeletedAtIsNil()).
+		Only(ctx)
+	if err != nil {
+		return err
+	}
+	start := tkt.CreatedAt
+	if start.IsZero() {
+		start = tkt.UpdatedAt
+	}
+	paused := time.Duration(state.PausedDurationSeconds) * time.Second
+	var respDeadline, resDeadline time.Time
+	if def.ResponseTime > 0 {
+		respDeadline = start.Add(time.Duration(def.ResponseTime)*time.Minute + paused)
+	}
+	if def.ResolutionTime > 0 {
+		resDeadline = start.Add(time.Duration(def.ResolutionTime)*time.Minute + paused)
+	}
+	upd := tx.SLAState.UpdateOneID(state.ID).
+		SetSLADefinitionID(def.ID)
+	if !respDeadline.IsZero() {
+		upd.SetResponseDeadline(respDeadline)
+	}
+	if !resDeadline.IsZero() {
+		upd.SetResolutionDeadline(resDeadline)
+	}
+	if state.Status == "paused" {
+		// 暂停中的工单升级后仍保持暂停，升级不提前恢复计时。
+		// 其余非收口状态统一回到 active（覆盖 met 但无 resolved_at 的历史行）。
+	} else {
+		upd.SetStatus("active")
+	}
+	if err := upd.Exec(ctx); err != nil {
+		return err
+	}
+	tktUpd := tx.Ticket.UpdateOneID(ticketID).
+		Where(ticket.TenantID(tenantID), ticket.DeletedAtIsNil()).
+		SetSLADefinitionID(def.ID)
+	if !respDeadline.IsZero() {
+		tktUpd.SetSLAResponseDeadline(respDeadline)
+	}
+	if !resDeadline.IsZero() {
+		tktUpd.SetSLAResolutionDeadline(resDeadline)
+	}
+	return tktUpd.Exec(ctx)
+}
+
+// findEscalationSLADefinition 按升级后的优先级匹配当前租户、同服务类型的有效 SLA 定义。
+// urgent 与 critical 共用 critical 档位，与创建路径 legacySLADeadlineFromRequest 同口径。
+func (s *SLAMonitorService) findEscalationSLADefinition(ctx context.Context, tx *ent.Tx, tenantID int, ticketType, priority string) (*ent.SLADefinition, error) {
+	serviceType := "incident"
+	switch strings.ToLower(strings.TrimSpace(ticketType)) {
+	case "service_request", "change", "problem":
+		serviceType = strings.ToLower(strings.TrimSpace(ticketType))
+	}
+	normalized := strings.ToLower(strings.TrimSpace(priority))
+	if normalized == "urgent" {
+		normalized = "critical"
+	}
+	def, err := tx.SLADefinition.Query().
+		Where(
+			sladefinition.TenantID(tenantID),
+			sladefinition.ServiceType(serviceType),
+			sladefinition.Priority(normalized),
+			sladefinition.IsActive(true),
+		).
+		First(ctx)
+	if err != nil {
+		if ent.IsNotFound(err) {
+			return nil, nil
+		}
+		return nil, err
+	}
+	return def, nil
 }
 
 // requireSLAStore 校验 sla_states 读依赖已注入。
@@ -1272,6 +1471,9 @@ func (s *SLAMonitorService) ResumeSLA(ctx context.Context, tenantID int, entityT
 		}
 		if slState.Status != "paused" {
 			return common.NewBusinessError(common.ConflictCode, "工单SLA未处于暂停状态", "")
+		}
+		if slState.PauseReason == PendingAutoPauseReason {
+			return common.NewBusinessError(common.ConflictCode, "工单处于等待态，SLA 由状态机自动恢复，无需手动恢复", "")
 		}
 
 		tx, err := s.client.Tx(ctx)

@@ -92,6 +92,7 @@ func TestEscalateReopenRevivesSLA(t *testing.T) {
 		strings.NewReader(`{"reason":"VIP 客户追加要求，需重新处理"}`)))
 	require.Equal(t, http.StatusOK, w.Code, w.Body.String())
 
+	assertEscalationRecord(t, client, tk, user.ID, "resolved", "VIP 客户追加要求，需重新处理")
 	// 前置事实：升级确实把工单重开了（这是本缺陷可达的前提，不是断言目标）。
 	reopened := client.Ticket.GetX(ctx, tk.ID)
 	require.Equal(t, "in_progress", reopened.Status)
@@ -134,6 +135,7 @@ func TestEscalateReopenHookFailureRollsBack(t *testing.T) {
 		strings.NewReader(`{"reason":"must roll back"}`)))
 	require.NotEqual(t, http.StatusOK, w.Code, "SLA 复活失败时升级不得返回成功")
 
+	require.Zero(t, client.TicketWorkflowRecord.Query().CountX(ctx))
 	fresh := client.Ticket.GetX(ctx, tk.ID)
 	require.Equal(t, "resolved", fresh.Status, "hook 失败后工单状态必须回滚")
 	require.False(t, fresh.ResolvedAt.IsZero(), "hook 失败后工单解决时间戳不得被清掉")
@@ -166,6 +168,7 @@ func TestEscalateOnInProgressTicketKeepsSLA(t *testing.T) {
 		strings.NewReader(`{"reason":"继续升级"}`)))
 	require.Equal(t, http.StatusOK, w.Code, w.Body.String())
 
+	assertEscalationRecord(t, client, tk, user.ID, "in_progress", "继续升级")
 	after := client.Ticket.GetX(ctx, tk.ID)
 	require.Equal(t, "urgent", after.Priority, "在办工单升级仍需沿阶梯抬档")
 	// 夹具里这条 SLA 行已收口（met + resolved_at 有值）。工单未在重开，
@@ -173,4 +176,36 @@ func TestEscalateOnInProgressTicketKeepsSLA(t *testing.T) {
 	row := client.SLAState.GetX(ctx, state.ID)
 	require.Equal(t, "met", row.Status)
 	require.False(t, row.ResolvedAt.IsZero())
+}
+
+func assertEscalationRecord(t *testing.T, client *ent.Client, tk *ent.Ticket, actor int, from, reason string) {
+	t.Helper()
+	row := client.TicketWorkflowRecord.Query().OnlyX(context.Background())
+	require.Equal(t, tk.TenantID, row.TenantID)
+	require.Equal(t, tk.ID, row.TicketID)
+	require.Equal(t, actor, row.OperatorID)
+	require.Equal(t, "escalate", row.Action)
+	require.Equal(t, reason, row.Reason)
+	require.Equal(t, from, row.FromStatus)
+	require.Equal(t, "in_progress", row.ToStatus)
+}
+
+func TestEscalateHistoryFailureRollsBack(t *testing.T) {
+	ctx := context.Background()
+	logger := zap.NewNop().Sugar()
+	client, tenant, user, tk, _ := escalateReopenFixture(t, "history-failure")
+	client.Ticket.UpdateOneID(tk.ID).SetStatus("in_progress").ClearResolvedAt().SaveX(ctx)
+	client.TicketWorkflowRecord.Use(func(ent.Mutator) ent.Mutator {
+		return ent.MutateFunc(func(context.Context, ent.Mutation) (ent.Value, error) {
+			return nil, fmt.Errorf("workflow record write failed")
+		})
+	})
+	h := NewHandler(NewService(NewEntRepository(ticketrepo.NewEntRepository(client, logger), client), nil, nil, logger))
+	w := httptest.NewRecorder()
+	escalateRouter(h, tenant, user).ServeHTTP(w, httptest.NewRequest(http.MethodPost, fmt.Sprintf("/api/v1/tickets/%d/escalate", tk.ID), strings.NewReader(`{"reason":"record error"}`)))
+	require.NotEqual(t, http.StatusOK, w.Code, w.Body.String())
+	fresh := client.Ticket.GetX(ctx, tk.ID)
+	require.Equal(t, "high", fresh.Priority)
+	require.Equal(t, tk.Version, fresh.Version)
+	require.Zero(t, client.TicketWorkflowRecord.Query().CountX(ctx))
 }

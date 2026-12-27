@@ -84,6 +84,41 @@ func TestSLAPauseResumeWiring(t *testing.T) {
 	require.Equal(t, "维护窗口", paused.SLAPauseReason)
 	require.False(t, paused.SLAPausedAt.IsZero())
 
+	// QA-0443: use a fixed pause instant so wall-clock drift cannot mask a regression.
+	state := client.SLAState.Query().OnlyX(ctx)
+	freeze := deadline.Add(-150 * time.Minute)
+	state.Update().SetPausedAt(freeze).SaveX(ctx)
+	repo := ticketrepo.NewEntRepository(client, logger)
+	prod := service.NewTicketService(&service.TicketServiceConfig{Repository: repo, Client: client, Logger: logger})
+	for _, tc := range []struct {
+		name string
+		svc  TicketProductionService
+	}{{"production", prod}, {"fallback", nil}} {
+		t.Run(tc.name, func(t *testing.T) {
+			read := NewHandler(NewService(NewEntRepository(repo, client), tc.svc, slaMonitor, logger))
+			router := newRouter(tenant.ID)
+			router.GET("/api/v1/tickets/:id/sla", read.GetTicketSLAInfo)
+			w := httptest.NewRecorder()
+			router.ServeHTTP(w, httptest.NewRequest(http.MethodGet, "/api/v1/tickets/"+strconv.Itoa(tk.ID)+"/sla", nil))
+			require.Equal(t, 200, w.Code)
+			var reply struct {
+				Code int
+				Data struct {
+					Paused                                             bool
+					ResponseTimeLeftMinutes, ResolutionTimeLeftMinutes int
+					IsResponseBreached, IsResolutionBreached           bool
+				}
+			}
+			require.NoError(t, json.Unmarshal(w.Body.Bytes(), &reply))
+			require.Zero(t, reply.Code)
+			require.Equal(t, 150, reply.Data.ResponseTimeLeftMinutes, "QA-0443 paused response")
+			require.Equal(t, 270, reply.Data.ResolutionTimeLeftMinutes)
+			require.True(t, reply.Data.Paused)
+			require.False(t, reply.Data.IsResponseBreached || reply.Data.IsResolutionBreached)
+		})
+	}
+	state.Update().SetPausedAt(state.PausedAt).SaveX(ctx)
+
 	status, code = call(http.MethodPut, "/api/v1/tickets/"+strconv.Itoa(tk.ID)+"/sla/pause", `{"reason":"again"}`)
 	require.Equal(t, 409, status, "重复暂停必须是冲突")
 	require.Equal(t, 4090, code)

@@ -1,0 +1,10 @@
+kind: Fixed
+body: 工单进入 pending 自动暂停 SLA、退出 pending 后仅恢复由 pending 触发的自动暂停，不提前解除人工暂停、不复活终态计时
+time: 2026-12-27T20:46:35.551582+08:00
+custom:
+    Breaking: "false"
+    Domain: ticket
+    ID: cl-20261227-1f017170
+    PR: TBD
+    QA: QA-0442
+    Upgrade: ""

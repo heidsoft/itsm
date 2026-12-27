@@ -1,0 +1,10 @@
+kind: Fixed
+body: GET /tickets/:id/sla 在暂停态返回 paused 并以暂停时刻冻结剩余时间，与后端权威计时一致
+time: 2026-12-27T20:46:36.325681+08:00
+custom:
+    Breaking: "false"
+    Domain: ticket
+    ID: cl-20261227-d268bd2d
+    PR: TBD
+    QA: QA-0443
+    Upgrade: ""

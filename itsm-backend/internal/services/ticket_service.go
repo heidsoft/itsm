@@ -1768,6 +1768,10 @@ func (s *TicketService) GetTicketSLAInfo(ctx context.Context, ticketID int, tena
 		if !slaState.ResolvedAt.IsZero() {
 			info.ResolvedAt = &slaState.ResolvedAt
 		}
+		if slaState.Status == "paused" && !slaState.PausedAt.IsZero() {
+			info.Paused = true
+			info.PausedAt = slaState.PausedAt
+		}
 	} else {
 		// Fallback to inline fields
 		if tkt.SLADefinitionID != nil {
@@ -1784,6 +1788,15 @@ func (s *TicketService) GetTicketSLAInfo(ctx context.Context, ticketID int, tena
 		}
 		if tkt.ResolvedAt != nil {
 			info.ResolvedAt = tkt.ResolvedAt
+		}
+		// 无 sla_states 行时，直接读工单实体内嵌的暂停字段以保持一致。
+		if s.client != nil {
+			if entTkt, err := s.client.Ticket.Query().
+				Where(entTicket.ID(ticketID), entTicket.TenantID(tenantID), entTicket.DeletedAtIsNil()).
+				Only(ctx); err == nil && entTkt.SLAStatus == "paused" && !entTkt.SLAPausedAt.IsZero() {
+				info.Paused = true
+				info.PausedAt = entTkt.SLAPausedAt
+			}
 		}
 	}
 
@@ -1803,6 +1816,9 @@ func (s *TicketService) GetTicketSLAInfo(ctx context.Context, ticketID int, tena
 	}
 
 	now := time.Now()
+	if info.Paused && !info.PausedAt.IsZero() {
+		now = info.PausedAt
+	}
 	if info.FirstResponseAt != nil {
 		info.ResponseTimeLeft = 0
 		info.IsResponseBreached = false
