@@ -457,7 +457,7 @@
 |:---|:---|:---|:---|:---|
 | QA-0437 提交死锁（P0） | PR #434（`78662988f`） | 已合并 | 主干镜像真实浏览器 10/10 PASS → **CLOSED_VERIFIED** | G2 报告 §8 |
 | QA-0438 类型绑定死字段（P1） | PR #448（`5c0c72bac`）+ 销账 #449 | 已合并 | 生产镜像红绿对照（真实根因=域守卫白名单回退）→ **CLOSED_VERIFIED** | `docs/audits/2026-12-27-v132-qa0438-acceptance.md` |
-| QA-0439 历史操作者失真（P1） | PR #440（`637636c3d`） | 部分闭环 | 主干镜像复验 9 项 **3 FAIL**（PR #444）→ **残留 OPEN**；续修 `081f34568` 存本地分支 `fix/v134-qa0439-history` 未交付 | `docs/audits/2026-12-26-v13-qa0439-reverify`（#444） |
+| QA-0439 历史操作者失真（P1） | PR #440（`637636c3d`）+ 残留续修（本 PR） | 部分闭环 | 主干镜像复验 9 项 **3 FAIL**（PR #444）→ 残留续修已交付：HTTP 链路落历史 + rated 四字段映射 + 7 用例红绿验证；**镜像复验待回填** | `docs/audits/2026-12-26-v13-qa0439-reverify`（#444）+ 本 PR red/green 日志 |
 | QA-0440 批量删除假失败（P1） | PR #450（`301035215`） | 已合并 | 单元 7 例 + HTTP 契约 3 例 + layering + docs-gate 9/9；**PR-head 镜像复跑 NOT_RUN** → CLOSED（代码级） | `docs/audits/2026-12-26-v133-qa0440-batch-delete-atomicity.md` |
 | QA-0441 升级不重算 SLA（P2） | — | OPEN | 需产品确认 SLA 语义 | G2 报告 §3 |
 | QA-0442 pending 不联动暂停（P2） | — | OPEN | 需产品确认 SLA 语义 | G2 报告 §3 |
