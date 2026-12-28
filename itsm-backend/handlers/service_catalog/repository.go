@@ -7,6 +7,7 @@ import "context"
 type Repository interface {
 	Create(ctx context.Context, catalog *ServiceCatalog) (*ServiceCatalog, error)
 	Get(ctx context.Context, tenantID int, id int) (*ServiceCatalog, error)
+	ListByIDs(ctx context.Context, tenantID int, ids []int) ([]*ServiceCatalog, error)
 	List(ctx context.Context, tenantID int, filters ListFilters) ([]*ServiceCatalog, int, error)
 	Search(ctx context.Context, tenantID int, keyword string, filters ListFilters) ([]*ServiceCatalog, int, error)
 	Update(ctx context.Context, tenantID int, catalog *ServiceCatalog) (*ServiceCatalog, error)

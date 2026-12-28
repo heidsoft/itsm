@@ -9,6 +9,8 @@ import (
 
 	_ "github.com/mattn/go-sqlite3"
 
+	baseent "entgo.io/ent"
+
 	"itsm-backend/common"
 	"itsm-backend/dto"
 	"itsm-backend/ent"
@@ -28,6 +30,7 @@ type leFixture struct {
 	t        *testing.T
 	client   *ent.Client
 	handler  *Handler
+	scSvc    *service_catalog.Service
 	tenantA  int
 	tenantB  int
 	catalogA int
@@ -101,7 +104,7 @@ func leNewFixture(t *testing.T) *leFixture {
 	svc := newTestService(NewEntRepository(client), scRepo, cmdb.NewEntRepository(client), client, logger, nil)
 	h := NewHandler(svc)
 
-	f := &leFixture{t: t, client: client, handler: h}
+	f := &leFixture{t: t, client: client, handler: h, scSvc: scSvc}
 	f.tenantA = leCreateTenant(t, client, "Tenant A")
 	f.tenantB = leCreateTenant(t, client, "Tenant B")
 
@@ -267,4 +270,60 @@ func TestServiceRequestListEnrichmentStaysTenantScoped(t *testing.T) {
 	assert.NotContains(t, crossItems[0], "requester", "跨租户申请人不得被带出")
 	assert.NotContains(t, srStr(crossResp), "数据库权限申请")
 	assert.NotContains(t, srStr(crossResp), "孙乙")
+}
+
+func TestServiceRequestListEnrichmentQueriesInBatches(t *testing.T) {
+	f := leNewFixture(t)
+	ctx := context.Background()
+	reqARouter := leRouter(f.handler, f.tenantA, f.reqA.ID, "end_user", "Sales")
+
+	for i := 0; i < 2; i++ {
+		cat, err := createServiceCatalogForTest(ctx, f.scSvc, fmt.Sprintf("补充目录 %d", i), "software", "目录批量富化", 1, f.tenantA, "enabled", 0, 0)
+		require.NoError(t, err)
+		resp := srDoReq(t, reqARouter, http.MethodPost, "/api/v1/service-requests", dto.CreateServiceRequestRequest{
+			CatalogID: cat.ID, Title: fmt.Sprintf("补充申请 %d", i), Reason: "批量富化", ComplianceAck: true,
+		})
+		require.Equal(t, common.SuccessCode, resp.Code, "body=%s", srStr(resp))
+	}
+
+	req2 := leCreateUser(t, f.client, f.tenantA, "le-req-a2-"+srUID(), "李雷", "end_user", "Sales")
+	req2Router := leRouter(f.handler, f.tenantA, req2.ID, "end_user", "Sales")
+	resp2 := srDoReq(t, req2Router, http.MethodPost, "/api/v1/service-requests", dto.CreateServiceRequestRequest{
+		CatalogID: f.catalogA, Title: "同目录第二申请人", Reason: "批量富化", ComplianceAck: true,
+	})
+	require.Equal(t, common.SuccessCode, resp2.Code, "body=%s", srStr(resp2))
+
+	var catalogQueries, userQueries int
+	f.client.Intercept(baseent.InterceptFunc(func(next baseent.Querier) baseent.Querier {
+		return baseent.QuerierFunc(func(ctx context.Context, q baseent.Query) (baseent.Value, error) {
+			switch q.(type) {
+			case *ent.ServiceCatalogQuery:
+				catalogQueries++
+			case *ent.UserQuery:
+				userQueries++
+			}
+			return next.Query(ctx, q)
+		})
+	}))
+
+	admin := leRouter(f.handler, f.tenantA, f.adminA.ID, "admin", "IT")
+	resp := srDoReq(t, admin, http.MethodGet, "/api/v1/service-requests", nil)
+	require.Equal(t, common.SuccessCode, resp.Code, "body=%s", srStr(resp))
+	items := leListItems(t, resp)
+	require.Len(t, items, 4)
+
+	names := make(map[string]bool)
+	for _, item := range items {
+		catalog, ok := item["catalog"].(map[string]interface{})
+		require.True(t, ok, "catalog missing: %v", item)
+		names[catalog["name"].(string)] = true
+		requester, ok := item["requester"].(map[string]interface{})
+		require.True(t, ok, "requester missing: %v", item)
+		assert.NotEmpty(t, requester["name"])
+	}
+	assert.True(t, names["VPN 权限申请"])
+	assert.True(t, names["补充目录 0"])
+	assert.True(t, names["补充目录 1"])
+	assert.Equal(t, 1, catalogQueries, "本页多个不同目录项必须一次批量查询，不能逐条 N+1")
+	assert.Equal(t, 1, userQueries, "本页多个不同申请人必须一次批量查询")
 }

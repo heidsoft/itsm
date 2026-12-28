@@ -71,6 +71,27 @@ func (r *EntRepository) Get(ctx context.Context, tenantID int, id int) (*Service
 	return r.toDomain(res), nil
 }
 
+// ListByIDs 返回同租户下指定 ID 的目录项，供列表类读面一次批量富化。
+func (r *EntRepository) ListByIDs(ctx context.Context, tenantID int, ids []int) ([]*ServiceCatalog, error) {
+	if len(ids) == 0 {
+		return []*ServiceCatalog{}, nil
+	}
+	entList, err := r.client.ServiceCatalog.Query().
+		Where(
+			servicecatalog.TenantID(tenantID),
+			servicecatalog.IDIn(ids...),
+		).
+		All(ctx)
+	if err != nil {
+		return nil, err
+	}
+	list := make([]*ServiceCatalog, 0, len(entList))
+	for _, item := range entList {
+		list = append(list, r.toDomain(item))
+	}
+	return list, nil
+}
+
 func (r *EntRepository) List(ctx context.Context, tenantID int, filters ListFilters) ([]*ServiceCatalog, int, error) {
 	query := r.client.ServiceCatalog.Query().
 		Where(servicecatalog.TenantID(tenantID))

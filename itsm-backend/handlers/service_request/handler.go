@@ -12,6 +12,7 @@ import (
 	"itsm-backend/common/handlerctx"
 	"itsm-backend/dto"
 	"itsm-backend/ent"
+	"itsm-backend/handlers/service_catalog"
 	"itsm-backend/internal/datascope"
 
 	"github.com/gin-gonic/gin"
@@ -121,7 +122,17 @@ func (h *Handler) catalogForRequest(ctx context.Context, tenantID, catalogID int
 		return nil
 	}
 	catalog, err := h.service.scRepo.Get(ctx, tenantID, catalogID)
-	if err != nil || catalog == nil {
+	if err != nil {
+		if !ent.IsNotFound(err) && h.service.logger != nil {
+			h.service.logger.Warnw("查询服务请求关联服务目录失败", "tenant_id", tenantID, "catalog_id", catalogID, "error", err)
+		}
+		return nil
+	}
+	return catalogToDTO(catalog)
+}
+
+func catalogToDTO(catalog *service_catalog.ServiceCatalog) *dto.ServiceCatalogResponse {
+	if catalog == nil {
 		return nil
 	}
 	return &dto.ServiceCatalogResponse{
@@ -168,15 +179,16 @@ func (h *Handler) enrichRequestList(ctx context.Context, tenantID int, dtos []dt
 	if len(dtos) == 0 {
 		return
 	}
-	catalogCache := make(map[int]*dto.ServiceCatalogResponse)
+	catalogIDSet := make(map[int]struct{}, len(dtos))
+	catalogIDs := make([]int, 0, len(dtos))
 	userIDSet := make(map[int]struct{}, len(dtos))
 	userIDs := make([]int, 0, len(dtos))
 	for i := range dtos {
 		if catalogID := dtos[i].CatalogID; catalogID > 0 {
-			if _, ok := catalogCache[catalogID]; !ok {
-				catalogCache[catalogID] = h.catalogForRequest(ctx, tenantID, catalogID)
+			if _, ok := catalogIDSet[catalogID]; !ok {
+				catalogIDSet[catalogID] = struct{}{}
+				catalogIDs = append(catalogIDs, catalogID)
 			}
-			dtos[i].Catalog = catalogCache[catalogID]
 		}
 		if requesterID := dtos[i].RequesterID; requesterID > 0 {
 			if _, ok := userIDSet[requesterID]; !ok {
@@ -185,8 +197,12 @@ func (h *Handler) enrichRequestList(ctx context.Context, tenantID int, dtos []dt
 			}
 		}
 	}
+	catalogs := h.service.CatalogsByID(ctx, tenantID, catalogIDs)
 	requesters := h.service.RequestersByID(ctx, tenantID, userIDs)
 	for i := range dtos {
+		if dtos[i].CatalogID > 0 {
+			dtos[i].Catalog = catalogToDTO(catalogs[dtos[i].CatalogID])
+		}
 		dtos[i].Requester = requesters[dtos[i].RequesterID]
 	}
 }
