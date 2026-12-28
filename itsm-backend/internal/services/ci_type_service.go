@@ -201,7 +201,31 @@ func (s *CITypeService) UpdateCIType(ctx context.Context, id, tenantID int, req 
 		return nil, err
 	}
 
-	update := s.client.CIType.UpdateOneID(id).
+	client := s.client
+	var tx *ent.Tx
+	var schema string
+	if req.AttributeSchema != nil {
+		// 类型编辑器会回传整份旧模板。与定义写入共用行锁，避免覆盖并发投影。
+		var err error
+		tx, err = client.Tx(ctx)
+		if err != nil {
+			return nil, fmt.Errorf("begin CI type update: %w", err)
+		}
+		defer func() { _ = tx.Rollback() }()
+		client = tx.Client()
+		if _, err := lockCITypeForProjection(ctx, client, id, tenantID); err != nil {
+			if ent.IsNotFound(err) {
+				return nil, common.NewNotFoundError("CI type")
+			}
+			return nil, fmt.Errorf("lock CI type: %w", err)
+		}
+		schema, err = projectedCITypeSchema(ctx, client, id, tenantID, *req.AttributeSchema)
+		if err != nil {
+			return nil, err
+		}
+	}
+
+	update := client.CIType.UpdateOneID(id).
 		Where(citype.TenantIDEQ(tenantID))
 
 	if req.Name != nil {
@@ -217,7 +241,7 @@ func (s *CITypeService) UpdateCIType(ctx context.Context, id, tenantID int, req 
 		update.SetColor(*req.Color)
 	}
 	if req.AttributeSchema != nil {
-		update.SetAttributeSchema(*req.AttributeSchema)
+		update.SetAttributeSchema(schema)
 	}
 	if req.ClearParent {
 		update.ClearParentTypeID()
@@ -234,6 +258,11 @@ func (s *CITypeService) UpdateCIType(ctx context.Context, id, tenantID int, req 
 		return nil, fmt.Errorf("failed to update CI type: %w", err)
 	}
 
+	if tx != nil {
+		if err := tx.Commit(); err != nil {
+			return nil, fmt.Errorf("commit CI type update: %w", err)
+		}
+	}
 	s.logger.Infow("CI type updated successfully", "ci_type_id", ciType.ID, "tenant_id", tenantID)
 	return dto.ToCITypeResponse(ciType), nil
 }

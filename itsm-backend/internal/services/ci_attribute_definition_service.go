@@ -368,28 +368,31 @@ func projectCIAttributeDefinition(def *ent.CIAttributeDefinition) ciAttributeSch
 // mergeCITypeAttributeSchema 生成新的 attribute_schema 文本：
 // 既有模板里不是由属性定义投影而来的字段（如内置种子模板 / 租户在类型页手工维护的字段）原样保留，
 // 与属性定义同名的字段以定义投影为准（不产生重复字段）；其余顶层键保持不变。
-func mergeCITypeAttributeSchema(existing string, definitionNames map[string]struct{}, projected []ciAttributeSchemaField) string {
-	merged := make(map[string]interface{})
-	fields := make([]interface{}, 0, len(projected))
+func mergeCITypeAttributeSchema(existing string, definitionNames map[string]struct{}, projected []ciAttributeSchemaField) (string, error) {
+	merged := make(map[string]any)
+	fields := make([]any, 0, len(projected))
 	if strings.TrimSpace(existing) != "" {
-		var parsed map[string]interface{}
-		if err := json.Unmarshal([]byte(existing), &parsed); err == nil && parsed != nil {
-			for key, value := range parsed {
-				merged[key] = value
+		// 不把手工字段或扩展配置里的大整数转换成 float64。
+		decoder := json.NewDecoder(strings.NewReader(existing))
+		decoder.UseNumber()
+		if err := decoder.Decode(&merged); err != nil || merged == nil || !json.Valid([]byte(existing)) {
+			return "", common.NewBadRequestError("属性模板必须是 JSON 对象", err)
+		}
+		if raw, exists := merged["fields"]; exists {
+			items, ok := raw.([]any)
+			if !ok {
+				return "", common.NewBadRequestError("属性模板 fields 必须是数组", nil)
 			}
-			if rawFields, ok := parsed["fields"].([]interface{}); ok {
-				for _, raw := range rawFields {
-					field, ok := raw.(map[string]interface{})
-					if !ok {
-						continue
-					}
-					key, _ := field["key"].(string)
-					if key == "" {
-						key, _ = field["name"].(string)
-					}
-					if _, overridden := definitionNames[key]; overridden {
-						continue
-					}
+			for _, item := range items {
+				field, ok := item.(map[string]any)
+				if !ok {
+					return "", common.NewBadRequestError("属性模板字段必须是对象", nil)
+				}
+				key, _ := field["key"].(string)
+				if key == "" {
+					key, _ = field["name"].(string)
+				}
+				if _, overridden := definitionNames[key]; !overridden {
 					fields = append(fields, field)
 				}
 			}
@@ -402,13 +405,10 @@ func mergeCITypeAttributeSchema(existing string, definitionNames map[string]stru
 	if len(fields) > 0 {
 		merged["fields"] = fields
 	} else if len(merged) == 0 {
-		return ""
+		return "", nil
 	}
 	encoded, err := json.Marshal(merged)
-	if err != nil {
-		return existing
-	}
-	return string(encoded)
+	return string(encoded), err
 }
 
 // syncCITypeAttributeSchemaTx 把该 CI 类型当前生效的属性定义投影回 ci_types.attribute_schema。
@@ -423,16 +423,38 @@ func syncCITypeAttributeSchemaTx(ctx context.Context, client *ent.Client, ciType
 	// 先写单条定义，再锁所属类型，最后单独查询定义集合。READ COMMITTED
 	// 下等待者在下一条语句看到前一事务的提交。NO KEY UPDATE 与插入定义时
 	// 外键检查持有的 KEY SHARE 兼容，避免两个创建事务相互等待锁升级。
-	ciType, err := client.CIType.Query().
+	ciType, err := lockCITypeForProjection(ctx, client, ciTypeID, tenantID)
+	if err != nil {
+		return fmt.Errorf("load CI type for attribute schema sync: %w", err)
+	}
+	next, err := projectedCITypeSchema(ctx, client, ciTypeID, tenantID, ciType.AttributeSchema, removedNames...)
+	if err != nil {
+		return err
+	}
+	if next == ciType.AttributeSchema {
+		return nil
+	}
+	if _, err := client.CIType.UpdateOneID(ciTypeID).
+		Where(citype.TenantIDEQ(tenantID)).
+		SetAttributeSchema(next).
+		Save(ctx); err != nil {
+		return fmt.Errorf("update CI type attribute schema: %w", err)
+	}
+	return nil
+}
+
+func lockCITypeForProjection(ctx context.Context, client *ent.Client, ciTypeID, tenantID int) (*ent.CIType, error) {
+	return client.CIType.Query().
 		Where(citype.IDEQ(ciTypeID), citype.TenantIDEQ(tenantID), func(sel *entsql.Selector) {
 			if sel.Dialect() == dialect.Postgres {
 				sel.For(entsql.LockNoKeyUpdate)
 			}
 		}).
 		Only(ctx)
-	if err != nil {
-		return fmt.Errorf("load CI type for attribute schema sync: %w", err)
-	}
+}
+
+// 调用方须先锁定同租户的类型行，再用独立查询读取已提交的定义。
+func projectedCITypeSchema(ctx context.Context, client *ent.Client, ciTypeID, tenantID int, schema string, removedNames ...string) (string, error) {
 	// 含已停用定义：它们曾经投影进模板，必须从既有模板里被替换掉，不能当手工字段保留。
 	allDefs, err := client.CIAttributeDefinition.Query().
 		Where(
@@ -442,9 +464,13 @@ func syncCITypeAttributeSchemaTx(ctx context.Context, client *ent.Client, ciType
 		Order(ent.Asc(ciattributedefinition.FieldDisplayOrder), ent.Asc(ciattributedefinition.FieldName)).
 		All(ctx)
 	if err != nil {
-		return fmt.Errorf("load CI attribute definitions for schema sync: %w", err)
+		return "", fmt.Errorf("load CI attribute definitions for schema sync: %w", err)
 	}
 
+	// 纯手工模板保留原文。删除最后一条定义时仍须剔除旧投影。
+	if len(allDefs) == 0 && len(removedNames) == 0 {
+		return schema, nil
+	}
 	definitionNames := make(map[string]struct{}, len(allDefs)+len(removedNames))
 	for _, name := range removedNames {
 		definitionNames[name] = struct{}{}
@@ -457,17 +483,7 @@ func syncCITypeAttributeSchemaTx(ctx context.Context, client *ent.Client, ciType
 		}
 		projected = append(projected, projectCIAttributeDefinition(def))
 	}
-	next := mergeCITypeAttributeSchema(ciType.AttributeSchema, definitionNames, projected)
-	if next == ciType.AttributeSchema {
-		return nil
-	}
-	if _, err := client.CIType.UpdateOneID(ciTypeID).
-		Where(citype.TenantIDEQ(tenantID)).
-		SetAttributeSchema(next).
-		Save(ctx); err != nil {
-		return fmt.Errorf("update CI type attribute schema: %w", err)
-	}
-	return nil
+	return mergeCITypeAttributeSchema(schema, definitionNames, projected)
 }
 
 // validateDefinitionRules validates structure, not regular expressions: pattern is literal Contains.

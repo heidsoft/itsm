@@ -1,0 +1,10 @@
+kind: Fixed
+body: 保存 CI 类型模板时按当前属性定义重算受管字段，避免旧表单覆盖最新的必填、类型和枚举配置。保留提交的手工字段和扩展配置，不改写已有 CI 数据。
+time: 2026-12-28T20:25:01.439213+08:00
+custom:
+    Breaking: "false"
+    Domain: cmdb
+    ID: cl-20261228-a16c30db
+    PR: TBD
+    QA: QA-0414
+    Upgrade: ""

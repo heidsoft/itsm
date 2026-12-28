@@ -3939,6 +3939,17 @@ Authorization: Bearer <accessToken>
 
 > 路径前缀为 `/api/v1`。历史兼容别名 `GET /api/v1/configuration-items` 仍然可用。
 
+### 更新 CI 类型属性模板
+
+`PUT /cmdb/ci-types/{id}` 和 `PUT /configuration-items/types/{id}` 接受字符串字段 `attributeSchema`。
+省略该字段时不修改模板。没有本类型属性定义时，仍按原文保存手工模板。
+
+本类型已有属性定义时，服务端按字段标识合并请求中的手工字段与当前定义。
+同名字段以定义为准，停用的定义不显示。提交空字符串会清空手工模板，生效定义仍会投影。
+请用属性定义接口修改显示名、类型、必填和枚举值，保存后以响应中的 `attributeSchema` 为准。
+模板保存不会修改已有 CI 的属性值，也不会把手工字段转换成校验规则。
+父类型字段由消费方沿继承链合并，不复制进子类型模板。
+
 ### 获取 CMDB 本体（AI-Native 自描述接口）
 
 供 AI Agent / 集成方在运行时发现 CMDB 契约，无需硬编码字段与枚举。
