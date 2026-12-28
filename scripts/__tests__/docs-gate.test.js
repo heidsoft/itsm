@@ -709,3 +709,133 @@ test('C.6.5 passes when both scopes are disclosed', (t) => {
   assert.equal(result.status, 0, result.stdout + result.stderr);
   assert.match(result.stdout, /同时披露产品口径/);
 });
+
+// ---------------------------------------------------------------------------
+// C.10 — README 双语事实一致性守卫自测
+//
+// 守卫若无自测覆盖就是「假绿许可」：脚本存在但判别力无人验证，坏了也不会红。
+// 本组用例用 fixture 注入三类漂移，逐一断言守卫能抓到；再断言干净仓库不误报。
+// ---------------------------------------------------------------------------
+
+function readmeFixture(overrides = {}) {
+  const files = {
+    'itsm-backend/go.mod': 'module itsm-backend\n\ngo 1.26.12\n',
+    'itsm-frontend/package.json': [
+      '{',
+      '  "dependencies": {',
+      '    "next": "^15.5.28",',
+      '    "react": "^19.2.8"',
+      '  },',
+      '  "devDependencies": {',
+      '    "typescript": "6.0.3",',
+      '    "antd": "^6.2.2"',
+      '  }',
+      '}',
+      '',
+    ].join('\n'),
+    'README.md': [
+      '# ITSM',
+      '',
+      '| 层 | 技术 |',
+      '|:---|:---|',
+      '| 后端 | Go 1.26.12、Gin |',
+      '| 前端 | Next.js 15.5、React 19、TypeScript 6、Ant Design 6 |',
+      '',
+      '![仪表盘](docs/images/01-dashboard.png)',
+      '',
+      '| 能力域 | 状态 | 说明 |',
+      '|:---|:---|:---|',
+      '| 工单与事件 | 可用 | 状态流转 |',
+      '| 报表与运营 | 可用 | 看板 |',
+      '',
+    ].join('\n'),
+    'README.en.md': [
+      '# ITSM',
+      '',
+      '| Layer | Tech |',
+      '|:---|:---|',
+      '| Backend | Go 1.26.12, Gin |',
+      '| Frontend | Next.js 15.5, React 19, TypeScript 6, Ant Design 6 |',
+      '',
+      '![Dashboard](docs/images/01-dashboard.png)',
+      '',
+      '| Capability | Status | Description |',
+      '|:---|:---|:---|',
+      '| Tickets & Incidents | Available | Transitions |',
+      '| Reporting & Operations | Available | Dashboards |',
+      '',
+    ].join('\n'),
+    'docs/images/01-dashboard.png': 'png',
+  };
+  return { ...files, ...overrides };
+}
+
+test('C.10 passes on a consistent README pair', (t) => {
+  const root = fixture(readmeFixture());
+  t.after(() => rmSync(root, { recursive: true, force: true }));
+
+  const result = run(root, 'check-readme-consistency.sh');
+  assert.equal(result.status, 0, result.stdout + result.stderr);
+  assert.match(result.stdout, /PASS: README 双语事实一致性检查通过/);
+});
+
+test('C.10 blocks a Go version that drifted from go.mod', (t) => {
+  const files = readmeFixture();
+  files['README.md'] = files['README.md'].replace('Go 1.26.12', 'Go 1.25.13');
+  const root = fixture(files);
+  t.after(() => rmSync(root, { recursive: true, force: true }));
+
+  const result = run(root, 'check-readme-consistency.sh');
+  assert.equal(result.status, 1);
+  assert.match(result.stdout, /Go 版本与真相源不一致/);
+});
+
+test('C.10 blocks a README image reference that does not exist', (t) => {
+  const files = readmeFixture();
+  files['README.en.md'] = files['README.en.md'].replace(
+    'docs/images/01-dashboard.png',
+    'docs/images/99-missing.png'
+  );
+  const root = fixture(files);
+  t.after(() => rmSync(root, { recursive: true, force: true }));
+
+  const result = run(root, 'check-readme-consistency.sh');
+  assert.equal(result.status, 1);
+  assert.match(result.stdout, /不存在的图片|失效本地链接/);
+});
+
+test('C.10 blocks a broken local README link', (t) => {
+  const files = readmeFixture();
+  files['README.md'] += '\n[快速开始](./docs/quickstart-missing.md)\n';
+  const root = fixture(files);
+  t.after(() => rmSync(root, { recursive: true, force: true }));
+
+  const result = run(root, 'check-readme-consistency.sh');
+  assert.equal(result.status, 1);
+  assert.match(result.stdout, /失效本地链接/);
+});
+
+test('C.10 blocks mismatched Chinese and English capability row counts', (t) => {
+  const files = readmeFixture();
+  files['README.en.md'] = files['README.en.md'].replace(
+    '| Reporting & Operations | Available | Dashboards |',
+    ''
+  );
+  const root = fixture(files);
+  t.after(() => rmSync(root, { recursive: true, force: true }));
+
+  const result = run(root, 'check-readme-consistency.sh');
+  assert.equal(result.status, 1);
+  assert.match(result.stdout, /中英文能力表条目数不一致/);
+});
+
+test('C.10 fails closed when the version source of truth cannot be read', (t) => {
+  const files = readmeFixture();
+  delete files['itsm-backend/go.mod'];
+  const root = fixture(files);
+  t.after(() => rmSync(root, { recursive: true, force: true }));
+
+  const result = run(root, 'check-readme-consistency.sh');
+  assert.equal(result.status, 1);
+  assert.match(result.stdout, /go\.mod 版本真相源读取失败/);
+});

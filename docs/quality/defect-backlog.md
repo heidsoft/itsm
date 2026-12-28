@@ -1427,7 +1427,7 @@ fix(incident): keep business recovery confirmation retryable)
 
 ## QA-0473 — 变更风险评估无职责分离，申请人可自评（P0 安全，V16 · 基准 `origin/main@db9666e99`）
 
-- **状态**：FIXED（PR #473 已合并 `7f68c884c`；未部署）。
+- **状态**：**CLOSED_VERIFIED**（2026-12-28，PR #473 已合并 `7f68c884c`；主干 `7f68c884c` 复验：`handlers/change` 整包 PASS、main CI 24 success / 0 failure、逐文件 sha 比对 4/4 逐字一致。真实部署/发布未授权，标 NOT_RUN）。
 - **来源**：V16 §5 三条业务规则回归第 3 条「变更风险评估必须由非申请人完成」。
 - **复现**：全仓检索确认此前**无任何实现**——`handlers/change/handler.go` 的 `UpdateRisk` 不取任何操作人身份（无 `c.GetInt("user_id")`）；`handlers/change/service.go` 的 `UpdateRisk` 不比对操作人与变更申请人；`change_risk_assessments` 表无 `assessed_by` 列（该表无 Ent schema，走独立 raw SQL 仓储）；全仓无职责分离谓词。后果：变更申请人可以给自己的变更填一个 `low`，让后续审批门禁失去意义——风险评估沦为申请人自证。
 - **业务规则依据**：台账 QA-0418 已确认「评估人须为同租户活跃用户，具有变更审批权限且不是创建人」。变更申请人即 `changes.created_by`（由认证上下文写入，非请求体）。
@@ -1437,7 +1437,7 @@ fix(incident): keep business recovery confirmation retryable)
 
 ## QA-0472 — 服务请求状态写路径复用读面可见性，合法受理被 404（P0 业务可用性，V16 · 基准 `origin/main@db9666e99`）
 
-- **状态**：FIXED（PR #474 待合并）。
+- **状态**：**CLOSED_VERIFIED**（2026-12-28，PR #474 已合并 `60878f48a`；主干 `60878f48a` 复验：**真实 PostgreSQL `TestPostgresStatusRowScope` 10/10 PASS、零 SKIP**（本地 PG16 隔离库 `itsm_init_test_v16_sr_scope`）、`handlers/service_request` + `tests/scenarios` + `router` + `internal/layering` 全绿、逐文件 sha 比对 6/6 逐字一致。真实部署/发布未授权，标 NOT_RUN）。
 - **来源**：V16 §3「收敛在途 PR」（#467 `TestScenario10_ServiceCatalogFullLoop` 失败）+ §4「服务目录与服务请求专项」。
 - **复现**：#467 把 `handlers/service_request/service.go` 的 `UpdateStatus` 取数从 `repo.GetWithApprovals` 换成 `GetForActor`，复用了**读面**行级可见性 `canReadServiceRequest`（发起人 / 经办人 / 审批链上的人）。请求未分派时 `processor_id` 为空、发起人不是运维、审批链里也没有他，合法受理被 404 掉。真实 SQLite + enttest 复现：`TestScenario10_ServiceCatalogFullLoop/operator_transitions_to_provisioning` → `[NOT_FOUND] Service Request not found`，delivered 子例同样 404；`main@db9666e99` 上同一用例 **PASS**，确认为 #467 引入的真实退化而非夹具过时。
 - **根因**：读面与写面的资格口径不同。读面判「这条申请是否属于我」，写面合法主体是服务台运维角色（agent / technician / admin），业务语义上就是「所有待履约申请的受理人」。另有自锁：`processor_id` 只在进入 `provisioning` 时写入（`repository UpdateStatus` 的 `SetProcessorID(actorID)`），受理动作要求「事先可见」就意味着必须先被分派才能受理，而分派只能由受理动作完成。
@@ -1445,3 +1445,11 @@ fix(incident): keep business recovery confirmation retryable)
 - **保持不变**：读面仍按 `canReadServiceRequest` 收窄；取消仍限申请人本人或管理员；跨租户仍 404（租户谓词在仓储层强制）；版本 CAS、履约证据校验、幂等语义不变；拒绝路径零写入（状态、经办人、版本、审批版本均不变）。
 - **验收证据**：SQLite 10 例 PASS；**真实 PostgreSQL 10 例 PASS、零 SKIP**（`ITSM_SR_IDEM_DSN`，本地 PG16 隔离库 `itsm_init_test_v16_sr_scope`）；反向验证两次精确命中（中和归属边界 → 抢单用例红；恢复读面口径 → 合法受理与 scenario10 同时红），两次恢复后逐字节还原；回归 `handlers/service_request` 整包 / `tests/scenarios` / `router` / `internal/layering` 全绿。
 - **交付处置**：#467 已关闭并注明被 #474 覆盖；同时修正 #467 基于旧基线 `7eb29080f` 的回退风险（落后 main 6 提交、合并会回退 #462/#466/#468/#469/#470/#471，3580 行删除），#474 净差异零删除行。
+
+## QA-0474 — README 双语事实一致性无守卫，漂移无人报警（P2 文档一致性，V16 · 基准 `origin/main@db9666e99`）
+
+- **状态**：FIXED（PR #475 待合并）。
+- **来源**：V16 §7「在现有 docs-gate 中补充低成本防漂移检查，避免引入新框架」+ V15.1 专项 §8 同源要求。
+- **复现**：四类检查当时全部缺失——README 本地链接仅由 C.3（`check-broken-links.sh`，**advisory only**）覆盖仓库内 markdown 链接；图片引用有效性、技术版本一致性、中英文关键能力一致性均无守卫。V15.1 实测到的真实漂移正是这类：`README.md` 徽章 `Go-1.26.12` 与同文件技术栈表 `Go 1.25.13` 自相矛盾、英文版同错，而 README 的错误没有任何测试会替它报警。
+- **修复**：新增 `scripts/docs-gate/check-readme-consistency.sh`（Gate C.10，hard + fail-closed），四类检查全部对着**代码真相源**校验而非对着 README 自己校验——① 技术版本一致性（`itsm-backend/go.mod` 的 `go` 指令 + `itsm-frontend/package.json` 的依赖版本；README 允许主版本表述如 `React 19` 对应真相源 `19.2.8`，但不得出现真相源之外的版本号）；② 图片引用有效性（README 引用的 `docs/images/**` 必须真实存在）；③ 中英能力表条目数一一对应；④ README 本地链接目标存在（只针对 README 的硬断言）。注册到 `docs-gate/run-all.sh`（C.10，hard），CI 经 `run-all.sh` 统一调度，`scripts/docs-gate/**` 已在 `docs-gate.yml` 的 `paths` 触发列表内，**未新增 CI job / 新框架 / 新依赖**。
+- **验收证据**：守卫自测 6 例（干净仓库不误报 + Go 版本漂移 / 失效图片 / 失效本地链接 / 中英能力表条目数不一致 / 真相源缺失 五类场景逐一断言变红），全套 `scripts/__tests__/docs-gate.test.js` **39 例 PASS**；反向验证在真实仓库内注入三类漂移均精确红、恢复后复验 PASS；`bash scripts/docs-gate/run-all.sh` 10/10 PASS；`bash scripts/static-gates/run-all.sh` 8/8 PASS（含 shell 变量边界守卫 89 文件 0 命中）。

@@ -14,6 +14,8 @@
 #       已退役遗留代码零复活）
 #   C.9 CHANGELOG 分片治理（分片格式/必填/重复/缺分片/直接改 CHANGELOG/
 #       历史版本保护/生成确定性，始终 hard 且 fail-closed）
+#   C.10 README 双语事实一致性（技术版本 / 图片引用 / 中英能力表 / README 本地链接，
+#       始终 hard 且 fail-closed）
 #
 # ✅ 2026-11-08：C.8 此前虽已实现并在计划里声明「由 run-all.sh 统一调度」，
 #    实际并未出现在下方 run_gate 列表（一直靠人工单独执行）。本批补入，
@@ -74,6 +76,7 @@ run_gate "C.6 product drift"        "${ROOT_DIR}/scripts/docs-gate/check-product
 run_gate "C.7 scope creep"          "${ROOT_DIR}/scripts/docs-gate/check-scope-creep.sh"
 run_gate "C.8 layering convergence" "${ROOT_DIR}/scripts/docs-gate/check-layering-convergence.sh"
 run_gate "C.9 changelog governance" "${ROOT_DIR}/scripts/docs-gate/check-changelog-governance.sh"
+run_gate "C.10 README consistency"   "${ROOT_DIR}/scripts/docs-gate/check-readme-consistency.sh"
 
 echo ""
 echo "########################################"
