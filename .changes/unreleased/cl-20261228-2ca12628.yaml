@@ -1,0 +1,10 @@
+kind: Fixed
+body: README 双语技术栈表的 Go 版本与 go.mod 真相源不一致（1.25.13 与徽章 1.26.12 自相矛盾），已统一为 1.26.12 并补记 PostgreSQL 17 pgvector；能力与成熟度表中内联的九处测试函数名迁移至测试矩阵文档锚点，README 保持面向用户的能力描述。
+time: 2026-12-28T12:55:11.07105+08:00
+custom:
+    Breaking: "false"
+    Domain: docs
+    ID: cl-20261228-2ca12628
+    PR: TBD
+    QA: QA-0471
+    Upgrade: ""

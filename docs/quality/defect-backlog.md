@@ -1415,3 +1415,12 @@ fix(incident): keep business recovery confirmation retryable)
 - **影响范围/根因**：并发开户 vs 删除竞态（G2/P0-B2 验收登记）。
 - **修复/回归**：PR #446（merge `73a3bc7cf`，2026-12-26）——租户行锁 + 锁内复检 + 事务贯穿。
 - **验收证据**：验收 P1 并发开户 vs 删除 8×200 + 删除 409（不变式成立）/ P2 串行化合法交错 / P3 幂等 / P4 非 active 开户 409 零落库；空卷生产镜像复验 PASS（P0-B2 全链闭环）；归档 PR #447（merge `cca03fdf7`，2026-12-27）证据 `docs/audits/2026-12-27-v13-p0b2-final-acceptance.md`。
+
+## QA-0471 — README 双语技术栈版本与 go.mod 真相源冲突（P2 文档一致性，V15.1 · 基准 `origin/main@c96e4753d`）
+
+- **状态**：FIXED（本轮 PR 待合并）。
+- **来源**：V15.1 专项 §6「核实 Go、Node、Next.js、React、TypeScript、Ant Design 版本」+「将测试函数和内部实现细节迁入技术文档」。
+- **复现**：`README.md` 徽章写 `Go-1.26.12` 而技术栈表写 `Go 1.25.13`，同文件自相矛盾；`README.en.md` 技术栈表同为 1.25.13。唯一真相源 `itsm-backend/go.mod` 为 `go 1.26.12`。前端版本（Next 15.5.28 / React 19.2.8 / TS 6.0.3 / antd 6.2.2）与 `itsm-frontend/package.json` 核对一致，无矛盾。
+- **修复**：两份 README 技术栈表统一为 `Go 1.26.12` 并补记 `PostgreSQL 17（pgvector）`；能力与成熟度表内联的中文 10 处、英文 4 处测试函数名（`TestQueryPhaseFilter…`、`TestInstanceStatsScopedBusinessKey` 等）迁移为指向 `docs/quality/test-coverage-matrix.md` 的验收锚点，README 保持面向用户的能力描述。冲突解决时以最新主干 README 为基，保留了在途 PR 合并带入的新能力描述（待我审批跨页查询与重试、实例按业务键统计、发现缓存隔离等），未回退任何 upstream 内容。
+- **验证**：本地链接有效性全部通过（README.md 32 条 + README.en.md）；docs-gate 9/9 PASS；`git diff --check` 净；Makefile 命令 14/14、仓库目录 9/9、dev compose 服务 10 个全部核实存在。
+- **未闭合**：10 张 README 引用截图均为 2026-09-13 旧版本（3.5 个月前）需重截（§7，Docker daemon 无响应 → BLOCKED）；15 张 docs/images 孤儿旧图待截图轮一并清理。
