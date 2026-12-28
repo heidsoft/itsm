@@ -2,12 +2,23 @@
 
 /**
  * 服务请求列表组件
- * 包含"我的请求"和"待办审批"两个视图
+ *
+ * 视图分两类：
+ * - 个人收件箱：「我的请求」（GET /service-requests/me）与「待办审批」
+ *   （GET /service-requests/approvals/pending）；
+ * - 服务台履约工作队列：「待受理队列」「履约队列」「已交付」
+ *   （均走 GET /service-requests，由后端按认证身份的 DataScope 决定可见范围）。
+ *
+ * 为什么必须有履约队列：#474 之后写路径已允许服务台受理未分配请求，但受理动作
+ * 会写入 processor_id；若页面只提供「我的请求」，服务台既不是申请人也不是经办人，
+ * 在真实页面上永远看不到可受理的单据，只能凭已知 ID 操作。待受理队列用
+ * scope=queue 取后端可见范围内的未受理子集，不放宽数据权限；队列上的「受理」
+ * 按钮调用既有 PUT /:id/status(provisioning)，并发领取由后端版本 CAS 保证唯一责任人。
  */
 
 import React, { useState, useEffect } from 'react';
-import { App, Table, Tag, Button, Tabs, Card, Space, Tooltip } from 'antd';
-import { Eye, RefreshCw, CheckCircle } from 'lucide-react';
+import { App, Table, Tag, Button, Tabs, Card, Space, Tooltip, Popconfirm } from 'antd';
+import { Eye, RefreshCw, CheckCircle, UserCheck, ClipboardCheck } from 'lucide-react';
 import { useRouter } from 'next/navigation';
 import dayjs from 'dayjs';
 import LoadingEmptyError from '@/components/ui/LoadingEmptyError';
@@ -16,10 +27,11 @@ import { ServiceRequestApi } from '@/lib/api/';
 import { ServiceRequestStatus, serviceRequestStatusLabel } from '@/constants/service-request';
 import type { ServiceRequest } from '@/lib/api/service-request-api';
 import { usePermissions } from '@/lib/hooks/use-permissions';
+import { useAuthStore } from '@/lib/store/auth-store';
 import { PERM } from '@/lib/permissions';
 
-// 列表查询条件：这个组件只提供分页，状态过滤由后端 status 参数负责但当前视图没有入口，
-// 因此不再维护一个从不发送的 scope 字段（旧 ServiceRequestQuery 与后端契约无关）。
+type ListView = 'my-requests' | 'approvals' | 'queue' | 'fulfillment' | 'delivered';
+
 interface ListQuery {
   page: number;
   pageSize: number;
@@ -43,32 +55,60 @@ const ServiceRequestList: React.FC = () => {
   const { message } = App.useApp();
   // 空态入口独立于页面 primaryAction，需自带门控（同 AssetList 的修法）。
   const { hasPermission } = usePermissions();
-  const canCreateServiceRequest =
-    hasPermission(PERM.service_request.write);
-  const [activeTab, setActiveTab] = useState('my-requests');
+  const currentUser = useAuthStore(state => state.user);
+  const canCreateServiceRequest = hasPermission(PERM.service_request.write);
+  // 受理资格以权限码判定，与后端 canProvisionServiceRequest 同口径：
+  // 角色可被租户增删权限，按角色名反推会静默漏掉 m2m 附加角色。
+  const canProvision = hasPermission(PERM.service_request.provision);
+  const [activeTab, setActiveTab] = useState<ListView>('my-requests');
   const [loading, setLoading] = useState(false);
+  const [submittingId, setSubmittingId] = useState<number | null>(null);
   const [data, setData] = useState<ServiceRequest[]>([]);
   const [total, setTotal] = useState(0);
 
-  // 查询状态
   const [query, setQuery] = useState<ListQuery>({
     page: 1,
     pageSize: 10,
   });
 
-  // 加载数据
   const loadData = async () => {
     setLoading(true);
     try {
-      // 「我的请求」与「待办审批」是两个收件箱，由不同后端路径表达；
-      // scope 查询参数从未被发送，也不再是前端状态。
-      const resp =
-        activeTab === 'approvals'
-          ? await ServiceRequestApi.getPendingApprovals({ page: query.page, pageSize: query.pageSize })
-          : await ServiceRequestApi.getUserServiceRequests({
-              page: query.page,
-              pageSize: query.pageSize,
-            });
+      let resp;
+      switch (activeTab) {
+        case 'approvals':
+          resp = await ServiceRequestApi.getPendingApprovals({
+            page: query.page,
+            pageSize: query.pageSize,
+          });
+          break;
+        case 'queue':
+          resp = await ServiceRequestApi.getServiceRequests({
+            page: query.page,
+            pageSize: query.pageSize,
+            scope: 'queue',
+          });
+          break;
+        case 'fulfillment':
+          resp = await ServiceRequestApi.getServiceRequests({
+            page: query.page,
+            pageSize: query.pageSize,
+            status: ServiceRequestStatus.PROVISIONING,
+          });
+          break;
+        case 'delivered':
+          resp = await ServiceRequestApi.getServiceRequests({
+            page: query.page,
+            pageSize: query.pageSize,
+            status: ServiceRequestStatus.DELIVERED,
+          });
+          break;
+        default:
+          resp = await ServiceRequestApi.getUserServiceRequests({
+            page: query.page,
+            pageSize: query.pageSize,
+          });
+      }
       setData(resp.items);
       setTotal(resp.total);
     } catch {
@@ -80,16 +120,38 @@ const ServiceRequestList: React.FC = () => {
 
   useEffect(() => {
     loadData();
-     
   }, [query, activeTab]);
 
-  // 处理Tab切换
   const handleTabChange = (key: string) => {
-    setActiveTab(key);
+    setActiveTab(key as ListView);
     setQuery(prev => ({ ...prev, page: 1 }));
   };
 
-  // 表格列定义
+  /** 受理：写入 processor_id = 当前认证用户；并发冲突由后端 409 拒绝，不静默覆盖。 */
+  const handleClaim = async (record: ServiceRequest) => {
+    setSubmittingId(record.id);
+    try {
+      await ServiceRequestApi.updateServiceRequestStatus(
+        record.id,
+        ServiceRequestStatus.PROVISIONING,
+        '服务台已受理'
+      );
+      message.success('已受理，可在「履约队列」跟进交付');
+      await loadData();
+    } catch (e: unknown) {
+      message.error(e instanceof Error ? e.message : '受理失败，请刷新后重试');
+    } finally {
+      setSubmittingId(null);
+    }
+  };
+
+  // 运营状态机仅允许 security_approved -> provisioning（失败单重试另由详情页处理）。
+  // 并发抢单下后端版本 CAS 只允许一人写入 processor_id，另一人得到 409。
+  const canClaim = (record: ServiceRequest) =>
+    canProvision &&
+    record.status === ServiceRequestStatus.SECURITY_APPROVED &&
+    record.processorId == null;
+
   const columns = [
     {
       title: 'ID',
@@ -115,6 +177,24 @@ const ServiceRequestList: React.FC = () => {
       ),
     },
     {
+      title: '申请人',
+      dataIndex: 'requester',
+      width: 120,
+      responsive: ['md'],
+      render: (_: unknown, record: ServiceRequest) =>
+        record.requester?.name || (record.requesterId ? `用户 #${record.requesterId}` : '-'),
+    },
+    {
+      title: '受理人',
+      dataIndex: 'processorId',
+      width: 120,
+      render: (processorId?: number | null) => {
+        if (processorId == null) return <Tag color="orange">待受理</Tag>;
+        if (currentUser?.id === processorId) return <Tag color="blue">我</Tag>;
+        return `用户 #${processorId}`;
+      },
+    },
+    {
       title: '当前步骤',
       dataIndex: 'currentLevel',
       width: 120,
@@ -135,9 +215,42 @@ const ServiceRequestList: React.FC = () => {
     {
       title: '操作',
       key: 'action',
-      width: 120,
+      width: 200,
       render: (_: unknown, record: ServiceRequest) => (
         <Space size="small">
+          {canClaim(record) && (
+            <Popconfirm
+              title="确认受理该服务请求？"
+              description="受理后您将登记为该请求的唯一责任人。"
+              okText="确认受理"
+              cancelText="取消"
+              onConfirm={() => handleClaim(record)}
+            >
+              <Button
+                type="link"
+                size="small"
+                aria-label={`受理服务请求 ${record.id}`}
+                icon={<UserCheck />}
+                loading={submittingId === record.id}
+                disabled={submittingId !== null}
+              >
+                受理
+              </Button>
+            </Popconfirm>
+          )}
+          {canProvision && record.status === ServiceRequestStatus.PROVISIONING && (
+            <Tooltip title="前往详情页提交交付证据并确认交付">
+              <Button
+                type="link"
+                size="small"
+                aria-label={`交付服务请求 ${record.id}`}
+                icon={<ClipboardCheck />}
+                onClick={() => router.push(`/service-requests/${record.id}`)}
+              >
+                交付
+              </Button>
+            </Tooltip>
+          )}
           <Tooltip title="查看详情">
             <Button
               type="text"
@@ -163,6 +276,18 @@ const ServiceRequestList: React.FC = () => {
     },
   ];
 
+  const tabs = [
+    { label: '我的请求', key: 'my-requests' },
+    { label: '待办审批', key: 'approvals' },
+    ...(canProvision
+      ? [
+          { label: '待受理队列', key: 'queue' },
+          { label: '履约队列', key: 'fulfillment' },
+          { label: '已交付', key: 'delivered' },
+        ]
+      : []),
+  ];
+
   return (
     <Card className="rounded-lg shadow-sm border border-gray-200">
       <div className="flex justify-between items-center mb-4">
@@ -171,10 +296,7 @@ const ServiceRequestList: React.FC = () => {
           onChange={handleTabChange}
           size="large"
           className="flex-1"
-          items={[
-            { label: '我的请求', key: 'my-requests' },
-            { label: '待办审批', key: 'approvals' },
-          ]}
+          items={tabs}
         />
         <Button icon={<RefreshCw />} onClick={loadData}>
           刷新
