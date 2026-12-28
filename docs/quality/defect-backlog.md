@@ -1427,7 +1427,7 @@ fix(incident): keep business recovery confirmation retryable)
 
 ## QA-0473 — 变更风险评估无职责分离，申请人可自评（P0 安全，V16 · 基准 `origin/main@db9666e99`）
 
-- **状态**：FIXED（PR #473 已合并 `7f68c884c`；未部署）。
+- **状态**：**CLOSED_VERIFIED**（2026-12-28，PR #473 已合并 `7f68c884c`；主干 `7f68c884c` 复验：`handlers/change` 整包 PASS、main CI 24 success / 0 failure、逐文件 sha 比对 4/4 逐字一致。真实部署/发布未授权，标 NOT_RUN）。
 - **来源**：V16 §5 三条业务规则回归第 3 条「变更风险评估必须由非申请人完成」。
 - **复现**：全仓检索确认此前**无任何实现**——`handlers/change/handler.go` 的 `UpdateRisk` 不取任何操作人身份（无 `c.GetInt("user_id")`）；`handlers/change/service.go` 的 `UpdateRisk` 不比对操作人与变更申请人；`change_risk_assessments` 表无 `assessed_by` 列（该表无 Ent schema，走独立 raw SQL 仓储）；全仓无职责分离谓词。后果：变更申请人可以给自己的变更填一个 `low`，让后续审批门禁失去意义——风险评估沦为申请人自证。
 - **业务规则依据**：台账 QA-0418 已确认「评估人须为同租户活跃用户，具有变更审批权限且不是创建人」。变更申请人即 `changes.created_by`（由认证上下文写入，非请求体）。
@@ -1437,7 +1437,7 @@ fix(incident): keep business recovery confirmation retryable)
 
 ## QA-0472 — 服务请求状态写路径复用读面可见性，合法受理被 404（P0 业务可用性，V16 · 基准 `origin/main@db9666e99`）
 
-- **状态**：FIXED（PR #474 已合并 `60878f48a`；未部署）。
+- **状态**：**CLOSED_VERIFIED**（2026-12-28，PR #474 已合并 `60878f48a`；主干 `60878f48a` 复验：**真实 PostgreSQL `TestPostgresStatusRowScope` 10/10 PASS、零 SKIP**（本地 PG16 隔离库 `itsm_init_test_v16_sr_scope`）、`handlers/service_request` + `tests/scenarios` + `router` + `internal/layering` 全绿、逐文件 sha 比对 6/6 逐字一致。真实部署/发布未授权，标 NOT_RUN）。
 - **来源**：V16 §3「收敛在途 PR」（#467 `TestScenario10_ServiceCatalogFullLoop` 失败）+ §4「服务目录与服务请求专项」。
 - **复现**：#467 把 `handlers/service_request/service.go` 的 `UpdateStatus` 取数从 `repo.GetWithApprovals` 换成 `GetForActor`，复用了**读面**行级可见性 `canReadServiceRequest`（发起人 / 经办人 / 审批链上的人）。请求未分派时 `processor_id` 为空、发起人不是运维、审批链里也没有他，合法受理被 404 掉。真实 SQLite + enttest 复现：`TestScenario10_ServiceCatalogFullLoop/operator_transitions_to_provisioning` → `[NOT_FOUND] Service Request not found`，delivered 子例同样 404；`main@db9666e99` 上同一用例 **PASS**，确认为 #467 引入的真实退化而非夹具过时。
 - **根因**：读面与写面的资格口径不同。读面判「这条申请是否属于我」，写面合法主体是服务台运维角色（agent / technician / admin），业务语义上就是「所有待履约申请的受理人」。另有自锁：`processor_id` 只在进入 `provisioning` 时写入（`repository UpdateStatus` 的 `SetProcessorID(actorID)`），受理动作要求「事先可见」就意味着必须先被分派才能受理，而分派只能由受理动作完成。
