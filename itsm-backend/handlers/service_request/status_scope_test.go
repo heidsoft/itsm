@@ -19,6 +19,7 @@ import (
 	"itsm-backend/ent/enttest"
 	"itsm-backend/handlers/cmdb"
 	"itsm-backend/handlers/service_catalog"
+	"itsm-backend/middleware"
 )
 
 func TestStatusRowScope(t *testing.T) {
@@ -158,4 +159,205 @@ func checkStatusRowScope(t *testing.T, client *ent.Client) {
 			}
 		})
 	}
+}
+
+// ---------------------------------------------------------------------------
+// 服务台待受理队列的读面可见性（V17 §4 P0-B）
+//
+// 缺陷形态：service_request 的 catalog_id 指向 service_catalogs 表，目录项才有
+// service_type；而「服务类型 / 服务项 / 申请时间 / 未受理」是服务台队列的必需过滤维度。
+//
+// 修复前：列表读面硬编码 OwnedOrAssigned（仅本人创建或本人处理的单据），
+// 而受理动作本身会写入 processor_id —— 于是「尚未受理」的申请既不属于申请人、
+// 也不属于任何受理人，服务台运维在列表里看不到任何可受理的对象
+// （写路径能受理但列表无入口 = 一线坐席全程无单可接，与 2026-12-08 工单域同形态）。
+//
+// 修复后：持有 service_request:provision 的角色可见本租户内无人受理的申请
+// （DataScopeOwnedOrAssignedOrUnclaimed），并支持按服务类型/服务项/申请时间/
+// 未受理过滤。越权边界不变：普通用户看不到别人的未受理单据。
+// ---------------------------------------------------------------------------
+
+// srQueueAuth 认证中间件：注入 client 与多角色（AuthorizeResource 需要）。
+func srQueueAuth(tid, uid int, role string, roles []string, client *ent.Client) gin.HandlerFunc {
+	return func(c *gin.Context) {
+		c.Set(middleware.TenantContextKey, &middleware.TenantContext{TenantID: tid})
+		c.Set("tenant_id", tid)
+		c.Set("user_id", uid)
+		c.Set("role", role)
+		c.Set("roles", roles)
+		c.Set("client", client)
+		c.Next()
+	}
+}
+
+// srQueueItems 取出响应里的列表项。
+func srQueueItems(t *testing.T, resp *common.Response) []map[string]interface{} {
+	t.Helper()
+	data, ok := resp.Data.(map[string]interface{})
+	require.True(t, ok, "响应 data 不是对象: %#v", resp.Data)
+	items, ok := data["items"].([]interface{})
+	require.True(t, ok, "响应 data.items 不是数组: %#v", data)
+	out := make([]map[string]interface{}, 0, len(items))
+	for _, it := range items {
+		m, ok := it.(map[string]interface{})
+		require.True(t, ok)
+		out = append(out, m)
+	}
+	return out
+}
+
+func srQueueIDs(items []map[string]interface{}) []int {
+	ids := make([]int, 0, len(items))
+	for _, it := range items {
+		if v, ok := it["id"].(float64); ok {
+			ids = append(ids, int(v))
+		}
+	}
+	return ids
+}
+
+// checkQueueVisibility 覆盖服务台待受理队列的读面可见性与过滤维度。
+func checkQueueVisibility(t *testing.T, client *ent.Client) {
+	ctx := context.Background()
+	h := NewHandler(newTestService(NewEntRepository(client), service_catalog.NewEntRepository(client), cmdb.NewEntRepository(client), client, zaptest.NewLogger(t).Sugar(), nil))
+
+	// 目录项：两个服务类型，供「按服务类型过滤」用。
+	catVPN := client.ServiceCatalog.Create().SetTenantID(1).SetName("VPN开通").
+		SetStatus("enabled").SetServiceType("network").
+		SetDeliveryTime(1).SetApprovalLevel(1).SetRequiresApproval(true).SetPrice(0).SetUnit("次").SaveX(ctx)
+	catVM := client.ServiceCatalog.Create().SetTenantID(1).SetName("虚拟机申请").
+		SetStatus("enabled").SetServiceType("vm").
+		SetDeliveryTime(1).SetApprovalLevel(1).SetRequiresApproval(true).SetPrice(0).SetUnit("次").SaveX(ctx)
+
+	mk := func(catalogID int, requester int, processor int, status string, createdAt time.Time) int {
+		c := client.ServiceRequest.Create().SetTenantID(1).SetCatalogID(catalogID).
+			SetRequesterID(requester).SetStatus(status).SetComplianceAck(true).
+			SetDataClassification("internal").SetExpireAt(time.Now().Add(time.Hour)).
+			SetTitle("队列用例").SetCreatedAt(createdAt).SetUpdatedAt(createdAt)
+		if processor != 0 {
+			c.SetProcessorID(processor)
+		}
+		return c.SaveX(ctx).ID
+	}
+
+	now := time.Now()
+	// 场景数据（全部租户 1）：
+	//   A 未受理（network 目录，10 天前申请）
+	//   B 未受理（vm 目录，现在申请）
+	//   C 已由 12 号受理（vm 目录）
+	//   D 异租户未受理（租户 2，绝不可见）
+	idA := mk(catVPN.ID, 11, 0, SRStatusSecurityApproved, now.Add(-10*24*time.Hour))
+	idB := mk(catVM.ID, 11, 0, SRStatusSecurityApproved, now)
+	idC := mk(catVM.ID, 11, 12, SRStatusProvisioning, now)
+	other := client.ServiceRequest.Create().SetTenantID(2).SetCatalogID(catVM.ID).
+		SetRequesterID(11).SetStatus(SRStatusSecurityApproved).SetComplianceAck(true).
+		SetDataClassification("internal").SetExpireAt(now.Add(time.Hour)).
+		SetTitle("异租户").SaveX(ctx)
+
+	// 权限判定需要真实角色行存在与否都能工作：DBOnly 模式下未配置角色时
+	// 兜底用编译期默认权限（agent/technician/it_admin/admin/sysadmin 持有
+	// service_request:provision）。
+	cases := []struct {
+		name      string
+		role      string
+		roles     []string
+		query     string
+		expectIDs []int
+		expectNot []int
+	}{
+		{
+			name: "agent sees unclaimed requests in own tenant", role: "agent",
+			roles:     []string{"agent"},
+			query:     "/api/v1/service-requests?unclaimed=true",
+			expectIDs: []int{idA, idB},
+			expectNot: []int{idC, other.ID},
+		},
+		{
+			// 默认列表**不放宽**：口径必须与统计/搜索严格一致
+			// （ticket 域 2026-10-20 生产实测：坐席默认列表被塞进未分配单后，
+			// 与 GetStats 读数对不上，坐席找不到卡片指向的那批单子）。
+			name: "agent default list is not widened to unclaimed", role: "agent",
+			roles:     []string{"agent"},
+			query:     "/api/v1/service-requests",
+			expectIDs: []int{},
+			expectNot: []int{idA, idB, idC, other.ID},
+		},
+		{
+			name: "end_user cannot see others unclaimed requests", role: "end_user",
+			roles:     []string{"end_user"},
+			query:     "/api/v1/service-requests?unclaimed=true",
+			expectIDs: []int{},
+			expectNot: []int{idA, idB, idC, other.ID},
+		},
+		{
+			name: "technician with extra role sees unclaimed", role: "end_user",
+			roles:     []string{"end_user", "technician"},
+			query:     "/api/v1/service-requests?unclaimed=true",
+			expectIDs: []int{idA, idB},
+			expectNot: []int{other.ID},
+		},
+		{
+			// 管理角色可见全租户，unclaimed 过滤在这里才有独立作用：
+			// 不加过滤时 admin 会看到**全部**单据（含已受理的）。
+			name: "admin unclaimed filter narrows to unassigned only", role: "admin",
+			roles:     []string{"admin"},
+			query:     "/api/v1/service-requests?unclaimed=true",
+			expectIDs: []int{idA, idB},
+			expectNot: []int{idC, other.ID},
+		},
+		{
+			name: "admin default list sees assigned requests too", role: "admin",
+			roles:     []string{"admin"},
+			query:     "/api/v1/service-requests",
+			expectIDs: []int{idA, idB, idC},
+			expectNot: []int{other.ID},
+		},
+		{
+			name: "filter by service type", role: "agent", roles: []string{"agent"},
+			query:     "/api/v1/service-requests?unclaimed=true&serviceType=vm",
+			expectIDs: []int{idB},
+			expectNot: []int{idA, idC},
+		},
+		{
+			name: "filter by catalog id", role: "agent", roles: []string{"agent"},
+			query:     fmt.Sprintf("/api/v1/service-requests?unclaimed=true&catalogId=%d", catVPN.ID),
+			expectIDs: []int{idA},
+			expectNot: []int{idB},
+		},
+		{
+			name: "filter by created time window excludes old", role: "agent", roles: []string{"agent"},
+			query:     "/api/v1/service-requests?unclaimed=true&createdFrom=" + now.Add(-24*time.Hour).Format(time.RFC3339),
+			expectIDs: []int{idB},
+			expectNot: []int{idA},
+		},
+	}
+
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			r := gin.New()
+			r.Use(srQueueAuth(1, 13, tc.role, tc.roles, client))
+			r.GET("/api/v1/service-requests", h.List)
+			status, resp := srDoHTTPReq(t, r, http.MethodGet, tc.query, nil)
+			require.Equal(t, http.StatusOK, status, srStr(resp))
+			ids := srQueueIDs(srQueueItems(t, resp))
+			for _, want := range tc.expectIDs {
+				assert.Contains(t, ids, want, "应可见 %d，实际 %v", want, ids)
+			}
+			for _, notWant := range tc.expectNot {
+				assert.NotContains(t, ids, notWant, "不应可见 %d，实际 %v", notWant, ids)
+			}
+		})
+	}
+}
+
+func TestQueueVisibility(t *testing.T) {
+	client := enttest.Open(t, "sqlite3", "file:"+filepath.Join(t.TempDir(), "queue.db")+"?_fk=1")
+	defer client.Close()
+	checkQueueVisibility(t, client)
+}
+
+func TestPostgresQueueVisibility(t *testing.T) {
+	client := openIdemPG(t)
+	defer client.Close()
+	checkQueueVisibility(t, client)
 }

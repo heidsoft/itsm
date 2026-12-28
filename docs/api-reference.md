@@ -1195,6 +1195,12 @@ Query Parameters:
 - **集合键只有一个 `items`。** 历史响应键是 `problems`，前端有三份列表响应类型声明（`problem-api.ts`、`problem-service.ts`、`types/biz/problem.ts`）、
   消费点写成 `resp.problems || resp.items || []`，属 AGENTS「请求/响应多字段兼容零新增」禁止项；
   现已按标准信封收敛，契约测试锁死五键集合。
+- **申请时间参数容忍 `+` 被解码成空格**：query string 里 `+` 表示空格
+  （`application/x-www-form-urlencoded` 的标准规则），RFC3339 的时区偏移
+  （`+08:00`）经浏览器 / SDK 拼接后常变成 `2026-12-27T22:52:00 08:00`。服务端会把
+  **时区位置**的单空格还原成 `+` 再解析（纯传输层编码还原，不改变语义；不还原
+  其它位置、不接受无时区时间）。格式确实非法时返回 HTTP 400 / code 1001，
+  不静默忽略。
 - **分页夹紧只有一个所有者。** 此前 handler 传原值、repository 自己按 `size>200→200` 截断、
   响应又回显未夹紧的原值：205 条数据配 `pageSize=250` 时响应写着 `pageSize:250、totalPages:1`
   却只给 200 条，客户端按声明翻完第 1 页就停，第 201~205 条在任何一页都拿不到。现在 SQL 侧与
@@ -1925,9 +1931,13 @@ Query Parameters:
 - page: 页码（缺省或非法回落 1）
 - pageSize: 每页数量（缺省 20；只有落在 1-100 的值被采纳，越界值回落 20 而不是夹到 100）
 - status: 状态过滤（精确匹配单个值）
-```
+- keyword: 标题/申请原因模糊匹配（大小写不敏感）
+- catalogId: 按服务目录项过滤（精确到某个目录项）
+- serviceType: 按服务类型过滤（vm|rds|oss|network|storage|security|custom，对应目录项的 service_type）
+- unclaimed: 只返回**无人受理**（`processor_id` 为空）的申请单，即服务台待受理队列（布尔，默认 false）
+- scope: `me`=本人相关；`queue`=待受理队列（等价于 `unclaimed=true`）
+- createdFrom / createdTo: 申请时间区间（含边界，RFC3339；只给一侧时另一侧不限）
 
-响应是标准分页信封 `{items, total, page, pageSize, totalPages}`，`total` 为过滤后的全量条数；
 `items` 元素是 `ServiceRequestResponse`（camelCase，含 `requestNumber`/`status`/`processorId`/
 `createdAt`/`updatedAt`）。空结果序列化为 `[]`。排序固定为 `created_at DESC, id ASC`。
 
@@ -1941,6 +1951,21 @@ Query Parameters:
   `security_approved`/`provisioning`/`delivered`/`failed`/`rejected`/`cancelled`。
 - **行级数据权限**：`super_admin`/`admin`/`manager`/`sysadmin` 可见全租户，其余角色按
   DataScope（本人创建或本人处理）收敛。
+- **待受理队列的额外一档（2026-12-28，V17 QA-0476）**：受理动作本身会写入 `processor_id`，
+  因此「尚未受理」的申请在读面既不属于申请人、也不属于任何受理人。持有
+  `service_request:provision`（"执行服务交付"）的调用方在**显式请求队列时**
+  （`unclaimed=true` 或 `scope=queue`）可见本租户内无人受理的申请单；其余角色
+  带同参数只会得到自己可见范围内的未受理单（通常为空），**不会越权**。
+  - **默认列表不放宽**：不传 `unclaimed`/`scope=queue` 时，队列读法与统计、搜索口径
+    严格一致。这与工单域 `claimScope` 的口径相同（2026-10-20 工单域生产实测：
+    坐席默认列表被塞进未分配单后，会与 `GetStats` 读数对不上，坐席找不到卡片
+    指向的那批工单）。
+  - **判定用权限码而非角色名**：受理资格可被租户授予与撤销；在 handler 层用
+    **全部生效角色**（主角色 + m2m 附加角色）判定，探测不可读时 fail-closed
+    退回最窄档（能力读不出来就不放宽）。
+  - **队列过滤是子集而非放宽**：`unclaimed=true` 与可见范围叠加生效——先按可见范围
+    收窄，再取「无人受理」子集，因此不会把别人正在处理的单子混进队列。
+  - 管理角色（可见全租户）传 `unclaimed=true` 同样只返回无人受理的单子。
 - **列表项富化 `catalog` 与 `requester`**（2026-12-27，QA-0460）：每个 `items` 元素按
   `catalogId`/`requesterId` 补齐所属服务目录项（`name`/`category` 等）与申请人展示信息
   （`id`/`username`/`name`/`email`/`role`，不含凭据字段）。目录与申请人各按本页去重 ID 集合

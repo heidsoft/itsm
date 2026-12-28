@@ -11,6 +11,7 @@ import (
 	"itsm-backend/common"
 	"itsm-backend/ent"
 	entrole "itsm-backend/ent/role"
+	"itsm-backend/ent/servicecatalog"
 	"itsm-backend/ent/servicerequest"
 	"itsm-backend/ent/servicerequestapproval"
 	"itsm-backend/ent/user"
@@ -397,15 +398,80 @@ func (r *EntRepository) List(ctx context.Context, tenantID int, filters ListFilt
 	// OwnedOrAssigned 时强制追加 Or(RequesterIDEQ(uid), ProcessorIDEQ(uid))，
 	// 使普通用户只能看到自己创建或自己处理的请求单。
 	// CurrentUserID<=0 时 fail-closed，返回空集而非全量。
-	if filters.DataScope == datascope.DataScopeOwnedOrAssigned {
+	//
+	// OwnedOrAssignedOrUnclaimed 在此之上放开本租户内**无人受理**的请求单，
+	// 即服务台「待受理」队列。与 ticket 域同款判据：
+	//
+	// 为什么需要这一档（2026-12-28 V17）：受理动作本身会写入 processor_id
+	// （见下方 UpdateStatus 的 SetProcessorID），所以「尚未受理」的申请在库里
+	// 既不属于 requester 也不属于任何 processor。若读面只用 OwnedOrAssigned，
+	// 服务台运维在列表里**看不到任何可受理的对象**——写路径能受理（V16 已把
+	// 写面资格与读面可见性分开），但列表里没有入口，等于一线坐席全程无单可接。
+	// 这与 2026-12-08 工单域的「坐席在标准流程里全程无单可接」是同一形态。
+	//
+	// 边界：放开的是**无人归属**的单子（不含任何人的归属信息），别人正在
+	// 处理的单子仍然落在 OwnedOrAssigned 的可见范围内。租户谓词已由 query
+	// 头部带上（TenantID），此处不重复拼，避免两处租户条件口径分叉。
+	if filters.DataScope == datascope.DataScopeOwnedOrAssigned ||
+		filters.DataScope == datascope.DataScopeOwnedOrAssignedOrUnclaimed {
 		if filters.CurrentUserID <= 0 {
 			query = query.Where(servicerequest.IDEQ(-1))
 		} else {
-			query = query.Where(servicerequest.Or(
+			ownedOrAssigned := servicerequest.Or(
 				servicerequest.RequesterIDEQ(filters.CurrentUserID),
 				servicerequest.ProcessorIDEQ(filters.CurrentUserID),
-			))
+			)
+			if filters.DataScope == datascope.DataScopeOwnedOrAssignedOrUnclaimed {
+				query = query.Where(servicerequest.Or(
+					ownedOrAssigned,
+					servicerequest.ProcessorIDIsNil(),
+				))
+			} else {
+				query = query.Where(ownedOrAssigned)
+			}
 		}
+	}
+
+	// 待受理队列：只保留无人受理的请求单。
+	// 与 DataScope 叠加生效——先按可见范围收窄，再取「无人受理」子集，
+	// 因此不会把别人正在处理的单子混进队列。
+	if filters.OnlyUnclaimed {
+		query = query.Where(servicerequest.ProcessorIDIsNil())
+	}
+
+	// 按服务目录项过滤。
+	if filters.CatalogID > 0 {
+		query.Where(servicerequest.CatalogIDEQ(filters.CatalogID))
+	}
+
+	// 按服务类型过滤：service_request.catalog_id 指向 service_catalogs 表，
+	// 服务类型（service_type）是目录项的属性而非请求单自身的属性。
+	// SR 与目录项之间**没有 Ent edge**，所以这里用两段式：先取该租户下
+	// 匹配 service_type 的 catalog_id 集合，再对请求单加 IN 谓词。
+	// 过滤仍在 SQL 层完成（不是查全量后内存过滤）。
+	if serviceType := strings.TrimSpace(filters.ServiceType); serviceType != "" {
+		catalogIDs, err := r.client.ServiceCatalog.Query().
+			Where(
+				servicecatalog.TenantIDEQ(tenantID),
+				servicecatalog.ServiceTypeEQ(serviceType),
+			).
+			IDs(ctx)
+		if err != nil {
+			return nil, 0, err
+		}
+		if len(catalogIDs) == 0 {
+			// 该租户没有此类服务：返回空集而不是忽略过滤条件。
+			return nil, 0, nil
+		}
+		query.Where(servicerequest.CatalogIDIn(catalogIDs...))
+	}
+
+	// 按申请时间过滤（含边界）。零值表示该侧不限。
+	if !filters.CreatedFrom.IsZero() {
+		query.Where(servicerequest.CreatedAtGTE(filters.CreatedFrom))
+	}
+	if !filters.CreatedTo.IsZero() {
+		query.Where(servicerequest.CreatedAtLTE(filters.CreatedTo))
 	}
 
 	total, err := query.Count(ctx)
