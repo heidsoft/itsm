@@ -1,0 +1,342 @@
+{
+ "steps": [
+  {
+   "step": "readyz",
+   "ts": "2026-12-28T00:23:36.473215+00:00",
+   "ok": true
+  },
+  {
+   "step": "admin_login",
+   "ts": "2026-12-28T00:23:36.585729+00:00",
+   "uid": 1
+  },
+  {
+   "step": "create_user",
+   "ts": "2026-12-28T00:23:36.609111+00:00",
+   "username": "employee01",
+   "http": 400,
+   "code": 1001,
+   "msg": "请求参数错误"
+  },
+  {
+   "step": "create_user",
+   "ts": "2026-12-28T00:23:36.728858+00:00",
+   "username": "agent01",
+   "http": 400,
+   "code": 1001,
+   "msg": "请求参数错误"
+  },
+  {
+   "step": "staff_ids",
+   "ts": "2026-12-28T00:23:36.834481+00:00",
+   "emp": 2,
+   "agt": 3
+  },
+  {
+   "step": "create_tenant_b",
+   "ts": "2026-12-28T00:23:36.851623+00:00",
+   "http": 409,
+   "code": 4090
+  },
+  {
+   "step": "create_agentb01",
+   "ts": "2026-12-28T00:23:37.364834+00:00",
+   "http": 400,
+   "code": 1001,
+   "tenant_b": 2
+  },
+  {
+   "step": "agentb01_uid",
+   "ts": "2026-12-28T00:23:37.958582+00:00",
+   "uid": 4
+  },
+  {
+   "step": "ticket_type",
+   "ts": "2026-12-28T00:23:38.055730+00:00",
+   "picked": 12,
+   "total": 12
+  },
+  {
+   "step": "create_ticket_a",
+   "ts": "2026-12-28T00:23:38.204362+00:00",
+   "http": 200,
+   "code": 0
+  },
+  {
+   "step": "accept_a",
+   "ts": "2026-12-28T00:23:38.252798+00:00",
+   "http": 200,
+   "code": 0
+  },
+  {
+   "step": "escalate_a",
+   "ts": "2026-12-28T00:23:38.323114+00:00",
+   "http": 200,
+   "code": 0
+  },
+  {
+   "step": "resolve_a",
+   "ts": "2026-12-28T00:23:38.384522+00:00",
+   "http": 200,
+   "code": 0
+  },
+  {
+   "step": "close_a",
+   "ts": "2026-12-28T00:23:38.471657+00:00",
+   "http": 200,
+   "code": 0
+  },
+  {
+   "step": "rating_a",
+   "ts": "2026-12-28T00:23:38.522920+00:00",
+   "http": 200,
+   "code": 0
+  },
+  {
+   "step": "dirty_records_injected",
+   "ts": "2026-12-28T00:23:40.950100+00:00"
+  },
+  {
+   "step": "create_ticket_b",
+   "ts": "2026-12-28T00:23:41.134253+00:00",
+   "id": 6,
+   "http": 200
+  },
+  {
+   "step": "concurrent_accept",
+   "ts": "2026-12-28T00:23:41.289356+00:00",
+   "codes": [
+    409,
+    409,
+    409,
+    409,
+    200,
+    409
+   ]
+  },
+  {
+   "step": "history_a",
+   "ts": "2026-12-28T00:23:41.316192+00:00",
+   "http": 200,
+   "entries": 11
+  },
+  {
+   "step": "db_evidence",
+   "ts": "2026-12-28T00:23:42.757814+00:00",
+   "escalate_records_agent01": "1",
+   "ticket_a_rated": "5|2|t|t",
+   "ticket_b_state": "in_progress|2|t"
+  }
+ ],
+ "history": [
+  {
+   "action": "rated",
+   "createdAt": "2026-12-28T00:23:38.469439Z",
+   "details": "满意度评价",
+   "id": 1,
+   "newValue": "复验五星",
+   "oldValue": null,
+   "userId": 2,
+   "userName": "员工一号-r2"
+  },
+  {
+   "action": "close",
+   "createdAt": "2026-12-28T00:23:38.427388Z",
+   "details": "工单已关闭",
+   "id": 2,
+   "newValue": "工单关闭",
+   "oldValue": null,
+   "userId": 2,
+   "userName": "员工一号-r2"
+  },
+  {
+   "action": "resolve",
+   "createdAt": "2026-12-28T00:23:38.328988Z",
+   "details": "工单已解决",
+   "id": 3,
+   "newValue": "复验解决",
+   "oldValue": null,
+   "userId": 3,
+   "userName": "坐席一号-r2"
+  },
+  {
+   "action": "escalate",
+   "createdAt": "2026-12-28T00:23:38.276251Z",
+   "details": "升级工单",
+   "id": 4,
+   "newValue": "复验升级",
+   "oldValue": null,
+   "userId": 3,
+   "userName": "坐席一号-r2"
+  },
+  {
+   "action": "accept",
+   "createdAt": "2026-12-28T00:23:38.203305Z",
+   "details": "受理工单",
+   "id": 5,
+   "newValue": "受理",
+   "oldValue": null,
+   "userId": 3,
+   "userName": "坐席一号-r2"
+  },
+  {
+   "action": "assigned",
+   "createdAt": "2026-12-28T00:23:38.203305Z",
+   "details": "工单已分配",
+   "id": 6,
+   "newValue": "3",
+   "oldValue": null,
+   "userId": 3,
+   "userName": "坐席一号-r2"
+  },
+  {
+   "action": "first_response",
+   "createdAt": "2026-12-28T00:23:38.199798Z",
+   "details": "首次响应工单",
+   "id": 7,
+   "newValue": null,
+   "oldValue": null,
+   "userId": 3,
+   "userName": "坐席一号-r2"
+  },
+  {
+   "action": "created",
+   "createdAt": "2026-12-28T00:23:38.08353Z",
+   "details": "工单已创建",
+   "id": 8,
+   "newValue": "QA-0439R2 镜像复验工单A",
+   "oldValue": null,
+   "userId": 2,
+   "userName": "员工一号-r2"
+  },
+  {
+   "action": "escalate",
+   "createdAt": "2026-12-28T00:18:38.522955Z",
+   "details": "升级工单",
+   "id": 9,
+   "newValue": "dirty-99999",
+   "oldValue": null,
+   "userId": 99999,
+   "userName": ""
+  },
+  {
+   "action": "comment",
+   "createdAt": "2026-12-28T00:03:38.522955Z",
+   "details": "cross-tenant-comment",
+   "id": 10,
+   "newValue": "cross-tenant-comment",
+   "oldValue": null,
+   "userId": 4,
+   "userName": ""
+  },
+  {
+   "action": "comment",
+   "createdAt": "2026-12-27T23:53:38.522955Z",
+   "details": "past-30min",
+   "id": 11,
+   "newValue": "past-30min",
+   "oldValue": null,
+   "userId": 1,
+   "userName": "系统管理员"
+  }
+ ],
+ "db": {
+  "escalate_records_agent01": "1",
+  "ticket_a_rated": "5|2|t|t",
+  "ticket_b_state": "in_progress|2|t"
+ },
+ "verdicts": {
+  "1_real_actions_in_history": {
+   "escalate_entry": true,
+   "db_escalate_records": "1",
+   "resolve_entry": true,
+   "close_entry": true
+  },
+  "1_pass": true,
+  "2_operator_identity": {
+   "created": {
+    "uid": 2,
+    "name": "员工一号-r2",
+    "expect": "员工一号-r2"
+   },
+   "accept": {
+    "uid": 3,
+    "name": "坐席一号-r2",
+    "expect": "坐席一号-r2"
+   },
+   "resolved": {
+    "uid": 3,
+    "name": "坐席一号-r2"
+   },
+   "closed": {
+    "uid": 2,
+    "name": "员工一号-r2"
+   }
+  },
+  "2_pass": true,
+  "3_dirty_operator_tolerated": {
+   "found": true,
+   "uid": 99999,
+   "name": ""
+  },
+  "3_pass": true,
+  "4_ordering_pass": true,
+  "4_entries_count": 11,
+  "5_cross_tenant_not_leaked": {
+   "found": true,
+   "uid": 4,
+   "name": ""
+  },
+  "5_pass": true,
+  "6_record_vs_synthetic": {
+   "accept_record_enriched": true,
+   "created_synthetic_enriched": true
+  },
+  "6_pass": true,
+  "7_concurrent_accept": {
+   "codes": [
+    409,
+    409,
+    409,
+    409,
+    200,
+    409
+   ],
+   "ok200": 1,
+   "conflicts409": 5,
+   "db_status": "in_progress",
+   "db_version": "2",
+   "db_assignee_set": "t"
+  },
+  "7_pass": true,
+  "9_rated_enriched": {
+   "entry_found": true,
+   "uid": 2,
+   "name": "员工一号-r2",
+   "db_rating_fields": "5|2|t|t"
+  },
+  "9_pass": true
+ },
+ "ids": {
+  "admin": 1,
+  "employee01": 2,
+  "agent01": 3,
+  "agentb01": 4
+ },
+ "ticket_a": 5,
+ "ticket_b": 6,
+ "accept_codes": [
+  409,
+  409,
+  409,
+  409,
+  200,
+  409
+ ],
+ "verdict_summary": {
+  "total": 8,
+  "pass": 8,
+  "all_pass": true
+ },
+ "generated_at": "2026-12-28T00:23:42.758256+00:00"
+}
