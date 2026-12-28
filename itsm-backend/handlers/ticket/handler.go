@@ -425,7 +425,7 @@ func (h *Handler) ListTickets(c *gin.Context) {
 
 	tickets, total, err := h.service.List(c.Request.Context(), tenantID, page, pageSize, filters, currentUserID, currentRole, opts)
 	if err != nil {
-		common.FailWithErr(c, err, "操作失败")
+		common.RespondError(c, err, "操作失败")
 		return
 	}
 
@@ -511,11 +511,7 @@ func (h *Handler) DeleteTicket(c *gin.Context) {
 	actorRole := c.GetString("role")
 
 	if err := h.service.Delete(c.Request.Context(), id, tenantID, actorID, actorRole); err != nil {
-		if isForbiddenErr(err) {
-			common.RespondError(c, err, "操作失败")
-			return
-		}
-		common.FailWithErr(c, err, "操作失败")
+		common.RespondError(c, err, "操作失败")
 		return
 	}
 
@@ -597,9 +593,9 @@ func (h *Handler) BatchDeleteTickets(c *gin.Context) {
 	actorRole := c.GetString("role")
 
 	if err := h.service.BatchDelete(c.Request.Context(), req.TicketIDs, tenantID, actorID, actorRole); err != nil {
-		// 只能用 RespondError：failTicketOperation 与 FailWithErr 都会把兜底文案当响应
-		// 消息，「请求 N 条、实际删除 M 条」这类可操作提示会被吞成「操作失败」，
-		// 客户端只看响应无从判断是整批拒绝还是服务端故障。
+		// 只能用 RespondError：「请求 N 条、实际删除 M 条」这类可操作提示
+		// 不得被兜底文案「操作失败」覆盖（QA-0440）；QA-0462 已把同文件
+		// 其余错误出口统一收敛到 RespondError。
 		common.RespondError(c, err, "操作失败")
 		return
 	}
@@ -645,7 +641,7 @@ func (h *Handler) GetTicketStats(c *gin.Context) {
 
 	stats, err := h.service.GetStats(c.Request.Context(), tenantID, currentUserID, currentRole, window)
 	if err != nil {
-		common.FailWithErr(c, err, "操作失败")
+		common.RespondError(c, err, "操作失败")
 		return
 	}
 
@@ -871,7 +867,7 @@ func (h *Handler) SearchTickets(c *gin.Context) {
 	currentRole := c.GetString("role")
 	tickets, total, err := h.service.Search(c.Request.Context(), keyword, tenantID, pagination.Page, pagination.PageSize, currentUserID, currentRole)
 	if err != nil {
-		common.FailWithErr(c, err, "操作失败")
+		common.RespondError(c, err, "操作失败")
 		return
 	}
 
@@ -902,7 +898,7 @@ func (h *Handler) GetOverdueTickets(c *gin.Context) {
 	currentRole := c.GetString("role")
 	tickets, total, err := h.service.GetOverdueTickets(c.Request.Context(), tenantID, pagination.Page, pagination.PageSize, currentUserID, currentRole)
 	if err != nil {
-		common.FailWithErr(c, err, "操作失败")
+		common.RespondError(c, err, "操作失败")
 		return
 	}
 
@@ -934,7 +930,7 @@ func (h *Handler) GetTicketsByAssignee(c *gin.Context) {
 	}
 	tickets, err := h.service.GetTicketsByAssignee(c.Request.Context(), assigneeID, tenantID)
 	if err != nil {
-		common.FailWithErr(c, err, "操作失败")
+		common.RespondError(c, err, "操作失败")
 		return
 	}
 
@@ -1011,7 +1007,7 @@ func (h *Handler) ExportTickets(c *gin.Context) {
 	}
 	data, err := h.service.ExportTickets(c.Request.Context(), tenantID, filters, req.Format, currentUserID, currentRole)
 	if err != nil {
-		common.FailWithErr(c, err, "工单导出失败")
+		common.RespondError(c, err, "工单导出失败")
 		return
 	}
 
@@ -1090,7 +1086,7 @@ func (h *Handler) AssignTickets(c *gin.Context) {
 		return
 	}
 	if err := h.service.AssignTickets(c.Request.Context(), tenantID, req.TicketIDs, req.AssigneeID); err != nil {
-		common.FailWithErr(c, err, "操作失败")
+		common.RespondError(c, err, "操作失败")
 		return
 	}
 
@@ -1119,7 +1115,7 @@ func (h *Handler) GetTicketTemplates(c *gin.Context) {
 	}
 	templates, err := h.service.GetTicketTemplates(c.Request.Context(), tenantID)
 	if err != nil {
-		common.FailWithErr(c, err, "操作失败")
+		common.RespondError(c, err, "操作失败")
 		return
 	}
 
@@ -1160,7 +1156,7 @@ func (h *Handler) GetTicketTemplate(c *gin.Context) {
 	}
 	tmpl, err := h.service.GetTicketTemplate(c.Request.Context(), tenantID, templateID)
 	if err != nil {
-		common.FailWithErr(c, err, "操作失败")
+		common.RespondError(c, err, "操作失败")
 		return
 	}
 
@@ -1192,7 +1188,7 @@ func (h *Handler) CreateTicketTemplate(c *gin.Context) {
 	}
 	created, err := h.service.CreateTicketTemplate(c.Request.Context(), tenantID, &tmpl)
 	if err != nil {
-		common.FailWithErr(c, err, "操作失败")
+		common.RespondError(c, err, "操作失败")
 		return
 	}
 
@@ -1232,7 +1228,7 @@ func (h *Handler) UpdateTicketTemplate(c *gin.Context) {
 	}
 	updated, err := h.service.UpdateTicketTemplate(c.Request.Context(), tenantID, templateID, &tmpl)
 	if err != nil {
-		common.FailWithErr(c, err, "操作失败")
+		common.RespondError(c, err, "操作失败")
 		return
 	}
 
@@ -1263,7 +1259,7 @@ func (h *Handler) DeleteTicketTemplate(c *gin.Context) {
 		return
 	}
 	if err := h.service.DeleteTicketTemplate(c.Request.Context(), tenantID, templateID); err != nil {
-		common.FailWithErr(c, err, "操作失败")
+		common.RespondError(c, err, "操作失败")
 		return
 	}
 
@@ -1309,7 +1305,7 @@ func (h *Handler) UpdateTicketTemplateStatus(c *gin.Context) {
 	}
 	tmpl, err := h.service.UpdateTicketTemplateStatus(c.Request.Context(), tenantID, templateID, *req.IsActive)
 	if err != nil {
-		common.FailWithErr(c, err, "操作失败")
+		common.RespondError(c, err, "操作失败")
 		return
 	}
 
@@ -1354,7 +1350,7 @@ func (h *Handler) CopyTicketTemplate(c *gin.Context) {
 	}
 	tmpl, err := h.service.CopyTicketTemplate(c.Request.Context(), tenantID, templateID, req.Name)
 	if err != nil {
-		common.FailWithErr(c, err, "操作失败")
+		common.RespondError(c, err, "操作失败")
 		return
 	}
 
@@ -1378,7 +1374,7 @@ func (h *Handler) GetTicketTemplateCategories(c *gin.Context) {
 	}
 	categories, err := h.service.GetTicketTemplateCategories(c.Request.Context(), tenantID)
 	if err != nil {
-		common.FailWithErr(c, err, "操作失败")
+		common.RespondError(c, err, "操作失败")
 		return
 	}
 
@@ -1413,7 +1409,7 @@ func (h *Handler) GetSubtasks(c *gin.Context) {
 
 	tickets, _, err := h.service.GetSubtasks(c.Request.Context(), parentID, tenantID, currentUserID, currentRole)
 	if err != nil {
-		common.FailWithErr(c, err, "操作失败")
+		common.RespondError(c, err, "操作失败")
 		return
 	}
 
@@ -1477,7 +1473,7 @@ func (h *Handler) CreateSubtask(c *gin.Context) {
 			common.Fail(c, businessErr.Code, businessErr.Message)
 			return
 		}
-		common.FailWithErr(c, err, "操作失败")
+		common.RespondError(c, err, "操作失败")
 		return
 	}
 
@@ -1594,7 +1590,7 @@ func (h *Handler) DeleteSubtask(c *gin.Context) {
 	}
 
 	if err := h.service.DeleteSubtask(c.Request.Context(), subtaskID, tenantID, actorID, actorRole); err != nil {
-		common.FailWithErr(c, err, "操作失败")
+		common.RespondError(c, err, "操作失败")
 		return
 	}
 
@@ -1713,28 +1709,12 @@ func normalizeTemplate(tmpl *TicketTemplate) gin.H {
 	}
 }
 
-func isForbiddenErr(err error) bool {
-	var appErr *common.AppError
-	if errors.As(err, &appErr) {
-		return appErr.Code == common.ErrCodeForbidden
-	}
-	return false
-}
-
 // failTicketOperation 统一生命周期写操作（resolve/close/escalate/updateStatus）
-// 的错误出口：403 AppError 必须按语义分流（对齐错误映射铁律），不得掉入
-// FailWithErr 兜底被吞成 500。
+// 的错误出口：统一走 RespondError，由 classifyError 保留领域安全文案
+// （403/409 状态机、版本冲突、404 不存在），不得落入 FailWithErr 被兜底
+// 文案「操作失败」覆盖（V104Q-05 / QA-0462）。
 func failTicketOperation(c *gin.Context, err error) {
-	if isForbiddenErr(err) {
-		common.RespondError(c, err, "操作失败")
-		return
-	}
-	var bizErr *common.BusinessError
-	if errors.As(err, &bizErr) {
-		common.RespondError(c, err, "操作失败")
-		return
-	}
-	common.FailWithErr(c, err, "操作失败")
+	common.RespondError(c, err, "操作失败")
 }
 
 // buildUpdateParams 把更新请求转换成仓储参数。工单与子任务共用同一份映射，
@@ -1842,7 +1822,7 @@ func (h *Handler) GetTicketActivity(c *gin.Context) {
 	}
 	result, err := h.service.GetTicketActivity(c.Request.Context(), id, tenantID)
 	if err != nil {
-		common.FailWithErr(c, err, "获取活动日志失败")
+		common.RespondError(c, err, "获取活动日志失败")
 		return
 	}
 	common.Success(c, result)
