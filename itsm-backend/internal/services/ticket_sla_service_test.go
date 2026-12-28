@@ -283,13 +283,24 @@ func TestTicketSLAService_CalculateSLADeadlineFromRequest(t *testing.T) {
 		Save(ctx)
 	require.NoError(t, err)
 
-	// 创建 SLA 定义
+	// 精确档位定义：请求 incident/medium 时必须命中它，不得借用其它档位。
 	slaDef, err := client.SLADefinition.Create().
 		SetName("测试 SLA").
 		SetServiceType("incident").
 		SetPriority("medium").
 		SetResponseTime(60).    // 60分钟
 		SetResolutionTime(480). // 8小时
+		SetIsActive(true).
+		SetTenantID(testTenant.ID).
+		Save(ctx)
+	require.NoError(t, err)
+
+	// 未标优先级的通用定义：仅当请求档位无精确命中时才允许兜底到它。
+	genericDef, err := client.SLADefinition.Create().
+		SetName("通用 SLA").
+		SetServiceType("change").
+		SetResponseTime(120).
+		SetResolutionTime(960).
 		SetIsActive(true).
 		SetTenantID(testTenant.ID).
 		Save(ctx)
@@ -316,15 +327,31 @@ func TestTicketSLAService_CalculateSLADeadlineFromRequest(t *testing.T) {
 			},
 		},
 		{
-			name:          "使用默认值(找不到SLA定义)",
+			// QA-0450：旧兜底会任取该服务类型的任意定义。本例旧实现恰好也命中 generic，
+			// 属非判别回归锁——钉住「兜底须按 serviceType 且只取未标优先级的定义」。
+			name:          "无精确档位时兜底到未标优先级的通用定义",
+			tenantID:      testTenant.ID,
+			ticketType:    "change",
+			priority:      "low",
+			expectedError: false,
+			checkResult: func(t *testing.T, result *SLADeadlineResult) {
+				assert.Equal(t, genericDef.ID, result.SLADefinitionID)
+				assert.NotNil(t, result.ResponseDeadline)
+				assert.NotNil(t, result.ResolutionDeadline)
+			},
+		},
+		{
+			// 完全无可用定义：SLA 未配置必须如实上报（ID=0），但截止时间仍要给出，
+			// 不能因未配置而让整个建单/升级链路失败。
+			name:          "无任何可用定义时按未配置上报且保留截止时间",
 			tenantID:      testTenant.ID,
 			ticketType:    "unknown_type",
 			priority:      "low",
 			expectedError: false,
 			checkResult: func(t *testing.T, result *SLADeadlineResult) {
-				// 找不到精确匹配时会 fallback 到类型匹配的定义（如果存在）
-				// 因为测试中创建了 service_request 类型的 SLA，会被用作 fallback
-				assert.Greater(t, result.SLADefinitionID, 0)
+				assert.Zero(t, result.SLADefinitionID)
+				assert.NotNil(t, result.ResponseDeadline)
+				assert.NotNil(t, result.ResolutionDeadline)
 			},
 		},
 	}

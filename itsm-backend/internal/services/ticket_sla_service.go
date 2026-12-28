@@ -987,6 +987,85 @@ func (s *TicketSLAService) recordSLAConfigAudit(
 	}
 }
 
+// unconfiguredSLADeadline 是该租户无可匹配档位时的兜底目标（60 分钟响应 / 480 分钟解决）。
+// 刻意返回 SLADefinitionID=0：下游据此报「SLA 未配置」而不是「已合规」。
+func (s *TicketSLAService) unconfiguredSLADeadline(ctx context.Context, tenantID int, now time.Time) *SLADeadlineResult {
+	return &SLADeadlineResult{
+		SLADefinitionID:    0,
+		ResponseDeadline:   toPointer(s.calculateDeadlineWithBusinessHours(ctx, tenantID, now, 60, nil)),
+		ResolutionDeadline: toPointer(s.calculateDeadlineWithBusinessHours(ctx, tenantID, now, 480, nil)),
+		BusinessHoursOnly:  false,
+	}
+}
+
+// slaPriorityCandidates 返回 SLA 档位的匹配顺序（QA-0449）。
+//
+// urgent 与 critical 在存量配置里共用档位：内置 seed 只发 urgent 不发 critical
+// （config/seed/default.json 的 sla_definitions），而升级阶梯会把工单推到 critical。
+// 两个方向都允许退化，否则「修掉静默改写」会让存量租户升级后反而失去 SLA 绑定。
+func slaPriorityCandidates(priority string) []string {
+	normalized := strings.ToLower(strings.TrimSpace(priority))
+	switch normalized {
+	case "":
+		return nil
+	case "urgent":
+		return []string{"urgent", "critical"}
+	case "critical":
+		return []string{"critical", "urgent"}
+	default:
+		return []string{normalized}
+	}
+}
+
+// findSLADefinitionByTier 按档位顺序挑当前租户、同服务类型的有效 SLA 定义。
+// 每步都 ORDER BY id，使同档多候选下的选择可复现（QA-0450）。
+// 返回 (nil, nil) 表示没有该档位的定义，由调用方决定降级口径。
+func findSLADefinitionByTier(
+	ctx context.Context, defs *ent.SLADefinitionClient, tenantID int, serviceType, priority string,
+) (*ent.SLADefinition, error) {
+	for _, candidate := range slaPriorityCandidates(priority) {
+		def, err := defs.Query().
+			Where(
+				sladefinition.TenantID(tenantID),
+				sladefinition.ServiceType(serviceType),
+				sladefinition.Priority(candidate),
+				sladefinition.IsActive(true),
+			).
+			Order(ent.Asc(sladefinition.FieldID)).
+			First(ctx)
+		if err == nil {
+			return def, nil
+		}
+		if !ent.IsNotFound(err) {
+			return nil, err
+		}
+	}
+	return nil, nil
+}
+
+// findUntaggedSLADefinition 取未标优先级的通用定义，只在档位查询落空后使用。
+// 不得回落到「该服务类型的任意定义」：实测会让 critical 工单绑到 low 档的 1440 分钟目标。
+func findUntaggedSLADefinition(
+	ctx context.Context, defs *ent.SLADefinitionClient, tenantID int, serviceType string,
+) (*ent.SLADefinition, error) {
+	def, err := defs.Query().
+		Where(
+			sladefinition.TenantID(tenantID),
+			sladefinition.ServiceType(serviceType),
+			sladefinition.PriorityIsNil(),
+			sladefinition.IsActive(true),
+		).
+		Order(ent.Asc(sladefinition.FieldID)).
+		First(ctx)
+	if ent.IsNotFound(err) {
+		return nil, nil
+	}
+	if err != nil {
+		return nil, err
+	}
+	return def, nil
+}
+
 // CalculateSLADeadlineFromRequest 根据请求参数计算SLA截止时间（包含SLADefinitionID）
 func (s *TicketSLAService) legacySLADeadlineFromRequest(ctx context.Context, tenantID int, ticketType, priority string) (*SLADeadlineResult, error) {
 	now := s.nowFunc()
@@ -1010,43 +1089,27 @@ func (s *TicketSLAService) legacySLADeadlineFromRequest(ctx context.Context, ten
 		serviceType = "incident"
 	}
 
-	// 标准化优先级
-	normalizedPriority := strings.ToLower(priority)
-	if normalizedPriority == "urgent" {
-		normalizedPriority = "critical"
-	}
-
-	// 从数据库查找匹配的SLA定义
-	sla, err := s.client.SLADefinition.Query().
-		Where(
-			sladefinition.TenantID(tenantID),
-			sladefinition.ServiceType(serviceType),
-			sladefinition.Priority(normalizedPriority),
-			sladefinition.IsActive(true),
-		).
-		First(ctx)
+	// 档位匹配（QA-0449 / QA-0450）：精确档位 → urgent↔critical 共用档位退化 →
+	// 未标优先级的通用定义。旧实现先无条件把 urgent 改写成 critical，使升到 urgent
+	// 的工单拿到 critical 的 60 分钟目标；兜底又不带优先级谓词与 ORDER BY，
+	// 使 critical 工单捞到任意其它档位（实测 low 的 1440 分钟）。
+	sla, err := findSLADefinitionByTier(ctx, s.client.SLADefinition, tenantID, serviceType, priority)
 	if err != nil {
-		// 如果找不到精确匹配，尝试查找默认SLA（不带优先级）
-		if ent.IsNotFound(err) {
-			sla, err = s.client.SLADefinition.Query().
-				Where(
-					sladefinition.TenantID(tenantID),
-					sladefinition.ServiceType(serviceType),
-					sladefinition.IsActive(true),
-				).
-				First(ctx)
+		s.logger.Warnw("SLA definition lookup failed, using defaults",
+			"service_type", serviceType, "priority", priority, "error", err)
+		return s.unconfiguredSLADeadline(ctx, tenantID, now), nil
+	}
+	if sla == nil {
+		sla, err = findUntaggedSLADefinition(ctx, s.client.SLADefinition, tenantID, serviceType)
+		if err != nil {
+			s.logger.Warnw("SLA definition lookup failed, using defaults",
+				"service_type", serviceType, "priority", priority, "error", err)
+			return s.unconfiguredSLADeadline(ctx, tenantID, now), nil
 		}
-
-		if err != nil || sla == nil {
-			// 如果还是找不到，返回默认值
-			s.logger.Warnw("No SLA definition found, using defaults", "service_type", serviceType, "priority", normalizedPriority)
-			return &SLADeadlineResult{
-				SLADefinitionID:    0,
-				ResponseDeadline:   toPointer(s.calculateDeadlineWithBusinessHours(ctx, tenantID, now, 60, nil)),
-				ResolutionDeadline: toPointer(s.calculateDeadlineWithBusinessHours(ctx, tenantID, now, 480, nil)),
-				BusinessHoursOnly:  false,
-			}, nil
-		}
+	}
+	if sla == nil {
+		s.logger.Warnw("No SLA definition found, using defaults", "service_type", serviceType, "priority", priority)
+		return s.unconfiguredSLADeadline(ctx, tenantID, now), nil
 	}
 
 	// 计算截止时间（单位是分钟）。

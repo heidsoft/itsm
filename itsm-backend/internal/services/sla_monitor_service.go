@@ -245,32 +245,16 @@ func (s *SLAMonitorService) EscalateRepriceTx(ctx context.Context, tx *ent.Tx, t
 }
 
 // findEscalationSLADefinition 按升级后的优先级匹配当前租户、同服务类型的有效 SLA 定义。
-// urgent 与 critical 共用 critical 档位，与创建路径 legacySLADeadlineFromRequest 同口径。
+// 档位口径与建单路径共用 slaPriorityCandidates（QA-0449）：先精确命中新档位，只有该档位
+// 确实没配置时才退化到与之共用档位的相邻级别，不再无条件把 urgent 判成 critical。
+// 未命中时返回 (nil, nil)，由调用方保持原截止时间。
 func (s *SLAMonitorService) findEscalationSLADefinition(ctx context.Context, tx *ent.Tx, tenantID int, ticketType, priority string) (*ent.SLADefinition, error) {
 	serviceType := "incident"
 	switch strings.ToLower(strings.TrimSpace(ticketType)) {
 	case "service_request", "change", "problem":
 		serviceType = strings.ToLower(strings.TrimSpace(ticketType))
 	}
-	normalized := strings.ToLower(strings.TrimSpace(priority))
-	if normalized == "urgent" {
-		normalized = "critical"
-	}
-	def, err := tx.SLADefinition.Query().
-		Where(
-			sladefinition.TenantID(tenantID),
-			sladefinition.ServiceType(serviceType),
-			sladefinition.Priority(normalized),
-			sladefinition.IsActive(true),
-		).
-		First(ctx)
-	if err != nil {
-		if ent.IsNotFound(err) {
-			return nil, nil
-		}
-		return nil, err
-	}
-	return def, nil
+	return findSLADefinitionByTier(ctx, tx.SLADefinition, tenantID, serviceType, priority)
 }
 
 // requireSLAStore 校验 sla_states 读依赖已注入。
