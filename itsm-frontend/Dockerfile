@@ -94,6 +94,18 @@ ENV NODE_ENV=production \
     ITSM_BACKEND_URL=http://itsm-backend:8090 \
     NEXT_TELEMETRY_DISABLED=1
 
+# OCI 镜像注解：让「运行中的镜像对应哪次源码提交」可被机器核实。
+# 生产验收要求核对「镜像 OCI revision 与源码 SHA 一致」，没有这些 label 时
+# 只能靠 tag 里的手工字符串，无法自动比对（镜像 Config.Labels 为 null）。
+# GIT_SHA 由构建方显式传入（值必须是产出该镜像的 git commit）。
+ARG GIT_SHA=unknown
+ARG GIT_REF=unknown
+LABEL org.opencontainers.image.title="CloudMesh ITSM Frontend" \
+      org.opencontainers.image.source="https://github.com/heidsoft/itsm" \
+      org.opencontainers.image.revision="${GIT_SHA}" \
+      org.opencontainers.image.version="${GIT_REF}" \
+      org.opencontainers.image.licenses="Apache-2.0"
+
 # Standalone bundle embeds only the modules it needs; no node_modules copied.
 COPY --from=builder --chown=node:node /app/public ./public
 COPY --from=builder --chown=node:node /app/.next/standalone ./
