@@ -93,7 +93,8 @@ func (h *Handler) CreateAutomationRule(c *gin.Context) {
 	rule, err := h.ruleService.CreateAutomationRule(c.Request.Context(), &req, uid, tid)
 	if err != nil {
 		h.logger.Errorw("Failed to create automation rule", "error", err, "tenant_id", tid)
-		common.FailWithErr(c, err, "操作失败")
+		// FailWithErr 会用兜底串覆盖领域文案，操作员看不到「哪个动作的哪个取值非法」。
+		common.RespondError(c, err, "操作失败")
 		return
 	}
 
@@ -117,7 +118,7 @@ func (h *Handler) UpdateAutomationRule(c *gin.Context) {
 	rule, err := h.ruleService.UpdateAutomationRule(c.Request.Context(), ruleID, &req, tid)
 	if err != nil {
 		h.logger.Errorw("Failed to update automation rule", "error", err, "rule_id", ruleID)
-		common.FailWithErr(c, err, "操作失败")
+		common.RespondError(c, err, "操作失败")
 		return
 	}
 
