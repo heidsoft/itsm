@@ -1456,7 +1456,7 @@ fix(incident): keep business recovery confirmation retryable)
 
 ## QA-0475 — 规则 1/2 的业务规则回归未进真实 PostgreSQL 守卫（P1 验收覆盖，V16 · 基准 `origin/main@3b6256746`）
 
-- **状态**：FIXED（本轮 PR 待合并）。
+- **状态**：**CLOSED_VERIFIED**（2026-12-28，PR #478 已合并 `8b839a232`；主干 `8b839a232` 复验：真实 PostgreSQL 4/4 PASS、零 SKIP（本地 PG16 隔离库 `itsm_init_test_v16_pending_sla`）、CI `Real PostgreSQL integration guards` = success、`handlers/ticket` + `handlers/service_request` + `handlers/change` + `tests/scenarios` 整包全绿、逐文件 sha 比对 4/4 逐字一致。真实部署/发布未授权，标 NOT_RUN）。
 - **来源**：V16 §5「通过真实业务角色、HTTP API 和 PostgreSQL 验证业务规则，不以 grep 结果替代运行验收」。
 - **复现**：`ITSM_TICKET_WF_SLA_DSN` 在 `pg-integration-guard.yml` 的 env 里定义，但**没有任何守卫步骤使用它**（唯一读它的 `internal/services/ticket_workflow_resolve_sla_postgres_test.go` 覆盖的是 workflow resolve 路径的 SLA 收口，不是本条的规则）。规则 1、2 的用例（`handlers/ticket/pending_escalate_sla_test.go` 3 例、`pending_sla_test.go` 1 例）**只跑 SQLite**且未进守卫的 `-run` 清单 → V16 §5 要求的「真实 PG 验收」实际未在 CI 生效。这是**验收覆盖缺口**，非业务缺陷：规则 1/2 的实现本身正确（SQLite 与真实 PG 均 PASS）。
 - **修复**：把规则 1/2 的用例参数化为双库入口——`pendingEscalateFixture` 接受 `dbOpen`，SQLite 走内存库、PostgreSQL 走 `ITSM_TICKET_PENDING_SLA_DSN`；测试体抽为共享函数 `check*`，新增 4 个 `TestPostgres*` 入口（零新增 `_test.go`，并入既有文件以免破 C.6.4 棘轮）。守卫新增步骤「Verify pending SLA pause and escalation repricing」，带**零 SKIP 哨兵**（`-run` 精确限定 4 个用例，DSN 未设或任一被跳过即 `::error::`）。
