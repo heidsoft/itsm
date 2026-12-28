@@ -574,6 +574,46 @@ func nodeApproverContains(node map[string]interface{}, userID int) bool {
 	return nodeUserListContains(node, "approver_ids", userID)
 }
 
+// canOperateServiceRequest 判定行级「可操作资格」：actor 能否推进这条申请的
+// 履约状态（受理 provisioning / 交付 delivered）。
+//
+// 与 canReadServiceRequest 的分工（V16 修复）：
+//   - canReadServiceRequest = 「这条申请是否属于我」→ 读面可见性；
+//   - canOperateServiceRequest = 「我是否有权处理这条申请」→ 写面行级资格。
+//
+// 二者口径不同是业务事实，不是实现疏漏：服务台运维的职责就是处理**所有**
+// 待履约申请，他既不是申请人也不是审批人。若写面复用读面口径，服务台将
+// 没有任何合法受理路径（2026-12-28 实测：#467 引入后合法受理被 404 掉）。
+//
+// 三条边界：
+//  1. 管理角色（admin / super_admin）：全租户可操作，与读面 DataScopeAll 同口径；
+//  2. 运维角色（agent / technician）：可受理**未归属他人**的申请。
+//     「受理」本身就是建立归属的动作——repository 在进入 provisioning 时写入
+//     processor_id，因此受理前 processor_id 必然为空或已是本人；
+//     已被他人受理的申请不允许抢单，否则两个坐席互相覆盖经办人、履约责任无主；
+//  3. 其余角色（end_user / manager / 审批人等）：一律不可推进履约状态。
+//
+// 刻意不用 datascope.IsDataScopeAllRole 判第一档：那是**数据视野**口径
+// （含 manager / sysadmin / audit_admin，可见全租户），不是**操作能力**口径。
+// 两者混用会让 manager 拿到推进履约状态的权限——「看得见」不等于「能推进」。
+// 角色资格一律以 isServiceRequestOperator（admin / super_admin / agent /
+// technician）为单一事实源，与本域既有判定保持一致。
+//
+// 跨租户不在此判：租户谓词在仓储层强制，越租户请求取数阶段即 404。
+func canOperateServiceRequest(req *ServiceRequest, actorID int, actorRole string) bool {
+	if actorID <= 0 {
+		return false
+	}
+	if !isServiceRequestOperator(actorRole) {
+		return false
+	}
+	// 已归属他人：不得抢单。归属人为自己或尚未归属均可受理。
+	if req.ProcessorID != nil && *req.ProcessorID != actorID {
+		return false
+	}
+	return true
+}
+
 // CanActorApproveCurrentLevel 判定 actor 是否具备当前审批节点的审批资格。
 //
 // 判定口径与 ApplyApproval 的可执行口径保持一致：
@@ -1455,9 +1495,36 @@ func (s *Service) classifyWriteFailure(ctx context.Context, req *ServiceRequest,
 }
 
 // UpdateStatus updates a service request status with tenant isolation.
+//
+// 行级授权口径（V16 修复）：写面按「可操作资格」判定，不复用读面的可见性。
+//
+// 为什么两者必须分开：读面可见性 canReadServiceRequest 判的是「这条申请是否
+// 属于我」（发起人 / 经办人 / 审批链上的人）。而履约动作的合法主体是**服务台
+// 运维角色**（agent / technician / admin），按业务语义就是「所有待履约申请的
+// 受理人」——他既不是申请人，也不必是审批人。把读面口径套到写面会让服务台
+// 唯一的合法受理路径凭空消失：申请还没分派时 processor_id 为空、发起人不是他、
+// 审批链里也没有他，于是合法受理被 404 掉（2026-12-28 实测 #467 引入）。
+//
+// 连带的自锁：processor_id 只在进入 provisioning 时写入（repository UpdateStatus
+// 的 SetProcessorID(actorID)）。若受理动作要求「事先可见」，运维必须先被分派
+// 才能受理，但分派恰恰只能由受理动作完成——先有鸡先有蛋。
+//
+// 写面资格 canOperateServiceRequest 的三条边界：
+//  1. 管理角色与超级管理员：全租户可操作（与读面 DataScopeAll 同口径）；
+//  2. 运维角色（agent / technician）：可受理**尚未归属他人**的申请；
+//     已被他人受理（processor_id 非空且不是自己）的申请不允许抢单——
+//     否则两个坐席可以互相覆盖经办人，履约责任无主；
+//  3. 其余角色（end_user / manager 等）：一律不可推进履约状态。
+//
+// 保持不变的部分：
+//   - 读面（GET 详情 / 列表）仍按 canReadServiceRequest 收窄，不可见即 404；
+//   - 取消仍限申请人本人或管理员；
+//   - 跨租户仍 404（租户谓词在仓储层强制）；
+//   - 版本 CAS、履约证据校验、幂等语义均不变；
+//   - 拒绝路径零写入（状态、经办人、版本、审批版本均不变）。
 func (s *Service) UpdateStatus(ctx context.Context, id, tenantID, actorID int, actorRole, status string, comment ...string) error {
-	// 与详情共用行级范围，在状态机和幂等返回前隐藏不可见申请。
-	req, _, err := s.GetForActor(ctx, id, tenantID, actorID, actorRole)
+	// 写面取数只做租户隔离，不做行级可见性收窄；行级资格由 canOperateServiceRequest 承担。
+	req, _, err := s.repo.GetWithApprovals(ctx, id, tenantID)
 	if err != nil {
 		return common.NewNotFoundError("Service Request")
 	}
@@ -1473,7 +1540,7 @@ func (s *Service) UpdateStatus(ctx context.Context, id, tenantID, actorID int, a
 		if actorID != req.RequesterID && !isServiceRequestAdmin(actorRole) {
 			return common.NewForbiddenError("Only the requester or an administrator can cancel this request")
 		}
-	} else if !isServiceRequestOperator(actorRole) {
+	} else if !canOperateServiceRequest(req, actorID, actorRole) {
 		return common.NewForbiddenError("Only service operators can update fulfillment status")
 	}
 	// 重复确认不能重写时间或再次推进 SLA 和流程。
