@@ -1,0 +1,10 @@
+kind: Fixed
+body: 服务请求状态更新沿用详情可见范围，阻止无关服务台和执行人员凭编号受理或交付他人的申请。
+time: 2026-12-28T08:47:28.612752+08:00
+custom:
+    Breaking: "false"
+    Domain: security
+    ID: cl-20261228-2ea8cf91
+    PR: TBD
+    QA: N/A
+    Upgrade: ""
