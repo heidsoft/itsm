@@ -5,12 +5,14 @@ import (
 	"errors"
 	"fmt"
 	"math"
+	"strings"
 	"time"
 
 	"go.uber.org/zap"
 
 	"itsm-backend/common"
 	"itsm-backend/dto"
+	ticketrepo "itsm-backend/repository/ticket"
 )
 
 // 监控/绩效查询的失败语义。handler 据此映射 HTTP status 与业务 code，
@@ -41,7 +43,44 @@ func NewService(repo Repository, logger *zap.SugaredLogger) *Service {
 
 // SLADefinition CRUD
 
+// definitionPriorityValues 是 SLA 定义允许写入的优先级词表，取自工单域枚举
+// repository/ticket，与 dto/ticket_dto.go 的 oneof=low medium high critical urgent
+// 同源。ent/schema/sladefinition.go 的 priority 是无约束自由字符串，而匹配引擎
+// （internal/services/ticket_sla_service.go getSLADefinition）拿工单的 priority
+// 原样按该列精确查询，词表只能由应用层在写面守住。
+func definitionPriorityValues() []string {
+	return []string{
+		string(ticketrepo.PriorityLow),
+		string(ticketrepo.PriorityMedium),
+		string(ticketrepo.PriorityHigh),
+		string(ticketrepo.PriorityUrgent),
+		string(ticketrepo.PriorityCritical),
+	}
+}
+
+// validateDefinitionPriority 空值表示「不限优先级」的通用定义，存储层落 NULL，
+// 由匹配引擎的 PriorityIsNil 兜底命中；其余必须精确命中词表。大小写不敏感在这里
+// 不成立：查询侧就是精确匹配，"URGENT" 与 "urgent " 都只会得到一条永远用不上的定义。
+func validateDefinitionPriority(priority string) error {
+	if priority == "" {
+		return nil
+	}
+	for _, allowed := range definitionPriorityValues() {
+		if priority == allowed {
+			return nil
+		}
+	}
+	return common.NewBadRequestError(
+		fmt.Sprintf("SLA 定义的优先级 %q 不在可用词表内，可用档位：%s；留空表示不限优先级",
+			priority, strings.Join(definitionPriorityValues(), "/")),
+		nil,
+	)
+}
+
 func (s *Service) CreateDefinition(ctx context.Context, def *SLADefinition) (*SLADefinition, error) {
+	if err := validateDefinitionPriority(def.Priority); err != nil {
+		return nil, err
+	}
 	s.logger.Infow("Creating SLA Definition", "name", def.Name)
 	return s.repo.CreateDefinition(ctx, def)
 }
@@ -55,6 +94,9 @@ func (s *Service) ListDefinitions(ctx context.Context, tenantID int, page, size 
 }
 
 func (s *Service) UpdateDefinition(ctx context.Context, def *SLADefinition) (*SLADefinition, error) {
+	if err := validateDefinitionPriority(def.Priority); err != nil {
+		return nil, err
+	}
 	s.logger.Infow("Updating SLA Definition", "id", def.ID)
 	return s.repo.UpdateDefinition(ctx, def)
 }
