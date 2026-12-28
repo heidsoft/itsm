@@ -1424,3 +1424,13 @@ fix(incident): keep business recovery confirmation retryable)
 - **修复**：两份 README 技术栈表统一为 `Go 1.26.12` 并补记 `PostgreSQL 17（pgvector）`；能力与成熟度表内联的中文 10 处、英文 4 处测试函数名（`TestQueryPhaseFilter…`、`TestInstanceStatsScopedBusinessKey` 等）迁移为指向 `docs/quality/test-coverage-matrix.md` 的验收锚点，README 保持面向用户的能力描述。冲突解决时以最新主干 README 为基，保留了在途 PR 合并带入的新能力描述（待我审批跨页查询与重试、实例按业务键统计、发现缓存隔离等），未回退任何 upstream 内容。
 - **验证**：本地链接有效性全部通过（README.md 32 条 + README.en.md）；docs-gate 9/9 PASS；`git diff --check` 净；Makefile 命令 14/14、仓库目录 9/9、dev compose 服务 10 个全部核实存在。
 - **未闭合**：10 张 README 引用截图均为 2026-09-13 旧版本（3.5 个月前）需重截（§7，Docker daemon 无响应 → BLOCKED）；15 张 docs/images 孤儿旧图待截图轮一并清理。
+
+## QA-0473 — 变更风险评估无职责分离，申请人可自评（P0 安全，V16 · 基准 `origin/main@db9666e99`）
+
+- **状态**：FIXED（PR #473 待合并）。
+- **来源**：V16 §5 三条业务规则回归第 3 条「变更风险评估必须由非申请人完成」。
+- **复现**：全仓检索确认此前**无任何实现**——`handlers/change/handler.go` 的 `UpdateRisk` 不取任何操作人身份（无 `c.GetInt("user_id")`）；`handlers/change/service.go` 的 `UpdateRisk` 不比对操作人与变更申请人；`change_risk_assessments` 表无 `assessed_by` 列（该表无 Ent schema，走独立 raw SQL 仓储）；全仓无职责分离谓词。后果：变更申请人可以给自己的变更填一个 `low`，让后续审批门禁失去意义——风险评估沦为申请人自证。
+- **业务规则依据**：台账 QA-0418 已确认「评估人须为同租户活跃用户，具有变更审批权限且不是创建人」。变更申请人即 `changes.created_by`（由认证上下文写入，非请求体）。
+- **修复**：两道闸，权限判定留在 handler 层（中间件只把主角色写进 ctx，service 拿不到 m2m 附加角色，注入回调给 service 会静默丢授权）——① handler 层 `canAssessChangeRisk`：操作人须具备 `change:approve` 权限，用 `GetContextRoles(c)` 而非主角色（`change:approve` 可能来自 m2m 附加角色），探测失败退化为不放行（fail-closed）且不把请求打成 500；② service 层 `UpdateRisk`：`actorID` 取自认证上下文，与 `changes.created_by` 比对，申请人自评拒绝，`actorID<=0`（身份缺失）同样拒绝。
+- **未改数据模型**：`change_risk_assessments` 表保持不变。职责分离的安全属性在写入时刻判定即可完整保证，无需持久化评估人身份；若后续需要「谁评估的」可追溯，再单独立项加列。
+- **验收证据**：真实 SQLite + 真实 `sql.DB` 装配（`change_risk_assessments` 手工建表）——申请人自评 403 + 零落库、他人评估 200 + 落库、缺权限 403 + 零落库；**反向验证双向精确命中**（中和权限闸 → 仅缺权限用例红；中和职责分离闸 → 仅自评用例红），两次恢复后逐字节还原；回归 `handlers/change` 整包 / `router` / `internal/layering` 全绿。
