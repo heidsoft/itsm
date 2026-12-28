@@ -767,4 +767,27 @@ func TestAttributeProjectionPostgres(t *testing.T) {
 	require.Equal(t, label, schemaFieldByKey(fields(), "alpha")["label"])
 	race(func() error { _, err := create("delta", tenant.ID); return err }, func() error { _, err := create("gamma", tenant.ID); return err })
 	keys("alpha", "delta", "gamma")
+	types := NewCITypeService(client, zaptest.NewLogger(t).Sugar())
+	stale := `{"fields":[{"key":"manual"},{"key":"seed"},{"key":"alpha","type":"number"}]}`
+	saveTemplate := func() error {
+		_, err := types.UpdateCIType(ctx, typ.ID, tenant.ID, &dto.UpdateCITypeRequest{AttributeSchema: &stale})
+		return err
+	}
+	race(func() error { _, err := create("omega", tenant.ID); return err }, saveTemplate)
+	keys("alpha", "delta", "gamma", "omega")
+	require.Equal(t, label, schemaFieldByKey(fields(), "alpha")["label"])
+	race(saveTemplate, func() error { _, err := create("zeta", tenant.ID); return err })
+	keys("alpha", "delta", "gamma", "omega", "zeta")
+	require.NoError(t, toggle(tenant.ID))
+	require.NoError(t, saveTemplate())
+	keys("delta", "gamma", "omega", "zeta")
+
+	before := client.CIType.GetX(ctx, typ.ID)
+	for _, invalid := range []string{`[]`, `{"fields":[null]}`, `{"fields":{}}`, `{}{}`} {
+		_, err := types.UpdateCIType(ctx, typ.ID, tenant.ID, &dto.UpdateCITypeRequest{AttributeSchema: &invalid, Name: &label})
+		require.Error(t, err)
+		after := client.CIType.GetX(ctx, typ.ID)
+		require.Equal(t, before.Name, after.Name)
+		require.Equal(t, before.AttributeSchema, after.AttributeSchema)
+	}
 }
