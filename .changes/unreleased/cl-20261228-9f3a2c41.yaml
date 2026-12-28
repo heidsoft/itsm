@@ -1,0 +1,10 @@
+kind: Fixed
+body: 工单自动化规则 set_category 动作按工单租户校验分类归属，拒绝跨租户或悬空分类写入，失败不再静默计为已执行。
+time: 2026-12-28T11:50:00+08:00
+custom:
+    Breaking: "false"
+    Domain: ticket
+    ID: cl-20261228-9f3a2c41
+    PR: '#470'
+    QA: QA-0463
+    Upgrade: ""

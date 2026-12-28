@@ -3,6 +3,7 @@ package service
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"strings"
 	"time"
@@ -12,6 +13,7 @@ import (
 	"itsm-backend/ent"
 	"itsm-backend/ent/ticket"
 	"itsm-backend/ent/ticketautomationrule"
+	"itsm-backend/ent/ticketcategory"
 	"itsm-backend/ent/user"
 
 	"go.uber.org/zap"
@@ -300,11 +302,15 @@ func (s *TicketAutomationRuleService) ExecuteRulesForTicket(
 	}
 
 	// 执行每个规则
+	// 单条规则动作失败不得伪装成功：不累计执行次数、不打印已执行日志，
+	// 但继续执行其他规则，最终把失败规则汇总为错误上抛。
+	var ruleErrs []error
 	for _, rule := range rules {
 		matched, _ := s.evaluateConditions(ctx, rule.Conditions, ticketEntity)
 		if matched {
 			if err := s.executeActions(ctx, rule, ticketEntity); err != nil {
 				s.logger.Warnw("Failed to execute rule actions", "error", err, "rule_id", rule.ID)
+				ruleErrs = append(ruleErrs, fmt.Errorf("rule %d (%s): %w", rule.ID, rule.Name, err))
 				// 继续执行其他规则，不中断
 				continue
 			}
@@ -338,7 +344,7 @@ func (s *TicketAutomationRuleService) ExecuteRulesForTicket(
 		}
 	}
 
-	return nil
+	return errors.Join(ruleErrs...)
 }
 
 // evaluateConditions 评估规则条件
@@ -441,6 +447,7 @@ func (s *TicketAutomationRuleService) executeActions(
 	rule *ent.TicketAutomationRule,
 	ticketEntity *ent.Ticket,
 ) error {
+	var actionErrs []error
 	for _, action := range rule.Actions {
 		actionType, ok := action["type"].(string)
 		if !ok {
@@ -449,13 +456,49 @@ func (s *TicketAutomationRuleService) executeActions(
 
 		switch actionType {
 		case "set_category":
-			if categoryID, ok := action["category_id"].(float64); ok {
-				_, err := s.client.Ticket.UpdateOneID(ticketEntity.ID).
-					SetCategoryID(int(categoryID)).
-					Save(ctx)
-				if err != nil {
-					s.logger.Warnw("Failed to set category", "error", err)
-				}
+			// 分类归属以工单租户为权威：跨租分类、悬空主键、非法动作值一律拒绝写入，
+			// 并作为动作失败上抛（不得静默成功、不得计入规则执行次数）。
+			categoryID, ok := automationActionInt(action["category_id"])
+			if !ok || categoryID <= 0 {
+				s.logger.Warnw("Skip automation set_category: invalid category id",
+					"errorClass", "invalid_category",
+					"rule_id", rule.ID, "ticket_id", ticketEntity.ID,
+					"category_id", action["category_id"])
+				actionErrs = append(actionErrs, fmt.Errorf("set_category 动作缺少合法 category_id"))
+				continue
+			}
+			exists, err := s.client.TicketCategory.Query().
+				Where(
+					ticketcategory.IDEQ(categoryID),
+					ticketcategory.TenantIDEQ(ticketEntity.TenantID),
+				).
+				Exist(ctx)
+			if err != nil {
+				actionErrs = append(actionErrs, fmt.Errorf("校验分类 %d 归属失败: %w", categoryID, err))
+				continue
+			}
+			if !exists {
+				s.logger.Warnw("Skip automation set_category: category not in tenant",
+					"errorClass", "invalid_category",
+					"rule_id", rule.ID, "ticket_id", ticketEntity.ID,
+					"category_id", categoryID, "tenant_id", ticketEntity.TenantID)
+				actionErrs = append(actionErrs, fmt.Errorf("分类 %d 不存在或不属于租户 %d", categoryID, ticketEntity.TenantID))
+				continue
+			}
+			affected, err := s.client.Ticket.Update().
+				Where(
+					ticket.ID(ticketEntity.ID),
+					ticket.TenantIDEQ(ticketEntity.TenantID),
+					ticket.DeletedAtIsNil(),
+				).
+				SetCategoryID(categoryID).
+				Save(ctx)
+			if err != nil {
+				actionErrs = append(actionErrs, fmt.Errorf("更新工单分类失败: %w", err))
+				continue
+			}
+			if affected == 0 {
+				actionErrs = append(actionErrs, fmt.Errorf("工单 %d 不存在或不属于租户 %d", ticketEntity.ID, ticketEntity.TenantID))
 			}
 
 		case "set_priority":
@@ -562,7 +605,24 @@ func (s *TicketAutomationRuleService) executeActions(
 		}
 	}
 
-	return nil
+	return errors.Join(actionErrs...)
+}
+
+// automationActionInt 解析规则动作中的整数参数（JSON 解码为 float64，代码构造可能为 int）。
+func automationActionInt(v interface{}) (int, bool) {
+	switch n := v.(type) {
+	case float64:
+		if n != float64(int(n)) {
+			return 0, false
+		}
+		return int(n), true
+	case int:
+		return n, true
+	case int64:
+		return int(n), true
+	default:
+		return 0, false
+	}
 }
 
 // applyStatusAction 自动化 set_status 必须走与人工流转相同的权威状态机：
