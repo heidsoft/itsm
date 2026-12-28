@@ -85,6 +85,28 @@ export interface ServiceRequestListResponse {
   totalPages: number;
 }
 
+/**
+ * GET /api/v1/service-requests 的查询条件（不含 userId：操作者身份只取认证上下文）。
+ *
+ * 数据可见性完全由后端 DataScope 决定，前端不通过参数放宽权限：
+ * - 普通用户仅本人创建/处理的请求单；
+ * - 持有 service_request:provision 的服务台在可见范围内额外包含本租户无人受理单；
+ * - 管理员可见全租户。
+ * scope=queue / unclaimed=true 只取可见范围内的「未受理」子集，不放宽可见性。
+ */
+export interface ServiceRequestListParams {
+  page?: number;
+  pageSize?: number;
+  status?: string;
+  keyword?: string;
+  scope?: 'me' | 'queue';
+  unclaimed?: boolean;
+  catalogId?: number;
+  serviceType?: string;
+  createdFrom?: string;
+  createdTo?: string;
+}
+
 export interface CreateServiceRequestRequest {
   catalogId: number;
   title?: string;
@@ -244,6 +266,36 @@ class ServiceRequestAPI {
    */
   private mapList(raw: ServiceRequestListResponse): ServiceRequestListResponse {
     return { ...raw, items: raw.items.map(item => this.normalizeRequest(item)) };
+  }
+
+  /**
+   * 服务请求全量读面（GET /api/v1/service-requests）。
+   * 服务台「待受理队列」「履约队列」「已交付」与管理员视图共用此入口；
+   * 参数仅表达过滤条件，可见范围由后端按认证身份判定。
+   */
+  async getServiceRequests(
+    params: ServiceRequestListParams = {}
+  ): Promise<ServiceRequestListResponse> {
+    const searchParams = new URLSearchParams();
+
+    if (params.page) searchParams.append('page', params.page.toString());
+    if (params.pageSize) searchParams.append('pageSize', params.pageSize.toString());
+    if (params.status && params.status !== 'all') searchParams.append('status', params.status);
+    if (params.keyword?.trim()) searchParams.append('keyword', params.keyword.trim());
+    if (params.scope) searchParams.append('scope', params.scope);
+    if (params.unclaimed) searchParams.append('unclaimed', 'true');
+    if (params.catalogId && params.catalogId > 0) {
+      searchParams.append('catalogId', params.catalogId.toString());
+    }
+    if (params.serviceType?.trim()) searchParams.append('serviceType', params.serviceType.trim());
+    if (params.createdFrom) searchParams.append('createdFrom', params.createdFrom);
+    if (params.createdTo) searchParams.append('createdTo', params.createdTo);
+
+    const qs = searchParams.toString();
+    const resp = await this.request<ServiceRequestListResponse>(
+      `/api/v1/service-requests${qs ? `?${qs}` : ''}`
+    );
+    return this.mapList(resp);
   }
 
   // Get current user's service request list

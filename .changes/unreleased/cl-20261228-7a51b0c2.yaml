@@ -1,0 +1,10 @@
+kind: Fixed
+body: 服务请求列表页补齐服务台履约工作队列（待受理队列/履约队列/已交付）与受理入口；队列按 service_request:provision 权限码门控，过滤参数交由后端 DataScope 判定可见性，受理沿用既有状态写路径与并发 CAS，不再只能凭请求 ID 处理未分配申请。
+time: 2026-12-28T23:10:00+08:00
+custom:
+    Breaking: "false"
+    Domain: service_catalog
+    ID: cl-20261228-7a51b0c2
+    PR: '#482'
+    QA: QA-0472
+    Upgrade: ""

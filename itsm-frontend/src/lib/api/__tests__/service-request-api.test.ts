@@ -57,6 +57,51 @@ describe('ServiceRequestAPI', () => {
     });
   });
 
+  describe('getServiceRequests', () => {
+    it('待受理队列只发送可见范围子集参数，不伪造 userId 放宽权限', async () => {
+      mockSuccessResponse({
+        items: [{ id: 17, status: 'security_approved', processorId: null }],
+        total: 1,
+        page: 1,
+        pageSize: 20,
+        totalPages: 1,
+      });
+
+      const result = await serviceRequestAPI.getServiceRequests({
+        page: 1,
+        pageSize: 20,
+        scope: 'queue',
+      });
+
+      expect(mockFetch).toHaveBeenCalledWith(
+        'http://localhost:8090/api/v1/service-requests?page=1&pageSize=20&scope=queue',
+        expect.any(Object)
+      );
+      expect(result.items).toHaveLength(1);
+      expect(result.total).toBe(1);
+      expect(result.totalPages).toBe(1);
+    });
+
+    it('状态/关键字/目录/时间等过滤参数按后端契约透传', async () => {
+      mockSuccessResponse({ items: [], total: 0, page: 1, pageSize: 20, totalPages: 0 });
+
+      await serviceRequestAPI.getServiceRequests({
+        status: 'provisioning',
+        keyword: ' VPN ',
+        catalogId: 2,
+        serviceType: 'custom',
+        createdFrom: '2026-12-01T00:00:00Z',
+        unclaimed: true,
+      });
+
+      const [url] = mockFetch.mock.calls[0] as [string];
+      expect(url).toBe(
+        'http://localhost:8090/api/v1/service-requests?status=provisioning&keyword=VPN&unclaimed=true&catalogId=2&serviceType=custom&createdFrom=2026-12-01T00%3A00%3A00Z'
+      );
+      expect(url).not.toContain('userId=');
+    });
+  });
+
   describe('getPendingApprovals', () => {
     it('待办收件箱同样按五键信封解析', async () => {
       mockSuccessResponse({
