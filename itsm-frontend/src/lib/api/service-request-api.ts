@@ -266,49 +266,6 @@ class ServiceRequestAPI {
     return this.mapList(resp);
   }
 
-  // Get service desk queue (待受理队列)
-  //
-  // 复用列表端点 + unclaimed 查询参数，而不是另开一个端点：
-  // 服务台队列本质是「服务请求列表的一个筛选视图」，另立端点会让
-  // 分页、过滤、可见性口径出现第二套实现（两者必然漂移）。
-  //
-  // unclaimed=true 时后端会在**持有 service_request:provision** 的前提下
-  // 放开到「本租户内无人受理」的请求单；无该权限时返回空集而不是全量
-  // （看得见却点不动「受理」的单子比看不见更糟）。
-  //
-  // 时间参数用 URLSearchParams 追加而非手工拼接：RFC3339 的时区偏移含 '+'，
-  // 手工拼接进 query 会被解码成空格导致解析失败。
-  async getServiceDeskQueue(
-    params: {
-      page?: number;
-      pageSize?: number;
-      status?: string;
-      keyword?: string;
-      serviceType?: string;
-      catalogId?: number;
-      createdFrom?: string;
-      createdTo?: string;
-    } = {}
-  ): Promise<ServiceRequestListResponse> {
-    const searchParams = new URLSearchParams();
-    searchParams.append('unclaimed', 'true');
-    if (params.page) searchParams.append('page', params.page.toString());
-    if (params.pageSize) searchParams.append('pageSize', params.pageSize.toString());
-    if (params.status && params.status !== 'all') searchParams.append('status', params.status);
-    if (params.keyword) searchParams.append('keyword', params.keyword);
-    if (params.serviceType && params.serviceType !== 'all') {
-      searchParams.append('serviceType', params.serviceType);
-    }
-    if (params.catalogId) searchParams.append('catalogId', params.catalogId.toString());
-    if (params.createdFrom) searchParams.append('createdFrom', params.createdFrom);
-    if (params.createdTo) searchParams.append('createdTo', params.createdTo);
-
-    const resp = await this.request<ServiceRequestListResponse>(
-      `/api/v1/service-requests?${searchParams.toString()}`
-    );
-    return this.mapList(resp);
-  }
-
   // Get pending approvals (approver inbox)
   async getPendingApprovals(
     params: { page?: number; pageSize?: number } = {}
