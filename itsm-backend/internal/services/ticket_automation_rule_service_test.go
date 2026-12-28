@@ -404,3 +404,111 @@ func TestAutomationRuleCreatorTenantScope(t *testing.T) {
 		require.Error(t, err)
 	})
 }
+
+// TestAutomationSetCategoryRejectsInvalidTarget 自动化 set_category 必须按工单租户校验分类归属：
+// 跨租分类 / 悬空主键 / 非法动作值一律拒绝写入，且规则不得记为已执行（executionCount 不增）。
+func TestAutomationSetCategoryRejectsInvalidTarget(t *testing.T) {
+	client, svc, ctx := setupAutomationRuleTest(t)
+	tnA, err := createIncidentTestTenant(ctx, client, "autocatA")
+	require.NoError(t, err)
+	tnB, err := createIncidentTestTenant(ctx, client, "autocatB")
+	require.NoError(t, err)
+	userA, err := createIncidentTestUser(ctx, client, tnA.ID, "autocatA")
+	require.NoError(t, err)
+
+	catA := client.TicketCategory.Create().
+		SetName("A 租分类").SetCode("AUTO-CAT-A").SetTenantID(tnA.ID).SaveX(ctx)
+	catA2 := client.TicketCategory.Create().
+		SetName("A 租分类2").SetCode("AUTO-CAT-A2").SetTenantID(tnA.ID).SaveX(ctx)
+	catB := client.TicketCategory.Create().
+		SetName("B 租分类").SetCode("AUTO-CAT-B").SetTenantID(tnB.ID).SaveX(ctx)
+
+	mkTicket := func(t *testing.T, number string) *ent.Ticket {
+		t.Helper()
+		tk, err := client.Ticket.Create().
+			SetTitle("自动化分类归属工单").
+			SetTicketNumber(number).
+			SetStatus("open").SetPriority("medium").SetType("incident").
+			SetTenantID(tnA.ID).SetRequesterID(userA.ID).SetCategoryID(catA.ID).
+			Save(ctx)
+		require.NoError(t, err)
+		return tk
+	}
+	mkCategoryRule := func(t *testing.T, name string, priority int, action map[string]interface{}) *ent.TicketAutomationRule {
+		t.Helper()
+		rule, err := client.TicketAutomationRule.Create().
+			SetName(name).
+			SetTenantID(tnA.ID).
+			SetPriority(priority).
+			SetIsActive(true).
+			SetConditions([]map[string]interface{}{}).
+			SetActions([]map[string]interface{}{action}).
+			SetCreatedBy(userA.ID).
+			Save(ctx)
+		require.NoError(t, err)
+		return rule
+	}
+	clearRules := func(t *testing.T) {
+		t.Helper()
+		_, err := client.TicketAutomationRule.Delete().Where(ticketautomationrule.TenantIDEQ(tnA.ID)).Exec(ctx)
+		require.NoError(t, err)
+	}
+
+	t.Run("cross-tenant category rejected", func(t *testing.T) {
+		clearRules(t)
+		rule := mkCategoryRule(t, "跨租分类", 10, map[string]interface{}{"type": "set_category", "category_id": float64(catB.ID)})
+		tk := mkTicket(t, "TKT-AUTO-CAT-CROSS")
+		err := svc.ExecuteRulesForTicket(ctx, tk.ID, tnA.ID)
+		require.Error(t, err, "跨租分类必须显式失败，不得静默成功")
+		fresh := client.Ticket.GetX(ctx, tk.ID)
+		assert.Equal(t, catA.ID, fresh.CategoryID, "跨租分类不得写入工单")
+		reloaded := client.TicketAutomationRule.GetX(ctx, rule.ID)
+		assert.Equal(t, 0, reloaded.ExecutionCount, "被拒绝的规则不得计为已执行")
+	})
+
+	t.Run("dangling category rejected", func(t *testing.T) {
+		clearRules(t)
+		rule := mkCategoryRule(t, "悬空分类", 10, map[string]interface{}{"type": "set_category", "category_id": float64(999999)})
+		tk := mkTicket(t, "TKT-AUTO-CAT-DANGLING")
+		err := svc.ExecuteRulesForTicket(ctx, tk.ID, tnA.ID)
+		require.Error(t, err, "悬空分类主键必须显式失败")
+		fresh := client.Ticket.GetX(ctx, tk.ID)
+		assert.Equal(t, catA.ID, fresh.CategoryID, "悬空分类不得写入工单")
+		reloaded := client.TicketAutomationRule.GetX(ctx, rule.ID)
+		assert.Equal(t, 0, reloaded.ExecutionCount)
+	})
+
+	t.Run("malformed action value rejected", func(t *testing.T) {
+		clearRules(t)
+		mkCategoryRule(t, "缺分类值", 10, map[string]interface{}{"type": "set_category"})
+		mkCategoryRule(t, "零分类值", 9, map[string]interface{}{"type": "set_category", "category_id": float64(0)})
+		tk := mkTicket(t, "TKT-AUTO-CAT-MALFORMED")
+		err := svc.ExecuteRulesForTicket(ctx, tk.ID, tnA.ID)
+		require.Error(t, err, "非法动作值必须显式失败")
+		fresh := client.Ticket.GetX(ctx, tk.ID)
+		assert.Equal(t, catA.ID, fresh.CategoryID)
+	})
+
+	t.Run("same-tenant category applied and counted", func(t *testing.T) {
+		clearRules(t)
+		rule := mkCategoryRule(t, "同租分类", 10, map[string]interface{}{"type": "set_category", "category_id": float64(catA2.ID)})
+		tk := mkTicket(t, "TKT-AUTO-CAT-OK")
+		require.NoError(t, svc.ExecuteRulesForTicket(ctx, tk.ID, tnA.ID))
+		fresh := client.Ticket.GetX(ctx, tk.ID)
+		assert.Equal(t, catA2.ID, fresh.CategoryID, "同租分类必须正常写入")
+		reloaded := client.TicketAutomationRule.GetX(ctx, rule.ID)
+		assert.Equal(t, 1, reloaded.ExecutionCount)
+	})
+
+	t.Run("failed rule does not block other rules", func(t *testing.T) {
+		clearRules(t)
+		mkCategoryRule(t, "高优先跨租分类", 20, map[string]interface{}{"type": "set_category", "category_id": float64(catB.ID)})
+		mkCategoryRule(t, "低优先设优先级", 10, map[string]interface{}{"type": "set_priority", "priority": "high"})
+		tk := mkTicket(t, "TKT-AUTO-CAT-ISOLATED")
+		err := svc.ExecuteRulesForTicket(ctx, tk.ID, tnA.ID)
+		require.Error(t, err, "失败规则必须上抛错误")
+		fresh := client.Ticket.GetX(ctx, tk.ID)
+		assert.Equal(t, catA.ID, fresh.CategoryID, "跨租分类不得写入")
+		assert.Equal(t, "high", fresh.Priority, "其它合法规则仍应执行")
+	})
+}
