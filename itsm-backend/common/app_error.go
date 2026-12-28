@@ -1,6 +1,7 @@
 package common
 
 import (
+	"errors"
 	"fmt"
 	"net/http"
 )
@@ -216,4 +217,26 @@ func WrapError(err error, code ErrorCode, message string, httpStatus int) *AppEr
 		return appErr
 	}
 	return NewAppError(code, message, httpStatus, err)
+}
+
+// TerminalError 标记「重试必然得到同一结果」的失败：根因在配置或数据本身，而不是瞬时故障。
+// 供 commandbus.Worker 在首次失败即落终态，避免业务副作用随退避重试叠加。
+type TerminalError struct{ Err error }
+
+func (e *TerminalError) Error() string { return e.Err.Error() }
+
+func (e *TerminalError) Unwrap() error { return e.Err }
+
+// NewTerminalError 标记 err 为不可重试；err 为 nil 时返回 nil。
+func NewTerminalError(err error) error {
+	if err == nil {
+		return nil
+	}
+	return &TerminalError{Err: err}
+}
+
+// IsTerminalError 报告错误链上是否带有 TerminalError 标记。
+func IsTerminalError(err error) bool {
+	var terminal *TerminalError
+	return errors.As(err, &terminal)
 }

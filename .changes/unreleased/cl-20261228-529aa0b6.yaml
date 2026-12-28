@@ -1,0 +1,10 @@
+kind: Fixed
+body: 修复自动化规则的 set_priority 动作可写入非法优先级的问题：词表外取值或缺少参数在创建/更新规则时即被拒绝并提示可用档位（low/medium/high/urgent/critical），执行面同样拒绝并保留工单原优先级、不再计入执行次数；优先级写入改为带租户与未删除条件的定向更新。
+time: 2026-12-28T18:55:40.257682+08:00
+custom:
+    Breaking: "false"
+    Domain: ticket
+    ID: cl-20261228-529aa0b6
+    PR: '#472'
+    QA: N/A
+    Upgrade: ""

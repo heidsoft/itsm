@@ -6,6 +6,7 @@ import (
 	"testing"
 	"time"
 
+	"itsm-backend/common"
 	"itsm-backend/dto"
 
 	"itsm-backend/ent"
@@ -460,6 +461,8 @@ func TestAutomationSetCategoryRejectsInvalidTarget(t *testing.T) {
 		tk := mkTicket(t, "TKT-AUTO-CAT-CROSS")
 		err := svc.ExecuteRulesForTicket(ctx, tk.ID, tnA.ID)
 		require.Error(t, err, "跨租分类必须显式失败，不得静默成功")
+		require.True(t, common.IsTerminalError(err),
+			"跨租分类是确定性拒绝：不标记则 worker 会按瞬时错误烧满退避，并把 escalate 副作用叠到 urgent")
 		fresh := client.Ticket.GetX(ctx, tk.ID)
 		assert.Equal(t, catA.ID, fresh.CategoryID, "跨租分类不得写入工单")
 		reloaded := client.TicketAutomationRule.GetX(ctx, rule.ID)
@@ -472,6 +475,7 @@ func TestAutomationSetCategoryRejectsInvalidTarget(t *testing.T) {
 		tk := mkTicket(t, "TKT-AUTO-CAT-DANGLING")
 		err := svc.ExecuteRulesForTicket(ctx, tk.ID, tnA.ID)
 		require.Error(t, err, "悬空分类主键必须显式失败")
+		require.True(t, common.IsTerminalError(err), "悬空分类属配置性拒绝，必须标记为不可重试")
 		fresh := client.Ticket.GetX(ctx, tk.ID)
 		assert.Equal(t, catA.ID, fresh.CategoryID, "悬空分类不得写入工单")
 		reloaded := client.TicketAutomationRule.GetX(ctx, rule.ID)
@@ -485,6 +489,7 @@ func TestAutomationSetCategoryRejectsInvalidTarget(t *testing.T) {
 		tk := mkTicket(t, "TKT-AUTO-CAT-MALFORMED")
 		err := svc.ExecuteRulesForTicket(ctx, tk.ID, tnA.ID)
 		require.Error(t, err, "非法动作值必须显式失败")
+		require.True(t, common.IsTerminalError(err), "非法动作值属配置性拒绝，必须标记为不可重试")
 		fresh := client.Ticket.GetX(ctx, tk.ID)
 		assert.Equal(t, catA.ID, fresh.CategoryID)
 	})
@@ -507,8 +512,134 @@ func TestAutomationSetCategoryRejectsInvalidTarget(t *testing.T) {
 		tk := mkTicket(t, "TKT-AUTO-CAT-ISOLATED")
 		err := svc.ExecuteRulesForTicket(ctx, tk.ID, tnA.ID)
 		require.Error(t, err, "失败规则必须上抛错误")
+		require.True(t, common.IsTerminalError(err), "跨租分类拒绝必须标记为不可重试")
 		fresh := client.Ticket.GetX(ctx, tk.ID)
 		assert.Equal(t, catA.ID, fresh.CategoryID, "跨租分类不得写入")
 		assert.Equal(t, "high", fresh.Priority, "其它合法规则仍应执行")
+	})
+}
+
+// TestAutomationSetPriorityRejectsIllegalAction 自动化 set_priority 必须与兄弟动作
+// set_category 同口径：词表外取值、缺参、命中 0 行一律作为动作失败上抛（配置类拒绝标记
+// 为不可重试），不得静默成功、不得计入执行次数；创建/更新入口同样 fail closed。
+// 断言顺序刻意是「库内状态 → 执行计数 → 错误」，修复前的失败输出即缺陷本体。
+func TestAutomationSetPriorityRejectsIllegalAction(t *testing.T) {
+	client, svc, ctx := setupAutomationRuleTest(t)
+	defer client.Close()
+
+	tn, err := createIncidentTestTenant(ctx, client, "prio")
+	require.NoError(t, err)
+	user, err := createIncidentTestUser(ctx, client, tn.ID, "prio")
+	require.NoError(t, err)
+
+	mkTicket := func(t *testing.T, number string, deleted bool) *ent.Ticket {
+		t.Helper()
+		create := client.Ticket.Create().
+			SetTitle("自动化优先级工单").
+			SetTicketNumber(number).
+			SetStatus("open").
+			SetPriority(common.PriorityMedium).
+			SetType("incident").
+			SetTenantID(tn.ID).
+			SetRequesterID(user.ID)
+		if deleted {
+			create = create.SetDeletedAt(time.Now())
+		}
+		return create.SaveX(ctx)
+	}
+	mkRule := func(t *testing.T, name string, action map[string]interface{}) *ent.TicketAutomationRule {
+		t.Helper()
+		return client.TicketAutomationRule.Create().
+			SetName(name).
+			SetPriority(10).
+			SetConditions([]map[string]interface{}{}).
+			SetActions([]map[string]interface{}{action}).
+			SetIsActive(true).
+			SetCreatedBy(user.ID).
+			SetTenantID(tn.ID).
+			SaveX(ctx)
+	}
+	clearRules := func(t *testing.T) {
+		t.Helper()
+		_, err := client.TicketAutomationRule.Delete().Exec(ctx)
+		require.NoError(t, err)
+	}
+
+	t.Run("词表外优先级拒绝写入并上抛", func(t *testing.T) {
+		clearRules(t)
+		tk := mkTicket(t, "TKT-AUTO-PRIO-BAD", false)
+		rule := mkRule(t, "坏优先级", map[string]interface{}{"type": "set_priority", "priority": "critcial"})
+
+		err := svc.ExecuteRulesForTicket(ctx, tk.ID, tn.ID)
+		assert.Equal(t, common.PriorityMedium, client.Ticket.GetX(ctx, tk.ID).Priority, "词表外取值不得落库")
+		assert.Equal(t, 0, client.TicketAutomationRule.GetX(ctx, rule.ID).ExecutionCount, "失败动作不得计入执行次数")
+		require.Error(t, err, "词表外 set_priority 必须上抛错误")
+		require.True(t, common.IsTerminalError(err), "配置类拒绝必须标记为不可重试")
+	})
+
+	t.Run("缺 priority 参数不得静默成功", func(t *testing.T) {
+		clearRules(t)
+		tk := mkTicket(t, "TKT-AUTO-PRIO-MISSING", false)
+		rule := mkRule(t, "缺参优先级", map[string]interface{}{"type": "set_priority"})
+
+		err := svc.ExecuteRulesForTicket(ctx, tk.ID, tn.ID)
+		assert.Equal(t, common.PriorityMedium, client.Ticket.GetX(ctx, tk.ID).Priority)
+		assert.Equal(t, 0, client.TicketAutomationRule.GetX(ctx, rule.ID).ExecutionCount, "未执行的动作不得计数")
+		require.Error(t, err, "动作参数缺失必须上抛，不得记为成功")
+		require.True(t, common.IsTerminalError(err))
+	})
+
+	t.Run("命中 0 行视为动作失败", func(t *testing.T) {
+		clearRules(t)
+		tk := mkTicket(t, "TKT-AUTO-PRIO-DELETED", true)
+		rule := mkRule(t, "合法档位命中软删单", map[string]interface{}{"type": "set_priority", "priority": common.PriorityHigh})
+
+		err := svc.ExecuteRulesForTicket(ctx, tk.ID, tn.ID)
+		assert.Equal(t, common.PriorityMedium, client.Ticket.GetX(ctx, tk.ID).Priority, "软删除工单不得被动作改写")
+		assert.Equal(t, 0, client.TicketAutomationRule.GetX(ctx, rule.ID).ExecutionCount, "写 0 行不得按成功计数")
+		require.Error(t, err, "写 0 行必须视为动作失败")
+	})
+
+	t.Run("词表内 urgent 正常写入", func(t *testing.T) {
+		clearRules(t)
+		tk := mkTicket(t, "TKT-AUTO-PRIO-URGENT", false)
+		rule := mkRule(t, "紧急档位", map[string]interface{}{"type": "set_priority", "priority": "urgent"})
+
+		require.NoError(t, svc.ExecuteRulesForTicket(ctx, tk.ID, tn.ID))
+		assert.Equal(t, "urgent", client.Ticket.GetX(ctx, tk.ID).Priority, "正控制：合法规则必须照常执行")
+		assert.Equal(t, 1, client.TicketAutomationRule.GetX(ctx, rule.ID).ExecutionCount)
+	})
+
+	t.Run("创建入口拒绝坏动作且不落库", func(t *testing.T) {
+		clearRules(t)
+		_, err := svc.CreateAutomationRule(ctx, &dto.CreateAutomationRuleRequest{
+			Name:       "坏动作规则",
+			Priority:   10,
+			Conditions: []map[string]interface{}{},
+			Actions:    []map[string]interface{}{{"type": "set_priority", "priority": "banana"}},
+			IsActive:   true,
+		}, user.ID, tn.ID)
+		assert.Equal(t, 0, client.TicketAutomationRule.Query().CountX(ctx), "被拒规则不得落库")
+		require.Error(t, err, "写面必须拒绝词表外动作，不得 200 落库")
+	})
+
+	t.Run("更新入口拒绝坏动作且保留原动作", func(t *testing.T) {
+		clearRules(t)
+		rule, err := svc.CreateAutomationRule(ctx, &dto.CreateAutomationRuleRequest{
+			Name:       "合法规则",
+			Priority:   10,
+			Conditions: []map[string]interface{}{},
+			Actions:    []map[string]interface{}{{"type": "set_priority", "priority": common.PriorityHigh}},
+			IsActive:   true,
+		}, user.ID, tn.ID)
+		require.NoError(t, err, "正控制：合法动作必须可创建")
+
+		_, err = svc.UpdateAutomationRule(ctx, rule.ID, &dto.UpdateAutomationRuleRequest{
+			Actions: []map[string]interface{}{{"type": "set_priority", "priority": "banana"}},
+		}, tn.ID)
+		stored := client.TicketAutomationRule.GetX(ctx, rule.ID)
+		require.Len(t, stored.Actions, 1)
+		assert.Equal(t, common.PriorityHigh, stored.Actions[0]["priority"], "被拒更新不得改动存量动作")
+		require.Error(t, err, "更新面必须拒绝词表外动作")
 	})
 }

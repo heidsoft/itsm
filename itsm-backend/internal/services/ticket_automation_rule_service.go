@@ -15,6 +15,7 @@ import (
 	"itsm-backend/ent/ticketautomationrule"
 	"itsm-backend/ent/ticketcategory"
 	"itsm-backend/ent/user"
+	ticketrepo "itsm-backend/repository/ticket"
 
 	"go.uber.org/zap"
 )
@@ -124,6 +125,10 @@ func (s *TicketAutomationRuleService) CreateAutomationRule(
 	}
 	s.logger.Infow("Creating automation rule", "name", req.Name, "user_id", userID, "tenant_id", tenantID)
 
+	if err := validateAutomationActionParams(req.Actions); err != nil {
+		return nil, err
+	}
+
 	creator, err := s.scopedCreator(ctx, userID, tenantID)
 	if err != nil {
 		return nil, fmt.Errorf("resolve automation creator: %w", err)
@@ -161,6 +166,12 @@ func (s *TicketAutomationRuleService) UpdateAutomationRule(
 		return nil, common.NewBusinessError(common.AuthFailedCode, "缺少有效租户上下文", "")
 	}
 	s.logger.Infow("Updating automation rule", "rule_id", ruleID, "tenant_id", tenantID)
+
+	if req.Actions != nil {
+		if err := validateAutomationActionParams(req.Actions); err != nil {
+			return nil, err
+		}
+	}
 
 	updateQuery := s.client.TicketAutomationRule.UpdateOneID(ruleID).
 		Where(ticketautomationrule.TenantID(tenantID))
@@ -464,7 +475,7 @@ func (s *TicketAutomationRuleService) executeActions(
 					"errorClass", "invalid_category",
 					"rule_id", rule.ID, "ticket_id", ticketEntity.ID,
 					"category_id", action["category_id"])
-				actionErrs = append(actionErrs, fmt.Errorf("set_category 动作缺少合法 category_id"))
+				actionErrs = append(actionErrs, common.NewTerminalError(fmt.Errorf("set_category 动作缺少合法 category_id")))
 				continue
 			}
 			exists, err := s.client.TicketCategory.Query().
@@ -482,7 +493,7 @@ func (s *TicketAutomationRuleService) executeActions(
 					"errorClass", "invalid_category",
 					"rule_id", rule.ID, "ticket_id", ticketEntity.ID,
 					"category_id", categoryID, "tenant_id", ticketEntity.TenantID)
-				actionErrs = append(actionErrs, fmt.Errorf("分类 %d 不存在或不属于租户 %d", categoryID, ticketEntity.TenantID))
+				actionErrs = append(actionErrs, common.NewTerminalError(fmt.Errorf("分类 %d 不存在或不属于租户 %d", categoryID, ticketEntity.TenantID)))
 				continue
 			}
 			affected, err := s.client.Ticket.Update().
@@ -502,13 +513,31 @@ func (s *TicketAutomationRuleService) executeActions(
 			}
 
 		case "set_priority":
-			if priority, ok := action["priority"].(string); ok {
-				_, err := s.client.Ticket.UpdateOneID(ticketEntity.ID).
-					SetPriority(priority).
-					Save(ctx)
-				if err != nil {
-					s.logger.Warnw("Failed to set priority", "error", err)
-				}
+			// 优先级是 SLA 档位绑定与升档阶梯的输入，词表外取值必须拒绝写入并作为动作
+			// 失败上抛（与 set_category 同口径）：不得静默成功、不得计入执行次数。
+			priority, ok := action["priority"].(string)
+			if !ok || !isAutomationPriority(priority) {
+				s.logger.Warnw("Skip automation set_priority: invalid priority",
+					"errorClass", "invalid_priority",
+					"rule_id", rule.ID, "ticket_id", ticketEntity.ID,
+					"priority", action["priority"])
+				actionErrs = append(actionErrs, common.NewTerminalError(automationPriorityError()))
+				continue
+			}
+			affected, err := s.client.Ticket.Update().
+				Where(
+					ticket.ID(ticketEntity.ID),
+					ticket.TenantIDEQ(ticketEntity.TenantID),
+					ticket.DeletedAtIsNil(),
+				).
+				SetPriority(priority).
+				Save(ctx)
+			if err != nil {
+				actionErrs = append(actionErrs, fmt.Errorf("更新工单优先级失败: %w", err))
+				continue
+			}
+			if affected == 0 {
+				actionErrs = append(actionErrs, fmt.Errorf("工单 %d 不存在或不属于租户 %d", ticketEntity.ID, ticketEntity.TenantID))
 			}
 
 		case "assign":
@@ -606,6 +635,51 @@ func (s *TicketAutomationRuleService) executeActions(
 	}
 
 	return errors.Join(actionErrs...)
+}
+
+// automationPriorityValues 是自动化动作允许写入的工单优先级词表，取自领域枚举
+// repository/ticket 的 Priority 常量，与 dto/ticket_dto.go 的
+// oneof=low medium high critical urgent 一致。ent/schema/ticket.go 的 priority 是
+// 自由字符串（无枚举约束），因此词表只能由应用层守住。
+func automationPriorityValues() []string {
+	return []string{
+		string(ticketrepo.PriorityLow),
+		string(ticketrepo.PriorityMedium),
+		string(ticketrepo.PriorityHigh),
+		string(ticketrepo.PriorityUrgent),
+		string(ticketrepo.PriorityCritical),
+	}
+}
+
+func isAutomationPriority(v string) bool {
+	for _, allowed := range automationPriorityValues() {
+		if v == allowed {
+			return true
+		}
+	}
+	return false
+}
+
+func automationPriorityError() error {
+	return fmt.Errorf("自动化动作 set_priority 的 priority 取值非法，可用值：%s",
+		strings.Join(automationPriorityValues(), "/"))
+}
+
+// validateAutomationActionParams 是写面与执行面共用的唯一判据：落库前拒绝执行侧
+// 无法兑现的动作参数，否则坏规则会以 200 存下、在执行期静默失效。
+// 只校验执行侧已实现的参数，未知动作类型保持既有行为（不在此缺陷范围）。
+func validateAutomationActionParams(actions []map[string]interface{}) error {
+	for _, action := range actions {
+		actionType, ok := action["type"].(string)
+		if !ok || actionType != "set_priority" {
+			continue
+		}
+		priority, ok := action["priority"].(string)
+		if !ok || !isAutomationPriority(priority) {
+			return common.NewBadRequestError(automationPriorityError().Error(), nil)
+		}
+	}
+	return nil
 }
 
 // automationActionInt 解析规则动作中的整数参数（JSON 解码为 float64，代码构造可能为 int）。

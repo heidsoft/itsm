@@ -376,13 +376,14 @@ func (w *Worker) heartbeat(ctx context.Context, cmd *ent.OperationalCommand, can
 
 func (w *Worker) fail(ctx context.Context, cmd *ent.OperationalCommand, cause error) error {
 	status := StatusPending
-	// 两类终态分支：
-	//  1) 耗尽重试次数（Attempt >= MaxAttempts）：真实的瞬时/配置错误反复失败，仍进 dead_letter
-	//     供人工排查——这部分是「值得告警」的死信。
+	// 三类终态分支：
+	//  1) 耗尽重试次数（Attempt >= MaxAttempts）或确定性拒绝（common.TerminalError）：进 dead_letter
+	//     供人工排查——这部分是「值得告警」的死信。确定性拒绝重试必然得到同一结果，却会让
+	//     业务副作用随退避叠加（工单自动化 escalate 实测把 low 连抬到 urgent），故首次即终态。
 	//  2) 目标聚合已不存在（被删除）：outbox 模式下命令与业务同事务写入，执行时聚合不可见即意味着
 	//     已删除，重试毫无意义。这类命令直接置为 cancelled（终态、与人工取消同义），不再污染
 	//     死信队列、不再触发死信告警（prod 曾因此一次性制造 200+ 条死信）。
-	if cmd.Attempt >= cmd.MaxAttempts {
+	if cmd.Attempt >= cmd.MaxAttempts || common.IsTerminalError(cause) {
 		status = StatusDeadLetter
 	} else if isAggregateGone(cause) {
 		status = StatusCancelled
