@@ -316,6 +316,16 @@ func (h *Handler) UpdateRisk(c *gin.Context) {
 	if !ok {
 		return
 	}
+	// actorID 取自认证上下文（不信任请求体）：职责分离需要比对「操作人」与
+	// 「变更申请人」，两者都必须来自可信来源。
+	actorID := c.GetInt("user_id")
+	// 评估资格在 handler 层判定（权限判定留在 handler 层：中间件只把主角色写进
+	// ctx，service 拿不到 m2m 附加角色，注入回调给 service 会静默丢授权）。
+	// 口径对齐 QA-0418 已确认业务规则：评估人须具备变更审批权限且不是创建人。
+	if !h.canAssessChangeRisk(c, tenantID) {
+		common.Fail(c, common.ForbiddenCode, "缺少变更审批权限，无法完成风险评估")
+		return
+	}
 	assessment, err := h.svc.UpdateRisk(c.Request.Context(), &RiskAssessment{
 		ChangeID:           id,
 		TenantID:           tenantID,
@@ -326,7 +336,7 @@ func (h *Handler) UpdateRisk(c *gin.Context) {
 		ContingencyPlan:    req.ContingencyPlan,
 		RiskOwner:          req.RiskOwner,
 		RiskReviewDate:     req.RiskReviewDate,
-	})
+	}, actorID)
 	if err != nil {
 		common.RespondError(c, err, "更新风险评估失败")
 		return
@@ -344,6 +354,26 @@ func (h *Handler) UpdateRisk(c *gin.Context) {
 		CreatedAt:          assessment.CreatedAt,
 		UpdatedAt:          assessment.UpdatedAt,
 	})
+}
+
+// canAssessChangeRisk 判定当前主体是否具备「变更风险评估」资格。
+//
+// 口径来自 QA-0418 已确认业务规则：评估人须具备变更审批权限。
+// 用 GetContextRoles(c) 而不是 c.GetString("role")：后者只有主角色，
+// change:approve 可能来自 m2m 附加角色，按主角色判会让这些用户恒被拒。
+//
+// 探测失败一律退化为「不放行」（fail-closed），而不是把请求打成 500：
+// 这里是一次能力判定，判定不了就说明拿不到授权依据，不能因此放行。
+func (h *Handler) canAssessChangeRisk(c *gin.Context, tenantID int) bool {
+	raw, exists := c.Get("client")
+	if !exists {
+		return false
+	}
+	client, ok := raw.(*ent.Client)
+	if !ok || client == nil {
+		return false
+	}
+	return middleware.AuthorizeResource(c.Request.Context(), client, middleware.GetContextRoles(c), "change", "approve", tenantID)
 }
 
 // GetCMDBImpactSummary handles GET /api/v1/changes/:id/cmdb-impact

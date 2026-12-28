@@ -1,0 +1,10 @@
+kind: Security
+body: 变更风险评估落实职责分离：操作人须具备 change:approve 权限（缺权限返回 403），且不得是变更申请人（changes.created_by），申请人自评为自身变更填写风险等级一律拒绝；拒绝路径不落任何风险评估记录。
+time: 2026-12-28T14:55:06.296505+08:00
+custom:
+    Breaking: "false"
+    Domain: change
+    ID: cl-20261228-7355b086
+    PR: TBD
+    QA: QA-0473
+    Upgrade: ""

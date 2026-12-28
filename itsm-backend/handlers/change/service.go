@@ -914,10 +914,33 @@ func (s *Service) GetRisk(ctx context.Context, changeID int, tenantID int) (*Ris
 	return s.repo.GetRiskAssessment(ctx, changeID, tenantID)
 }
 
-func (s *Service) UpdateRisk(ctx context.Context, ra *RiskAssessment) (*RiskAssessment, error) {
+// UpdateRisk 录入或更新变更风险评估。
+//
+// 职责分离（V16 修复，V15.1 已确认业务规则 3「变更风险评估必须由非申请人完成」）：
+// 变更的申请人是 changes.created_by（创建者，由认证上下文写入，非请求体）。
+// 评估人必须是**非申请人**——自己给自己的变更定风险等级，等于让申请人对自己的
+// 变更做审批前置，风险评估形同虚设。
+//
+// 判定口径：
+//   - actorID <= 0（身份缺失）→ 拒绝，fail-closed；
+//   - actorID == change.CreatedBy（申请人自评）→ 403 拒绝；
+//   - 其余合法用户（含管理员）→ 放行。
+//
+// 为什么不在此加「评估人」字段：change_risk_assessments 表当前没有 assessed_by
+// 列，新增列属于改数据模型（需 SQL 迁移 + Ent Schema 变更）。职责分离的**安全
+// 属性**（申请人不得评估自己的变更）在写入时刻判定即可完整保证，无需持久化
+// 评估人身份。若后续需要「谁评估的」可追溯，再单独立项加列。
+func (s *Service) UpdateRisk(ctx context.Context, ra *RiskAssessment, actorID int) (*RiskAssessment, error) {
 	changeEntity, err := s.repo.Get(ctx, ra.ChangeID, ra.TenantID)
 	if err != nil || changeEntity == nil {
 		return nil, common.NewBusinessError(common.NotFoundCode, "变更不存在或已被删除", "")
+	}
+	// 职责分离：申请人不得为自己的变更做风险评估。
+	if actorID <= 0 {
+		return nil, common.NewBusinessError(common.ForbiddenCode, "无法确认操作人身份，风险评估被拒绝", "")
+	}
+	if actorID == changeEntity.CreatedBy {
+		return nil, common.NewBusinessError(common.ForbiddenCode, "变更申请人不能为自身变更完成风险评估，请由其他授权人员评估", "")
 	}
 	existing, err := s.repo.GetRiskAssessment(ctx, ra.ChangeID, ra.TenantID)
 	if err != nil {
