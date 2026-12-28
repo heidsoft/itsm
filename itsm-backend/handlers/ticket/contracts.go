@@ -32,6 +32,7 @@ type TicketProductionService interface {
 	UpdateTicketTemplate(ctx context.Context, tenantID, templateID int, req interface{}) (interface{}, error)
 	UpdateTicketTemplateStatus(ctx context.Context, tenantID, templateID int, isActive bool) (*dto.TicketTemplate, error)
 	ValidateAssignee(ctx context.Context, assigneeID, tenantID int) error
+	ValidateCategory(ctx context.Context, categoryID, tenantID int) error
 }
 
 type TicketSLAMonitor interface {
