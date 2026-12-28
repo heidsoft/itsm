@@ -1448,7 +1448,7 @@ fix(incident): keep business recovery confirmation retryable)
 
 ## QA-0474 — README 双语事实一致性无守卫，漂移无人报警（P2 文档一致性，V16 · 基准 `origin/main@db9666e99`）
 
-- **状态**：FIXED（PR #475 待合并）。
+- **状态**：**CLOSED_VERIFIED**（2026-12-28，PR #475 已合并 `0105097c4`；主干 `0105097c4` 复验：`bash scripts/docs-gate/run-all.sh` **10/10 PASS**（含新增 C.10）、`bash scripts/static-gates/run-all.sh` 8/8 PASS、守卫自测 39/39 PASS、C.9 分片治理 PASS、逐文件 sha 比对 5/5 逐字一致。真实部署/发布未授权，标 NOT_RUN）。
 - **来源**：V16 §7「在现有 docs-gate 中补充低成本防漂移检查，避免引入新框架」+ V15.1 专项 §8 同源要求。
 - **复现**：四类检查当时全部缺失——README 本地链接仅由 C.3（`check-broken-links.sh`，**advisory only**）覆盖仓库内 markdown 链接；图片引用有效性、技术版本一致性、中英文关键能力一致性均无守卫。V15.1 实测到的真实漂移正是这类：`README.md` 徽章 `Go-1.26.12` 与同文件技术栈表 `Go 1.25.13` 自相矛盾、英文版同错，而 README 的错误没有任何测试会替它报警。
 - **修复**：新增 `scripts/docs-gate/check-readme-consistency.sh`（Gate C.10，hard + fail-closed），四类检查全部对着**代码真相源**校验而非对着 README 自己校验——① 技术版本一致性（`itsm-backend/go.mod` 的 `go` 指令 + `itsm-frontend/package.json` 的依赖版本；README 允许主版本表述如 `React 19` 对应真相源 `19.2.8`，但不得出现真相源之外的版本号）；② 图片引用有效性（README 引用的 `docs/images/**` 必须真实存在）；③ 中英能力表条目数一一对应；④ README 本地链接目标存在（只针对 README 的硬断言）。注册到 `docs-gate/run-all.sh`（C.10，hard），CI 经 `run-all.sh` 统一调度，`scripts/docs-gate/**` 已在 `docs-gate.yml` 的 `paths` 触发列表内，**未新增 CI job / 新框架 / 新依赖**。
