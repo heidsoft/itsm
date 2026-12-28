@@ -105,6 +105,7 @@ jobs:
       ITSM_SR_IDEM_DSN: 'postgres://postgres:postgres@127.0.0.1:5432/itsm_init_test_sr_idem?sslmode=disable'
       ITSM_CI_LINK_TEST_DSN: 'postgres://postgres:postgres@127.0.0.1:5432/itsm_ci_link_test_link?sslmode=disable'
       ITSM_TICKET_WF_SLA_DSN: 'postgres://postgres:postgres@127.0.0.1:5432/itsm_init_test_ticket_wf_sla?sslmode=disable'
+      ITSM_TICKET_PENDING_SLA_DSN: 'postgres://postgres:postgres@127.0.0.1:5432/itsm_init_test_pending_sla?sslmode=disable'
       ITSM_BPMN_SR_IDEM_DSN: 'postgres://postgres:postgres@127.0.0.1:5432/itsm_init_test_bpmn_sr_idem?sslmode=disable'
       ITSM_BPMN_ACTOR_USERNAME_DSN: 'postgres://postgres:postgres@127.0.0.1:5432/itsm_init_test_actor_username?sslmode=disable'
       ITSM_BPMN_TASK_AUTH_DSN: 'postgres://postgres:postgres@127.0.0.1:5432/itsm_init_test_bpmn_task_auth?sslmode=disable'
@@ -162,6 +163,7 @@ jobs:
             itsm_init_test_sr_idem \
             itsm_ci_link_test_link \
             itsm_init_test_ticket_wf_sla \
+            itsm_init_test_pending_sla \
             itsm_init_test_bpmn_sr_idem \
             itsm_init_test_actor_username \
             itsm_init_test_bpmn_task_auth \
@@ -195,6 +197,27 @@ jobs:
           skips=$(grep -c '^--- SKIP:' "$result" || true)
           if [ "$skips" -ne 0 ] || ! grep -q '^--- PASS: TestPostgresStatusRowScope ' "$result"; then
             echo "::error::服务请求行级权限 PostgreSQL 回归未执行或跳过（SKIP=${skips}）"
+            exit 1
+          fi
+
+      - name: Verify pending SLA pause and escalation repricing
+        working-directory: itsm-backend
+        # V16 §5 三条业务规则中的前两条的真实 PostgreSQL 回归：
+        #   规则 1「工单升级从原始起算时间按新优先级重新计算 SLA，并保留已暂停时长」
+        #   规则 2「所有 pending 工单自动暂停 SLA」
+        # 此前这两个用例只跑 SQLite，且未进本守卫的 -run 清单 —— §5 要求的
+        # 「真实 PostgreSQL 验证业务规则」实际未在 CI 生效。
+        # 零 SKIP 哨兵：DSN 未设置或用例被跳过时必须 ::error::，
+        # 否则「守卫存在但没跑」会静默假绿。
+        run: |
+          set -eo pipefail
+          result=$(mktemp)
+          go test ./handlers/ticket/ -count=1 -timeout 10m -v \
+            -run '^TestPostgres(EscalateFromPendingResumesAutoPausedSLA|EscalateFromPendingRepricesWithAccumulatedPause|ManualResumeAllowsOrphanedPendingAutoPause|PendingSLAStatusEndpoint)$' | tee "$result"
+          skips=$(grep -c '^--- SKIP:' "$result" || true)
+          passed=$(grep -c '^--- PASS: TestPostgres' "$result" || true)
+          if [ "$skips" -ne 0 ] || [ "$passed" -ne 4 ]; then
+            echo "::error::工单 pending SLA / 升级重算 PostgreSQL 回归未完整执行（SKIP=${skips} PASS=${passed}，期望 PASS=4）"
             exit 1
           fi
 
