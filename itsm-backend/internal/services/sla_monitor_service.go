@@ -1453,7 +1453,7 @@ func (s *SLAMonitorService) ResumeSLA(ctx context.Context, tenantID int, entityT
 
 	switch entityType {
 	case "ticket":
-		_, err := s.client.Ticket.Query().
+		tkt, err := s.client.Ticket.Query().
 			Where(ticket.IDEQ(entityID), ticket.TenantIDEQ(tenantID), ticket.DeletedAtIsNil()).
 			Only(ctx)
 		if err != nil {
@@ -1472,7 +1472,13 @@ func (s *SLAMonitorService) ResumeSLA(ctx context.Context, tenantID int, entityT
 		if slState.Status != "paused" {
 			return common.NewBusinessError(common.ConflictCode, "工单SLA未处于暂停状态", "")
 		}
-		if slState.PauseReason == PendingAutoPauseReason {
+		if tkt.Status == common.TicketStatusClosed || tkt.Status == common.TicketStatusCancelled {
+			return common.NewBusinessError(common.ConflictCode, "工单已处于终态，无法恢复SLA计时", "")
+		}
+		// QA-0461：只有工单当前确实处于 pending 等待态时才由状态机自动恢复；
+		// 工单已离开等待态（如修复前升级遗留的孤立自动暂停）时允许人工恢复，
+		// 不再用与工单状态相反的「工单处于等待态」文案拒绝。
+		if slState.PauseReason == PendingAutoPauseReason && tkt.Status == common.TicketStatusPending {
 			return common.NewBusinessError(common.ConflictCode, "工单处于等待态，SLA 由状态机自动恢复，无需手动恢复", "")
 		}
 

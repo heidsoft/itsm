@@ -1,0 +1,10 @@
+kind: Fixed
+body: 工单在 pending 等待态中升级后 SLA 不再停表：升级把状态写回 in_progress 时同事务恢复由 pending 触发的自动暂停（不解除人工暂停），并按新优先级从原始起算时间重算截止时间（保留已累计暂停时长）；人工恢复 SLA 仅在工单确实处于 pending 时由状态机接管，工单已离开等待态时允许人工恢复，终态工单明确拒绝且文案如实说明。
+time: 2026-12-28T08:35:27.341511+08:00
+custom:
+    Breaking: "false"
+    Domain: ticket
+    ID: cl-20261228-ac573e26
+    PR: '#466'
+    QA: QA-0461
+    Upgrade: ""
