@@ -25,7 +25,7 @@ docker compose -f docker-compose.dev.yml logs --tail=100 itsm-init itsm-backend
 make dev-stop             # 停止开发容器，保留卷
 ```
 
-如需直接调试源码，使用 `make dev-start-local` 启动数据库、缓存和初始化容器，另行运行 Go 与 Next.js。开发环境与生产环境应使用不同的 Compose 项目名和宿主端口，启停时使用同一项目名与同一配置文件。
+如需直接调试源码，使用 `make dev-start-local` 启动数据库、缓存和初始化容器，成功后运行 `make dev-run-api`。该命令自动读取开发容器的数据库及缓存端口，设置 `ITSM_LOCAL_ONLY=true` 将 API 限制在 127.0.0.1。另开终端[启动 Next.js](../README.md#本机热更新开发)。开发环境与生产环境应使用不同的 Compose 项目名和宿主端口，启停时使用同一项目名与同一配置文件。
 
 ### 1.3 开发环境默认地址
 
@@ -426,7 +426,7 @@ lsof -nP -iTCP:3000 -sTCP:LISTEN
 | 场景 | 命令 |
 |------|------|
 | 首次初始化 | `make dev-start-docker` |
-| 日常启动（本地模式） | `make dev-start-local` |
+| 日常启动（本地模式） | `make dev-start-local && make dev-run-api` |
 | 日常启动（Docker 模式） | `make dev-start-docker` |
 | 快速重启（不构建） | `./scripts/deploy-dev.sh up --docker --no-build` |
 | 停止 | `make dev-stop` |

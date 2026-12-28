@@ -8,6 +8,7 @@
 
 import React, { useState, useEffect, useCallback, useRef } from 'react';
 import { useParams } from 'next/navigation';
+import { ApiRequestError } from '@/lib/api/http-client';
 import { TicketApi, type EscalateTicketRequest, type TicketConfigurationItem, type TicketSLAInfo } from '@/lib/api/ticket-api';
 import { TicketStatus, TicketPriority } from '@/constants/taxonomy';
 import { TicketApprovalApi } from '@/lib/api/ticket-approval-api';
@@ -193,6 +194,12 @@ const renderFormFieldValue = (value: unknown): React.ReactNode => {
 
 const TicketDetail: React.FC<{ id?: string }> = ({ id: propId }) => {
   const params = useParams();
+  const rawId = (propId ?? (params?.ticketId as string)) || '';
+  // 每张工单独立持有弹窗、表单草稿和提交锁，切换深链时一并卸载。
+  return <TicketDetailView key={rawId} rawId={rawId} />;
+};
+
+const TicketDetailView: React.FC<{ rawId: string }> = ({ rawId }) => {
   const { message: antMessage } = App.useApp();
   const { t } = useI18n();
   const { user: currentUser } = useAuthStore();
@@ -265,7 +272,6 @@ const TicketDetail: React.FC<{ id?: string }> = ({ id: propId }) => {
   // 其余端点（status/SLA/CI/cc/escalate/relations/approval）都是 strconv.Atoi 严格
   // 数字解析。因此：详情查询用 rawId（单号/数字均可）；拿到 ticket 后统一用
   // ticket.id（数字）驱动所有下游操作与子组件 props。
-  const rawId = (propId ?? (params?.ticketId as string)) || '';
   const parsedId = parseInt(rawId, 10);
   const isNumericId = Number.isFinite(parsedId) && String(parsedId) === rawId;
   // 仅当路由参数是纯数字时才有可用的数字 ID；单号路由在 ticket 加载前为 undefined。
@@ -317,10 +323,7 @@ const TicketDetail: React.FC<{ id?: string }> = ({ id: propId }) => {
   // 单号路由下 ticket 加载完成后即有值；加载前子组件隐藏或禁用。
   const resolvedTicketId: number | undefined = numericId ?? (ticket as { id?: number } | null)?.id;
 
-  // 深链 /tickets/1 → /tickets/2 复用同一组件实例：ticketKey 变化时旧请求仍在途，
-  // 慢响应会覆盖新工单数据，且 ticket/slaInfo/cis 等 per-id 状态不会自动清空（串页）。
-  // 用 generation 守卫：每次 ticketKey 变化先作废旧序号并重置 per-id 状态，
-  // 各 fetch 仅在当前序号仍匹配时才写回状态。
+  // 卸载后忽略尚未返回的详情请求和流程操作结果。
   const detailSeqRef = useRef(0);
 
   // Get ticket details
@@ -391,26 +394,12 @@ const TicketDetail: React.FC<{ id?: string }> = ({ id: propId }) => {
     }
   }, [resolvedTicketId]);
 
-  // ticketKey 变化（深链切换）：先作废旧请求并清空 per-id 状态，避免串页。
-  // 必须放在下面三个数据 effect 之前——effect 按声明顺序执行，重置先于拉取。
   useEffect(() => {
-    detailSeqRef.current += 1;
-    setTicket(null);
-    setSlaInfo(null);
-    setCis([]);
-    setCisLoading(false);
-    setFormFieldLabels({});
-    setWorkflowState(undefined);
-    setWorkflowActionModal(null);
-    setApprovalModalVisible(false);
-    setError(null);
-  }, [ticketKey]);
-
-  useEffect(() => {
-    if (ticketKey) {
-      fetchTicket();
-    }
-  }, [ticketKey]);
+    if (ticketKey) void fetchTicket();
+    return () => {
+      detailSeqRef.current += 1;
+    };
+  }, [ticketKey, fetchTicket]);
 
   // 每次动作成功后重新拉一次状态机：按钮与流程节点共用后端这一个事实源。
   useEffect(() => {
@@ -561,7 +550,7 @@ const TicketDetail: React.FC<{ id?: string }> = ({ id: propId }) => {
       antMessage.success(t('ticketDetail.escalateSuccess'));
       setEscalateModalVisible(false);
       escalateForm.resetFields();
-      fetchTicket();
+      refreshWorkflowState();
     } catch (error) {
       handleError(error, 'escalateTicket', t('ticketDetail.escalateFailed'));
     } finally {
@@ -587,11 +576,11 @@ const TicketDetail: React.FC<{ id?: string }> = ({ id: propId }) => {
 
   // 工单主链路动作统一走 /tickets/workflow/*：工单状态、流转记录与 BPMN 待办
   // 在同一事务里提交。动作成功后重新取一次状态机，按钮与流程节点始终同源。
-  const refreshWorkflowState = () => {
+  const refreshWorkflowState = useCallback(() => {
     setWorkflowState(undefined);
     fetchTicket();
     setWorkflowActionSeq(v => v + 1);
-  };
+  }, [fetchTicket]);
 
   const handleAcceptTicket = async () => {
     if (!resolvedTicketId || workflowInFlight.current || !canAcceptTicket ||
@@ -605,7 +594,11 @@ const TicketDetail: React.FC<{ id?: string }> = ({ id: propId }) => {
       antMessage.success('接单成功，流程已推进');
       refreshWorkflowState();
     } catch (error) {
+      if (seq !== detailSeqRef.current) return;
       handleError(error, 'acceptTicket', '接单失败');
+      if (error instanceof ApiRequestError && (error.status === 409 || error.code === 4090)) {
+        refreshWorkflowState();
+      }
     } finally {
       workflowInFlight.current = false;
       setWorkflowActionBusy(false);
@@ -648,8 +641,8 @@ const TicketDetail: React.FC<{ id?: string }> = ({ id: propId }) => {
   };
 
   // Handle edit
-  const handleUpdate = () => {
-    if (ticket) {
+  const handleUpdate = useCallback(() => {
+    if (ticket && canUpdateTicket && !isTicketFinal) {
       editForm.setFieldsValue({
         title: ticket.title,
         description: ticket.description,
@@ -658,12 +651,12 @@ const TicketDetail: React.FC<{ id?: string }> = ({ id: propId }) => {
       });
       setEditModalVisible(true);
     }
-  };
+  }, [ticket, canUpdateTicket, isTicketFinal, editForm]);
 
   // Handle edit submit
   const handleEditSubmit = async (values: TicketEditFormValues) => {
     // 双击守卫：必须在任何 await 之前同步置位，否则两次点击都能越过 ref。
-    if (editInFlightRef.current) return;
+    if (!canUpdateTicket || isTicketFinal || editInFlightRef.current) return;
     editInFlightRef.current = true;
     setEditing(true);
     try {
@@ -686,7 +679,7 @@ const TicketDetail: React.FC<{ id?: string }> = ({ id: propId }) => {
       await TicketApi.updateTicket(resolvedTicketId!, updatePayload);
       antMessage.success(t('ticketDetail.editSuccess'));
       setEditModalVisible(false);
-      fetchTicket();
+      refreshWorkflowState();
     } catch (error) {
       handleError(error, 'updateTicket', t('ticketDetail.editFailed'));
     } finally {
@@ -732,22 +725,16 @@ const TicketDetail: React.FC<{ id?: string }> = ({ id: propId }) => {
       if (!event.altKey) return;
       if (event.key.toLowerCase() === 'r') {
         event.preventDefault();
-        fetchTicket();
-      } else if (event.key.toLowerCase() === 'e' && ticket && !isTicketFinal) {
+        refreshWorkflowState();
+      } else if (event.key.toLowerCase() === 'e' && canUpdateTicket && ticket && !isTicketFinal) {
         event.preventDefault();
-        editForm.setFieldsValue({
-          title: ticket.title,
-          description: ticket.description,
-          priority: ticket.priority,
-          status: ticket.status,
-        });
-        setEditModalVisible(true);
+        handleUpdate();
       }
     };
 
     window.addEventListener('keydown', handleShortcut);
     return () => window.removeEventListener('keydown', handleShortcut);
-  }, [editForm, fetchTicket, isTicketFinal, ticket]);
+  }, [canUpdateTicket, handleUpdate, isTicketFinal, refreshWorkflowState, ticket]);
 
   if (loading) {
     return (

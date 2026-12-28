@@ -7,6 +7,7 @@
 import React from 'react';
 import { render, screen, waitFor, fireEvent } from '@testing-library/react';
 import { App } from 'antd';
+import { ApiRequestError } from '@/lib/api/http-client';
 import TicketDetail from '../TicketDetail';
 
 const mockSubmitApproval = jest.fn();
@@ -132,13 +133,14 @@ async function renderDetail(actions: string[], permissions = ALL_PERMISSIONS) {
   mockAcceptTicket.mockResolvedValue({ message: 'ok' });
   mockResolveTicketWorkflow.mockResolvedValue({ message: 'ok' });
   mockCloseTicketWorkflow.mockResolvedValue({ message: 'ok' });
-  render(
+  const view = render(
     <App>
       <TicketDetail />
     </App>
   );
   await screen.findByText('TKT-202609-000017');
   await waitFor(() => expect(mockTryGetWorkflowState).toHaveBeenCalledWith(17));
+  return view;
 }
 
 describe('TicketDetail 流程动作门控', () => {
@@ -219,6 +221,42 @@ describe('TicketDetail 流程动作门控', () => {
     await waitFor(() => expect(mockTryGetWorkflowState).toHaveBeenCalledTimes(2));
     expect(mockSubmitApproval).toHaveBeenCalledTimes(1);
     expect(screen.queryByText('ticketDetail.approve')).toBeNull();
+  });
+
+  it('只读用户不能通过 Alt+E 打开编辑框', async () => {
+    await renderDetail([], ['ticket:read']);
+    fireEvent.keyDown(document.body, { altKey: true, key: 'e' });
+    expect(screen.queryByText('ticketDetail.editTitle')).not.toBeInTheDocument();
+  });
+
+  it('切换到另一张工单时丢弃旧弹窗及草稿', async () => {
+    const view = await renderDetail([]);
+    fireEvent.keyDown(document.body, { altKey: true, key: 'e' });
+    await screen.findByText('ticketDetail.editTitle');
+    fireEvent.change(screen.getByDisplayValue('打印机无法联网'), { target: { value: '仅适用于旧工单' } });
+    mockGetTicket.mockResolvedValueOnce({
+      id: 18, ticketNumber: 'TKT-202609-000018', title: '新工单', status: 'new', priority: 'medium',
+    });
+    view.rerender(<App><TicketDetail id="18" /></App>);
+    await screen.findByText('TKT-202609-000018');
+    expect(screen.queryByText('ticketDetail.editTitle')).not.toBeInTheDocument();
+    expect(screen.queryByDisplayValue('仅适用于旧工单')).toBeNull();
+  });
+
+  it.each(['Alt+R', '接单冲突'])('%s 后同步刷新详情与可用动作，不重复接单', async trigger => {
+    await renderDetail(['accept']);
+    mockTryGetWorkflowState.mockResolvedValueOnce({ ticketId: 17, availableActions: ['resolve'] });
+    if (trigger === 'Alt+R') {
+      fireEvent.keyDown(document.body, { altKey: true, key: 'r' });
+    } else {
+      mockAcceptTicket.mockRejectedValueOnce(new ApiRequestError('版本冲突', 200, 4090));
+      fireEvent.click(screen.getByRole('button', { name: /接\s*单/ }));
+    }
+    await waitFor(() => expect(mockTryGetWorkflowState).toHaveBeenCalledTimes(2));
+    expect(await screen.findByRole('button', { name: /解\s*决/ })).toBeInTheDocument();
+    expect(screen.queryByRole('button', { name: /接\s*单/ })).toBeNull();
+    expect(mockGetTicket).toHaveBeenCalledTimes(2);
+    expect(mockAcceptTicket).toHaveBeenCalledTimes(trigger === 'Alt+R' ? 0 : 1);
   });
 
   it('点接单调用 /tickets/workflow/accept 并重新拉取状态机', async () => {

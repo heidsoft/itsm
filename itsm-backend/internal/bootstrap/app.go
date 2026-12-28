@@ -1994,7 +1994,7 @@ func (app *Application) Run() {
 	}
 
 	server := &http.Server{
-		Addr:              fmt.Sprintf(":%d", app.Cfg.Server.Port),
+		Addr:              apiListenAddress(app.Cfg.Server.Port),
 		Handler:           app.Router,
 		ReadHeaderTimeout: 10 * time.Second,
 	}

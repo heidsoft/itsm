@@ -1,0 +1,10 @@
+kind: Fixed
+body: 工单详情切换时清除旧弹窗和草稿，限制只读用户的编辑快捷键，刷新、接单冲突、升级或编辑成功后同步更新可用流程操作。
+time: 2026-12-28T08:17:54.626182+08:00
+custom:
+    Breaking: "false"
+    Domain: ticket
+    ID: cl-20261228-7e4f96ac
+    PR: TBD
+    QA: N/A
+    Upgrade: ""
