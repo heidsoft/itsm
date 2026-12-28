@@ -1427,10 +1427,21 @@ fix(incident): keep business recovery confirmation retryable)
 
 ## QA-0473 — 变更风险评估无职责分离，申请人可自评（P0 安全，V16 · 基准 `origin/main@db9666e99`）
 
-- **状态**：FIXED（PR #473 待合并）。
+- **状态**：FIXED（PR #473 已合并 `7f68c884c`；未部署）。
 - **来源**：V16 §5 三条业务规则回归第 3 条「变更风险评估必须由非申请人完成」。
 - **复现**：全仓检索确认此前**无任何实现**——`handlers/change/handler.go` 的 `UpdateRisk` 不取任何操作人身份（无 `c.GetInt("user_id")`）；`handlers/change/service.go` 的 `UpdateRisk` 不比对操作人与变更申请人；`change_risk_assessments` 表无 `assessed_by` 列（该表无 Ent schema，走独立 raw SQL 仓储）；全仓无职责分离谓词。后果：变更申请人可以给自己的变更填一个 `low`，让后续审批门禁失去意义——风险评估沦为申请人自证。
 - **业务规则依据**：台账 QA-0418 已确认「评估人须为同租户活跃用户，具有变更审批权限且不是创建人」。变更申请人即 `changes.created_by`（由认证上下文写入，非请求体）。
 - **修复**：两道闸，权限判定留在 handler 层（中间件只把主角色写进 ctx，service 拿不到 m2m 附加角色，注入回调给 service 会静默丢授权）——① handler 层 `canAssessChangeRisk`：操作人须具备 `change:approve` 权限，用 `GetContextRoles(c)` 而非主角色（`change:approve` 可能来自 m2m 附加角色），探测失败退化为不放行（fail-closed）且不把请求打成 500；② service 层 `UpdateRisk`：`actorID` 取自认证上下文，与 `changes.created_by` 比对，申请人自评拒绝，`actorID<=0`（身份缺失）同样拒绝。
 - **未改数据模型**：`change_risk_assessments` 表保持不变。职责分离的安全属性在写入时刻判定即可完整保证，无需持久化评估人身份；若后续需要「谁评估的」可追溯，再单独立项加列。
 - **验收证据**：真实 SQLite + 真实 `sql.DB` 装配（`change_risk_assessments` 手工建表）——申请人自评 403 + 零落库、他人评估 200 + 落库、缺权限 403 + 零落库；**反向验证双向精确命中**（中和权限闸 → 仅缺权限用例红；中和职责分离闸 → 仅自评用例红），两次恢复后逐字节还原；回归 `handlers/change` 整包 / `router` / `internal/layering` 全绿。
+
+## QA-0472 — 服务请求状态写路径复用读面可见性，合法受理被 404（P0 业务可用性，V16 · 基准 `origin/main@db9666e99`）
+
+- **状态**：FIXED（PR #474 待合并）。
+- **来源**：V16 §3「收敛在途 PR」（#467 `TestScenario10_ServiceCatalogFullLoop` 失败）+ §4「服务目录与服务请求专项」。
+- **复现**：#467 把 `handlers/service_request/service.go` 的 `UpdateStatus` 取数从 `repo.GetWithApprovals` 换成 `GetForActor`，复用了**读面**行级可见性 `canReadServiceRequest`（发起人 / 经办人 / 审批链上的人）。请求未分派时 `processor_id` 为空、发起人不是运维、审批链里也没有他，合法受理被 404 掉。真实 SQLite + enttest 复现：`TestScenario10_ServiceCatalogFullLoop/operator_transitions_to_provisioning` → `[NOT_FOUND] Service Request not found`，delivered 子例同样 404；`main@db9666e99` 上同一用例 **PASS**，确认为 #467 引入的真实退化而非夹具过时。
+- **根因**：读面与写面的资格口径不同。读面判「这条申请是否属于我」，写面合法主体是服务台运维角色（agent / technician / admin），业务语义上就是「所有待履约申请的受理人」。另有自锁：`processor_id` 只在进入 `provisioning` 时写入（`repository UpdateStatus` 的 `SetProcessorID(actorID)`），受理动作要求「事先可见」就意味着必须先被分派才能受理，而分派只能由受理动作完成。
+- **修复**：新增 `canOperateServiceRequest` 把写面资格与读面可见性分开——管理角色（admin / super_admin）可推进全租户申请；运维角色可受理**尚未归属他人**的申请（受理即建立归属）；已被他人受理的申请**不可抢单**（403）；其余角色不可推进履约状态（403）。刻意用 `isServiceRequestOperator` 而非 `datascope.IsDataScopeAllRole` 判角色资格：后者是**数据视野**口径（含 manager / sysadmin / audit_admin），混用会让 manager 拿到推进履约状态的权限——「看得见」不等于「能推进」。本次修复同时消除了该越权（原 #467 的读面口径意外掩盖了它）。
+- **保持不变**：读面仍按 `canReadServiceRequest` 收窄；取消仍限申请人本人或管理员；跨租户仍 404（租户谓词在仓储层强制）；版本 CAS、履约证据校验、幂等语义不变；拒绝路径零写入（状态、经办人、版本、审批版本均不变）。
+- **验收证据**：SQLite 10 例 PASS；**真实 PostgreSQL 10 例 PASS、零 SKIP**（`ITSM_SR_IDEM_DSN`，本地 PG16 隔离库 `itsm_init_test_v16_sr_scope`）；反向验证两次精确命中（中和归属边界 → 抢单用例红；恢复读面口径 → 合法受理与 scenario10 同时红），两次恢复后逐字节还原；回归 `handlers/service_request` 整包 / `tests/scenarios` / `router` / `internal/layering` 全绿。
+- **交付处置**：#467 已关闭并注明被 #474 覆盖；同时修正 #467 基于旧基线 `7eb29080f` 的回退风险（落后 main 6 提交、合并会回退 #462/#466/#468/#469/#470/#471，3580 行删除），#474 净差异零删除行。

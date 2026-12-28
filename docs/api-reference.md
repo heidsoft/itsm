@@ -1390,7 +1390,7 @@ Authorization: Bearer <accessToken>
 | `security_approved` | `provisioning` | 开始办理 |
 | `provisioning` | `delivered` | 确认已实际交付，进入终态 |
 
-`PUT /service-requests/{id}/status` 用请求体 `{"status":"provisioning"}` 或 `{"status":"delivered"}` 提交。接口校验写权限、操作人及合法迁移。越级交付返回 HTTP 409，重复提交当前状态不会重写办理时间或重复推进流程。确认前应核对服务请求编号及交付结果。
+`PUT /service-requests/{id}/status` 用请求体 `{"status":"provisioning"}` 或 `{"status":"delivered"}` 提交。通过路由写权限校验后，跨租户申请返回 HTTP 404（4004）。写路径的行级资格按**可操作资格**判定，与读面的**可见范围**分开：管理角色（管理员/超级管理员）可推进全租户申请；服务台与技术人员可受理**尚未归属他人**的申请（受理动作本身即建立经办人身份），已被他人受理的申请不可抢单，返回 HTTP 403（2003）；其余角色一律不可推进履约状态。取消限申请人本人或管理员。越级交付返回 HTTP 409，重复提交当前状态不会重写办理时间或重复推进流程。拒绝路径不产生任何写入（状态、经办人、版本、审批版本均不变）。确认前应核对服务请求编号及交付结果。
 
 取消请求（QA-0458）提交 `{"status":"cancelled","comment":"..."}`：`comment` 可选且不超过 500 个字符，超长返回 HTTP 400 / code 1001 且不改变请求状态。非空原因会保留原有表单字段并持久化到 `formData.cancelReason`，取消响应与后续 `GET /service-requests/{id}` 均返回该值。
 
