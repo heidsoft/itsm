@@ -64,41 +64,59 @@ func checkStatusRowScope(t *testing.T, client *ent.Client) {
 		expectProcessorAfterSuccess bool
 	}{
 		// 合法受理：未归属的申请，服务台运维可以受理（受理即建立归属）。
-		{name: "agent accepts unassigned request", tenant: 1, actor: 13, processor: 0, role: "agent",
+		{
+			name: "agent accepts unassigned request", tenant: 1, actor: 13, processor: 0, role: "agent",
 			current: SRStatusSecurityApproved, next: SRStatusProvisioning,
-			httpCode: http.StatusOK, code: common.SuccessCode, expectProcessorAfterSuccess: true},
+			httpCode: http.StatusOK, code: common.SuccessCode, expectProcessorAfterSuccess: true,
+		},
 		// 合法交付：经办人本人交付自己的申请。
-		{name: "processor delivers own request", tenant: 1, actor: 12, processor: 12, role: "technician",
+		{
+			name: "processor delivers own request", tenant: 1, actor: 12, processor: 12, role: "technician",
 			current: SRStatusProvisioning, next: SRStatusDelivered,
-			httpCode: http.StatusOK, code: common.SuccessCode, expectProcessorAfterSuccess: true},
+			httpCode: http.StatusOK, code: common.SuccessCode, expectProcessorAfterSuccess: true,
+		},
 		// 管理角色可推进未归属申请。
-		{name: "admin accepts unassigned request", tenant: 1, actor: 16, processor: 0, role: "admin",
+		{
+			name: "admin accepts unassigned request", tenant: 1, actor: 16, processor: 0, role: "admin",
 			current: SRStatusSecurityApproved, next: SRStatusProvisioning,
-			httpCode: http.StatusOK, code: common.SuccessCode, expectProcessorAfterSuccess: true},
+			httpCode: http.StatusOK, code: common.SuccessCode, expectProcessorAfterSuccess: true,
+		},
 		// 归属边界：已被他人受理的申请，不许抢单 → 403 且零写入。
-		{name: "agent cannot steal request owned by another", tenant: 1, actor: 13, processor: 12, role: "agent",
+		{
+			name: "agent cannot steal request owned by another", tenant: 1, actor: 13, processor: 12, role: "agent",
 			current: SRStatusProvisioning, next: SRStatusDelivered,
-			httpCode: http.StatusForbidden, code: common.ForbiddenCode},
+			httpCode: http.StatusForbidden, code: common.ForbiddenCode,
+		},
 		// 状态机优先级：security_approved → delivered 是非法迁移，
 		// 状态机在归属判定之前拒绝（409），不得跳过状态机硬推进。
-		{name: "illegal transition is rejected before ownership check", tenant: 1, actor: 13, processor: 12, role: "agent",
+		{
+			name: "illegal transition is rejected before ownership check", tenant: 1, actor: 13, processor: 12, role: "agent",
 			current: SRStatusSecurityApproved, next: SRStatusDelivered,
-			httpCode: http.StatusConflict, code: common.ConflictCode},
+			httpCode: http.StatusConflict, code: common.ConflictCode,
+		},
 		// 非运维角色一律不可推进履约状态 → 403 且零写入。
-		{name: "end_user cannot provision", tenant: 1, actor: 11, processor: 12, role: "end_user",
+		{
+			name: "end_user cannot provision", tenant: 1, actor: 11, processor: 12, role: "end_user",
 			current: SRStatusSecurityApproved, next: SRStatusProvisioning,
-			httpCode: http.StatusForbidden, code: common.ForbiddenCode},
-		{name: "manager cannot provision", tenant: 1, actor: 15, processor: 12, role: "manager",
+			httpCode: http.StatusForbidden, code: common.ForbiddenCode,
+		},
+		{
+			name: "manager cannot provision", tenant: 1, actor: 15, processor: 12, role: "manager",
 			current: SRStatusSecurityApproved, next: SRStatusProvisioning,
-			httpCode: http.StatusForbidden, code: common.ForbiddenCode},
+			httpCode: http.StatusForbidden, code: common.ForbiddenCode,
+		},
 		// 跨租户一律 404（租户谓词在仓储层强制），即使角色是管理员。
-		{name: "cross tenant admin is 404", tenant: 2, actor: 12, processor: 12, role: "admin",
+		{
+			name: "cross tenant admin is 404", tenant: 2, actor: 12, processor: 12, role: "admin",
 			current: SRStatusSecurityApproved, next: SRStatusProvisioning,
-			httpCode: http.StatusNotFound, code: common.NotFoundCode},
+			httpCode: http.StatusNotFound, code: common.NotFoundCode,
+		},
 		// 取消仍限申请人本人或管理员：他人取消 → 403 且零写入。
-		{name: "agent cannot cancel request of another", tenant: 1, actor: 13, processor: 12, role: "agent",
+		{
+			name: "agent cannot cancel request of another", tenant: 1, actor: 13, processor: 12, role: "agent",
 			current: SRStatusSecurityApproved, next: SRStatusCancelled,
-			httpCode: http.StatusForbidden, code: common.ForbiddenCode},
+			httpCode: http.StatusForbidden, code: common.ForbiddenCode,
+		},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			create := client.ServiceRequest.Create().SetTenantID(1).SetCatalogID(1).SetRequesterID(11).
