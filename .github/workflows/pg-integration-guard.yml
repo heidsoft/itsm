@@ -186,6 +186,18 @@ jobs:
           go test ./internal/initialization/ -count=1 -timeout 10m -v \
             -run 'TestInitializationTestDatabaseGuard|TestPostgresSQLStore|TestPostgresEngine'
 
+      - name: Verify service request status row scope
+        working-directory: itsm-backend
+        run: |
+          set -eo pipefail
+          result=$(mktemp)
+          go test ./handlers/service_request/ -count=1 -timeout 10m -v -run '^TestPostgresStatusRowScope$' | tee "$result"
+          skips=$(grep -c '^--- SKIP:' "$result" || true)
+          if [ "$skips" -ne 0 ] || ! grep -q '^--- PASS: TestPostgresStatusRowScope ' "$result"; then
+            echo "::error::服务请求行级权限 PostgreSQL 回归未执行或跳过（SKIP=${skips}）"
+            exit 1
+          fi
+
       - name: Run tenant isolation and idempotency guards
         working-directory: itsm-backend
         # 租户维度的唯一键、幂等键、连接池自锁、SLA 绑定：这些守卫验证的是
