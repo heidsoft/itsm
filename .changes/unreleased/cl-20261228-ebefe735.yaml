@@ -1,0 +1,10 @@
+kind: Docs
+body: 新增 README 双语事实一致性守卫（docs-gate C.10，hard 且 fail-closed）：校验 README 声明的 Go / Next.js / React / TypeScript / Ant Design 版本与 go.mod、package.json 一致、README 引用的图片真实存在、中英文能力表条目数一一对应、README 本地链接目标存在；配套 6 例守卫自测覆盖三类漂移注入与真相源缺失场景。
+time: 2026-12-28T15:19:38.313809+08:00
+custom:
+    Breaking: "false"
+    Domain: docs
+    ID: cl-20261228-ebefe735
+    PR: TBD
+    QA: QA-0474
+    Upgrade: ""
