@@ -194,6 +194,53 @@ func TestWorkerCancelsCommonAppErrorNotFoundImmediately(t *testing.T) {
 	require.Equal(t, StatusPending, stored2.Status, "瞬时错误应继续重试（pending）")
 }
 
+// TestWorkerTerminatesDeterministicRejectionOnFirstAttempt 配置/归属类拒绝（common.TerminalError）
+// 重试只会得到同一结果，且副作用会随退避叠加，worker 必须首次即 dead_letter 并保留拒绝原因。
+// 对照腿：同样文案不带标记 ⇒ 仍按瞬时错误 pending 重试，证明终态由标记本身决定而非错误文本。
+func TestWorkerTerminatesDeterministicRejectionOnFirstAttempt(t *testing.T) {
+	client := newCommandTestClient(t)
+	ctx := context.Background()
+
+	registry := NewRegistry()
+	calls := 0
+	require.NoError(t, registry.Register("automation.reject", func(context.Context, *ent.OperationalCommand) error {
+		calls++
+		return common.NewTerminalError(errors.New("分类 9 不存在或不属于租户 3"))
+	}))
+	cmd, err := Enqueue(ctx, client, EnqueueRequest{
+		TenantID: 3, CommandType: "automation.reject",
+		AggregateType: "ticket", AggregateID: 91, IdempotencyKey: "ticket:91:reject", MaxAttempts: 8,
+	})
+	require.NoError(t, err)
+	worker := NewWorker(client, registry, zap.NewNop().Sugar(), "worker-a")
+	processed, err := worker.RunOnce(ctx)
+	require.NoError(t, err)
+	require.True(t, processed)
+
+	stored, err := client.OperationalCommand.Get(ctx, cmd.ID)
+	require.NoError(t, err)
+	require.Equal(t, StatusDeadLetter, stored.Status, "确定性拒绝应首次即落终态")
+	require.Equal(t, 1, stored.Attempt, "不得消耗退避阶梯")
+	require.Contains(t, stored.LastError, "不属于租户", "终态必须保留可排障的拒绝原因")
+	require.Equal(t, 1, calls, "只执行一次")
+
+	registry2 := NewRegistry()
+	require.NoError(t, registry2.Register("plain.reject", func(context.Context, *ent.OperationalCommand) error {
+		return errors.New("分类 9 不存在或不属于租户 3")
+	}))
+	cmd2, err := Enqueue(ctx, client, EnqueueRequest{
+		TenantID: 3, CommandType: "plain.reject",
+		AggregateType: "ticket", AggregateID: 92, IdempotencyKey: "ticket:92:plain", MaxAttempts: 8,
+	})
+	require.NoError(t, err)
+	worker2 := NewWorker(client, registry2, zap.NewNop().Sugar(), "worker-b")
+	_, err = worker2.RunOnce(ctx)
+	require.NoError(t, err)
+	stored2, err := client.OperationalCommand.Get(ctx, cmd2.ID)
+	require.NoError(t, err)
+	require.Equal(t, StatusPending, stored2.Status, "无标记时仍按瞬时错误重试 ⇒ 终态由 TerminalError 决定")
+}
+
 func TestEnqueueTxIdempotentTreatsDuplicateKeyAsSkipped(t *testing.T) {
 	client := newCommandTestClient(t)
 	ctx := context.Background()

@@ -6,6 +6,7 @@ import (
 	"testing"
 	"time"
 
+	"itsm-backend/common"
 	"itsm-backend/dto"
 
 	"itsm-backend/ent"
@@ -460,6 +461,8 @@ func TestAutomationSetCategoryRejectsInvalidTarget(t *testing.T) {
 		tk := mkTicket(t, "TKT-AUTO-CAT-CROSS")
 		err := svc.ExecuteRulesForTicket(ctx, tk.ID, tnA.ID)
 		require.Error(t, err, "跨租分类必须显式失败，不得静默成功")
+		require.True(t, common.IsTerminalError(err),
+			"跨租分类是确定性拒绝：不标记则 worker 会按瞬时错误烧满退避，并把 escalate 副作用叠到 urgent")
 		fresh := client.Ticket.GetX(ctx, tk.ID)
 		assert.Equal(t, catA.ID, fresh.CategoryID, "跨租分类不得写入工单")
 		reloaded := client.TicketAutomationRule.GetX(ctx, rule.ID)
@@ -472,6 +475,7 @@ func TestAutomationSetCategoryRejectsInvalidTarget(t *testing.T) {
 		tk := mkTicket(t, "TKT-AUTO-CAT-DANGLING")
 		err := svc.ExecuteRulesForTicket(ctx, tk.ID, tnA.ID)
 		require.Error(t, err, "悬空分类主键必须显式失败")
+		require.True(t, common.IsTerminalError(err), "悬空分类属配置性拒绝，必须标记为不可重试")
 		fresh := client.Ticket.GetX(ctx, tk.ID)
 		assert.Equal(t, catA.ID, fresh.CategoryID, "悬空分类不得写入工单")
 		reloaded := client.TicketAutomationRule.GetX(ctx, rule.ID)
@@ -485,6 +489,7 @@ func TestAutomationSetCategoryRejectsInvalidTarget(t *testing.T) {
 		tk := mkTicket(t, "TKT-AUTO-CAT-MALFORMED")
 		err := svc.ExecuteRulesForTicket(ctx, tk.ID, tnA.ID)
 		require.Error(t, err, "非法动作值必须显式失败")
+		require.True(t, common.IsTerminalError(err), "非法动作值属配置性拒绝，必须标记为不可重试")
 		fresh := client.Ticket.GetX(ctx, tk.ID)
 		assert.Equal(t, catA.ID, fresh.CategoryID)
 	})
@@ -507,6 +512,7 @@ func TestAutomationSetCategoryRejectsInvalidTarget(t *testing.T) {
 		tk := mkTicket(t, "TKT-AUTO-CAT-ISOLATED")
 		err := svc.ExecuteRulesForTicket(ctx, tk.ID, tnA.ID)
 		require.Error(t, err, "失败规则必须上抛错误")
+		require.True(t, common.IsTerminalError(err), "跨租分类拒绝必须标记为不可重试")
 		fresh := client.Ticket.GetX(ctx, tk.ID)
 		assert.Equal(t, catA.ID, fresh.CategoryID, "跨租分类不得写入")
 		assert.Equal(t, "high", fresh.Priority, "其它合法规则仍应执行")

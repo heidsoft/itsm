@@ -464,7 +464,7 @@ func (s *TicketAutomationRuleService) executeActions(
 					"errorClass", "invalid_category",
 					"rule_id", rule.ID, "ticket_id", ticketEntity.ID,
 					"category_id", action["category_id"])
-				actionErrs = append(actionErrs, fmt.Errorf("set_category 动作缺少合法 category_id"))
+				actionErrs = append(actionErrs, common.NewTerminalError(fmt.Errorf("set_category 动作缺少合法 category_id")))
 				continue
 			}
 			exists, err := s.client.TicketCategory.Query().
@@ -482,7 +482,7 @@ func (s *TicketAutomationRuleService) executeActions(
 					"errorClass", "invalid_category",
 					"rule_id", rule.ID, "ticket_id", ticketEntity.ID,
 					"category_id", categoryID, "tenant_id", ticketEntity.TenantID)
-				actionErrs = append(actionErrs, fmt.Errorf("分类 %d 不存在或不属于租户 %d", categoryID, ticketEntity.TenantID))
+				actionErrs = append(actionErrs, common.NewTerminalError(fmt.Errorf("分类 %d 不存在或不属于租户 %d", categoryID, ticketEntity.TenantID)))
 				continue
 			}
 			affected, err := s.client.Ticket.Update().

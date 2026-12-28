@@ -1,0 +1,10 @@
+kind: Fixed
+body: 工单自动化规则遇到分类配置错误时不再反复重试：确定性拒绝（分类不存在或不属于本租户）首次执行即进入死信并保留失败原因，工单优先级不再因重试被连续抬升。
+time: 2026-12-28T14:21:52.667829+08:00
+custom:
+    Breaking: "false"
+    Domain: ticket
+    ID: cl-20261228-f89ce8bf
+    PR: TBD
+    QA: N/A
+    Upgrade: ""
