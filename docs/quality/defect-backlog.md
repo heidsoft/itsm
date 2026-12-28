@@ -1473,7 +1473,8 @@ fix(incident): keep business recovery confirmation retryable)
   1. **仓储层**：`ListFilters` 增 `OnlyUnclaimed`；`DataScope` 支持 `DataScopeOwnedOrAssignedOrUnclaimed`（放开本租户 `processor_id IS NULL`）；新增 `CatalogID` / `ServiceType` / `CreatedFrom` / `CreatedTo` 过滤维度（均在 SQL 层完成，`ServiceType` 经 `service_catalogs` 两段式查询，不做查全量后内存过滤）。
   2. **Handler 层**：`canProvisionServiceRequest` 用 `service_request:provision` 权限码 + `middleware.AuthorizeResource` + `GetContextRoles`（**全部生效角色**，中间件只把主角色写进 ctx，按主角色反推会静默漏掉 m2m 附加角色）判定受理资格；探测不可读时 fail-closed 退回最窄档。
   3. **队列读法仅在显式请求时生效**：`unclaimed=true` 或 `scope=queue` 才放宽到含未受理单的档位；**默认列表维持 `OwnedOrAssigned`**，与统计/搜索口径严格一致（工单域 2026-10-20 生产实测教训：坐席默认列表被塞进未分配单后会与 `GetStats` 读数对不上）。
-  4. **前端**：新增 `ServiceDeskQueue` 组件与 `/service-requests` 页面的「服务台队列」页签（待受理 / 我的履约任务 / 已完成三个视图 + 服务类型/状态/申请时间/关键词过滤 + 分页 + 空/加载/错误态），仅对持有 `service_request:provision` 的坐席开放；申请人列只显示姓名，不展示邮箱/电话。
+  4. **前端**：由并行 PR #482 交付（在既有 `ServiceRequestList.tsx` 内按 `service_request:provision` 权限码门控新增三个视图：待受理队列 / 履约队列 / 已交付，含行内受理与交付入口）。本 PR 只交付后端腿——两侧参数契约（`scope`/`unclaimed`/`status`/`keyword`/`catalogId`/`serviceType`/`createdFrom`/`createdTo`）完全一致，可直接对接；前端不重复实现同一功能。
 - **边界保持**：跨租户仍 404（租户谓词在仓储层强制）；普通用户看不到他人未受理单据；管理角色传 `unclaimed=true` 同样只返回无人受理的单子；拒绝路径零写入。
 - **验收证据**：SQLite 9/9 PASS；**真实 PostgreSQL 9/9 PASS、零 SKIP**（本地 PG16 隔离库 `itsm_init_test_v17_sr_queue`，同库连跑三轮均 PASS）；**反向验证双向精确命中**：中和队列放宽 → 5 例变红（越权用例与默认列表用例仍绿）；中和 `OnlyUnclaimed` 过滤 → 仅管理角色用例变红；恢复后逐字节还原；回归 `handlers/service_request` 整包 + `router`（含 SR 列表路由契约 16/16，**默认列表口径未被破坏**）+ `tests/scenarios` + `internal/layering` + `handlers/ticket` 全绿。
+- **协作**：与并行 PR #482（`fix/v17-sr-frontend-queue`，前端腿，已在真实浏览器验证权限门控）互补而非重复——本 PR 收敛为纯后端（移除本轮自建的前端组件与 API 方法），避免同一功能两套 UI 并存。
 - **顺带修复**：镜像缺少 OCI revision 标签，导致「镜像版本 ↔ 源码 SHA」无法机器核实（`docker inspect` 的 `Config.Labels` 为 null）。两个 Dockerfile 增补标准 OCI annotation（`org.opencontainers.image.revision` 等），使生产验收的「镜像 OCI revision 与源码 SHA 一致」可执行。

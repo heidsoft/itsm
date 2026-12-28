@@ -1,5 +1,5 @@
 kind: Fixed
-body: 新增服务台待受理队列：持有 service_request:provision 权限的角色在显式请求队列（unclaimed=true 或 scope=queue）时可见本租户内无人受理的服务请求，默认列表口径保持不变以与统计读数一致；列表新增按服务目录项、服务类型、申请时间区间过滤；服务请求页面提供待受理、我的履约任务、已完成三个视图，含分页、搜索与空/加载/错误态。
+body: 服务台待受理队列读面：持有 service_request:provision 权限的角色在显式请求队列（unclaimed=true 或 scope=queue）时可见本租户内无人受理的服务请求，默认列表口径保持不变以与统计读数一致；服务请求列表新增按服务目录项、服务类型、申请时间区间过滤。
 time: 2026-12-28T23:13:24.293634+08:00
 custom:
     Breaking: "false"
