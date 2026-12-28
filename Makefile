@@ -1,5 +1,5 @@
 # ITSM Makefile - 构建和部署自动化
-.PHONY: help build build-backend build-frontend build-images build-parallel build-no-cache deploy deploy-backend deploy-frontend prod-init prod-deploy prod-health prod-status test test-backend test-frontend test-scripts test-unit test-e2e lint lint-backend lint-frontend type-check check-contracts docs-gate check-handlers-hygiene fresh-install-gate scope-creep product-drift verify-scripts fmt-backend repo-go-gate repo-go-gate-quick entgen entgen-check entgen-verify ci-parity ci-parity-strict health dev-health dev-start-docker dev-start-local dev-stop dev-stop-docker dev-stop-local dev-clean dev-reset dev-rebuild dev-backend-local dev-frontend-only dev-seed-demo swagger-gen clean clean-all logs restart status version
+.PHONY: help build build-backend build-frontend build-images build-parallel build-no-cache deploy deploy-backend deploy-frontend prod-init prod-deploy prod-health prod-status test test-backend test-frontend test-scripts test-unit test-e2e lint lint-backend lint-frontend type-check check-contracts docs-gate check-handlers-hygiene fresh-install-gate scope-creep product-drift verify-scripts fmt-backend repo-go-gate repo-go-gate-quick entgen entgen-check entgen-verify ci-parity ci-parity-strict health dev-health dev-start-docker dev-start-local dev-stop dev-stop-docker dev-stop-local dev-clean dev-reset dev-rebuild dev-backend-local dev-run-api dev-frontend-only dev-seed-demo swagger-gen clean clean-all logs restart status version
 
 # 默认版本
 VERSION ?= $(shell git describe --tags --always --dirty 2>/dev/null || echo "latest")
@@ -231,14 +231,26 @@ dev-rebuild: ## 重建开发环境镜像（启用BuildKit缓存）
 	@docker compose -f docker-compose.dev.yml up -d itsm-backend itsm-frontend
 	@echo "$(GREEN)重建完成$(NC)"
 
-dev-backend-local: ## 本地直接运行后端（编译产物），仅容器提供DB/Redis
-	@echo "$(BLUE)启动本地后端模式（DB/Redis走容器）...$(NC)"
-	@docker compose -f docker-compose.dev.yml up -d postgres redis itsm-init
-	@echo "$(BLUE)等待DB就绪...$(NC)"
-	@sleep 3
-	@echo "$(BLUE)请在另一个终端运行：cd itsm-backend && go run .$(NC)"
-	@echo "$(GREEN)后端监听 localhost:8090$(NC)"
-	@echo "$(GREEN)前端：cd itsm-frontend && npm run dev$(NC)"
+dev-backend-local: ## 准备本机开发所需的数据库、缓存与初始配置
+	@docker compose -f docker-compose.dev.yml up -d --wait postgres redis
+	@docker compose -f docker-compose.dev.yml run --rm --build --no-deps itsm-init
+	@echo "初始化完成。在仓库根目录运行 make dev-run-api，另开终端运行 cd itsm-frontend && npm ci --legacy-peer-deps && ITSM_BACKEND_URL=http://127.0.0.1:8090 npm run dev -- --hostname 127.0.0.1"
+
+dev-run-api: ## 使用开发容器实际映射的端口，在前台运行本机 Go 后端
+	@set -e; \
+		pg=$$(docker compose -f docker-compose.dev.yml port postgres 5432); \
+		cache=$$(docker compose -f docker-compose.dev.yml port redis 6379); \
+		for addr in "$$pg" "$$cache"; do \
+			case "$$addr" in 127.0.0.1:[0-9]*) continue ;; esac; \
+			echo "开发端口不可用，请先运行 make dev-start-local" >&2; exit 1; \
+		done; \
+		cd itsm-backend; \
+		DB_HOST=127.0.0.1 DB_PORT="$${pg##*:}" DB_USER=itsm_user DB_PASSWORD=dev123 DB_NAME=itsm \
+		REDIS_HOST=127.0.0.1 REDIS_PORT="$${cache##*:}" REDIS_PASSWORD= \
+		ENV=development ITSM_LOCAL_ONLY=true SERVER_MODE=debug ITSM_BOOTSTRAP_ONLY=false \
+		ITSM_AUTO_MIGRATE=false ITSM_AUTO_SEED=false \
+		JWT_SECRET=dev-secret-key-change-in-production-minimum-32-characters-long \
+		$(GO) run .
 
 dev-stop: ## 停止开发环境
 	@echo "$(BLUE)停止开发环境...$(NC)"

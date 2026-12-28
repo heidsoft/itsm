@@ -25,6 +25,16 @@ An open-source IT service management system for enterprises, covering ITIL core 
 
 </div>
 
+**Try it locally** with Git and Docker Compose. Run these commands, then [sign in and create your first ticket](#create-your-first-ticket). See [Quick Start](#quick-start) for prerequisites, ZIP downloads and port conflicts.
+
+```bash
+git clone https://github.com/heidsoft/itsm.git
+cd itsm
+docker compose -f docker-compose.dev.yml up -d --build --wait --wait-timeout 420
+```
+
+Open [the login page](http://localhost:3000/login) with the local development account `admin` / `dev12345678!`. Use only on your own machine.
+
 ## Community at a Glance
 
 <p align="center">
@@ -242,14 +252,28 @@ Demo records use fixed numbers (`INC-DEMO-xxxx` / `PRB-DEMO-xxxx` / `CHG-DEMO-xx
 
 ### Local Hot-Reload Development
 
-Docker provides PostgreSQL and Redis while running Go and Next.js natively:
+Use this mode to edit source code. Install Make, Go 1.26.12 and Node.js 22+ with npm. If the full Docker stack is running, use `make dev-stop` first to free ports 8090 and 3000 while keeping data. Start each terminal at the repository root.
 
 ```bash
+# Terminal 1
 make dev-start-local
-make dev-status
+make dev-run-api
 ```
 
-If the default ports are busy, set `E2E_FRONTEND_URL=http://127.0.0.1:23196` and `E2E_BACKEND_URL=http://127.0.0.1:28196` before starting the stack.
+```bash
+# Terminal 2
+cd itsm-frontend
+npm ci --legacy-peer-deps
+ITSM_BACKEND_URL=http://127.0.0.1:8090 npm run dev -- --hostname 127.0.0.1
+```
+
+If the mirror in the lockfile times out, retry the install in `itsm-frontend` with the official registry. This applies to one command only.
+
+```bash
+npm ci --legacy-peer-deps --prefer-offline --registry=https://registry.npmjs.org --replace-registry-host=always --fetch-timeout=600000
+```
+
+The first command waits for PostgreSQL, Redis and initialization. The API reads the published database and cache ports from Compose. Check [API readiness](http://127.0.0.1:8090/api/v1/readyz) for `"ready":true`, then open [the login page](http://127.0.0.1:3000/login). Next.js reloads edits automatically. Restart `make dev-run-api` after Go edits. Stop both with Ctrl+C, then run `make dev-stop` at the root.
 
 See [Local Development Commands](./docs/dev-commands-reference.md) for native mode, PostgreSQL 17/pgvector, and proxy troubleshooting.
 
@@ -276,7 +300,7 @@ When no AI model is available, core ITIL workflows must keep running; AI capabil
 
 ### API Examples
 
-All APIs return a unified format `{ code: number, message: string, data: any }`.
+Run this in Bash with curl and jq against a local development stack. Each run creates a ticket and a draft change. Use the returned ticket number to find it in the UI.
 
 ```bash
 (
@@ -291,7 +315,7 @@ curl -fsS -X POST http://localhost:8090/api/v1/auth/login \
 
 # Login response does not expose access token to JavaScript.
 # Write operations also require a double-submit CSRF token; examples below need jq.
-CSRF_TOKEN=$(curl -s -b "$cookies" -c "$cookies" \
+CSRF_TOKEN=$(curl -fsS -b "$cookies" -c "$cookies" \
   http://localhost:8090/api/v1/csrf-token | jq -er '.data.csrfToken')
 
 # 2. Resolve the general ticket type for this tenant
@@ -299,7 +323,7 @@ TICKET_TYPE_ID=$(curl -fsS "http://localhost:8090/api/v1/ticket-types?status=act
   -b "$cookies" | jq -er '.data.items[] | select(.code == "general") | .id')
 
 # 3. Create a general ticket
-curl -X POST http://localhost:8090/api/v1/tickets \
+curl -fsS -X POST http://localhost:8090/api/v1/tickets \
   -H "Content-Type: application/json" \
   -H "X-CSRF-Token: $CSRF_TOKEN" \
   -b "$cookies" \
@@ -309,14 +333,14 @@ curl -X POST http://localhost:8090/api/v1/tickets \
     "priority": "medium",
     "ticketTypeId": '"$TICKET_TYPE_ID"',
     "formFields": {}
-  }'
+  }' | jq -e 'select(.code == 0) | .data | {id,ticketNumber,status}'
 
 # 4. Query ticket list
-curl -X GET "http://localhost:8090/api/v1/tickets?page=1&pageSize=10" \
-  -b "$cookies"
+curl -fsS -X GET "http://localhost:8090/api/v1/tickets?page=1&pageSize=10" \
+  -b "$cookies" | jq -e 'select(.code == 0) | .data | {total, tickets: [.items[].ticketNumber]}'
 
 # 5. Create a change request
-curl -X POST http://localhost:8090/api/v1/changes \
+curl -fsS -X POST http://localhost:8090/api/v1/changes \
   -H "Content-Type: application/json" \
   -H "X-CSRF-Token: $CSRF_TOKEN" \
   -b "$cookies" \
@@ -326,11 +350,11 @@ curl -X POST http://localhost:8090/api/v1/changes \
     "type": "standard",
     "riskLevel": "medium",
     "implementationPlan": "Blue-green deployment"
-  }'
+  }' | jq -e 'select(.code == 0) | .data | {changeNumber,status}'
 
 # 6. Query SLA policies (canonical route; /sla/policies is the legacy alias)
-curl -X GET "http://localhost:8090/api/v1/sla/definitions?page=1&pageSize=20" \
-  -b "$cookies"
+curl -fsS -X GET "http://localhost:8090/api/v1/sla/definitions?page=1&pageSize=20" \
+  -b "$cookies" | jq -e 'select(.code == 0) | .data | {total}'
 )
 ```
 
@@ -341,21 +365,15 @@ After platform initialization, operators can install industrial equipment and ma
 ### Common Development Commands
 
 ```bash
-# Backend development
-cd itsm-backend
-go run main.go                           # Start backend server
-go test ./...                            # Run tests
-go build -o itsm-backend main.go         # Build binary
-
-# Frontend development
-cd itsm-frontend
-npm install                              # Install dependencies
-npm run dev                              # Start dev server
-npm run build                            # Production build
-
-# Database migration
-cd itsm-backend
-go run -tags migrate main.go             # Run migration
+# Run each command separately from the repository root after local setup
+make dev-run-api
+(cd itsm-backend && go test ./...)
+(cd itsm-backend && go build -o itsm-backend .)
+make entgen
+make entgen-check
+make entgen-verify
+(cd itsm-frontend && npm ci --legacy-peer-deps)
+(cd itsm-frontend && npm run build)
 
 # View API docs
 open http://localhost:8090/swagger/index.html
@@ -530,7 +548,7 @@ GOTOOLCHAIN=auto go vet ./...
 
 # Frontend
 cd ../itsm-frontend
-npm install
+npm ci --legacy-peer-deps
 npm run type-check
 npm test
 

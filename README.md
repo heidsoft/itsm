@@ -25,6 +25,16 @@
 
 </div>
 
+**首次试用**只需 Git 和 Docker Compose。运行下面的命令，等服务就绪后[登录并创建第一张工单](#创建第一张工单)。环境要求、ZIP 安装和端口冲突处理见[快速开始](#快速开始)。
+
+```bash
+git clone https://github.com/heidsoft/itsm.git
+cd itsm
+docker compose -f docker-compose.dev.yml up -d --build --wait --wait-timeout 420
+```
+
+打开[本地登录页](http://localhost:3000/login)，使用开发账号 `admin` 和密码 `dev12345678!`。仅限本机试用。
+
 ## 社区信号
 
 <p align="center">
@@ -244,12 +254,28 @@ make dev-seed-demo   # 幂等，可重复执行
 
 ### 本机热更新开发
 
-Docker 提供 PostgreSQL 和 Redis，本机运行 Go 与 Next.js：
+修改源码时使用此模式。准备好 Make、Go 1.26.12、Node.js 22 及以上版本和 npm。如果之前启动了整套 Docker 环境，先运行 `make dev-stop` 释放 8090 和 3000 端口，已有数据会保留。两个终端都从仓库根目录开始。
 
 ```bash
+# 终端一
 make dev-start-local
-make dev-status
+make dev-run-api
 ```
+
+```bash
+# 终端二
+cd itsm-frontend
+npm ci --legacy-peer-deps
+ITSM_BACKEND_URL=http://127.0.0.1:8090 npm run dev -- --hostname 127.0.0.1
+```
+
+如果锁文件指定的镜像站下载超时，可在 `itsm-frontend` 目录用下面的命令重试安装。它只对本次安装使用 npm 官方源。
+
+```bash
+npm ci --legacy-peer-deps --prefer-offline --registry=https://registry.npmjs.org --replace-registry-host=always --fetch-timeout=600000
+```
+
+第一步会等待 PostgreSQL、Redis 和初始化任务完成。后端从 Compose 读取数据库和缓存实际映射的端口。[就绪接口](http://127.0.0.1:8090/api/v1/readyz) 返回 `"ready":true` 后，打开[登录页](http://127.0.0.1:3000/login)。Next.js 会自动刷新，修改 Go 代码后需重新运行 `make dev-run-api`。停止时在两个终端分别按 Ctrl+C，再从根目录运行 `make dev-stop`。
 
 本机模式、PostgreSQL 17/pgvector 和代理排查见[本地开发命令](./docs/dev-commands-reference.md)。
 
@@ -276,7 +302,7 @@ docker compose -f docker-compose.dev.yml \
 
 ### API 调用示例
 
-所有 API 返回统一格式 `{ code: number, message: string, data: any }`。
+准备 Bash、curl 和 jq，在本机开发环境执行。每次运行会创建一张工单和一条变更草稿。复制输出中的 `ticketNumber`，就能在工单列表中查找并继续处理。
 
 ```bash
 (
@@ -291,7 +317,7 @@ curl -fsS -X POST http://localhost:8090/api/v1/auth/login \
 
 # 登录响应不向 JavaScript 暴露 access token。
 # 写操作还需要双提交 CSRF token；以下示例需要 jq。
-CSRF_TOKEN=$(curl -s -b "$cookies" -c "$cookies" \
+CSRF_TOKEN=$(curl -fsS -b "$cookies" -c "$cookies" \
   http://localhost:8090/api/v1/csrf-token | jq -er '.data.csrfToken')
 
 # 2. 按编码查找当前租户的「其他工单」类型
@@ -299,7 +325,7 @@ TICKET_TYPE_ID=$(curl -fsS "http://localhost:8090/api/v1/ticket-types?status=act
   -b "$cookies" | jq -er '.data.items[] | select(.code == "general") | .id')
 
 # 3. 创建通用工单
-curl -X POST http://localhost:8090/api/v1/tickets \
+curl -fsS -X POST http://localhost:8090/api/v1/tickets \
   -H "Content-Type: application/json" \
   -H "X-CSRF-Token: $CSRF_TOKEN" \
   -b "$cookies" \
@@ -309,14 +335,14 @@ curl -X POST http://localhost:8090/api/v1/tickets \
     "priority": "medium",
     "ticketTypeId": '"$TICKET_TYPE_ID"',
     "formFields": {}
-  }'
+  }' | jq -e 'select(.code == 0) | .data | {id,ticketNumber,status}'
 
 # 4. 查询工单列表
-curl -X GET "http://localhost:8090/api/v1/tickets?page=1&pageSize=10" \
-  -b "$cookies"
+curl -fsS -X GET "http://localhost:8090/api/v1/tickets?page=1&pageSize=10" \
+  -b "$cookies" | jq -e 'select(.code == 0) | .data | {total, tickets: [.items[].ticketNumber]}'
 
 # 5. 创建变更请求
-curl -X POST http://localhost:8090/api/v1/changes \
+curl -fsS -X POST http://localhost:8090/api/v1/changes \
   -H "Content-Type: application/json" \
   -H "X-CSRF-Token: $CSRF_TOKEN" \
   -b "$cookies" \
@@ -326,11 +352,11 @@ curl -X POST http://localhost:8090/api/v1/changes \
     "type": "standard",
     "riskLevel": "medium",
     "implementationPlan": "采用蓝绿部署"
-  }'
+  }' | jq -e 'select(.code == 0) | .data | {changeNumber,status}'
 
 # 6. 查询 SLA 策略（正式路由；/sla/policies 为兼容旧路径）
-curl -X GET "http://localhost:8090/api/v1/sla/definitions?page=1&pageSize=20" \
-  -b "$cookies"
+curl -fsS -X GET "http://localhost:8090/api/v1/sla/definitions?page=1&pageSize=20" \
+  -b "$cookies" | jq -e 'select(.code == 0) | .data | {total}'
 )
 ```
 
@@ -341,28 +367,15 @@ curl -X GET "http://localhost:8090/api/v1/sla/definitions?page=1&pageSize=20" \
 ### 常用开发命令
 
 ```bash
-# 后端开发
-cd itsm-backend
-go run main.go                           # 启动后端服务
-go test ./...                            # 运行测试
-go build -o itsm-backend main.go         # 构建二进制
-
-# ent 代码生成（在仓库根目录执行；生成到隔离暂存目录后按内容差分同步）
-make entgen                              # 改过 ent/schema/** 后运行（隔离暂存 + 差分同步）
-make entgen-check                        # CI 同款一致性校验，不写盘
-make entgen-verify                       # 生成后 gofmt/build/test 校验，不重复跑生成
-
-# 旧入口 `go generate ./ent` 已弃用：它原地写入 ent/，绕过暂存与差分保护。
-
-# 前端开发
-cd itsm-frontend
-npm install                              # 安装依赖
-npm run dev                              # 启动开发服务器
-npm run build                            # 生产构建
-
-# 数据库迁移
-cd itsm-backend
-go run -tags migrate main.go             # 执行迁移
+# 完成本机环境初始化后，在仓库根目录按需单独执行
+make dev-run-api
+(cd itsm-backend && go test ./...)
+(cd itsm-backend && go build -o itsm-backend .)
+make entgen
+make entgen-check
+make entgen-verify
+(cd itsm-frontend && npm ci --legacy-peer-deps)
+(cd itsm-frontend && npm run build)
 
 # 查看 API 文档
 open http://localhost:8090/swagger/index.html
@@ -537,7 +550,7 @@ GOTOOLCHAIN=auto go vet ./...
 
 # 前端
 cd ../itsm-frontend
-npm install
+npm ci --legacy-peer-deps
 npm run type-check
 npm test
 

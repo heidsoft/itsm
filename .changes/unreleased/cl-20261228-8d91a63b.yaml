@@ -1,0 +1,10 @@
+kind: Fixed
+body: 本机开发启动会等待数据库初始化成功，新增 make dev-run-api 按开发容器实际端口连接 PostgreSQL 与 Redis。
+time: 2026-12-28T07:37:37.19317+08:00
+custom:
+    Breaking: "false"
+    Domain: platform
+    ID: cl-20261228-8d91a63b
+    PR: TBD
+    QA: N/A
+    Upgrade: ""
