@@ -1424,6 +1424,29 @@ func (s *TicketService) ValidateAssignee(ctx context.Context, assigneeID, tenant
 	return nil
 }
 
+// ValidateCategory 校验工单分类属于指定租户。
+// 与 ValidateAssignee 同族，供 handlers/ticket 的更新入口经 TicketProductionService 调用：
+// 创建路径已在 TicketCoreService.Create 内联校验，更新路径此前没有任何校验。
+// 判定口径与创建路径一致（只比租户，不比 is_active），避免顺带改掉激活策略。
+// 缺 client 时 fail closed：这是租户隔离判定，静默放行等于把校验变成可选。
+func (s *TicketService) ValidateCategory(ctx context.Context, categoryID, tenantID int) error {
+	if s.client == nil {
+		return fmt.Errorf("无法校验工单分类")
+	}
+	exists, err := s.client.TicketCategory.Query().
+		Where(ticketcategory.IDEQ(categoryID), ticketcategory.TenantIDEQ(tenantID)).
+		Exist(ctx)
+	if err != nil {
+		return fmt.Errorf("验证工单分类失败: %w", err)
+	}
+	if !exists {
+		// 文案必须落在 isUserInputUpdateError 的模式表里，否则 handler 会把
+		// 用户输入错误当服务端故障返回 500。与共享层 UpdateTicket 的同款判定共用同一句。
+		return fmt.Errorf("工单分类不存在或不可用")
+	}
+	return nil
+}
+
 // AssignTicket 分配工单
 func (s *TicketService) AssignTicket(ctx context.Context, ticketID int, assigneeID int, tenantID int) (*ticket.Ticket, error) {
 	s.logger.Infow("Assigning ticket", "ticket_id", ticketID, "assignee_id", assigneeID)

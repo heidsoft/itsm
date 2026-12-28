@@ -1,0 +1,10 @@
+kind: Fixed
+body: 更新工单（PUT/PATCH /api/v1/tickets/:id 及子任务更新）时校验分类归属当前租户，跨租或不存在分类返回 400 而非静默写入。
+time: 2026-12-28T10:20:00+08:00
+custom:
+    Breaking: "false"
+    Domain: ticket
+    ID: cl-20261228-4b7e9c21
+    PR: '#468'
+    QA: QA-0403
+    Upgrade: ""

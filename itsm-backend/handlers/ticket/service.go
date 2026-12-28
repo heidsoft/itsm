@@ -251,6 +251,13 @@ func (s *Service) Update(ctx context.Context, tenantID int, id int, params *Upda
 			return nil, err
 		}
 	}
+	// 分类同理，且 ticket.category_id 没有外键约束，他租主键会被 DB 照单全收。
+	// 0 是「清空分类」的语义（repository.Update 走 ClearCategoryID），不需要校验归属。
+	if params.CategoryID != nil && *params.CategoryID > 0 && s.productionSvc != nil {
+		if err := s.productionSvc.ValidateCategory(ctx, *params.CategoryID, tenantID); err != nil {
+			return nil, err
+		}
+	}
 
 	// PATCH 语义下客户端常回传整个表单。未变化的字段必须从落库参数里摘掉：
 	// 仓储对 status 无条件 SetStatus 并重置 resolved_at/closed_at，回传当前状态
