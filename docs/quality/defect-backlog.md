@@ -1364,11 +1364,11 @@ fix(incident): keep business recovery confirmation retryable)
 - **修复/回归**：PR #448（merge `5c0c72bac`）白名单加 `service_request`；红→绿 `TestWorkflowStart_TicketTypeBinding_ServiceRequestFlow`；负向 `RejectsOtherDomainFlow` 保留（incident 类仍拒）；复核结论修正随 PR #449 入库。
 - **验收证据**：生产镜像红绿对照（RC 镜像缺陷现场 ↔ 修复镜像 `85b2c7f1dc33` 正向绑定真实启动 + 负向仍回退）；证据 `docs/audits/2026-12-27-v132-qa0438-acceptance.md` + run-manifests。
 
-### QA-0439（P1）— 工单历史操作者失真 + 生命周期动作缺失 + 排序乱序 — **部分闭环（残留 OPEN）**
+### QA-0439（P1）— 工单历史操作者失真 + 生命周期动作缺失 + 排序乱序 — **CLOSED_VERIFIED**
 
 - **影响范围/根因**：`/history` 全条目 `userName=""`、`first_response` userId=0、escalate/pending/resume 不入历史、排序乱序（G2 报告 §3 / §6）。
 - **修复/回归**：PR #440（merge `637636c3d`，2026-12-26）——records 第一事实源 + 操作者富化 + escalate 落库 + 排序；SPR/C.6 守卫钉值随 `a5f3b286b` 入账。
-- **验收证据**：主干镜像（`55ba2bf78`）复验 9 项 **3 FAIL**，判定不满足 CLOSED_VERIFIED（PR #444 报告 §9：escalate 补写落在 `internal/services` 层而 HTTP 主链路直达 repo 层等）；**残留续修已交付（本 PR，rebase 后 `c788e6287`）**：生命周期动作 HTTP 链路落历史 + rated 四字段领域映射 + `history_lifecycle_records_test.go` 7 用例回归；红绿验证 = 无修复基线精确红（escalate/resolve/close 历史 0 条、已评价工单历史缺 rated 条目）→ 修复分支 handlers/ticket + repository/ticket + internal/services + internal/layering 全绿；**主干镜像级复验待回填**（合并后按 PR #444 复验仪表重跑 3 项 FAIL 判定）→ 残留状态转「已修复，镜像复验待回填」。
+- **验收证据**：主干镜像（`55ba2bf78`）复验 9 项 **3 FAIL**，判定不满足 CLOSED_VERIFIED（PR #444 报告 §9：escalate 补写落在 `internal/services` 层而 HTTP 主链路直达 repo 层等）；**残留续修已交付（本 PR，rebase 后 `c788e6287`）**：生命周期动作 HTTP 链路落历史 + rated 四字段领域映射 + `history_lifecycle_records_test.go` 7 用例回归；红绿验证 = 无修复基线精确红（escalate/resolve/close 历史 0 条、已评价工单历史缺 rated 条目）→ 修复分支 handlers/ticket + repository/ticket + internal/services + internal/layering 全绿；**主干镜像级复验 PASS（2026-12-28，随 PR #464 入库报告）→ CLOSED_VERIFIED**：修复后主干生产镜像 `main-qa0439r2-4bdab2452`（含 #460+#463）按 #444 §9 同款九项仪表重跑 **9/9 PASS**——escalate/resolve/close 真实落 record 且操作者三面一致（uid+userName）、rated 条目富化（DB 四字段全落库）、脏操作者/跨租户/排序/并发受理面全保持 PASS，浏览器历史页与 API/DB 逐条一致。证据 `docs/audits/2026-12-28-v134-qa0439-mirror-reverify.md` + `run-manifests/qa0439r2-verdict-*.json`。
 
 ### QA-0440（P1）— 批量删除无逐项结果且部分执行报整体失败 — **CLOSED（代码级 + HTTP 契约）**
 
