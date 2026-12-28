@@ -51,19 +51,23 @@ func toSLADefinitionDomain(e *ent.SLADefinition) *SLADefinition {
 }
 
 func (r *EntRepository) CreateDefinition(ctx context.Context, s *SLADefinition) (*SLADefinition, error) {
-	e, err := r.client.SLADefinition.Create().
+	create := r.client.SLADefinition.Create().
 		SetName(s.Name).
 		SetDescription(s.Description).
 		SetServiceType(s.ServiceType).
-		SetPriority(s.Priority).
 		SetResponseTime(s.ResponseTime).
 		SetResolutionTime(s.ResolutionTime).
 		SetBusinessHours(s.BusinessHours).
 		SetEscalationRules(s.EscalationRules).
 		SetConditions(s.Conditions).
 		SetIsActive(s.IsActive).
-		SetTenantID(s.TenantID).
-		Save(ctx)
+		SetTenantID(s.TenantID)
+	// 空优先级必须省略该列让它落 NULL：匹配引擎的兜底谓词是 PriorityIsNil()，
+	// 写入 '' 会让「不限优先级」的通用定义从精确匹配与兜底两侧同时消失。
+	if s.Priority != "" {
+		create = create.SetPriority(s.Priority)
+	}
+	e, err := create.Save(ctx)
 	if err != nil {
 		return nil, err
 	}
@@ -108,19 +112,25 @@ func (r *EntRepository) CountDefinitions(ctx context.Context, tenantID int, isAc
 }
 
 func (r *EntRepository) UpdateDefinition(ctx context.Context, s *SLADefinition) (*SLADefinition, error) {
-	e, err := r.client.SLADefinition.UpdateOneID(s.ID).
+	update := r.client.SLADefinition.UpdateOneID(s.ID).
 		Where(sladefinition.TenantID(s.TenantID)).
 		SetName(s.Name).
 		SetDescription(s.Description).
 		SetServiceType(s.ServiceType).
-		SetPriority(s.Priority).
 		SetResponseTime(s.ResponseTime).
 		SetResolutionTime(s.ResolutionTime).
 		SetBusinessHours(s.BusinessHours).
 		SetEscalationRules(s.EscalationRules).
 		SetConditions(s.Conditions).
-		SetIsActive(s.IsActive).
-		Save(ctx)
+		SetIsActive(s.IsActive)
+	// 同上：NULL 才是「通用定义」的存储表示。实体字段是非指针 string，读回 NULL
+	// 得到 ''，所以这里必须显式 ClearPriority，否则仅改名的编辑也会把通用定义改死。
+	if s.Priority == "" {
+		update = update.ClearPriority()
+	} else {
+		update = update.SetPriority(s.Priority)
+	}
+	e, err := update.Save(ctx)
 	if err != nil {
 		return nil, err
 	}

@@ -1,0 +1,10 @@
+kind: Fixed
+body: SLA 定义的优先级在写入时按工单档位词表校验：拼错或大小写不符的档位（如 critcial、URGENT）创建/编辑返回 400 并列出可用档位，不再以 200 落库后被 SLA 匹配静默忽略；留空表示「不限优先级」的通用定义改为落 NULL，仅改名等不含优先级的编辑不再把这条通用定义改成永不命中的空值。
+time: 2026-12-28T20:36:41.474119+08:00
+custom:
+    Breaking: "false"
+    Domain: ticket
+    ID: cl-20261228-d218feee
+    PR: TBD
+    QA: QA-0451
+    Upgrade: ""
