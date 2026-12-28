@@ -1456,7 +1456,8 @@ func (s *Service) classifyWriteFailure(ctx context.Context, req *ServiceRequest,
 
 // UpdateStatus updates a service request status with tenant isolation.
 func (s *Service) UpdateStatus(ctx context.Context, id, tenantID, actorID int, actorRole, status string, comment ...string) error {
-	req, _, err := s.repo.GetWithApprovals(ctx, id, tenantID)
+	// 与详情共用行级范围，在状态机和幂等返回前隐藏不可见申请。
+	req, _, err := s.GetForActor(ctx, id, tenantID, actorID, actorRole)
 	if err != nil {
 		return common.NewNotFoundError("Service Request")
 	}
