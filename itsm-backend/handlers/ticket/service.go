@@ -612,6 +612,15 @@ func (s *Service) EscalateTicket(ctx context.Context, ticketID int, reason strin
 				}); err != nil {
 					return err
 				}
+				// QA-0461：从 pending 升级会强制把状态写回 in_progress（离开等待态），
+				// 与 PUT /status、PUT /:id 的 pending 退出同源：先在同一事务内恢复
+				// 由 pending 触发的自动暂停（只解除 auto:pending，不动人工暂停），
+				// 再按新优先级重算截止时间，避免「工单在办、SLA 停表」的半截事实。
+				if pendingHook := s.pendingLifecycleHook(tenantID, ticketID, current.Status, updated.Status); pendingHook != nil {
+					if err := pendingHook(ctx, tx, updated); err != nil {
+						return err
+					}
+				}
 				// 重开复活沿用既有 TicketSLAReopenRecorder 钩子（含其失败注入与回滚语义），
 				// 重算只负责按新优先级从原始起算时间重定截止时间。
 				if reopen && hasReopen {
