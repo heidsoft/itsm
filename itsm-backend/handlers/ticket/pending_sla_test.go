@@ -11,10 +11,9 @@ import (
 	"time"
 
 	"github.com/gin-gonic/gin"
-	_ "github.com/mattn/go-sqlite3"
 	"github.com/stretchr/testify/require"
 	"go.uber.org/zap"
-	"itsm-backend/ent/enttest"
+	"itsm-backend/ent"
 	service "itsm-backend/internal/services"
 	"itsm-backend/middleware"
 	ticketrepo "itsm-backend/repository/ticket"
@@ -22,14 +21,29 @@ import (
 )
 
 func TestPendingSLAStatusEndpoint(t *testing.T) {
+	checkPendingSLAStatusEndpoint(t, openPendingSLA)
+}
+
+// TestPostgresPendingSLAStatusEndpoint：规则 2「所有 pending 工单自动暂停 SLA」
+// 的核心用例在真实 PostgreSQL 上的回归（V16 §5）。该用例含跨租户隔离断言
+// （同 aggregate_id 的另一租户 SLA state 必须不受影响），跨租户谓词在
+// SQLite 与 PG 上的执行计划不同，必须在真实 PG 上复核。
+func TestPostgresPendingSLAStatusEndpoint(t *testing.T) {
+	checkPendingSLAStatusEndpoint(t, openPendingSLAPostgres)
+}
+
+func checkPendingSLAStatusEndpoint(t *testing.T, dbOpen func(t *testing.T) *ent.Client) {
 	gin.SetMode(gin.TestMode)
 	ctx := context.Background()
-	client := enttest.Open(t, "sqlite3", fmt.Sprintf("file:ticket_status_pending_%d?mode=memory&cache=shared&_fk=1", time.Now().UnixNano()))
+	client := dbOpen(t)
 	t.Cleanup(func() { client.Close() })
 	logger := zap.NewNop().Sugar()
 
-	tenant := client.Tenant.Create().SetName("status-pending").SetCode("status-pending").SetDomain("status-pending.test").SetStatus("active").SaveX(ctx)
-	user := client.User.Create().SetUsername("agent442").SetName("Agent").SetEmail("agent442@example.com").SetPasswordHash("hash").SetTenantID(tenant.ID).SetActive(true).SaveX(ctx)
+	// 租户 code / 域名带唯一后缀：真实 PostgreSQL 是**共享**测试库，
+	// 固定 code 会撞 tenants_code_key 唯一约束（第二轮运行即撞）。
+	suffix := fmt.Sprintf("%d", time.Now().UnixNano())
+	tenant := client.Tenant.Create().SetName("status-pending-" + suffix).SetCode("status-pending-" + suffix).SetDomain("status-pending-" + suffix + ".test").SetStatus("active").SaveX(ctx)
+	user := client.User.Create().SetUsername("agent442-" + suffix).SetName("Agent").SetEmail("agent442-" + suffix + "@example.com").SetPasswordHash("hash").SetTenantID(tenant.ID).SetActive(true).SaveX(ctx)
 
 	deadline := time.Now().Add(time.Hour)
 	tk := client.Ticket.Create().SetTitle("pending").SetTicketNumber("T-PENDING-1").
@@ -38,7 +52,7 @@ func TestPendingSLAStatusEndpoint(t *testing.T) {
 		SetSLAResolutionDeadline(deadline).SaveX(ctx)
 	state := client.SLAState.Create().SetTenantID(tenant.ID).SetAggregateType("ticket").SetAggregateID(tk.ID).
 		SetResolutionDeadline(deadline).SetStatus("active").SaveX(ctx)
-	tenantB := client.Tenant.Create().SetName("other").SetCode("other").SetDomain("other.test").SetStatus("active").SaveX(ctx)
+	tenantB := client.Tenant.Create().SetName("other-" + suffix).SetCode("other-" + suffix).SetDomain("other-" + suffix + ".test").SetStatus("active").SaveX(ctx)
 	other := client.SLAState.Create().SetTenantID(tenantB.ID).SetAggregateType("ticket").SetAggregateID(tk.ID).
 		SetResolutionDeadline(deadline).SetStatus("active").SaveX(ctx)
 	slaMonitor := service.NewSLAMonitorService(client, logger)

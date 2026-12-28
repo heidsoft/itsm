@@ -1,0 +1,10 @@
+kind: Fixed
+body: 工单 pending 自动暂停 SLA 与升级按原始起算时间重算（保留已暂停时长）两条业务规则的真实 PostgreSQL 回归接入 CI：用例参数化为 SQLite 与 PostgreSQL 双库入口并新增四个 TestPostgres 用例，pg-integration-guard 新增带零 SKIP 哨兵的守卫步骤（DSN 未设置或任一用例被跳过即阻断），同时修正真实 PostgreSQL 共享库下租户 code 撞唯一约束的问题。
+time: 2026-12-28T19:18:49.402304+08:00
+custom:
+    Breaking: "false"
+    Domain: other
+    ID: cl-20261228-6c622a88
+    PR: TBD
+    QA: QA-0475
+    Upgrade: ""
