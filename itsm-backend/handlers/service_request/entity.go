@@ -73,9 +73,30 @@ type ListFilters struct {
 	PageSize int
 	// 行级数据权限（推广自 ticket DataScope 模式）。
 	// DataScopeOwnedOrAssigned 时 repository 强制收窄到本人创建或处理的请求单；
-	// CurrentUserID 为调用者身份，<=0 时 repository fail-closed 返回空集。
+	// DataScopeOwnedOrAssignedOrUnclaimed 时额外放开本租户内**无人受理**的请求单
+	// （服务台待受理队列）；CurrentUserID 为调用者身份，<=0 时 repository
+	// fail-closed 返回空集。
 	DataScope     datascope.DataScope
 	CurrentUserID int
+	// OnlyUnclaimed 只返回本租户内**无人受理**（processor_id 为空）的请求单，
+	// 即服务台「待受理」队列。
+	//
+	// 与 DataScope 的关系：DataScope 决定「最多能看到什么」，OnlyUnclaimed 决定
+	// 「在这批里只要哪一部分」。两者独立生效，先按 DataScope 收窄再按
+	// OnlyUnclaimed 取子集——不会出现「队列里混进别人正在处理的单子」。
+	//
+	// 该过滤**不自行放宽可见性**：调用方必须先用 DataScope 拿到含未分配单的
+	// 范围（持有 service_request:provision 的运维角色），否则返回空集而非
+	// 全量未分配单。这与 ticket 域 OnlyUnclaimed 的安全前提一致。
+	OnlyUnclaimed bool
+	// CatalogID 按服务目录项过滤（队列按服务类型/服务项筛选）。
+	CatalogID int
+	// ServiceType 按服务类型过滤（vm|rds|oss|network|storage|security|custom）。
+	// 通过关联目录项的 service_type 判定，需要跨表查询。
+	ServiceType string
+	// CreatedFrom / CreatedTo 按申请时间过滤（含边界）。零值表示该侧不限。
+	CreatedFrom time.Time
+	CreatedTo   time.Time
 }
 
 // Repository defines the interface for data persistence

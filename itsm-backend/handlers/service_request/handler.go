@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"regexp"
 	"strconv"
 	"strings"
 	"time"
@@ -14,12 +15,86 @@ import (
 	"itsm-backend/ent"
 	"itsm-backend/handlers/service_catalog"
 	"itsm-backend/internal/datascope"
+	"itsm-backend/middleware"
 
 	"github.com/gin-gonic/gin"
 )
 
 type Handler struct {
 	service *Service
+}
+
+// parseOptionalTime 解析可选的 RFC3339 时间参数。
+//
+// 空串返回零值（该侧不限）；格式非法返回错误，由调用方回参数错误——
+// 不静默忽略非法值，否则用户以为过滤生效了，实际看到的是全量。
+//
+// 容错：query string 里 '+' 表示空格（application/x-www-form-urlencoded 的
+// 标准规则），所以 RFC3339 的时区偏移（"+08:00"）经浏览器 / 前端 SDK 拼接后
+// 常变成"2026-12-27T22:52:00 08:00"。这属于**传输层编码副作用**，不是调用方
+// 的语义错误，因此这里把时区位置的单空格还原成 '+' 再解析——只还原该位置，
+// 不做其它猜测（不把无时区时间当 UTC，也不接受其它格式）。
+//
+// 判据：空格后必须形如 '±HH:MM'，否则不还原（避免把真正非法的输入
+// 蒙混过关）。
+func parseOptionalTime(raw string) (time.Time, error) {
+	trimmed := strings.TrimSpace(raw)
+	if trimmed == "" {
+		return time.Time{}, nil
+	}
+	if restored, ok := restorePlusInTimezoneOffset(trimmed); ok {
+		trimmed = restored
+	}
+	return time.Parse(time.RFC3339, trimmed)
+}
+
+// restorePlusInTimezoneOffset 把 RFC3339 时区偏移位置被解码成空格的 '+'
+// 还原回去。仅当形如 "...T..:..:.. ±HH:MM" 时还原，其余返回原值。
+//
+// 校验用正则而非 time.Parse：Go 的 "Z07:00" 要求带符号（"+08:00"），
+// 而这里的 tail 恰好去掉了符号（"08:00"），用布局解析会误判为非法。
+var tzOffsetTailPattern = regexp.MustCompile(`^\d{2}:\d{2}$`)
+
+func restorePlusInTimezoneOffset(s string) (string, bool) {
+	const offsetLen = len("+00:00")
+	if len(s) < offsetLen+1 {
+		return s, false
+	}
+	tail := s[len(s)-offsetLen:]
+	if tail[0] != ' ' {
+		return s, false
+	}
+	if !tzOffsetTailPattern.MatchString(tail[1:]) {
+		return s, false
+	}
+	return s[:len(s)-offsetLen] + "+" + tail[1:], true
+}
+
+// canProvisionServiceRequest 判定调用者是否有资格**受理**服务请求，
+// 即是否持有 service_request:provision 权限码（"执行服务交付"）。
+//
+// 为什么用权限码而不是角色名：受理资格是**可授予、可撤销**的能力
+// （租户可把 service_request:provision 从某个角色收回），角色名是粗粒度的。
+// 写路径的资格判定（canOperateServiceRequest）同样以运维角色为基础，但读面
+// 要精确到「这个人此刻有没有受理权限」，必须查权限码。
+//
+// 为什么必须在 handler 层：中间件只把**主角色**写进 ctx，service 拿不到 m2m
+// 附加角色（AGENTS.md §8 明文要求：权限判定留在 handler 层）。按主角色反推会
+// 静默漏掉附加角色——那些坐席的待受理队列会永远为空（功能失效但不报错），
+// 这正是 ticket 域 2026-12-08 踩过的坑。
+//
+// fail-closed：拿不到 ent client、租户上下文缺失、探测出错时一律返回 false，
+// 即「判定不可读就不放宽可见性」。
+func (h *Handler) canProvisionServiceRequest(c *gin.Context, tenantID int) bool {
+	raw, exists := c.Get("client")
+	if !exists {
+		return false
+	}
+	client, ok := raw.(*ent.Client)
+	if !ok || client == nil {
+		return false
+	}
+	return middleware.AuthorizeResource(c.Request.Context(), client, middleware.GetContextRoles(c), "service_request", "provision", tenantID)
 }
 
 func failServiceRequest(c *gin.Context, err error) {
@@ -456,9 +531,38 @@ func (h *Handler) List(c *gin.Context) {
 
 	// 行级数据权限（推广自 ticket DataScope 模式）：管理角色可见全租户，
 	// 其余角色仅可见本人创建或处理的请求单。
+	//
+	// 服务台「待受理队列」需要额外一档：持有 service_request:provision 的
+	// 运维角色应当能看见本租户内**无人受理**的申请——受理动作本身会写入
+	// processor_id，所以未受理的申请既不属于申请人也不属于任何受理人，
+	// 若只用 OwnedOrAssigned，服务台在列表里看不到任何可受理的对象
+	//（写路径能受理但列表无入口 = 一线坐席全程无单可接，与 2026-12-08
+	// 工单域同一形态）。
+	//
+	// ⚠️ 放宽**只在显式请求待受理队列时生效**（unclaimed=true / scope=queue），
+	// 默认列表维持 OwnedOrAssigned。这与 ticket 域 claimScope 的口径一致，
+	// 原因有生产实测支撑（2026-10-20 工单域）：坐席的默认列表若被塞进未分配单，
+	// 会与 GetStats / Search / Overdue 的读数对不上——统计卡片说「待处理 12」，
+	// 列表里却多出一批从来没算进去的单子，坐席找不到卡片指向的那批工单。
+	// 默认列表口径必须与统计严格一致。
+	//
+	// 判定用**权限码**（service_request:provision）而非角色名：受理资格可被
+	// 租户授予与撤销；且必须在 handler 层用全部生效角色判定，中间件只把主角色
+	// 写进 ctx，按主角色反推会静默漏掉 m2m 附加角色（那些坐席队列永远为空）。
+	// 探测不可读时退回 OwnedOrAssigned（fail-closed：判定不出来就不放宽）。
 	dataScope := datascope.DataScopeAll
 	if !datascope.IsDataScopeAllRole(currentRole) {
 		dataScope = datascope.DataScopeOwnedOrAssigned
+	}
+
+	// 待受理队列：unclaimed=true 或 scope=queue。
+	// 该参数只取子集、不放宽可见性——可见范围仍由上面的 dataScope 决定。
+	onlyUnclaimed := req.Unclaimed || strings.EqualFold(strings.TrimSpace(req.Scope), "queue")
+
+	// 仅在显式请求队列、且确实持有受理权限时，放宽到含未受理单的档位。
+	if onlyUnclaimed && !datascope.IsDataScopeAllRole(currentRole) &&
+		h.canProvisionServiceRequest(c, tenantID) {
+		dataScope = datascope.DataScopeOwnedOrAssignedOrUnclaimed
 	}
 
 	// 分页只有一个所有者：HTTP 入口夹紧（缺省 1/20，只采纳 (0,100]，越界回落默认页长）。
@@ -474,6 +578,24 @@ func (h *Handler) List(c *gin.Context) {
 		PageSize:      pageSize,
 		CurrentUserID: currentUserID,
 		DataScope:     dataScope,
+		OnlyUnclaimed: onlyUnclaimed,
+		CatalogID:     req.CatalogID,
+		ServiceType:   strings.TrimSpace(req.ServiceType),
+	}
+
+	// 申请时间过滤：解析失败按参数错误处理，不静默忽略（静默忽略会让用户以为
+	// 过滤生效了，实际看到的是全量）。
+	if from, err := parseOptionalTime(req.CreatedFrom); err != nil {
+		common.Fail(c, common.ParamErrorCode, "createdFrom 格式非法（需 RFC3339）")
+		return
+	} else {
+		filters.CreatedFrom = from
+	}
+	if to, err := parseOptionalTime(req.CreatedTo); err != nil {
+		common.Fail(c, common.ParamErrorCode, "createdTo 格式非法（需 RFC3339）")
+		return
+	} else {
+		filters.CreatedTo = to
 	}
 
 	list, total, err := h.service.List(c.Request.Context(), tenantID, filters)

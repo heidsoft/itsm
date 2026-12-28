@@ -5,6 +5,7 @@ import { useQuery } from '@tanstack/react-query';
 import { useAuthStore } from '@/lib/store/auth-store';
 import { Alert, Card, Row, Col, Statistic, Typography, Tabs, Table, Button } from 'antd';
 import ServiceRequestList from '@/components/service-request/ServiceRequestList';
+import ServiceDeskQueue from '@/components/service-request/ServiceDeskQueue';
 import { FileText, Clock, CheckCircle, Inbox, Plus } from 'lucide-react';
 import { useRouter } from 'next/navigation';
 import { serviceRequestAPI } from '@/lib/api/service-request-api';
@@ -39,6 +40,9 @@ function RequestInbox({ tenantId, actorId }: { tenantId: number; actorId: number
   const { hasPermission } = usePermissions();
   const canCreateServiceRequest =
     hasPermission(PERM.service_request.write);
+  // 服务台队列仅对持有「执行服务交付」权限的坐席开放（与后端队列可见性同口径）。
+  const canProvisionServiceRequest =
+    hasPermission(PERM.service_request.provision);
   const [activeTab, setActiveTab] = useState('requests');
   const [page, setPage] = useState(1);
   const pageSize = 20;
@@ -190,6 +194,24 @@ function RequestInbox({ tenantId, actorId }: { tenantId: number; actorId: number
                 </span>
               ),
               children: <ServiceRequestList />,
+            },
+            {
+              key: 'service-desk',
+              label: (
+                <span className="flex items-center gap-2">
+                  <Inbox />
+                  服务台队列
+                </span>
+              ),
+              // 仅坐席可见：队列里的单据必须能受理，否则就是「看得见点不动」。
+              children: canProvisionServiceRequest ? (
+                <ServiceDeskQueue />
+              ) : (
+                <Alert
+                  type="info"
+                  title="服务台队列仅对持有「执行服务交付」权限的服务台人员开放"
+                />
+              ),
             },
             {
               key: 'approvals',

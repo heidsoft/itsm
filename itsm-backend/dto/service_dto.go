@@ -82,6 +82,25 @@ type GetServiceRequestsRequest struct {
 	// Keyword 按标题/申请原因模糊匹配；分页与过滤由后端负责，
 	// 前端不得再对当前页做二次过滤。
 	Keyword string `json:"keyword" form:"keyword" binding:"omitempty,max=100"`
+	// CatalogID 按服务目录项过滤（服务台队列按服务类型筛选）。
+	CatalogID int `json:"catalogId" form:"catalogId" binding:"omitempty,min=1"`
+	// ServiceType 按服务类型过滤（vm|rds|oss|network|storage|security|custom）。
+	// 与 CatalogID 二选一：前者按目录项的 service_type 归类，适合队列页的
+	// 「按服务类型筛选」；后者精确到某个目录项。
+	ServiceType string `json:"serviceType" form:"serviceType" binding:"omitempty"`
+	// Unclaimed 只返回无人受理（processor_id 为空）的请求单，即待受理队列。
+	//
+	// 该参数**不放宽可见性**：只有持有 service_request:provision 的调用方才
+	// 能看到本租户内的未受理单据；其余角色带此参数只会得到自己可见范围内的
+	// 未受理单（通常为空），不会越权。
+	Unclaimed bool `json:"unclaimed" form:"unclaimed" binding:"omitempty"`
+	// Scope 显式指定读面范围：me=本人相关；queue=待受理队列。
+	// 与路径 /me 共用同一语义。
+	Scope string `json:"scope" form:"scope" binding:"omitempty"`
+	// CreatedFrom / CreatedTo 按申请时间过滤（含边界）。
+	// 时间格式 RFC3339；只给一侧时另一侧不限。
+	CreatedFrom string `json:"createdFrom" form:"createdFrom" binding:"omitempty"`
+	CreatedTo   string `json:"createdTo" form:"createdTo" binding:"omitempty"`
 }
 
 // ServiceCatalogResponse 服务目录响应

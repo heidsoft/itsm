@@ -1462,3 +1462,18 @@ fix(incident): keep business recovery confirmation retryable)
 - **修复**：把规则 1/2 的用例参数化为双库入口——`pendingEscalateFixture` 接受 `dbOpen`，SQLite 走内存库、PostgreSQL 走 `ITSM_TICKET_PENDING_SLA_DSN`；测试体抽为共享函数 `check*`，新增 4 个 `TestPostgres*` 入口（零新增 `_test.go`，并入既有文件以免破 C.6.4 棘轮）。守卫新增步骤「Verify pending SLA pause and escalation repricing」，带**零 SKIP 哨兵**（`-run` 精确限定 4 个用例，DSN 未设或任一被跳过即 `::error::`）。
 - **顺带修**：真实 PostgreSQL 是**共享**测试库，固定租户 code 会撞 `tenants_code_key` 唯一约束（第二轮运行即撞，SQLite 每次新内存库看不出来）→ 租户 code / 域名 / 用户名统一加 `UnixNano` 后缀。
 - **验收证据**：真实 PostgreSQL 4/4 PASS、零 SKIP（本地 PG16 隔离库 `itsm_init_test_v16_pending_sla`）；SQLite 4/4 PASS；同库连续三轮运行均 PASS（证明无唯一约束残留冲突）；**未设 DSN 时 4 例全 SKIP**（哨兵正确触发 `::error::`，不静默假绿）；**库名非 `itsm_init_test_` 前缀时 fail-fast**（防止误连生产库）；**反向验证**：中和 `sla_monitor_service.go` 的 `paused := state.PausedDurationSeconds` 后两个 PG 用例精确变红，恢复后复验 PASS；回归 `handlers/ticket` 整包 + `internal/services` + `handlers/service_request` + `tests/scenarios` 全绿。
+
+## QA-0476 — 服务台无待受理队列：受理动作在读面看不到可受理对象（P0 业务可用性，V17 · 基准 `origin/main@541f2397d`）
+
+- **状态**：FIXED（本轮 PR 待合并）。
+- **来源**：V17 §4 P0-B「服务台待受理队列」。
+- **复现**：`service_request` 的列表读面硬编码 `DataScopeOwnedOrAssigned`（仅本人创建或本人处理的单据），而**受理动作本身会写入 `processor_id`**（`repository_impl.go` 的 `UpdateStatus` → `SetProcessorID(actorID)`）。因此「尚未受理」的申请在读面既不属于申请人、也不属于任何受理人——服务台运维在列表里**看不到任何可受理的对象**。写路径在 V16（QA-0472）已把「可操作资格」与「读面可见性」分开，因此**写面能受理、读面无入口**：申请永远躺在那里没人接。这与 2026-12-08 工单域「坐席在标准流程里全程无单可接」是同一形态。
+- **业务规则依据**：工单域 `datascope.DataScopeOwnedOrAssignedOrUnclaimed` + `datascope.ClaimableScope`（2026-12-08 建立），以及 `service_request:provision` 权限码（"执行服务交付"，默认授予 agent/technician/it_admin/admin/sysadmin）。本条**复用**该模式，不新建数据模型、不新建权限码、不新建状态机。
+- **修复**：
+  1. **仓储层**：`ListFilters` 增 `OnlyUnclaimed`；`DataScope` 支持 `DataScopeOwnedOrAssignedOrUnclaimed`（放开本租户 `processor_id IS NULL`）；新增 `CatalogID` / `ServiceType` / `CreatedFrom` / `CreatedTo` 过滤维度（均在 SQL 层完成，`ServiceType` 经 `service_catalogs` 两段式查询，不做查全量后内存过滤）。
+  2. **Handler 层**：`canProvisionServiceRequest` 用 `service_request:provision` 权限码 + `middleware.AuthorizeResource` + `GetContextRoles`（**全部生效角色**，中间件只把主角色写进 ctx，按主角色反推会静默漏掉 m2m 附加角色）判定受理资格；探测不可读时 fail-closed 退回最窄档。
+  3. **队列读法仅在显式请求时生效**：`unclaimed=true` 或 `scope=queue` 才放宽到含未受理单的档位；**默认列表维持 `OwnedOrAssigned`**，与统计/搜索口径严格一致（工单域 2026-10-20 生产实测教训：坐席默认列表被塞进未分配单后会与 `GetStats` 读数对不上）。
+  4. **前端**：新增 `ServiceDeskQueue` 组件与 `/service-requests` 页面的「服务台队列」页签（待受理 / 我的履约任务 / 已完成三个视图 + 服务类型/状态/申请时间/关键词过滤 + 分页 + 空/加载/错误态），仅对持有 `service_request:provision` 的坐席开放；申请人列只显示姓名，不展示邮箱/电话。
+- **边界保持**：跨租户仍 404（租户谓词在仓储层强制）；普通用户看不到他人未受理单据；管理角色传 `unclaimed=true` 同样只返回无人受理的单子；拒绝路径零写入。
+- **验收证据**：SQLite 9/9 PASS；**真实 PostgreSQL 9/9 PASS、零 SKIP**（本地 PG16 隔离库 `itsm_init_test_v17_sr_queue`，同库连跑三轮均 PASS）；**反向验证双向精确命中**：中和队列放宽 → 5 例变红（越权用例与默认列表用例仍绿）；中和 `OnlyUnclaimed` 过滤 → 仅管理角色用例变红；恢复后逐字节还原；回归 `handlers/service_request` 整包 + `router`（含 SR 列表路由契约 16/16，**默认列表口径未被破坏**）+ `tests/scenarios` + `internal/layering` + `handlers/ticket` 全绿。
+- **顺带修复**：镜像缺少 OCI revision 标签，导致「镜像版本 ↔ 源码 SHA」无法机器核实（`docker inspect` 的 `Config.Labels` 为 null）。两个 Dockerfile 增补标准 OCI annotation（`org.opencontainers.image.revision` 等），使生产验收的「镜像 OCI revision 与源码 SHA 一致」可执行。
