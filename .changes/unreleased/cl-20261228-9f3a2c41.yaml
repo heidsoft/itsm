@@ -5,6 +5,6 @@ custom:
     Breaking: "false"
     Domain: ticket
     ID: cl-20261228-9f3a2c41
-    PR: TBD
+    PR: '#470'
     QA: QA-0463
     Upgrade: ""
