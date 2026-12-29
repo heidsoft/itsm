@@ -192,4 +192,15 @@ func checkAssignProcessor(t *testing.T, client *ent.Client) {
 	require.NoError(t, err)
 	assert.Contains(t, []int{exec, exec2}, cur.ProcessorID)
 	assert.Equal(t, 2, cur.Version)
+
+	// 10. 管理角色接管：管理员/超级管理员可按已确认语义管理已分派单据，
+	// 将履约责任改派给其他合格执行人；普通服务台仍受步骤 4 的归属边界约束。
+	admin := seedUser(t1, "admin", "admin", true)
+	managed := mkSR(t1, SRStatusProvisioning, exec)
+	status, resp = doAssign(newRouter(t1, desk, "agent", []string{"agent"}), managed.ID, exec2)
+	require.Equal(t, http.StatusForbidden, status, srStr(resp))
+	assertProcessor(managed.ID, exec, 1)
+	status, resp = doAssign(newRouter(t1, admin, "super_admin", []string{"super_admin"}), managed.ID, exec2)
+	require.Equal(t, http.StatusOK, status, srStr(resp))
+	assertProcessor(managed.ID, exec2, 2)
 }

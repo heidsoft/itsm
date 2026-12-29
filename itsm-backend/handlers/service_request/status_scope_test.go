@@ -88,6 +88,13 @@ func checkStatusRowScope(t *testing.T, client *ent.Client) {
 			current: SRStatusProvisioning, next: SRStatusDelivered,
 			httpCode: http.StatusForbidden, code: common.ForbiddenCode,
 		},
+		// 管理角色（已确认语义，docs/api-reference.md）：管理员可管理全租户申请，
+		// 包括接管/推进他人已受理的申请；普通服务台不能抢单的差异正在于此。
+		{
+			name: "admin overrides request owned by another", tenant: 1, actor: 16, processor: 12, role: "admin",
+			current: SRStatusProvisioning, next: SRStatusDelivered,
+			httpCode: http.StatusOK, code: common.SuccessCode,
+		},
 		// 状态机优先级：security_approved → delivered 是非法迁移，
 		// 状态机在归属判定之前拒绝（409），不得跳过状态机硬推进。
 		{

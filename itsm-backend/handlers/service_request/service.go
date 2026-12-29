@@ -674,8 +674,9 @@ func nodeApproverContains(node map[string]interface{}, userID int) bool {
 // 待履约申请，他既不是申请人也不是审批人。若写面复用读面口径，服务台将
 // 没有任何合法受理路径（2026-12-28 实测：#467 引入后合法受理被 404 掉）。
 //
-// 三条边界：
-//  1. 管理角色（admin / super_admin）：全租户可操作，与读面 DataScopeAll 同口径；
+// 三条边界（与 docs/api-reference.md 已确认语义一致）：
+//  1. 管理角色（admin / super_admin）：全租户可操作，包括接管/改派/交付
+//     已被他人受理的申请，与读面 DataScopeAll 同口径；
 //  2. 运维角色（agent / technician）：可受理**未归属他人**的申请。
 //     「受理」本身就是建立归属的动作——repository 在进入 provisioning 时写入
 //     processor_id，因此受理前 processor_id 必然为空或已是本人；
@@ -695,6 +696,11 @@ func canOperateServiceRequest(req *ServiceRequest, actorID int, actorRole string
 	}
 	if !isServiceRequestOperator(actorRole) {
 		return false
+	}
+	// 管理角色拥有全租户履约管理权，可接管/改派已归属他人的申请；
+	// 该例外只授予 admin / super_admin，普通服务台与技术人员的抢单守卫仍在下方生效。
+	if isServiceRequestAdmin(actorRole) {
+		return true
 	}
 	// 已归属他人：不得抢单。归属人为自己或尚未归属均可受理。
 	if req.ProcessorID != nil && *req.ProcessorID != actorID {
@@ -1599,7 +1605,7 @@ func (s *Service) classifyWriteFailure(ctx context.Context, req *ServiceRequest,
 // 才能受理，但分派恰恰只能由受理动作完成——先有鸡先有蛋。
 //
 // 写面资格 canOperateServiceRequest 的三条边界：
-//  1. 管理角色与超级管理员：全租户可操作（与读面 DataScopeAll 同口径）；
+//  1. 管理角色与超级管理员：全租户可操作，含已归属他人的申请（与读面 DataScopeAll 同口径）；
 //  2. 运维角色（agent / technician）：可受理**尚未归属他人**的申请；
 //     已被他人受理（processor_id 非空且不是自己）的申请不允许抢单——
 //     否则两个坐席可以互相覆盖经办人，履约责任无主；
@@ -1665,9 +1671,9 @@ func (s *Service) UpdateStatus(ctx context.Context, id, tenantID, actorID int, a
 //
 // 业务口径（与 QA-0472 已确认的归属边界一致）：
 //   - 仅已受理（provisioning）的单据可分派；未受理先分派会让服务台自锁、无法受理；
-//   - 写面用 canOperateServiceRequest 判定操作资格：尚未归属或当前经办人本人可分派/
-//     转派，已归属他人的单据不可抢单（403）；管理员与普通服务台在已分派单据上的
-//     管理权限差异属于待产品确认语义，本实现保持与 UpdateStatus 一致的保守口径；
+//   - 写面用 canOperateServiceRequest 判定操作资格：管理角色（admin/super_admin）
+//     可管理全租户已分派单据并改派履约责任人；普通服务台仅在尚未归属或当前经办人
+//     本人时可分派/转派，已归属他人的单据不可抢单（403）；
 //   - 目标必须是同租户、未软删、启用且具备履约角色的用户，杜绝跨租引用与分派给
 //     无法履约的普通员工；
 //   - 写入走 AssignProcessor 的租户/状态/版本 CAS，并发分派只有一个赢家（409）。
