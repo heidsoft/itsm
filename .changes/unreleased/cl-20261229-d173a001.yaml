@@ -1,0 +1,10 @@
+kind: Fixed
+body: 工单起流按有效工单部门匹配流程绑定，未设置部门时使用同租户申请人当前所属部门。保留显式流程优先级，组织归属读取异常时异步命令可重试。
+time: 2026-12-29T22:00:41.329562+08:00
+custom:
+    Breaking: "false"
+    Domain: ticket
+    ID: cl-20261229-d173a001
+    PR: TBD
+    QA: N/A
+    Upgrade: ""

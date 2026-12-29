@@ -1676,6 +1676,9 @@ func (s *TicketService) toEntTicket(t *ticket.Ticket) *ent.Ticket {
 		CreatedAt:              t.CreatedAt,
 		UpdatedAt:              t.UpdatedAt,
 	}
+	if t.DepartmentID != nil {
+		entTicket.DepartmentID = *t.DepartmentID
+	}
 	if t.AssigneeID != nil {
 		entTicket.AssigneeID = *t.AssigneeID
 	}
