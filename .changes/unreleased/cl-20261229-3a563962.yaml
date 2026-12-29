@@ -1,0 +1,10 @@
+kind: Fixed
+body: 云发现待补全队列补齐必填属性枚举值合规判定，修复 CI 投影 deferred 后运营漏报
+time: 2026-12-29T17:55:30.92022+08:00
+custom:
+    Breaking: "false"
+    Domain: cmdb
+    ID: cl-20261229-3a563962
+    PR: TBD
+    QA: QA-0482
+    Upgrade: ""

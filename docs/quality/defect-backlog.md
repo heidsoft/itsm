@@ -1561,3 +1561,16 @@ fix(incident): keep business recovery confirmation retryable)
   - **反向验证**：把 `linkServiceRequestCITx` 中和回修复前的「独立事务先写关联 + 同事务调用改 `if false &&`」（保持可编译）→ 仅新用例精确变红、既有正例仍绿；`cp /tmp` + `cmp` 逐字节还原，`NEUTRALIZED` 计数 0。
   - **真实 PostgreSQL**（V17.2 §10）：`TestPostgresExecuteTaskCIProjectionOutcomeAndServiceRequestLinkAreAtomic` 用 `ITSM_PROV_CI_LINK_DSN` 隔离库 `itsm_init_test_v172_p1c_ci_link`，租户 code / 用户名 / 云账号 ID 带 `UnixNano` 后缀，1/1 PASS、**同库连跑三轮均 PASS**；未设 DSN 时 `t.Skip`（配合零 SKIP 哨兵），库名非 `itsm_init_test_` 前缀 fail-fast。
   - **回归**：`internal/services`、`handlers/provisioning`、`internal/layering` 整包全绿；`docs-gate`、`static-gates`、`changelog/validate.js`、`gate-at-head.sh` 与 `gofumpt` 结果见本轮 PR 记录。
+## QA-0482 — 云发现待补全队列漏报必填属性枚举值不合规的资源，CI 投影 deferred 后无运营补录入口（P1-C 不完整资源属性识别与补齐 / 投影失败运营处理，V17.2 · 基准 `origin/main@bb8e18dcc`）
+
+- **状态**：FIXED（本轮 PR 待合并）。
+- **来源**：V17.2 §7 P1-C「验证服务申请、模拟资源交付、CI 投影、资源发现、CI 关系及变更影响分析的完整链路……重点关注重复数据控制、投影失败的运营处理、不完整资源属性的识别与补齐，以及业务引用一致性」。
+- **复现**：在租户 `cloud_vm` 上定义必填枚举属性 `environment`（允许 `prod`/`stage`），云资源标签为 `{"responsible":"alice","environment":"production"}`。`DiscoveryCIProjector.Project` 返回 `CIProjectionDeferred`（`属性 环境 校验失败: 值 "production" 不在允许范围内`），但 `ListPending` 的 `satisfied` 判定只看「标签非空或有默认值」，判 `missing == 0` 而跳过该资源；`CompleteManually` 无入口可达，该云资源永久无法建账。
+- **根因**：待补全队列与 `CIAttributeValidator.NormalizeAttributes` 的属性校验口径不对称——只对齐了必填存在性与默认值填充，未对齐 `effectiveEnumValues`（与 `normalizeAttributeValue` 同源）的枚举取值表校验。
+- **涉及代码**：仅 `itsm-backend/handlers/cmdb/discovery_manual_completion.go`（`ListPending` 的 `satisfied` 判定与排除口径注释）+ 既有 `discovery_manual_completion_test.go` 追加用例（零新增 `_test.go`，不触发 C.6.4 产物面棘轮）。零 schema / 迁移 / 路由 / 权限码 / API 契约变更；V17.2 §8 三条已确认规则未涉及。
+- **修复**：`ListPending` 按 `NormalizeAttributes` 的真实通过条件计算有效值（缺值/空白用默认值，否则取标签值），并在 `def.EnumValues` 非空时按精确字符串匹配（与 `applyAttributeValidationRules` 同源）判定是否合规；不合规即标记 `Satisfied=false` 并计入 `MissingAttributeNames()`，运营补录合法值后 `CompleteManually` 建账成功。仍排除唯一值冲突等非属性补录原因的 deferred，避免误导运营。
+- **验收证据**：
+  - **红绿测试**：`TestListPendingIncludesInvalidEnumTag` 修复前 `Project` 返回 `deferred` 但 `ListPending` 为 `[]`（`"[]" should have 1 item(s), but has 0`）精确变红；既有 `TestListPendingExcludesPerProjectionRules` 等 4 例保持绿；修复后新用例（含补录合法值建账闭环）与既有回归全绿。
+  - **反向验证**：中和枚举识别（`if false && satisfied && len(def.EnumValues) > 0`，保持可编译）→ 仅新用例精确变红、既有正例仍绿；`cp /tmp` + `cmp` 逐字节还原，`if false &&` 计数 0。
+  - **真实 PostgreSQL**（V17.2 §10）：`TestPostgresListPendingIncludesInvalidEnumTag` 用 `ITSM_V172_PENDING_ENUM_DSN` 隔离库 `itsm_init_test_v172_p1c_enum`，租户 code / 资源 ID 带 `UnixNano` 后缀，库名非 `itsm_init_test_` 前缀 fail-fast、未设 DSN 时 `t.Skip`，**同库连跑三轮均 PASS**。
+  - **回归**：`handlers/cmdb`、`internal/layering`、`middleware` 整包全绿；`gofumpt -l` 干净；`docs-gate`、`static-gates`、`changelog/validate.js`、`gate-at-head.sh` 结果见本轮 PR 记录。

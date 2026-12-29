@@ -21,6 +21,7 @@ import (
 
 	"itsm-backend/common"
 	"itsm-backend/ent"
+	"itsm-backend/ent/citype"
 	"itsm-backend/ent/cloudaccount"
 	"itsm-backend/ent/cloudservice"
 	"itsm-backend/ent/configurationitem"
@@ -474,4 +475,82 @@ func TestPostgresListPendingDistinguishesCloudProvider(t *testing.T) {
 	require.Len(t, pending, 1, "真实 PG 上不同 provider 的同名 ResourceID 必须各自独立判定")
 	require.Equal(t, awsRes.ID, pending[0].Resource.ID)
 	require.Equal(t, "aws", pending[0].Resource.Provider)
+}
+
+// seedEnumRequirement 在指定租户的 cloud_vm 上加一条必填枚举属性。
+func seedEnumRequirement(t *testing.T, client *ent.Client, tenantID int) {
+	t.Helper()
+	ctx := context.Background()
+	ciType, err := client.CIType.Query().
+		Where(citype.Name("cloud_vm"), citype.TenantID(tenantID)).Only(ctx)
+	require.NoError(t, err)
+	_, err = client.CIAttributeDefinition.Create().
+		SetName("environment").SetDisplayName("环境").SetType("enum").
+		SetEnumValues([]string{"prod", "stage"}).SetRequired(true).
+		SetCiTypeID(ciType.ID).SetTenantID(tenantID).Save(ctx)
+	require.NoError(t, err)
+}
+
+// runListPendingIncludesInvalidEnumTag 是 SQLite 与真实 PostgreSQL 共用的用例主体。
+func runListPendingIncludesInvalidEnumTag(t *testing.T, f *completionFixture) {
+	t.Helper()
+	ctx := context.Background()
+	seedEnumRequirement(t, f.client, f.tenantB)
+
+	// 必填 responsible 合规，但 environment 标签值不在枚举允许范围。
+	res := f.seedResource(t, f.tenantB, "ecs", "instance", "i-bad-env",
+		map[string]string{"responsible": "alice", "environment": "production"})
+	outcome := f.projector.Project(ctx, res)
+	require.Equal(t, CIProjectionDeferred, outcome.Status, "发现回写必须因枚举不合规延期而不是建账")
+	require.Zero(t, outcome.CIID)
+
+	pending, err := f.projector.ListPending(ctx, f.tenantB)
+	require.NoError(t, err)
+	require.Len(t, pending, 1, "枚举值不合规的云资源必须进入待补全队列")
+	require.Equal(t, res.ID, pending[0].Resource.ID)
+	require.Equal(t, []string{"environment"}, pending[0].MissingAttributeNames())
+
+	// 人工补录合法枚举值后可建账，形成完整运营闭环。
+	created, err := f.svc.RegisterPendingDiscoveryResource(ctx, f.tenantB, res.ID, 9, ManualCompletionRequest{
+		Attributes: map[string]interface{}{"environment": "prod"},
+	})
+	require.NoError(t, err)
+	require.NotNil(t, created)
+	require.Equal(t, 1, f.ciCount(t, f.tenantB))
+}
+
+func TestListPendingIncludesInvalidEnumTag(t *testing.T) {
+	runListPendingIncludesInvalidEnumTag(t, newCompletionFixture(t))
+}
+
+// TestPostgresListPendingIncludesInvalidEnumTag 在隔离真实 PostgreSQL 上验证同一口径（V17.2 §10）。
+func TestPostgresListPendingIncludesInvalidEnumTag(t *testing.T) {
+	dsn := os.Getenv("ITSM_V172_PENDING_ENUM_DSN")
+	if dsn == "" {
+		t.Skip("ITSM_V172_PENDING_ENUM_DSN not set, skipping real-PostgreSQL pending-enum test")
+	}
+	require.Contains(t, dsn, "itsm_init_test_", "必须使用 itsm_init_test_ 前缀的隔离测试库")
+
+	db, err := sql.Open("postgres", dsn)
+	require.NoError(t, err)
+	t.Cleanup(func() { _ = db.Close() })
+	client := ent.NewClient(ent.Driver(entsql.OpenDB("postgres", db)))
+	t.Cleanup(func() { _ = client.Close() })
+	ctx := context.Background()
+	require.NoError(t, client.Schema.Create(ctx))
+
+	suffix := fmt.Sprintf("%d", time.Now().UnixNano())
+	repo := NewEntRepository(client)
+	tenantID, _, _ := seedDiscoveryEnv(t, repo, "pge"+suffix)
+	seedCompletionCIType(ctx, t, client, tenantID, "responsible", "")
+	log := zaptest.NewLogger(t).Sugar()
+	ciSvc := service.NewConfigurationItemService(client, log,
+		service.NewCIHistoryService(client, log), service.NewCITagService(client, log))
+	projector := NewDiscoveryCIProjector(repo, ciSvc, ciSvc, log)
+	f := &completionFixture{
+		client: client, repo: repo, projector: projector,
+		svc:     NewServiceWithDiscoveryRuntime(repo, nil, nopLogger(), DiscoveryRuntime{CIProjector: projector}),
+		tenantA: tenantID, tenantB: tenantID,
+	}
+	runListPendingIncludesInvalidEnumTag(t, f)
 }
