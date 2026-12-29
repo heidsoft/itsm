@@ -1574,3 +1574,18 @@ fix(incident): keep business recovery confirmation retryable)
   - **反向验证**：中和枚举识别（`if false && satisfied && len(def.EnumValues) > 0`，保持可编译）→ 仅新用例精确变红、既有正例仍绿；`cp /tmp` + `cmp` 逐字节还原，`if false &&` 计数 0。
   - **真实 PostgreSQL**（V17.2 §10）：`TestPostgresListPendingIncludesInvalidEnumTag` 用 `ITSM_V172_PENDING_ENUM_DSN` 隔离库 `itsm_init_test_v172_p1c_enum`，租户 code / 资源 ID 带 `UnixNano` 后缀，库名非 `itsm_init_test_` 前缀 fail-fast、未设 DSN 时 `t.Skip`，**同库连跑三轮均 PASS**。
   - **回归**：`handlers/cmdb`、`internal/layering`、`middleware` 整包全绿；`gofumpt -l` 干净；`docs-gate`、`static-gates`、`changelog/validate.js`、`gate-at-head.sh` 结果见本轮 PR 记录。
+## QA-0483 — 云发现 CI 投影失败不留痕且指纹未变轮次永不重试，失败资源成永久孤儿（P1-C 投影失败的运营处理 / 业务引用一致性，V17.2 · 基准 `origin/main@bb8e18dcc`）
+
+- **状态**：FIXED（本轮 PR 待合并）。
+- **来源**：V17.2 §7 P1-C「重点关注重复数据控制、投影失败的运营处理、不完整资源属性的识别与补齐，以及业务引用一致性」。
+- **复现**：租户有 `cloud_vm` 类型，云资源标签齐全（必填项可满足）。发现执行器 `applyResource` 先落 `cloud_resources`（指纹已前进），随后 `DiscoveryCIProjector.Project` 因非属性原因失败（如瞬时 DB 错误、类型在 resolve 与 create 间被删、`ErrCIAttributeValidation` 之外的校验错误）返回 `failed`：①`discovery_results` 行仍写 `status=applied` 且 `error_code/error_message` 为空，运营只看得到 applied + 空 `ci_id`，无从定位哪台资源、为什么；②下一轮发现指纹一致走 unchanged 短路，**不再调用 Project**——该资源不进待补全队列（必填项齐全，`missing==0` 被排除）、重跑发现也不再试，唯一痕迹是任务汇总的聚合计数 `ciFailed`。`RetryDiscoveryJob` 只重试失败作业，救不了成功作业里的投影失败。
+- **根因**：两条既有判据的实例——①「同一业务动作的多个副作用必须留可定位的持久化痕迹」：`status=applied` 只表达云上事实已落库，CI 回写结果被降级成日志与聚合计数；②「自愈依赖状态可派生」：`resolveCITypeID` 注释写明「租户补上该 CI 类型后下一轮发现就该生效」，但 unchanged 短路让「下一轮」永远不会发生，指纹前进与投影失败之间没有补偿路径。
+- **涉及代码**：仅 `itsm-backend/handlers/cmdb/` 三个生产文件——`discovery_ci_projection.go`（新增 `recordProjectionError`）、`discovery_job_executor.go`（create/update 落结果时留痕 + unchanged 轮次对未链接且类型已映射的资源重试投影）、`discovery_result_decisions.go`（人工应用路径同口径留痕）+ 既有 `discovery_job_executor_test.go` 追加用例（零新增 `_test.go`，不触发 C.6.4 产物面棘轮）。零 schema / 迁移 / 路由 / 权限码 / API 契约变更（`error_code/error_message` 字段与 DTO 本就存在，仅补齐写入方）；V17.2 §8 三条已确认规则未涉及。
+- **修复**：
+  - **留痕**：`recordProjectionError` 把 `failed/deferred` 写进 `discovery_result.error_code`（`ci_projection_failed`/`ci_projection_deferred`）与 `error_message`（截断 400），三条写路径（执行器 create、执行器 auto-update、人工 `ApplyDiscoveryResult`）同口径；`skipped` 是刻意少建账的产品决策，只留日志。
+  - **自愈**：unchanged 短路前，对「类型已映射且 `findLinkedCI` 为 nil」的资源重试 `Project`——覆盖投影瞬时失败、租户后补 CI 类型、人工删账三类可自愈场景；已链接的账不动（避免每轮无谓刷新放大写入与历史噪声）。副作用边界：人工删账的 CI 会在下一轮被重建——与既有 stale 往返路径语义一致（内容变化/缺失回归同样重建），不是新行为类。
+- **验收证据**：
+  - **红绿测试**：`TestDiscoveryJobExecutor_ProjectionFailureRecordedOnResult` 修复前 `expected: "ci_projection_failed", actual: ""` 精确变红；`TestDiscoveryJobExecutor_UnchangedRetriesFailedProjection` Part1 后独立红于 `"[]" should have 1 item(s), but has 0`（指纹未变不重试）；两段修复后全绿，既有正控制（`TestDiscoveryJobExecutor_EndToEnd`、`TestDiscoveryCIProjectionEndToEnd`、人工应用/待补全全套用例）保持绿。
+  - **反向验证**：①中和 `recordProjectionError` 函数体（保持可编译）→ 两用例均变红；②中和 unchanged 重试块（`if false &&`）→ 仅自愈用例变红、留痕用例仍绿。两次均 `cp /tmp` + `cmp` 逐字节还原，`NEUTRALIZED` 计数 0。
+  - **真实 PostgreSQL**（V17.2 §10）：`TestPostgresDiscoveryProjectionRetryOnUnchanged` 用 `ITSM_V172_PROJ_RETRY_DSN` 隔离库 `itsm_init_test_v172_proj_retry`（库名非 `itsm_init_test_` 前缀 fail-fast 拒连），租户 code / 资源 ID 带 `UnixNano` 后缀，**同库连跑三轮均 PASS**（2.16s / 0.86s / 0.98s）；未设 DSN 时 `t.Skip`（配合零 SKIP 哨兵）。
+  - **回归**：`handlers/cmdb`、`internal/layering`、`middleware` 整包全绿（带 DSN 复跑）；`gofumpt -l` 干净；`docs-gate`、`static-gates`、`changelog/validate.js`、`gate-at-head.sh` 结果见本轮 PR 记录。

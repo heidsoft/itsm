@@ -665,7 +665,7 @@ func (e *DiscoveryJobExecutor) applyResource(ctx context.Context, job *Discovery
 			return "", CIProjectionOutcome{}, fmt.Errorf("create cloud resource: %w", err)
 		}
 		projection := e.ciProjector.Project(ctx, saved)
-		if _, err := e.repo.CreateDiscoveryResult(ctx, &DiscoveryResult{
+		createResult := &DiscoveryResult{
 			JobID:            job.ID,
 			CIID:             projection.CIID,
 			Action:           "create",
@@ -678,7 +678,9 @@ func (e *DiscoveryJobExecutor) applyResource(ctx context.Context, job *Discovery
 			Diff:             map[string]interface{}{"op": "create", "resource": resourceSnapshot(res)},
 			Status:           "applied",
 			TenantID:         account.TenantID,
-		}); err != nil {
+		}
+		recordProjectionError(createResult, projection)
+		if _, err := e.repo.CreateDiscoveryResult(ctx, createResult); err != nil {
 			return "", projection, fmt.Errorf("create discovery result: %w", err)
 		}
 		return "create", projection, nil
@@ -698,6 +700,17 @@ func (e *DiscoveryJobExecutor) applyResource(ctx context.Context, job *Discovery
 			return "", CIProjectionOutcome{}, fmt.Errorf("touch unchanged resource: %w", err)
 		}
 		if !wasStale {
+			// 指纹未变但还没建上账的资源必须重试回写：create 失败时 CloudResource
+			// 已落库、指纹已前进，若短路不再回写，这台资源就成为永久孤儿——不进
+			// 待补全队列（必填项齐全），重跑发现也不再试，只剩任务汇总的聚合计数。
+			// 覆盖投影瞬时失败、租户后补 CI 类型、人工删账三类可自愈场景。
+			// 已链接的账不动：每轮无谓刷新会放大写入与历史噪声。
+			if p := e.ciProjector; p != nil && p.repo != nil {
+				if _, mapped := CITypeForCloudResource(existing.ServiceCode, existing.ResourceType); mapped &&
+					p.findLinkedCI(ctx, existing) == nil {
+					return "unchanged", p.Project(ctx, existing), nil
+				}
+			}
 			return "unchanged", CIProjectionOutcome{}, nil
 		}
 		return "unchanged", e.ciProjector.Project(ctx, existing), nil
@@ -747,7 +760,7 @@ func (e *DiscoveryJobExecutor) applyResource(ctx context.Context, job *Discovery
 		}
 		projection = e.ciProjector.Project(ctx, existing)
 	}
-	if _, err := e.repo.CreateDiscoveryResult(ctx, &DiscoveryResult{
+	updateResult := &DiscoveryResult{
 		JobID:            job.ID,
 		CIID:             projection.CIID,
 		Action:           "update",
@@ -761,7 +774,9 @@ func (e *DiscoveryJobExecutor) applyResource(ctx context.Context, job *Discovery
 		Diff:             diff,
 		Status:           resultStatus,
 		TenantID:         account.TenantID,
-	}); err != nil {
+	}
+	recordProjectionError(updateResult, projection)
+	if _, err := e.repo.CreateDiscoveryResult(ctx, updateResult); err != nil {
 		return "", projection, fmt.Errorf("create update result: %w", err)
 	}
 	return action, projection, nil

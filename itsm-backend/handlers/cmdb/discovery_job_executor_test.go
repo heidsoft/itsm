@@ -3,10 +3,14 @@ package cmdb
 import (
 	"bytes"
 	"context"
+	"database/sql"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"net/http"
 	"net/http/httptest"
+	"os"
+	"strings"
 	"testing"
 	"time"
 
@@ -15,12 +19,15 @@ import (
 	"github.com/stretchr/testify/require"
 	"go.uber.org/zap"
 
+	entsql "entgo.io/ent/dialect/sql"
 	"itsm-backend/common"
 	"itsm-backend/dto"
 	"itsm-backend/ent"
+	"itsm-backend/ent/configurationitem"
 	"itsm-backend/ent/enttest"
 	"itsm-backend/ent/operationalcommand"
 	"itsm-backend/internal/commandbus"
+	"itsm-backend/internal/services"
 	"itsm-backend/service/cloud"
 
 	_ "github.com/mattn/go-sqlite3"
@@ -725,4 +732,224 @@ func TestReconciliationRetirementReview(t *testing.T) {
 	require.Zero(t, current.MissingCount)
 	require.Equal(t, "active", current.LifecycleState)
 	check(tenant, 0)
+}
+
+// flakyCIWriter 前 N 次 CreateCI 注入失败，之后转交真实 CI 域——复现
+// 「一次性失败留下孤儿、后续轮次应自愈」的场景。
+type flakyCIWriter struct {
+	inner    DiscoveryCIWriter
+	failures int
+}
+
+func (f *flakyCIWriter) CreateCI(ctx context.Context, req *dto.CreateCIRequest, tenantID int) (*dto.CIResponse, error) {
+	if f.failures > 0 {
+		f.failures--
+		return nil, errors.New("injected transient create failure")
+	}
+	return f.inner.CreateCI(ctx, req, tenantID)
+}
+
+func (f *flakyCIWriter) UpdateCI(ctx context.Context, id, tenantID int, req *dto.UpdateCIRequest) (*dto.CIResponse, error) {
+	return f.inner.UpdateCI(ctx, id, tenantID, req)
+}
+
+// TestDiscoveryJobExecutor_ProjectionFailureRecordedOnResult 钉住「投影失败必须在
+// discovery_result 上留痕」：status=applied 说的是云上事实已落库，CI 回写是否成功是
+// 另一件事。失败原因不写进 error_code/error_message，运营只看得到 applied + 空 ci_id，
+// 无从定位哪台资源、为什么没建账——任务汇总的聚合计数按资源定位不了。
+func TestDiscoveryJobExecutor_ProjectionFailureRecordedOnResult(t *testing.T) {
+	client := enttest.Open(t, "sqlite3", "file:disc_proj_fail_record?mode=memory&cache=shared&_fk=1")
+	defer client.Close()
+	ctx := context.Background()
+	repo := NewEntRepository(client)
+	tenantID, _, _ := seedDiscoveryEnv(t, repo, "disc-pfr")
+	_, err := client.CIType.Create().SetName("cloud_vm").SetTenantID(tenantID).Save(ctx)
+	require.NoError(t, err)
+
+	writer := &fakeCIWriter{createErr: errors.New("injected projection create failure")}
+	projector := NewDiscoveryCIProjector(repo, writer, nil, nopLogger())
+	svc := NewService(repo, nil, nopLogger())
+	adapter := &fakeDiscoveryAdapter{
+		provider: "aliyun", serviceCode: "ecs", regions: []string{"cn-hangzhou"},
+		resources: []cloud.DiscoveredResource{
+			{
+				BaseResource:     cloud.BaseResource{ResourceID: "i-pfr-1", ResourceName: "web-pfr", Region: "cn-hangzhou", Status: "Running"},
+				CloudServiceCode: "ecs",
+			},
+		},
+	}
+	executor := NewDiscoveryJobExecutor(repo, &fakeRegistry{adapter: adapter}, &fakeResolver{}, projector, nopLogger())
+
+	created, err := svc.CreateDiscoveryJob(ctx, tenantID, 9, &dto.DiscoveryJobRequest{SourceID: "ds-disc-pfr"})
+	require.NoError(t, err)
+	require.NoError(t, executor.Execute(ctx, tenantID, created.ID))
+	job, err := repo.GetDiscoveryJob(ctx, tenantID, created.ID)
+	require.NoError(t, err)
+	require.EqualValues(t, 1, job.Summary["ciFailed"], "正控制：聚合计数应记录失败")
+
+	results, _, err := repo.ListDiscoveryResults(ctx, tenantID, created.ID, 1, 100)
+	require.NoError(t, err)
+	require.Len(t, results, 1)
+	require.Equal(t, "applied", results[0].Status)
+	require.Zero(t, results[0].CIID)
+	require.Equal(t, "ci_projection_failed", results[0].ErrorCode,
+		"投影失败必须写稳定错误码，否则 applied 行伪装成全量成功")
+	require.Contains(t, results[0].ErrorMessage, "injected projection create failure",
+		"失败原因必须持久化，运营才能定位到资源与根因")
+}
+
+// TestDiscoveryJobExecutor_UnchangedRetriesFailedProjection 钉住「指纹未变的轮次必须
+// 重试未建账资源的投影」：create 失败时 CloudResource 已落库、指纹已前进，若 unchanged
+// 短路不再回写，这台资源就成为永久孤儿——不进待补全队列（必填项齐全）、重跑发现也不再
+// 重试，唯一痕迹是任务汇总的聚合计数。
+func TestDiscoveryJobExecutor_UnchangedRetriesFailedProjection(t *testing.T) {
+	client := enttest.Open(t, "sqlite3", "file:disc_proj_retry?mode=memory&cache=shared&_fk=1")
+	defer client.Close()
+	ctx := context.Background()
+	repo := NewEntRepository(client)
+	tenantID, _, _ := seedDiscoveryEnv(t, repo, "disc-retry")
+	_, err := client.CIType.Create().SetName("cloud_vm").SetTenantID(tenantID).Save(ctx)
+	require.NoError(t, err)
+
+	ciSvc := service.NewConfigurationItemService(client, nopLogger(),
+		service.NewCIHistoryService(client, nopLogger()), service.NewCITagService(client, nopLogger()))
+	writer := &flakyCIWriter{inner: ciSvc, failures: 1}
+	projector := NewDiscoveryCIProjector(repo, writer, ciSvc, nopLogger())
+	svc := NewService(repo, nil, nopLogger())
+	adapter := &fakeDiscoveryAdapter{
+		provider: "aliyun", serviceCode: "ecs", regions: []string{"cn-hangzhou"},
+		resources: []cloud.DiscoveredResource{
+			{
+				BaseResource:     cloud.BaseResource{ResourceID: "i-retry-1", ResourceName: "web-retry", Region: "cn-hangzhou", Status: "Running"},
+				CloudServiceCode: "ecs",
+			},
+		},
+	}
+	executor := NewDiscoveryJobExecutor(repo, &fakeRegistry{adapter: adapter}, &fakeResolver{}, projector, nopLogger())
+	runJob := func() *DiscoveryJob {
+		t.Helper()
+		created, err := svc.CreateDiscoveryJob(ctx, tenantID, 9, &dto.DiscoveryJobRequest{SourceID: "ds-disc-retry"})
+		require.NoError(t, err)
+		require.NoError(t, executor.Execute(ctx, tenantID, created.ID))
+		job, err := repo.GetDiscoveryJob(ctx, tenantID, created.ID)
+		require.NoError(t, err)
+		return job
+	}
+
+	// 第一轮：注入一次性失败 → 资源落库但 CI 未建，结果行留失败痕迹。
+	job1 := runJob()
+	require.EqualValues(t, 1, job1.Summary["ciFailed"])
+	cis, err := client.ConfigurationItem.Query().Where(configurationitem.TenantIDEQ(tenantID)).All(ctx)
+	require.NoError(t, err)
+	require.Empty(t, cis, "第一轮注入失败，不应建账")
+	results1, _, err := repo.ListDiscoveryResults(ctx, tenantID, job1.ID, 1, 100)
+	require.NoError(t, err)
+	require.Len(t, results1, 1)
+	require.Equal(t, "ci_projection_failed", results1[0].ErrorCode)
+
+	// 第二轮：资源指纹未变（unchanged），但失败必须被重试——冲突消除后建账成功。
+	job2 := runJob()
+	require.EqualValues(t, 1, job2.Summary["unchanged"])
+	cis, err = client.ConfigurationItem.Query().Where(configurationitem.TenantIDEQ(tenantID)).All(ctx)
+	require.NoError(t, err)
+	require.Len(t, cis, 1, "指纹未变的轮次必须重试投影，否则失败资源永久孤儿")
+	require.Equal(t, "i-retry-1", cis[0].CloudResourceID)
+
+	// 第三轮：已建账资源不再重复建账。
+	runJob()
+	cis, err = client.ConfigurationItem.Query().Where(configurationitem.TenantIDEQ(tenantID)).All(ctx)
+	require.NoError(t, err)
+	require.Len(t, cis, 1, "已链接资源不得重复建账")
+}
+
+// dsnDBName 从 DSN 末段解析库名（postgres://user@host:5432/dbname?sslmode=disable）。
+func dsnDBName(t *testing.T, dsn string) string {
+	t.Helper()
+	name := dsn
+	if idx := strings.LastIndex(name, "/"); idx >= 0 {
+		name = name[idx+1:]
+	}
+	if idx := strings.Index(name, "?"); idx >= 0 {
+		name = name[:idx]
+	}
+	require.NotEmpty(t, name, "无法从 DSN 解析库名")
+	return name
+}
+
+// TestPostgresDiscoveryProjectionRetryOnUnchanged 在真实 PostgreSQL 上验证
+// 投影失败留痕与指纹未变轮次的自愈重试（V17.2 §10）。库名必须以 itsm_init_test_
+// 前缀开头（fail-closed 防误连），未设 DSN 时 t.Skip（配合零 SKIP 哨兵）。
+func TestPostgresDiscoveryProjectionRetryOnUnchanged(t *testing.T) {
+	dsn := os.Getenv("ITSM_V172_PROJ_RETRY_DSN")
+	if dsn == "" {
+		t.Skip("ITSM_V172_PROJ_RETRY_DSN not set, skipping real-PostgreSQL projection retry test")
+	}
+	require.True(t, strings.HasPrefix(dsnDBName(t, dsn), "itsm_init_test_"),
+		"DSN 指向的库不满足 itsm_init_test_ 前缀护栏——拒绝连接（配错会破坏目标库）")
+	db, err := sql.Open("postgres", dsn)
+	require.NoError(t, err)
+	t.Cleanup(func() { _ = db.Close() })
+	client := ent.NewClient(ent.Driver(entsql.OpenDB("postgres", db)))
+	t.Cleanup(func() { _ = client.Close() })
+	ctx := context.Background()
+	require.NoError(t, client.Schema.Create(ctx))
+
+	// 真实 PG 是共享测试库：租户 code / 资源 ID 带 UnixNano 后缀，避免唯一约束冲突。
+	suffix := fmt.Sprintf("%d", time.Now().UnixNano())
+	repo := NewEntRepository(client)
+	tenantID, _, _ := seedDiscoveryEnv(t, repo, "pgrt"+suffix)
+	_, err = client.CIType.Create().SetName("cloud_vm").SetTenantID(tenantID).Save(ctx)
+	require.NoError(t, err)
+
+	ciSvc := service.NewConfigurationItemService(client, nopLogger(),
+		service.NewCIHistoryService(client, nopLogger()), service.NewCITagService(client, nopLogger()))
+	writer := &flakyCIWriter{inner: ciSvc, failures: 1}
+	projector := NewDiscoveryCIProjector(repo, writer, ciSvc, nopLogger())
+	svc := NewService(repo, nil, nopLogger())
+	resourceID := "i-pgrt-" + suffix
+	adapter := &fakeDiscoveryAdapter{
+		provider: "aliyun", serviceCode: "ecs", regions: []string{"cn-hangzhou"},
+		resources: []cloud.DiscoveredResource{
+			{
+				BaseResource:     cloud.BaseResource{ResourceID: resourceID, ResourceName: "web-pgrt", Region: "cn-hangzhou", Status: "Running"},
+				CloudServiceCode: "ecs",
+			},
+		},
+	}
+	executor := NewDiscoveryJobExecutor(repo, &fakeRegistry{adapter: adapter}, &fakeResolver{}, projector, nopLogger())
+	runJob := func() *DiscoveryJob {
+		t.Helper()
+		created, err := svc.CreateDiscoveryJob(ctx, tenantID, 9, &dto.DiscoveryJobRequest{SourceID: "ds-pgrt" + suffix})
+		require.NoError(t, err)
+		require.NoError(t, executor.Execute(ctx, tenantID, created.ID))
+		job, err := repo.GetDiscoveryJob(ctx, tenantID, created.ID)
+		require.NoError(t, err)
+		return job
+	}
+
+	// 第一轮：注入一次性失败 → 资源落库但 CI 未建，结果行留失败痕迹。
+	job1 := runJob()
+	require.EqualValues(t, 1, job1.Summary["ciFailed"])
+	cis, err := client.ConfigurationItem.Query().Where(configurationitem.TenantIDEQ(tenantID)).All(ctx)
+	require.NoError(t, err)
+	require.Empty(t, cis, "第一轮注入失败，不应建账")
+	results1, _, err := repo.ListDiscoveryResults(ctx, tenantID, job1.ID, 1, 100)
+	require.NoError(t, err)
+	require.Len(t, results1, 1)
+	require.Equal(t, "ci_projection_failed", results1[0].ErrorCode)
+	require.Contains(t, results1[0].ErrorMessage, "injected transient create failure")
+
+	// 第二轮：指纹未变也必须重试投影 → 建账成功。
+	job2 := runJob()
+	require.EqualValues(t, 1, job2.Summary["unchanged"])
+	cis, err = client.ConfigurationItem.Query().Where(configurationitem.TenantIDEQ(tenantID)).All(ctx)
+	require.NoError(t, err)
+	require.Len(t, cis, 1, "真实 PG 上指纹未变的轮次同样必须重试投影")
+	require.Equal(t, resourceID, cis[0].CloudResourceID)
+
+	// 第三轮：已建账资源不再重复建账。
+	runJob()
+	cis, err = client.ConfigurationItem.Query().Where(configurationitem.TenantIDEQ(tenantID)).All(ctx)
+	require.NoError(t, err)
+	require.Len(t, cis, 1, "已链接资源不得重复建账")
 }
