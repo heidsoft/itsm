@@ -68,8 +68,9 @@ type ManualCompletionRequest struct {
 //   - 类型未映射（discoveryCITypeByResource 没有命中）——回写本来就会 skip，不属于补全；
 //   - 租户缺少目标 CI 类型——补 CI 类型是另一条运维路径；
 //   - 已按 ref 或 (provider, 云上资源ID) 链接了配置项——已有账，别建重复的；
-//   - 必填项全部可由标签或默认值满足——上一轮 deferred 不是必填缺口造成
-//     （如唯一值冲突），列出来只会误导运营「补了就能建账」。
+//   - 必填项全部可由标签或默认值满足，且标签值符合枚举取值表——上一轮
+//     deferred 若由唯一值冲突等非属性补录原因造成，列出来只会误导运营
+//     「补了就能建账」；但枚举不合规可通过补录合法值建账，必须识别。
 func (p *DiscoveryCIProjector) ListPending(ctx context.Context, tenantID int) ([]*PendingDiscoveryResource, error) {
 	if p == nil || p.repo == nil || p.requirements == nil {
 		return nil, ErrDiscoveryProjectorNotWired
@@ -140,8 +141,24 @@ func (p *DiscoveryCIProjector) ListPending(ctx context.Context, tenantID int) ([
 			if hasTag {
 				current = value
 			}
-			// 与 NormalizeAttributes 的通过条件对齐：默认值可填充，或标签提供非空白值
-			satisfied := def.DefaultValue != "" || (hasTag && value != "")
+			// 与 NormalizeAttributes 的通过条件对齐：缺值/空白时由默认值填充，
+			// 否则采用标签值；再按 effectiveEnumValues（与 normalizeAttributeValue
+			// 同源）校验枚举取值表，避免「值不合规导致 deferred」在队列里漏报。
+			effective := value
+			if !hasTag || value == "" {
+				effective = def.DefaultValue
+			}
+			satisfied := effective != ""
+			if satisfied && len(def.EnumValues) > 0 {
+				enumMatched := false
+				for _, allowed := range def.EnumValues {
+					if effective == allowed {
+						enumMatched = true
+						break
+					}
+				}
+				satisfied = enumMatched
+			}
 			if !satisfied {
 				missing++
 			}
