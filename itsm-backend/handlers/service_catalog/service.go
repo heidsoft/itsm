@@ -67,6 +67,9 @@ func (s *Service) Create(ctx context.Context, catalog *ServiceCatalog) (*Service
 	if catalog.CloudServiceID > 0 && catalog.CITypeID == 0 {
 		return nil, common.NewBadRequestError("关联云服务时必须选择 CI 类型", nil)
 	}
+	if _, err := ParseFormSchema(catalog.FormSchema); err != nil {
+		return nil, common.NewBadRequestError("申请表单配置无效："+err.Error(), err)
+	}
 	exists, err := s.repo.NameExists(ctx, catalog.TenantID, catalog.Name, 0)
 	if err != nil {
 		return nil, common.NewInternalError("Failed to validate service catalog name", err)
@@ -180,6 +183,9 @@ func (s *Service) Update(ctx context.Context, tenantID int, id int, patch *Catal
 		current.CloudServiceID = *patch.CloudServiceID
 	}
 	if patch.FormSchema != nil {
+		if _, err := ParseFormSchema(*patch.FormSchema); err != nil {
+			return nil, common.NewBadRequestError("申请表单配置无效："+err.Error(), err)
+		}
 		current.FormSchema = *patch.FormSchema
 	}
 	if patch.SortOrder != nil {

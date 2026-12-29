@@ -46,8 +46,10 @@ import { ServiceCatalogApi } from '@/lib/api/service-catalog-api';
 import { CMDBApi } from '@/lib/api/cmdb-api';
 import { BatchActionBar, type BatchAction } from '@/components/business/BatchActionBar';
 import { buildCsv, csvDate, downloadCsv } from '@/lib/utils/csv-export';
-import type { ServiceItem, CreateServiceItemRequest } from '@/types/service-catalog';
+import type { CatalogFormField, ServiceItem, CreateServiceItemRequest } from '@/types/service-catalog';
 import { ServiceStatus } from '@/types/service-catalog';
+import CatalogFormSchemaEditor from '@/components/service-catalog/CatalogFormSchemaEditor';
+import { parseCatalogFormSchema, serializeCatalogFormSchema } from '@/lib/utils/form-schema';
 import type { CIType, CloudService } from '@/types/biz/cmdb';
 
 const { Title, Text } = Typography;
@@ -140,6 +142,9 @@ const ServiceCatalogManagement = () => {
   const [detailVisible, setDetailVisible] = useState(false);
   const [detailCatalog, setDetailCatalog] = useState<ServiceItem | null>(null);
   const [detailLoading, setDetailLoading] = useState(false);
+  // 目录级申请表单配置：空数组表示旧目录兼容（序列化为 {}，后端不启用自定义校验）。
+  const [schemaFields, setSchemaFields] = useState<CatalogFormField[]>([]);
+  const [schemaError, setSchemaError] = useState<string | null>(null);
   const [form] = Form.useForm();
   // 过滤条件变化时，慢的那次请求不能覆盖新的结果（AGENTS.md Pattern A）。
   const requestSeqRef = useRef(0);
@@ -269,6 +274,13 @@ const ServiceCatalogManagement = () => {
   // 表单字段与后端可写 DTO 一一对应；交付周期用天，不再伪装成 availability.responseTime。
   const handleSubmit = async (values: CatalogFormValues) => {
     if (submitting) return;
+    const formSchema = serializeCatalogFormSchema(schemaFields);
+    const parsed = parseCatalogFormSchema(formSchema);
+    if (parsed.errors.length) {
+      setSchemaError(parsed.errors.join('；'));
+      return;
+    }
+    setSchemaError(null);
     // 「关联云服务必须选 CI 类型」由后端校验并返回中文提示，前端不再重复这套规则。
     const payload: CreateServiceItemRequest = {
       name: values.name,
@@ -290,6 +302,7 @@ const ServiceCatalogManagement = () => {
       // 页面显示「未关联」但新申请仍按旧 CI 类型履约。
       ciTypeId: values.ciTypeId ?? 0,
       cloudServiceId: values.cloudServiceId ?? 0,
+      formSchema,
       status: values.status,
     };
     setSubmitting(true);
@@ -303,6 +316,8 @@ const ServiceCatalogManagement = () => {
       }
       setShowModal(false);
       setEditingCatalog(null);
+      setSchemaFields([]);
+      setSchemaError(null);
       form.resetFields();
       refresh();
     } catch (error) {
@@ -334,6 +349,9 @@ const ServiceCatalogManagement = () => {
       cloudServiceId: catalog.cloudServiceId,
       status: catalog.status,
     });
+    const parsed = parseCatalogFormSchema(catalog.formSchema);
+    setSchemaFields(parsed.schema?.fields ?? []);
+    setSchemaError(parsed.errors.length ? parsed.errors.join('；') : null);
     setShowModal(true);
   };
 
@@ -911,6 +929,8 @@ const ServiceCatalogManagement = () => {
           if (submitting) return;
           setShowModal(false);
           setEditingCatalog(null);
+          setSchemaFields([]);
+          setSchemaError(null);
           form.resetFields();
         }}
         footer={null}
@@ -1091,6 +1111,18 @@ const ServiceCatalogManagement = () => {
             </Col>
           </Row>
 
+          {/* 配置驱动表单：管理员定义申请字段，员工申请页按 schema 渲染，后端按同规则校验 */}
+          <div className='mb-4'>
+            <CatalogFormSchemaEditor
+              fields={schemaFields}
+              onChange={next => {
+                setSchemaFields(next);
+                setSchemaError(null);
+              }}
+              error={schemaError}
+            />
+          </div>
+
           <Row gutter={16}>
             <Col span={12}>
               <Form.Item
@@ -1114,6 +1146,8 @@ const ServiceCatalogManagement = () => {
                 onClick={() => {
                   setShowModal(false);
                   setEditingCatalog(null);
+                  setSchemaFields([]);
+                  setSchemaError(null);
                   form.resetFields();
                 }}
               >

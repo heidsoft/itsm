@@ -1,0 +1,10 @@
+kind: Added
+body: 服务目录 formSchema 全链路闭环：管理员可视化配置文本/数字/选项/日期/多行文本与必填字段，员工申请页按 schema 动态渲染，后端在目录保存与服务请求创建时执行一致校验；迁移策略：version=1 为唯一受支持版本，空/缺省 schema 表示旧目录沿用通用合规字段，已提交服务请求保留当时 formData 快照不受目录 schema 后续变更影响。
+time: 2026-12-29T09:30:00+08:00
+custom:
+    Breaking: "false"
+    Domain: service_catalog
+    ID: cl-20261229-1a2b3c4d
+    PR: "#502"
+    QA: N/A
+    Upgrade: ""

@@ -571,7 +571,7 @@ func SetupRoutes(r *gin.Engine, config *RouterConfig) {
 		}
 
 		if config.ServiceRequestHandler != nil {
-			SetupServiceRequestRoutes(tenant.(*gin.RouterGroup), config.ServiceRequestHandler, config.ProvisioningHandler)
+			SetupServiceRequestRoutes(tenant.(*gin.RouterGroup), config.ServiceRequestHandler, config.ProvisioningHandler, config.Client)
 		}
 
 		// ==================== Problems (DDD) ====================

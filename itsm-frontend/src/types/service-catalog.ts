@@ -132,6 +132,31 @@ export interface ServiceItem {
 }
 
 /**
+ * 配置驱动的服务目录申请表单 schema（version=1）。
+ *
+ * 与后端 handlers/service_catalog/form_schema.go 的 FormSchema 一一对应；
+ * 空 schema（undefined / null / {}）表示旧目录沿用既有通用合规字段，不触发自定义校验。
+ */
+export type CatalogFormFieldType = 'text' | 'number' | 'select' | 'date' | 'textarea';
+
+export interface CatalogFormField {
+  key: string;
+  label: string;
+  type: CatalogFormFieldType;
+  required?: boolean;
+  placeholder?: string;
+  options?: string[];
+  min?: number;
+  max?: number;
+  maxLength?: number;
+}
+
+export interface CatalogFormSchema {
+  version: 1;
+  fields: CatalogFormField[];
+}
+
+/**
  * 服务请求表单
  */
 export interface ServiceRequestForm {
@@ -361,6 +386,8 @@ export interface CreateServiceItemRequest {
   pricing?: ServiceItem['pricing'];
   availability?: ServiceItem['availability'];
   requestForm?: ServiceRequestForm;
+  /** 目录级申请表单配置；version=1，空表示沿用旧目录通用字段 */
+  formSchema?: Record<string, unknown>;
   tags?: string[];
   requiresApproval?: boolean;
   approvalWorkflow?: string;

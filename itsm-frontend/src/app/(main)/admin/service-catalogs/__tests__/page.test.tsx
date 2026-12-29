@@ -1,4 +1,4 @@
-import { fireEvent, render, screen, waitFor } from '@testing-library/react';
+import { fireEvent, render, screen, waitFor, within } from '@testing-library/react';
 import { App } from 'antd';
 import { ServiceCatalogApi } from '@/lib/api/service-catalog-api';
 import { CMDBApi } from '@/lib/api/cmdb-api';
@@ -156,6 +156,22 @@ describe('ServiceCatalogManagement 编辑表单', () => {
     expect(payload.unit).toBe('');
     expect(payload.ciTypeId).toBe(0);
     expect(payload.cloudServiceId).toBe(0);
+  });
+
+  it('管理员配置申请表单字段后随目录保存 version=1 formSchema', async () => {
+    await openEditModal();
+    fireEvent.click(screen.getByRole('button', { name: '添加字段' }));
+    fireEvent.change(screen.getByLabelText('字段 1 key'), { target: { value: 'vpnAccount' } });
+    fireEvent.change(screen.getByLabelText('字段 1 名称'), { target: { value: 'VPN 账号' } });
+    fireEvent.click(within(screen.getByTestId('catalog-form-field-0')).getByRole('checkbox'));
+    await clickUpdateButton();
+
+    await waitFor(() => expect(mockedApi.updateService).toHaveBeenCalledTimes(1));
+    const [, payload] = mockedApi.updateService.mock.calls[0];
+    expect(payload.formSchema).toEqual({
+      version: 1,
+      fields: [{ key: 'vpnAccount', label: 'VPN 账号', type: 'text', required: true }],
+    });
   });
 
   it('后端业务校验的中文提示必须原样透出，不能只剩「保存失败」', async () => {
