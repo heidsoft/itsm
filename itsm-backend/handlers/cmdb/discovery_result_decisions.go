@@ -104,7 +104,10 @@ func (s *Service) ApplyDiscoveryResult(ctx context.Context, tenantID, userID, id
 	result.ErrorCode = ""
 	result.ErrorMessage = ""
 	result.CIID = projection.CIID
-	if projection.CIID > 0 {
+	// 与执行器自动回写同一口径：applied 说的是差异已应用，CI 回写失败/待补全
+	// 必须留痕，否则人工应用路径的失败比自动路径更隐蔽（连聚合计数都没有）。
+	recordProjectionError(result, projection)
+	if projection.CIID > 0 || result.ErrorCode != "" {
 		if err := s.repo.UpdateDiscoveryResult(ctx, result); err != nil {
 			s.logger.Warnw("failed to attach configuration item to discovery result",
 				"error", err, "result_id", id, "ci_id", projection.CIID, "tenant_id", tenantID)

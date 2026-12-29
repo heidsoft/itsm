@@ -1,0 +1,10 @@
+kind: Fixed
+body: 云发现 CI 投影失败写入发现结果错误字段，且指纹未变轮次对未建账资源重试回写，修复失败资源永久孤儿
+time: 2026-12-29T20:12:33.398819+08:00
+custom:
+    Breaking: "false"
+    Domain: cmdb
+    ID: cl-20261229-a2e2b5b1
+    PR: TBD
+    QA: QA-0483
+    Upgrade: ""

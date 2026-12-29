@@ -352,6 +352,24 @@ func (c *ciProjectionCounts) mergeInto(summary map[string]interface{}) {
 	summary["ciStaleMarked"] = c.staleMarked
 }
 
+// recordProjectionError 把 CI 回写结果写进 discovery_result 的错误字段。
+// status=applied 说的是云上事实已落库；CI 回写是否成功是另一件事，不写下来运营
+// 只看得到 applied + 空 ci_id，无从定位哪台资源、为什么没建账——任务汇总的聚合计数
+// 按资源定位不了。skipped（类型未映射/类型缺失）是刻意少建账的产品决策，只留日志。
+func recordProjectionError(result *DiscoveryResult, outcome CIProjectionOutcome) {
+	if result == nil {
+		return
+	}
+	switch outcome.Status {
+	case CIProjectionFailed:
+		result.ErrorCode = "ci_projection_failed"
+		result.ErrorMessage = truncateMessage(outcome.Reason, 400)
+	case CIProjectionDeferred:
+		result.ErrorCode = "ci_projection_deferred"
+		result.ErrorMessage = truncateMessage(outcome.Reason, 400)
+	}
+}
+
 func ciName(res *CloudResource) string {
 	if strings.TrimSpace(res.ResourceName) != "" {
 		return strings.TrimSpace(res.ResourceName)
