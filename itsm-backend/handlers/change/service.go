@@ -746,7 +746,16 @@ func excludeChangeApprover(ids []int, creatorID int) []int {
 // resolveChangeChainPlan 解析租户内 "change" 类型的激活审批链，按引擎层级结构
 // 输出审批计划（含每层的 approval_type / threshold / required / approver_ids）。
 // 返回 (nil, nil) 表示无激活链（调用方应回退旧逻辑）；
-// 返回 (nil, err) 表示链存在但被阻塞（必需层无审批人且策略为阻断），调用方应失败关闭。
+// 返回 (nil, err) 表示链存在但被阻塞（必需层无审批人且策略为阻断）**或解析基础设施
+// 异常**，调用方应失败关闭。
+//
+// 错误分类（V17.2 P0-A 对齐 service_request 域口径）：共享层
+// ResolveApprovalPlan 对「租户无链」返回 error（与基础设施异常混淆），消费方
+// 无法区分。此前两者都落进「降级为旧逻辑」分支——数据库抖动即静默绕过已配置
+// 审批链，调用方自选的 ApproverIDs 直接生效（实测 PROBE 复现）。与
+// service_request 域修复的 P0-A 缺陷 C 同构。现在先单独调
+// FindActiveChainByEntityType 区分：无链 (nil,nil) 回退旧逻辑；链存在但
+// 查询/求值异常 → 失败关闭，不降级。
 func (s *Service) resolveChangeChainPlan(ctx context.Context, tenantID, changeID, submitterID int, priority string) ([]ApprovalLevelPlan, error) {
 	evalCtx := dto.ApprovalEvalContext{
 		TenantID:    tenantID,
@@ -754,15 +763,31 @@ func (s *Service) resolveChangeChainPlan(ctx context.Context, tenantID, changeID
 		RequesterID: submitterID,
 		Priority:    priority,
 	}
+	// 先区分「租户无激活链」与「解析基础设施异常」：
+	// 无链 → (nil, nil) 走旧逻辑兜底；查询异常 → 失败关闭。
+	chain, err := s.approvalChain.FindActiveChainByEntityType(ctx, tenantID, "change")
+	if err != nil {
+		s.logger.Errorw("变更审批链查询失败，提交失败关闭", "error", err, "change_id", changeID, "tenant_id", tenantID)
+		return nil, common.NewBusinessError(common.InternalErrorCode,
+			"变更审批链查询失败，无法确认审批配置，已拒绝提交以避免绕过已配置的审批", err.Error())
+	}
+	if chain == nil {
+		// 租户未配置 change 审批链：合法的业务配置状态，回退旧逻辑。
+		return nil, nil
+	}
+
 	plan, err := s.approvalChain.ResolveApprovalPlan(ctx, tenantID, "change", evalCtx, nil)
 
 	// 影子双轨：新路径（BPMN Service Task）影子执行并对比，差异写日志
 	s.approvalChain.ShadowCompare(ctx, tenantID, "change", evalCtx, nil, plan, err)
 
 	if err != nil {
-		// 未找到激活链或解析异常 → 降级为旧逻辑（不阻断提交可用性，仅记录）
-		s.logger.Warnw("变更审批链解析降级为旧逻辑", "error", err, "change_id", changeID, "tenant_id", tenantID)
-		return nil, nil
+		// 链存在但求值异常（含两次查询间链被并发删除）：失败关闭，不降级默认链。
+		// 降级的实际后果（修复前实测）：调用方自选 ApproverIDs 直接生效，
+		// 审批层级/阈值/审批人约束全部丢失。
+		s.logger.Errorw("变更审批链求值失败，提交失败关闭", "error", err, "change_id", changeID, "tenant_id", tenantID)
+		return nil, common.NewBusinessError(common.InternalErrorCode,
+			"变更审批链解析失败，已拒绝提交以避免绕过已配置的审批", err.Error())
 	}
 	if plan.Blocked {
 		return nil, common.NewBusinessError(common.ConflictCode,
