@@ -3,6 +3,7 @@ package router
 import (
 	"github.com/gin-gonic/gin"
 
+	"itsm-backend/ent"
 	"itsm-backend/handlers/provisioning"
 	"itsm-backend/handlers/service_request"
 	"itsm-backend/middleware"
@@ -11,10 +12,10 @@ import (
 // SetupServiceRequestRoutes 注册服务请求域路由。
 // 注意：provisioning 任务子路由随同搬移，保持 /service-requests 与
 // /provisioning-tasks 两条路径的注册顺序不变。
-func SetupServiceRequestRoutes(tenant *gin.RouterGroup, h *service_request.Handler, provisioningHandler *provisioning.Handler) {
+func SetupServiceRequestRoutes(tenant *gin.RouterGroup, h *service_request.Handler, provisioningHandler *provisioning.Handler, client *ent.Client) {
 	sr := tenant.Group("/service-requests")
 	{
-		sr.POST("", middleware.RequirePermission("service_request", "write"), h.Create)
+		sr.POST("", middleware.RequirePermission("service_request", "write"), middleware.ValidateCatalogFormSchema(client), h.Create)
 		sr.GET("", middleware.RequirePermission("service_request", "read"), h.List)
 		sr.GET("/me", middleware.RequirePermission("service_request", "read"), h.List)
 		sr.GET("/approvals/pending", middleware.RequirePermission("service_request", "read"), h.ListPending)

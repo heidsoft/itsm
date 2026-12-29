@@ -4,7 +4,7 @@
  * 服务目录申请页面
  */
 
-import React, { useState, useEffect, useRef } from 'react';
+import React, { useState, useEffect, useRef, useMemo } from 'react';
 import { useParams, useRouter } from 'next/navigation';
 import {
   Card,
@@ -31,6 +31,11 @@ import { ServiceCatalogApi } from '@/lib/api/service-catalog-api';
 import type { ServiceItem } from '@/types/service-catalog';
 import { useAuthStore } from '@/lib/store/auth-store';
 import type { CreateServiceRequestRequest } from '@/types/service-catalog';
+import {
+  buildCatalogFormRules,
+  extractCustomFormData,
+  parseCatalogFormSchema,
+} from '@/lib/utils/form-schema';
 
 const { Title, Text, Paragraph } = Typography;
 const { TextArea } = Input;
@@ -66,6 +71,9 @@ function RequestForm({ id }: { id: number }) {
   const [fetching, setFetching] = useState(true);
   const [fetchError, setFetchError] = useState<string | null>(null);
   const user = useAuthStore(state => state.user);
+  // 目录 formSchema 解析：空/旧目录返回 null，页面保持原有通用字段不变；
+  // 损坏的 schema 显式告警，不静默提交缺失自定义字段的申请。
+  const parsedSchema = useMemo(() => parseCatalogFormSchema(catalog?.formSchema), [catalog?.formSchema]);
 
   useEffect(() => {
     if (!Number.isSafeInteger(id) || id <= 0) {
@@ -124,6 +132,7 @@ function RequestForm({ id }: { id: number }) {
             : undefined,
           complianceAck: !!values.complianceAck,
           expireAt: expireAt ? expireAt.toISOString() : undefined,
+          ...extractCustomFormData(values, parsedSchema.schema),
         },
       };
 
@@ -181,6 +190,16 @@ function RequestForm({ id }: { id: number }) {
             action={Number.isSafeInteger(id) && id > 0 && (
               <Button onClick={() => setAttempt(n => n + 1)}>重新加载</Button>
             )}
+          />
+        )}
+
+        {parsedSchema.errors.length > 0 && (
+          <Alert
+            type='warning'
+            showIcon
+            className='mb-4'
+            title='该服务的申请表单配置无效，请联系管理员修正后再提交'
+            description={parsedSchema.errors.join('；')}
           />
         )}
 
@@ -306,6 +325,53 @@ function RequestForm({ id }: { id: number }) {
               disabledDate={d => d && d.isBefore(dayjs().startOf('day'))}
             />
           </Form.Item>
+
+          {parsedSchema.schema && parsedSchema.schema.fields.length > 0 && (
+            <>
+              <Divider>自定义申请字段</Divider>
+              {parsedSchema.schema.fields.map(field => (
+                <Form.Item
+                  key={field.key}
+                  name={field.key}
+                  label={field.label}
+                  rules={buildCatalogFormRules(field)}
+                >
+                  {field.type === 'text' && (
+                    <Input
+                      placeholder={field.placeholder}
+                      maxLength={field.maxLength}
+                    />
+                  )}
+                  {field.type === 'textarea' && (
+                    <TextArea
+                      rows={3}
+                      placeholder={field.placeholder}
+                      maxLength={field.maxLength}
+                      showCount
+                    />
+                  )}
+                  {field.type === 'number' && (
+                    <InputNumber
+                      className='w-full'
+                      placeholder={field.placeholder}
+                      min={field.min}
+                      max={field.max}
+                    />
+                  )}
+                  {field.type === 'select' && (
+                    <Select
+                      placeholder={field.placeholder || `请选择${field.label}`}
+                      allowClear
+                      options={(field.options || []).map(opt => ({ label: opt, value: opt }))}
+                    />
+                  )}
+                  {field.type === 'date' && (
+                    <DatePicker style={{ width: '100%' }} placeholder={field.placeholder} />
+                  )}
+                </Form.Item>
+              ))}
+            </>
+          )}
 
           <Form.Item
             name='complianceAck'

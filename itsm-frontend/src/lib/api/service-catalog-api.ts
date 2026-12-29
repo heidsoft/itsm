@@ -73,6 +73,8 @@ interface ServiceCatalogRaw {
   unit?: string;
   /** 字符串承载的整数「天数」，不是小时。 */
   deliveryTime?: string | number;
+  /** 目录级 formSchema（version=1）；空对象/null 表示旧目录沿用通用字段。 */
+  formSchema?: Record<string, unknown> | null;
   createdAt?: string;
   updatedAt?: string;
 }
@@ -246,6 +248,9 @@ export class ServiceCatalogApi {
       price: optionalNumber(raw?.price),
       unit: raw?.unit ? String(raw.unit) : undefined,
       deliveryDays: Number.isFinite(deliveryDays) ? deliveryDays : undefined,
+      formSchema: raw?.formSchema && typeof raw.formSchema === 'object' && !Array.isArray(raw.formSchema)
+        ? (raw.formSchema as Record<string, unknown>)
+        : undefined,
       createdBy: 0,
       createdByName: '',
       createdAt: raw?.createdAt ? new Date(raw.createdAt) : new Date(),
@@ -415,6 +420,7 @@ export class ServiceCatalogApi {
       price: request.price,
       unit: request.unit || undefined,
       deliveryTime: String(request.deliveryDays ?? 1),
+      formSchema: request.formSchema,
       status: ServiceCatalogApi.toBackendStatus(request.status) || 'enabled',
     };
     const resp = await httpClient.post<ServiceCatalogRaw>('/api/v1/service-catalogs', payload);
@@ -452,6 +458,8 @@ export class ServiceCatalogApi {
     if (request.deliveryDays !== undefined) payload.deliveryTime = String(request.deliveryDays);
     if (request.ciTypeId !== undefined) payload.ciTypeId = request.ciTypeId;
     if (request.cloudServiceId !== undefined) payload.cloudServiceId = request.cloudServiceId;
+    // 显式 {} 表示清空自定义表单配置，省略键则保持后端原值。
+    if (request.formSchema !== undefined) payload.formSchema = request.formSchema;
     const st = ServiceCatalogApi.toBackendStatus(request.status);
     if (st) payload.status = st;
 

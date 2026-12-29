@@ -1878,6 +1878,13 @@ Request Body (dto.CreateServiceCatalogRequest):
 - `关联的 CI 类型不存在或未启用` / `关联的云服务不存在或未启用`（写入前按当前租户重新校验，
   跨租户 ID 一律拒绝）
 - `deliveryTime 必须为正整数天数`（绑定层解析字符串）/ `交付天数必须在 1 到 3650 之间`（领域层范围校验）
+- `formSchema`（目录级申请表单配置）：`version=1` 为唯一受支持版本，字段 `key/label/type/required` + 类型约束
+  （`text`/`textarea` 可设 `maxLength`，`number` 可设 `min`/`max`，`select` 必须给 `options`，`date` 接受
+  `YYYY-MM-DD` 或 ISO 8601）；`key` 不得重复，也不得占用通用合规字段（`title`、`reason`、`quantity`、
+  `complianceAck`、`expireAt` 等）。配置损坏一律 HTTP 400 拒绝，不静默忽略。
+- 迁移与兼容策略：空/缺省 `formSchema` 表示旧目录，沿用既有通用合规字段且不启用自定义校验；
+  `POST /service-requests` 在真实入口按目录 `formSchema` 校验 `formData`，仅校验 schema 声明的字段；
+  已提交服务请求保存当时 `formData` 快照，目录 schema 后续变更不改写历史申请。
 
 ### 更新服务目录
 

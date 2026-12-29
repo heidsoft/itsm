@@ -71,6 +71,53 @@ it('校验过期时间和公网来源，取消公网后不提交隐藏值，失�
   expect(mockCreate.mock.calls[1][0].requestId).toEqual(first.requestId);
 });
 
+it('按目录 formSchema 动态渲染自定义字段并提交到 formData', async () => {
+  mockLoad.mockResolvedValue({
+    ...service,
+    formSchema: {
+      version: 1,
+      fields: [
+        { key: 'vpnAccount', label: 'VPN 账号', type: 'text', required: true },
+        { key: 'accessScope', label: '访问网段', type: 'select', required: true, options: ['研发网', '测试网'] },
+        { key: 'durationDays', label: '申请时长（天）', type: 'number', required: true, min: 1, max: 90 },
+        { key: 'effectiveDate', label: '生效日期', type: 'date' },
+        { key: 'reasonDetail', label: '访问用途说明', type: 'textarea', required: true },
+      ],
+    },
+  });
+  mockCreate.mockResolvedValueOnce({});
+  render(<RequestPage />);
+  await screen.findByText('自定义申请字段');
+  expect(screen.getByLabelText('VPN 账号')).toBeVisible();
+  expect(screen.getByLabelText('访问网段')).toBeVisible();
+  expect(screen.getByLabelText('申请时长（天）')).toBeVisible();
+  expect(screen.getByLabelText('生效日期')).toBeVisible();
+  expect(screen.getByLabelText('访问用途说明')).toBeVisible();
+
+  const change = (label: string, value: string) =>
+    fireEvent.change(screen.getByLabelText(label), { target: { value } });
+  change('申请标题', 'VPN 动态表单');
+  change('申请理由', '远程研发');
+  change('VPN 账号', 'zhangsan');
+  fireEvent.mouseDown(screen.getByRole('combobox', { name: '访问网段' }));
+  fireEvent.click(await screen.findByTitle('研发网'));
+  change('申请时长（天）', '30');
+  change('生效日期', '2099-01-01');
+  change('访问用途说明', '访问代码仓库');
+  change('资源过期时间', '2099-01-01');
+  fireEvent.click(screen.getByText(/我已知悉/));
+  const submit = screen.getByRole('button', { name: '提交申请' });
+  fireEvent.submit(submit.closest('form')!);
+  await waitFor(() => expect(mockCreate).toHaveBeenCalledTimes(1));
+  expect(mockCreate.mock.calls[0][0].formData).toMatchObject({
+    vpnAccount: 'zhangsan',
+    accessScope: '研发网',
+    durationDays: 30,
+    effectiveDate: '2099-01-01',
+    reasonDetail: '访问代码仓库',
+  });
+});
+
 it('详情页明确展示审批要求，停用服务禁用申请入口', async () => {
   mockLoad.mockResolvedValueOnce({ ...service, status: 'retired' });
   render(<DetailPage />);
