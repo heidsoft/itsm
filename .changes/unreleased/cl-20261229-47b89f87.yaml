@@ -1,0 +1,10 @@
+kind: Fixed
+body: 云发现待补全队列的「已建账」排除口径改为 (provider, cloud_resource_id) 双条件，与 CI 建账和 findLinkedCI 对齐：不同云厂商使用相同资源 ID 时不再互相顶掉，缺必填属性的未建账资源能被正确列出并人工补全。
+time: 2026-12-29T08:57:59.947394+08:00
+custom:
+    Breaking: "false"
+    Domain: cmdb
+    ID: cl-20261229-47b89f87
+    PR: TBD
+    QA: QA-0478
+    Upgrade: ""

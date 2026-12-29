@@ -8,10 +8,13 @@ package cmdb
 
 import (
 	"context"
+	"database/sql"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"net/http"
 	"net/http/httptest"
+	"os"
 	"strings"
 	"testing"
 	"time"
@@ -22,6 +25,8 @@ import (
 	"itsm-backend/ent/cloudservice"
 	"itsm-backend/ent/configurationitem"
 	"itsm-backend/ent/enttest"
+
+	entsql "entgo.io/ent/dialect/sql"
 	"itsm-backend/internal/services"
 	"itsm-backend/middleware"
 
@@ -394,4 +399,79 @@ func requireAppErrorStatus(t *testing.T, err error, status int, wantMessage stri
 	if wantMessage != "" {
 		require.Contains(t, appErr.Error()+appErr.Detail, wantMessage)
 	}
+}
+
+// TestListPendingDistinguishesCloudProvider 钉住待补全队列的「已建账」排除口径：
+// 必须与 findLinkedCI / FindCIByCloudResourceIdentity 一致，按 (provider, CloudResourceID)
+// 双条件判定。不同云厂商恰好使用相同 ResourceID 时是两台不同机器，不得互相顶掉，
+// 否则未建账的那台会被静默漏出运营待办，且 CompleteManually 的 findLinkedCI
+// 判定与 ListPending 相反——运营根本看不到该补哪台。
+func TestListPendingDistinguishesCloudProvider(t *testing.T) {
+	f := newCompletionFixture(t)
+	ctx := context.Background()
+
+	// 阿里云的 i-shared 缺必填属性，先经人工补全建账（CI 的 CloudProvider=aliyun）。
+	aliyunRes := f.seedResource(t, f.tenantA, "ecs", "instance", "i-shared", nil)
+	_, err := f.svc.RegisterPendingDiscoveryResource(ctx, f.tenantA, aliyunRes.ID, 9, ManualCompletionRequest{
+		Attributes: map[string]interface{}{"responsible": "bob"},
+	})
+	require.NoError(t, err)
+
+	// AWS 的 i-shared 是同租户另一台机器，同样缺必填 responsible。
+	awsRes := f.seedResource(t, f.tenantA, "ecs", "instance", "i-shared", nil)
+	require.NoError(t, f.client.CloudResource.UpdateOneID(awsRes.ID).
+		SetProvider("aws").SetIdentityHash("mc-aws-i-shared").Exec(ctx))
+
+	pending, err := f.svc.ListPendingDiscoveryResources(ctx, f.tenantA)
+	require.NoError(t, err)
+	require.Len(t, pending, 1, "不同 provider 的同名 ResourceID 必须各自独立判定")
+	require.Equal(t, awsRes.ID, pending[0].Resource.ID)
+	require.Equal(t, "aws", pending[0].Resource.Provider)
+	require.Equal(t, []string{"responsible"}, pending[0].MissingAttributeNames())
+}
+
+// TestPostgresListPendingDistinguishesCloudProvider 在真实 PostgreSQL 上验证
+// 待补全队列的 (provider, CloudResourceID) 身份口径（V17.2 §10）。
+// 复用 CI 已有的 ITSM_QA414_DSN 约定；未设 DSN 时 t.Skip（配合零 SKIP 哨兵，不静默假绿）。
+func TestPostgresListPendingDistinguishesCloudProvider(t *testing.T) {
+	dsn := os.Getenv("ITSM_QA414_DSN")
+	if dsn == "" {
+		t.Skip("ITSM_QA414_DSN not set, skipping real-PostgreSQL pending-resource test")
+	}
+	db, err := sql.Open("postgres", dsn)
+	require.NoError(t, err)
+	t.Cleanup(func() { _ = db.Close() })
+	client := ent.NewClient(ent.Driver(entsql.OpenDB("postgres", db)))
+	t.Cleanup(func() { _ = client.Close() })
+	ctx := context.Background()
+	require.NoError(t, client.Schema.Create(ctx))
+
+	// 真实 PG 是共享测试库：租户 code / 资源 ID 带 UnixNano 后缀，避免唯一约束冲突。
+	suffix := fmt.Sprintf("%d", time.Now().UnixNano())
+	repo := NewEntRepository(client)
+	tenantID, _, _ := seedDiscoveryEnv(t, repo, "pgp"+suffix)
+	seedCompletionCIType(ctx, t, client, tenantID, "responsible", "")
+	f := &completionFixture{client: client, repo: repo}
+
+	sharedID := "i-shared-" + suffix
+	aliyunRes := f.seedResource(t, tenantID, "ecs", "instance", sharedID, nil)
+	svc := service.NewConfigurationItemService(client, zaptest.NewLogger(t).Sugar(),
+		service.NewCIHistoryService(client, zaptest.NewLogger(t).Sugar()),
+		service.NewCITagService(client, zaptest.NewLogger(t).Sugar()))
+	projector := NewDiscoveryCIProjector(repo, svc, svc, zaptest.NewLogger(t).Sugar())
+	appSvc := NewServiceWithDiscoveryRuntime(repo, nil, nopLogger(), DiscoveryRuntime{CIProjector: projector})
+	_, err = appSvc.RegisterPendingDiscoveryResource(ctx, tenantID, aliyunRes.ID, 9, ManualCompletionRequest{
+		Attributes: map[string]interface{}{"responsible": "bob"},
+	})
+	require.NoError(t, err)
+
+	awsRes := f.seedResource(t, tenantID, "ecs", "instance", sharedID, nil)
+	require.NoError(t, client.CloudResource.UpdateOneID(awsRes.ID).
+		SetProvider("aws").SetIdentityHash("mc-aws-"+sharedID).Exec(ctx))
+
+	pending, err := projector.ListPending(ctx, tenantID)
+	require.NoError(t, err)
+	require.Len(t, pending, 1, "真实 PG 上不同 provider 的同名 ResourceID 必须各自独立判定")
+	require.Equal(t, awsRes.ID, pending[0].Resource.ID)
+	require.Equal(t, "aws", pending[0].Resource.Provider)
 }

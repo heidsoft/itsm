@@ -1497,3 +1497,18 @@ fix(incident): keep business recovery confirmation retryable)
   - **真实 PostgreSQL**（V17.2 §10）：`TestPostgresChange_ChainResolutionErrorFailsClosed` 复用 `ITSM_CHANGE_ASSESSMENT_DSN`，隔离库 `itsm_init_test_v172_change_approval`；PG 变体 1/1 PASS、**同库连跑三轮均 PASS**（租户 code / 用户名带 `UnixNano` 后缀，规避共享库 `tenants_code_key`）；未设 DSN 时 `t.Skip`（配合既有零 SKIP 哨兵口径，不静默假绿）。
   - **回归**：`handlers/change` 整包、`handlers/service_request` 整包（接口对齐后无桩破损）、`internal/layering` 全绿；`scripts/docs-gate/run-all.sh`、`scripts/static-gates/run-all.sh`、`scripts/changelog/validate.js --base origin/main`、`scripts/parallel/gate-at-head.sh` 全绿；`gofumpt -l` 干净。
   - **对照核查**：`service_request` 域审批语义已一致（`errApprovalChainUnavailable` / `errApprovalChainBlocked` 两类哨兵 + 失败关闭），无同类残留；SLA 的「降级为无 SLA 绑定」属可选子系统降级，不是审批绕过，不在本缺陷面内。
+
+## QA-0478 — 云发现待补全队列漏按 provider 去重，不同云厂商同名资源 ID 互相顶掉（P1-C 投影失败运营处理 / 不完整资源属性补齐，V17.2 · 基准 `origin/main@da01dc693`）
+
+- **状态**：FIXED（本轮 PR 待合并）。
+- **来源**：V17.2 §7 P1-C「重点关注重复数据控制、投影失败的运营处理、不完整资源属性的识别与补齐，以及业务引用一致性」。
+- **复现**：`handlers/cmdb/discovery_manual_completion.go` 的 `ListPending` 注释声明排除口径为「已按 ref 或 `(provider, 云上资源ID)` 链接了配置项」，且 `findLinkedCI` / `FindCIByCloudResourceIdentity` 的谓词确为 `tenant_id + cloud_provider + cloud_resource_id`；但 `ListPending` 实际只按 `ci.CloudResourceID` 建 `linkedIdentities` 集合，查资源时也只查 `res.ResourceID`。于是同租户下不同云厂商恰好使用相同 `ResourceID`（如阿里云与 AWS 均有 `i-shared`）时，先建账那台会把另一台从待补全队列里顶掉。
+- **根因**：「同一业务动作的多条路径必须对称」判据的又一实例——写入侧 `newCreateCIRequest`、`findLinkedCI` 与运营读面 `ListPending` 的云资源身份口径不一致（注释与实现自相矛盾，与 QA-0477 同形态）。更严重的后果是 `CompleteManually` 调 `findLinkedCI` 判定未链接、允许建账，但运营在 `ListPending` 里根本看不到这台缺必填属性的机器，人工补全入口失效。
+- **业务规则依据**：复用现有 `FindCIByCloudResourceIdentity` 的 `(provider, cloud_resource_id)` 身份定义，不新增业务规则、不改数据模型、无数据迁移、不改路由与权限码；V17.2 §8 三条已确认规则未触碰。
+- **修复**：`ListPending` 的 `linkedIdentities` key 改为 `ci.CloudProvider + "|" + ci.CloudResourceID`，查资源时用 `res.Provider + "|" + res.ResourceID`；与 `newCreateCIRequest` 写入的 `CloudProvider` / `CloudResourceID` 及 `findLinkedCI` 的谓词完全对齐。历史 `CloudProvider` 为空的手工建账 CI 仍只按 `""|resourceID` 匹配，不与带 provider 的云资源误撞。
+- **边界保持**：`cloud_resource_ref_id` 排除口径、CI 类型映射与必填属性判定、排序、跨租户隔离、零 SKIP 哨兵均未改；已建账资源仍被排除（不重复建账）。
+- **验收证据**：
+  - **红绿测试**（并入既有 `discovery_manual_completion_test.go`，零新增 `_test.go` 以免破 C.6.4 棘轮）：`TestListPendingDistinguishesCloudProvider` —— 阿里云 `i-shared` 经人工补全建账，AWS `i-shared` 缺必填 `responsible`；**修复前 `pending=[]` 精确变红**，修复后 1/1 命中 AWS 那条且缺失属性为 `responsible`。
+  - **反向验证**：把两处 key 中和回仅 `ResourceID`（保持可编译）→ 仅新用例变红、既有 `TestListPendingExcludesPerProjectionRules` 仍绿；`cp /tmp` + `cmp` 逐字节还原，`NEUTRALIZED` 计数 0。
+  - **真实 PostgreSQL**（V17.2 §10）：`TestPostgresListPendingDistinguishesCloudProvider` 复用 CI 既有 `ITSM_QA414_DSN` 约定，隔离库 `itsm_init_test_v172_p1c_cmdb`；1/1 PASS、**同库连跑三轮均 PASS**（租户 code 与资源 ID 带 `UnixNano` 后缀规避共享库唯一约束）；未设 DSN 时 `t.Skip`（配合既有零 SKIP 哨兵口径，不静默假绿）。
+  - **回归**：`handlers/cmdb`、`internal/services`、`router`、`internal/layering` 整包全绿；`docs-gate/run-all.sh`、`static-gates/run-all.sh`、`changelog/validate.js --base origin/main`、`parallel/gate-at-head.sh`（0 FAIL / 0 WARN / 0 WAIVED）全绿；`gofumpt -l` 干净。

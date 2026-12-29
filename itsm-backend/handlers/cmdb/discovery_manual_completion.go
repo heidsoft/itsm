@@ -89,7 +89,10 @@ func (p *DiscoveryCIProjector) ListPending(ctx context.Context, tenantID int) ([
 			linkedRefIDs[ci.CloudResourceRefID] = struct{}{}
 		}
 		if ci.CloudResourceID != "" {
-			linkedIdentities[ci.CloudResourceID] = struct{}{}
+			// 与 FindCIByCloudResourceIdentity / findLinkedCI 的谓词对齐：
+			// 云资源身份是 (provider, cloud_resource_id)，只看 resource_id 会让
+			// 不同云厂商的同名资源互相顶掉，待补全队列因此漏报未建账的那台。
+			linkedIdentities[ci.CloudProvider+"|"+ci.CloudResourceID] = struct{}{}
 		}
 	}
 
@@ -104,7 +107,7 @@ func (p *DiscoveryCIProjector) ListPending(ctx context.Context, tenantID int) ([
 		if _, ok := linkedRefIDs[res.ID]; ok {
 			continue
 		}
-		if _, ok := linkedIdentities[res.ResourceID]; ok {
+		if _, ok := linkedIdentities[res.Provider+"|"+res.ResourceID]; ok {
 			continue
 		}
 		ciTypeName, ok := CITypeForCloudResource(res.ServiceCode, res.ResourceType)
