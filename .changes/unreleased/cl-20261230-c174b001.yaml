@@ -1,0 +1,10 @@
+kind: Fixed
+body: 工单审批和 SLA 在部门归属读取失败时使用既有异常处理并单独记录原因，避免将租户免审策略或时限误记为正常匹配。工单落库后以库内申请人为准。
+time: 2026-12-30T07:35:44.18845+08:00
+custom:
+    Breaking: "false"
+    Domain: ticket
+    ID: cl-20261230-c174b001
+    PR: TBD
+    QA: N/A
+    Upgrade: ""

@@ -35,6 +35,42 @@ type EffectiveConfigResolver interface {
 	) (*dto.ResolvedConfig, error)
 }
 
+// 工单审批和 SLA 共用部门归属。建单前使用已认证申请人，落库后只取工单记录。
+// 0,nil 代表无部门，可继承租户配置。读取失败时调用方必须走各自的异常策略。
+func ticketConfigDepartment(ctx context.Context, client *ent.Client, tenantID, ticketID, requesterID int) (int, error) {
+	if tenantID <= 0 {
+		return 0, errors.New("missing tenant for ticket config scope")
+	}
+	if ticketID == 0 && requesterID == 0 {
+		return 0, nil
+	}
+	if client == nil {
+		return 0, errors.New("missing client for ticket config scope")
+	}
+	if ticketID > 0 {
+		item, err := client.Ticket.Query().
+			Where(ticket.IDEQ(ticketID), ticket.TenantIDEQ(tenantID), ticket.DeletedAtIsNil()).
+			Select(ticket.FieldDepartmentID, ticket.FieldRequesterID).Only(ctx)
+		if err != nil {
+			return 0, fmt.Errorf("read ticket config scope: %w", err)
+		}
+		if item.DepartmentID > 0 {
+			return item.DepartmentID, nil
+		}
+		requesterID = item.RequesterID
+	}
+	if requesterID <= 0 {
+		return 0, nil
+	}
+	requester, err := client.User.Query().
+		Where(user.IDEQ(requesterID), user.TenantIDEQ(tenantID), user.DeletedAtIsNil()).
+		Select(user.FieldDepartmentID).Only(ctx)
+	if err != nil {
+		return 0, fmt.Errorf("read requester config scope: %w", err)
+	}
+	return requester.DepartmentID, nil
+}
+
 type ApprovalService struct {
 	client         *ent.Client
 	logger         *zap.SugaredLogger
@@ -583,8 +619,12 @@ func (s *ApprovalService) evaluateApprovalConfigPolicy(ctx context.Context, req 
 		}
 	}
 
-	tenantID, departmentID, teamID := s.trustedApprovalConfigScope(ctx, req)
-	resolved, err := s.configResolver.GetEffectiveConfig(ctx, tenantID, departmentID, teamID, ApprovalPolicyConfigType, ticketType)
+	departmentID, err := ticketConfigDepartment(ctx, s.client, req.TenantID, req.TicketID, req.RequesterID)
+	if err != nil {
+		return approvalConfigPolicyResult{Decision: approvalPolicyDecisionConfigReadError, Reason: "scope_read_error", Err: err}
+	}
+	// 团队归属尚未确定，不使用调用方传入的团队。
+	resolved, err := s.configResolver.GetEffectiveConfig(ctx, req.TenantID, departmentID, 0, ApprovalPolicyConfigType, ticketType)
 	if err != nil {
 		if errors.Is(err, dto.ErrConfigNotFound) {
 			return approvalConfigPolicyResult{
@@ -657,37 +697,6 @@ func (s *ApprovalService) evaluateApprovalConfigPolicy(ctx context.Context, req 
 		Resolved: resolved,
 		Reason:   "approval_required_true",
 	}
-}
-
-// trustedApprovalConfigScope 从认证租户与业务对象记录解析配置作用域。
-// 部门只取工单/申请人在库内（同租户）的归属；团队没有可信业务字段，恒为 0，
-// 不采用调用方传入的 req.TeamID/req.DepartmentID。
-func (s *ApprovalService) trustedApprovalConfigScope(ctx context.Context, req *ApprovalTriggerRequest) (tenantID, departmentID, teamID int) {
-	tenantID = req.TenantID
-	if s.client == nil || tenantID <= 0 {
-		return tenantID, 0, 0
-	}
-	if req.TicketID > 0 {
-		t, err := s.client.Ticket.Query().
-			Where(
-				ticket.IDEQ(req.TicketID),
-				ticket.TenantIDEQ(tenantID),
-				ticket.DeletedAtIsNil(),
-			).
-			Only(ctx)
-		if err == nil && t != nil && t.DepartmentID > 0 {
-			departmentID = t.DepartmentID
-		}
-	}
-	if departmentID == 0 && req.RequesterID > 0 {
-		u, err := s.client.User.Query().
-			Where(user.IDEQ(req.RequesterID), user.TenantIDEQ(tenantID)).
-			Only(ctx)
-		if err == nil && u != nil && u.DepartmentID > 0 {
-			departmentID = u.DepartmentID
-		}
-	}
-	return tenantID, departmentID, 0
 }
 
 // recordApprovalConfigPolicyAudit 记录审批实际使用的配置来源与版本，供追溯。
