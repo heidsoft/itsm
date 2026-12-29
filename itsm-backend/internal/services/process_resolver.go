@@ -2,10 +2,14 @@ package service
 
 import (
 	"context"
+	"fmt"
 
-	"go.uber.org/zap"
 	"itsm-backend/dto"
 	"itsm-backend/ent"
+	"itsm-backend/ent/department"
+	"itsm-backend/ent/user"
+
+	"go.uber.org/zap"
 )
 
 // ProcessResolver 解析工单应该使用哪个 BPMN 流程
@@ -30,12 +34,18 @@ func (r *ProcessResolver) Resolve(ctx context.Context, ticket *ent.Ticket, reqKe
 		return reqKey, nil
 	}
 
-	// 优先级 2：ProcessBinding 表查询（按工单类型匹配）
+	// 优先级 2：按工单类型和有效部门匹配绑定。
 	if r.routing != nil {
+		departmentID, err := r.ticketRoutingDepartment(ctx, ticket)
+		if err != nil {
+			return "", err
+		}
 		route, err := r.routing.FindBestRoute(ctx, &RoutingContext{
-			BusinessType: string(dto.BusinessTypeTicket), BusinessSubType: ticket.Type,
-			TenantID:  ticket.TenantID,
-			Variables: map[string]interface{}{"priority": ticket.Priority},
+			BusinessType:    string(dto.BusinessTypeTicket),
+			BusinessSubType: ticket.Type,
+			DepartmentID:    departmentID,
+			TenantID:        ticket.TenantID,
+			Variables:       map[string]interface{}{"priority": ticket.Priority},
 		})
 		if err != nil {
 			return "", err
@@ -47,6 +57,38 @@ func (r *ProcessResolver) Resolve(ctx context.Context, ticket *ent.Ticket, reqKe
 
 	// 优先级 3：兜底默认
 	return "ticket_general_flow", nil
+}
+
+// 仅工单未设置部门时，使用选路时申请人的同租户部门。
+// 无有效归属仍可匹配通用绑定，查询异常必须返回给调用方重试。
+func (r *ProcessResolver) ticketRoutingDepartment(ctx context.Context, ticket *ent.Ticket) (int, error) {
+	id := ticket.DepartmentID
+	if id == 0 && ticket.RequesterID > 0 {
+		requester, err := r.client.User.Query().
+			Where(user.IDEQ(ticket.RequesterID), user.TenantIDEQ(ticket.TenantID), user.DeletedAtIsNil()).
+			Select(user.FieldDepartmentID).
+			Only(ctx)
+		if ent.IsNotFound(err) {
+			return 0, nil
+		}
+		if err != nil {
+			return 0, fmt.Errorf("load ticket requester department: %w", err)
+		}
+		id = requester.DepartmentID
+	}
+	if id <= 0 {
+		return 0, nil
+	}
+	valid, err := r.client.Department.Query().
+		Where(department.IDEQ(id), department.TenantIDEQ(ticket.TenantID), department.DeletedAtIsNil()).
+		Exist(ctx)
+	if err != nil {
+		return 0, fmt.Errorf("validate ticket routing department: %w", err)
+	}
+	if !valid {
+		return 0, nil
+	}
+	return id, nil
 }
 
 // ResolveWithPriority 考虑优先级的解析（通用工单场景）

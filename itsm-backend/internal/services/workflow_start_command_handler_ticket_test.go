@@ -10,10 +10,12 @@ import (
 	"itsm-backend/dto"
 	"itsm-backend/ent"
 	"itsm-backend/ent/change"
+	"itsm-backend/ent/operationalcommand"
 	"itsm-backend/ent/processdefinition"
 	"itsm-backend/ent/processinstance"
 	"itsm-backend/ent/release"
 	"itsm-backend/internal/commandbus"
+	"itsm-backend/repository/ticket"
 
 	_ "github.com/mattn/go-sqlite3"
 
@@ -614,4 +616,143 @@ func TestWorkflowStart_TicketTypeBinding_ServiceRequestFlow(t *testing.T) {
 	assert.Equal(t, "service_request_flow", trigger.reqs[0].ProcessDefinitionKey,
 		"类型绑定的服务请求流程必须真实启动,不得被域守卫静默回退")
 	assert.Equal(t, tkt.ID, trigger.reqs[0].Variables["ticket_id"])
+}
+
+// 工单部门只能取自当前租户的有效归属。模拟仍有过期绑定和旧命令的场景。
+func TestWorkflowStart_TicketRouting_Department(t *testing.T) {
+	client, ctx, tenantID, requesterID := newTicketRouteFixture(t)
+	other, err := createRouteTestTenant(ctx, client, fmt.Sprintf("other-%d", nextRouteTestSeq()))
+	require.NoError(t, err)
+	logger := zaptest.NewLogger(t).Sugar()
+	resolver := NewProcessResolver(client, nil)
+	handler := NewWorkflowStartCommandHandler(client, NewProcessTriggerService(client, NewCustomProcessEngine(client, logger)), resolver, logger)
+	const general = "ticket_default_bound"
+	const specific = "ticket_dept_bound"
+	deployExecutableDefinitionForTerminalTest(t, client, ctx, tenantID, general)
+	deployExecutableDefinitionForTerminalTest(t, client, ctx, tenantID, specific)
+	addTicketBinding(t, client, ctx, tenantID, general)
+	departmentIDs := map[string]int{}
+	for _, fixture := range []struct {
+		name    string
+		tenant  int
+		deleted bool
+	}{
+		{"ops", tenantID, false}, {"deleted", tenantID, true}, {"foreign", other.ID, false},
+	} {
+		create := client.Department.Create().SetName(fixture.name).SetCode(fixture.name).SetTenantID(fixture.tenant)
+		if fixture.deleted {
+			create.SetDeletedAt(time.Now())
+		}
+		dept, err := create.Save(ctx)
+		require.NoError(t, err)
+		departmentIDs[fixture.name] = dept.ID
+		_, err = client.ProcessBinding.Create().SetBusinessType("ticket").SetBusinessSubType("incident").
+			SetTenantID(tenantID).SetDepartmentID(dept.ID).SetProcessDefinitionKey(specific).SetIsActive(true).Save(ctx)
+		require.NoError(t, err)
+	}
+	for _, tc := range []struct {
+		name           string
+		departmentID   int
+		explicit, want string
+	}{
+		{"matching", departmentIDs["ops"], "", specific},
+		{"explicit", departmentIDs["ops"], general, general},
+		{"deleted", departmentIDs["deleted"], "", general},
+		{"foreign", departmentIDs["foreign"], "", general},
+		{"no_department", 0, "", general},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			item := createTicketForRouteTest(t, client, ctx, tenantID, requesterID, "medium")
+			if tc.departmentID > 0 {
+				require.NoError(t, client.Ticket.UpdateOne(item).SetDepartmentID(tc.departmentID).Exec(ctx))
+			}
+			cmd := createTicketRouteCommand(t, client, ctx, item.ID, tenantID, map[string]interface{}{
+				"businessType": "ticket", "businessId": item.ID, "workflowDefinitionKey": tc.explicit,
+				"departmentId": departmentIDs["ops"], "department_id": departmentIDs["ops"],
+			})
+			require.NoError(t, handler.Handle(ctx, cmd))
+			require.NoError(t, handler.Handle(ctx, cmd))
+			instance, err := client.ProcessInstance.Query().Where(processinstance.TenantIDEQ(tenantID),
+				processinstance.BusinessKeyEQ(fmt.Sprintf("ticket:%d", item.ID))).Only(ctx)
+			require.NoError(t, err)
+			require.Equal(t, tc.want, instance.ProcessDefinitionKey)
+			require.Equal(t, "completed", instance.Status)
+		})
+	}
+	t.Run("without_outbox", func(t *testing.T) {
+		trigger := &fakeWorkflowTrigger{}
+		svc := &TicketService{processResolver: resolver, processTriggerSvc: trigger, logger: logger}
+		deptID := departmentIDs["ops"]
+		item := &ticket.Ticket{ID: 1, Type: "incident", Priority: "medium", TenantID: tenantID, DepartmentID: &deptID, RequesterID: requesterID}
+		require.NoError(t, svc.triggerWorkflowForTicket(ctx, item, tenantID, ""))
+		require.Len(t, trigger.reqs, 1)
+		require.Equal(t, specific, trigger.reqs[0].ProcessDefinitionKey)
+	})
+}
+
+func TestWorkflowStart_TicketRouting_RequesterDepartment(t *testing.T) {
+	client, ctx, tenantID, requesterID := newTicketRouteFixture(t)
+	logger := zaptest.NewLogger(t).Sugar()
+	resolver := NewProcessResolver(client, nil)
+	handler := NewWorkflowStartCommandHandler(client, NewProcessTriggerService(client, NewCustomProcessEngine(client, logger)), resolver, logger)
+	svc := NewTicketService(&TicketServiceConfig{Repository: ticket.NewEntRepository(client, logger), Client: client, Logger: logger})
+	svc.EnableWorkflowOutbox()
+	dept, err := client.Department.Create().SetName("ops").SetCode("ops").SetTenantID(tenantID).Save(ctx)
+	require.NoError(t, err)
+	require.NoError(t, client.User.UpdateOneID(requesterID).SetDepartmentID(dept.ID).Exec(ctx))
+	const specific = "ticket_requester_dept"
+	const general = "ticket_other_dept"
+	deployExecutableDefinitionForTerminalTest(t, client, ctx, tenantID, specific)
+	deployExecutableDefinitionForTerminalTest(t, client, ctx, tenantID, general)
+	addTicketBinding(t, client, ctx, tenantID, general)
+	_, err = client.ProcessBinding.Create().SetBusinessType("ticket").SetBusinessSubType("incident").
+		SetTenantID(tenantID).SetDepartmentID(dept.ID).SetProcessDefinitionKey(specific).SetIsActive(true).Save(ctx)
+	require.NoError(t, err)
+	item, err := svc.CreateTicket(ctx, &dto.CreateTicketRequest{Title: "部门流程测试", Description: "工单未设置部门", Priority: "medium", Type: "incident", RequesterID: requesterID}, tenantID)
+	require.NoError(t, err)
+	cmd, err := client.OperationalCommand.Query().Where(operationalcommand.TenantIDEQ(tenantID),
+		operationalcommand.AggregateTypeEQ("ticket"), operationalcommand.AggregateIDEQ(item.ID), operationalcommand.CommandTypeEQ(commandbus.CommandStartBPMN)).Only(ctx)
+	require.NoError(t, err)
+	key := fmt.Sprintf("ticket:%d", item.ID)
+	instances := func() *ent.ProcessInstanceQuery {
+		return client.ProcessInstance.Query().Where(processinstance.TenantIDEQ(tenantID), processinstance.BusinessKeyEQ(key))
+	}
+	// 读取申请人失败时保持命令可重试，不得误启动通用流程。
+	failed := false
+	client.User.Intercept(ent.InterceptFunc(func(next ent.Querier) ent.Querier {
+		return ent.QuerierFunc(func(ctx context.Context, q ent.Query) (ent.Value, error) {
+			if !failed {
+				failed = true
+				return nil, fmt.Errorf("injected requester read failure")
+			}
+			return next.Query(ctx, q)
+		})
+	}))
+	require.ErrorContains(t, handler.Handle(ctx, cmd), "injected requester read failure")
+	require.Zero(t, instances().CountX(ctx))
+	require.NoError(t, handler.Handle(ctx, cmd))
+	instance, err := instances().Only(ctx)
+	require.NoError(t, err)
+	require.Equal(t, specific, instance.ProcessDefinitionKey)
+	require.Equal(t, "completed", instance.Status)
+
+	// 显式工单部门没有专属绑定也不能套用申请人部门的流程。
+	other, err := client.Department.Create().SetName("finance").SetCode("finance").SetTenantID(tenantID).Save(ctx)
+	require.NoError(t, err)
+	record := client.Ticket.GetX(ctx, item.ID)
+	record.DepartmentID = other.ID
+	got, err := resolver.Resolve(ctx, record, "")
+	require.NoError(t, err)
+	require.Equal(t, general, got)
+
+	// 即使遗留数据把外租申请人关联到本租部门，也不得据此选路。
+	foreign, err := createRouteTestTenant(ctx, client, fmt.Sprintf("foreign-%d", nextRouteTestSeq()))
+	require.NoError(t, err)
+	foreignID := createRouteUser(t, client, ctx, foreign.ID)
+	require.NoError(t, client.User.UpdateOneID(foreignID).SetDepartmentID(dept.ID).Exec(ctx))
+	record.DepartmentID = 0
+	record.RequesterID = foreignID
+	got, err = resolver.Resolve(ctx, record, "")
+	require.NoError(t, err)
+	require.Equal(t, general, got)
 }
