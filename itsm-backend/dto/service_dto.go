@@ -41,6 +41,17 @@ type UpdateServiceRequestStatusRequest struct {
 	Comment string `json:"comment" binding:"omitempty,max=500"`
 }
 
+// AssignServiceRequestRequest 分派/转派服务请求履约责任人请求。
+//
+// 服务请求的 processor_id 是唯一的业务履约责任字段；受理时由服务台写入自己，
+// 之后授权人员可把该责任转交给同租户内具备履约资格的活跃用户（执行人）。
+// 目标身份只取请求体 assigneeId，但必须经过同租户 + 活跃 + 履约资格 + 操作资格校验，
+// 绝不接受客户端传入的 tenantId/actorId。
+type AssignServiceRequestRequest struct {
+	AssigneeID int    `json:"assigneeId" binding:"required,min=1"`
+	Reason     string `json:"reason" binding:"omitempty,max=500"`
+}
+
 // UpdateServiceRequestRequest 更新服务请求请求
 type UpdateServiceRequestRequest struct {
 	Title    string         `json:"title" binding:"omitempty,max=255"`

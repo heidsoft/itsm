@@ -1531,3 +1531,20 @@ fix(incident): keep business recovery confirmation retryable)
   - **反向验证**：中和 `OnProvisioningFinished` 回「失败只告警、不入队」（保持可编译）→ 两例**精确变红**；`cp /tmp` + `cmp` 逐字节还原，`NEUTRALIZED` 计数 0。
   - **真实 PostgreSQL**（V17.2 §10）：`TestPostgresDeliveryFinalizeCommand_WorkerRecovers` 复用 CI 既有 `ITSM_SR_IDEM_DSN` 约定、隔离库 `itsm_init_test_v172_p1a_followup`，1/1 PASS、**同库连跑三轮均 PASS**（租户 code/domain 带 `UnixNano` 后缀规避共享库唯一约束）；未设 DSN 时 `t.Skip`（配合零 SKIP 哨兵口径，不静默假绿）。
   - **回归**：`handlers/service_request`、`internal/commandbus`、`handlers/operations`、`internal/bootstrap`、`internal/layering` 整包全绿；`docs-gate/run-all.sh`、`static-gates/run-all.sh`、`changelog/validate.js --base origin/main`、`parallel/gate-at-head.sh`（0 FAIL / 0 WARN / 0 WAIVED）全绿；`gofumpt -l` 干净。
+
+
+## QA-0480 — 服务请求受理后无履约责任人分派/转派入口，执行人归属无法收敛（P0-B 履约责任归属，V17.2 · 基准 `origin/main@4c1d919d5`）
+
+- **状态**：FIXED（待 PR）。
+- **来源与编号重分配**：V17.2 P0-B 服务请求履约责任归属链路。原 WIP 分片 `cl-20261229-7b3e1c04.yaml` 与 `docs/api-reference.md` 新增节误标 `QA-0477`（与 P0-A 变更审批链解析异常 fail-closed 的已登记条目撞号），本轮统一重分配为 `QA-0480`，并保留 main 上既有的 QA-0477/0478/0479 条目。
+- **复现**：服务请求受理（`provisioning`）时 `processor_id` 由服务台写入自己，此后没有合法入口把履约责任转交给执行人；`PUT /service-requests/:id/status` 的归属守卫又禁止他人抢单，导致受理后责任无法收敛到真正执行人，执行人也没有权属查看详情并完成交付。
+- **根因**：`service_request` 域只有受理时写 `processor_id` 的状态写路径，缺少独立的分派/转派写入口及目标用户的履约资格校验。
+- **修复**：
+  1. `router/service_request_routes.go`、`middleware/rbac_precheck_gen.go`：新增 `POST /api/v1/service-requests/:id/assign`（`service_request:provision`），同步权限预检表。
+  2. `dto/service_dto.go`、`handlers/service_request/{handler.go,service.go,entity.go,repository_impl.go}`：新增 `AssignServiceRequestRequest`、`Service.Assign` 与 `EntRepository.AssignProcessor`；仅 `provisioning` 可分派，写面沿用 `canOperateServiceRequest`（未归属或当前经办人本人可分派/转派，归属他人 403）；目标必须同租户、未软删、启用且具备履约角色（主角色或 m2m 附加角色，查询失败 fail-closed）；租户/软删/状态/版本 CAS 保证并发唯一赢家，分派给当前经办人幂等不推进版本。
+  3. 文档与分片：`docs/api-reference.md` 新增契约说明；`itsm-backend/docs/{docs.go,swagger.json,swagger.yaml}` 同步生成产物；Changie 分片 `cl-20261229-7b3e1c04.yaml` 标 `QA: QA-0480`。
+- **验收证据**（与最新 `origin/main@bb8e18dcc` 合流预演）：
+  - 三方合并：`git merge` ort 策略自动合并 `service.go`，16/16 文件零文本冲突，`git diff --check` 干净。
+  - 编译与守卫：`GOFLAGS=-p=1 GOMAXPROCS=2 GOMEMLIMIT=2GiB go build ./...` PASS；`middleware`（含 `TestPrecheckMapIsFresh`）与 `internal/layering` 全包 PASS。
+  - SQLite 回归：`TestAssignProcessor` PASS，覆盖授权分派/转派/幂等/归属边界/权限码/目标资格（跨租户、停用、普通员工、不存在）/状态栅栏/跨租户请求/并发 CAS 唯一赢家。
+  - 真实 PostgreSQL：`TestPostgresAssignProcessor`（隔离库 `itsm_init_test_v172_p0b_assign`，复用 `ITSM_SR_IDEM_DSN`）同库连跑三轮 PASS、零 SKIP。

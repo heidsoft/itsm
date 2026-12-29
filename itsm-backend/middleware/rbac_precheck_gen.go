@@ -767,6 +767,7 @@ func precheckRoutePermissions() map[string]map[string]Permission {
 			"/api/v1/service-requests":                               {Resource: "service_request", Action: "write"},
 			"/api/v1/service-requests/*/approval":                    {Resource: "service_request", Action: "approve"},
 			"/api/v1/service-requests/*/approvals":                   {Resource: "service_request", Action: "approve"},
+			"/api/v1/service-requests/*/assign":                      {Resource: "service_request", Action: "provision"},
 			"/api/v1/service-requests/*/provision":                   {Resource: "service_request", Action: "provision"},
 			"/api/v1/sla/alert-rules":                                {Resource: "sla", Action: "write"},
 			"/api/v1/sla/check-compliance/*":                         {Resource: "sla", Action: "read"},
