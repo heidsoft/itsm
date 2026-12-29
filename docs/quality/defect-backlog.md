@@ -1512,3 +1512,22 @@ fix(incident): keep business recovery confirmation retryable)
   - **反向验证**：把两处 key 中和回仅 `ResourceID`（保持可编译）→ 仅新用例变红、既有 `TestListPendingExcludesPerProjectionRules` 仍绿；`cp /tmp` + `cmp` 逐字节还原，`NEUTRALIZED` 计数 0。
   - **真实 PostgreSQL**（V17.2 §10）：`TestPostgresListPendingDistinguishesCloudProvider` 复用 CI 既有 `ITSM_QA414_DSN` 约定，隔离库 `itsm_init_test_v172_p1c_cmdb`；1/1 PASS、**同库连跑三轮均 PASS**（租户 code 与资源 ID 带 `UnixNano` 后缀规避共享库唯一约束）；未设 DSN 时 `t.Skip`（配合既有零 SKIP 哨兵口径，不静默假绿）。
   - **回归**：`handlers/cmdb`、`internal/services`、`router`、`internal/layering` 整包全绿；`docs-gate/run-all.sh`、`static-gates/run-all.sh`、`changelog/validate.js --base origin/main`、`parallel/gate-at-head.sh`（0 FAIL / 0 WARN / 0 WAIVED）全绿；`gofumpt -l` 干净。
+
+## QA-0479 — 服务请求交付后副作用失败无持久化恢复记录，业务永久停在不一致状态（P1-A 履约异常恢复，V17.2 · 基准 `origin/main@379cdbda5`）
+
+- **状态**：FIXED（本轮 PR 待合并）。
+- **来源**：V17.2 §5 P1-A「检查服务请求交付后的 SLA 写入、工作流推进和 CMDB 投影……对于无法恢复的业务副作用，优先完善持久化状态记录、幂等处理和可见的运营恢复入口。确保业务操作成功后，不会因某一后续处理失败而永久停留在不一致状态。禁止重复开发已有可靠性框架」。
+- **复现**：`handlers/service_request/service.go` 的 `OnProvisioningFinished` 在交付事务提交后顺序调用 `markSLAFirstResponse`、`markSLAResolved`、`advanceDeliveryWorkflow`，三者失败仅 `s.logger.Warnw` 后返回。业务状态已 `delivered`，但 SLA 解决时间缺失、流程作业待办未收口，且无任何持久化待办记录，运维既查不到也无从重放。
+- **根因**：交付成功后的跨域副作用没有接入仓库既有的持久化可靠性框架。核查现有覆盖：`internal/commandbus` 已提供持久化 `operational_commands`（唯一幂等键、fencing、lease、8 次退避重试、dead_letter + `last_error`），`commandWorker.Run` 在 bootstrap 常驻，且 `handlers/operations` 已提供 dead_letter 查询、单条/批量重放与取消的可见运营恢复入口——只需把收口副作用接入该 outbox，不需另造框架。
+- **业务规则依据**：复用既有 Command Bus outbox 与 `handlers/operations` 恢复入口，新增命令类型常量 `commandbus.CommandFinalizeServiceRequestDelivery`（`operational_commands.command_type` 为字符串无枚举迁移，无 DDL/数据模型变更）。不新增业务规则、不改路由与权限码；V17.2 §8 三条已确认规则未触碰；`markSLAResolved` 仍保持已 breached 状态由 Store 维持。
+- **修复**：
+  1. `internal/commandbus/commandbus.go`：新增 `CommandFinalizeServiceRequestDelivery = "service_request.delivery.finalize"`。
+  2. `handlers/service_request/service.go`：三个 helper 改为返回 `error`（SLA `NotFound` 视为「未绑定 SLA」合法状态、不误报异常）；新 `finalizeDeliveryFollowups` 用 `errors.Join` 汇总三类错误；`OnProvisioningFinished` 收口失败时经 `commandbus.Enqueue` 入队幂等补偿命令（幂等键 `sr-delivery-finalize:<requestID>`、payload 含 `actorUserID`），重复回调/并发撞唯一约束时按已登记收敛；新增 `HandleFinalizeDeliveryFollowups` 作为 Command Bus handler。
+  3. `internal/bootstrap/app.go`：在 `srService` 构造后注册该 handler（在 `commandRegistry` 初始化后、`commandWorker.Run` 启动前），由真实 worker 执行补偿。
+- **边界保持**：交付事务与结论不被副作用失败回滚（仍不重做交付）；三步副作用均幂等（SLA 检查时间零值、`CompleteBusinessWorkTasks` 无待办返回 `(0, nil)`），worker 重试与运营重放安全；重试耗尽落 `dead_letter` + `last_error`，复用 `handlers/operations` 可见运营入口重放。
+- **验收证据**：
+  - **红绿测试**（并入既有 `service_request_outbox_test.go`，零新增 `_test.go` 以免破 C.6.4 棘轮）：`TestOnProvisioningFinished_EnqueuesFinalizeCommandOnFailure` —— **修复前 `OperationalCommand` 查询 `[]` 精确变红**，修复后 1/1 命中 `pending` 补偿命令（类型/聚合/幂等键全匹配）。
+  - **恢复闭环**：`TestDeliveryFinalizeCommand_WorkerRecoversAndIsIdempotent` 用**真实 `commandbus.Worker.RunOnce`** 而非复刻 helper 执行补偿，断言 bridge 实际被调用、命令转 `succeeded`、重复回调不新增命令、成功路径不产生补偿噪声。
+  - **反向验证**：中和 `OnProvisioningFinished` 回「失败只告警、不入队」（保持可编译）→ 两例**精确变红**；`cp /tmp` + `cmp` 逐字节还原，`NEUTRALIZED` 计数 0。
+  - **真实 PostgreSQL**（V17.2 §10）：`TestPostgresDeliveryFinalizeCommand_WorkerRecovers` 复用 CI 既有 `ITSM_SR_IDEM_DSN` 约定、隔离库 `itsm_init_test_v172_p1a_followup`，1/1 PASS、**同库连跑三轮均 PASS**（租户 code/domain 带 `UnixNano` 后缀规避共享库唯一约束）；未设 DSN 时 `t.Skip`（配合零 SKIP 哨兵口径，不静默假绿）。
+  - **回归**：`handlers/service_request`、`internal/commandbus`、`handlers/operations`、`internal/bootstrap`、`internal/layering` 整包全绿；`docs-gate/run-all.sh`、`static-gates/run-all.sh`、`changelog/validate.js --base origin/main`、`parallel/gate-at-head.sh`（0 FAIL / 0 WARN / 0 WAIVED）全绿；`gofumpt -l` 干净。
