@@ -1,0 +1,10 @@
+kind: Fixed
+body: 服务请求履约管理权限对齐已确认语义：管理员/超级管理员现可推进、接管或改派已被他人受理的服务请求（含 POST /api/v1/service-requests/{id}/assign 与 PUT /api/v1/service-requests/{id}/status）；普通服务台与技术人员的抢单守卫、跨租户 404 与版本 CAS 唯一责任人约束保持不变。
+time: 2026-12-29T22:55:00+08:00
+custom:
+    Breaking: "false"
+    Domain: service_catalog
+    ID: cl-20261229-a1b2c3d4
+    PR: TBD
+    QA: QA-0484
+    Upgrade: ""
