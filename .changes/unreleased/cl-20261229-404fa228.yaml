@@ -1,0 +1,10 @@
+kind: Fixed
+body: 服务请求交付后的 SLA 写入与流程作业推进失败时，不再只记告警而永久停在不一致状态：现在把幂等收口动作入队到既有 Command Bus outbox，由 worker 自动重试并通过既有死信重放入口提供可见运营恢复；交付结论与既有业务规则保持不变。
+time: 2026-12-29T12:37:52.277055+08:00
+custom:
+    Breaking: "false"
+    Domain: platform
+    ID: cl-20261229-404fa228
+    PR: TBD
+    QA: QA-0479
+    Upgrade: ""

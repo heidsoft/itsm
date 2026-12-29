@@ -1048,6 +1048,11 @@ func NewApplication() *Application {
 	srRepo := service_request.NewEntRepository(client)
 	srService := service_request.NewService(srRepo, scRepo, cmdbRepo, client, sugar, approvalChainService, service_request.WithApprovalBridge(service.NewBPMNApprovalBridge(client, sugar)))
 	srService.EnableWorkflowOutbox()
+	// 交付后收口副作用（SLA 首响/解决、流程作业推进）失败时入队幂等补偿命令，
+	// 由既有 Command Worker 重试并复用 handlers/operations 的 dead_letter 运营重放入口。
+	if err := commandRegistry.Register(commandbus.CommandFinalizeServiceRequestDelivery, srService.HandleFinalizeDeliveryFollowups); err != nil {
+		sugar.Fatalw("Failed to register service request delivery finalize command handler", "error", err)
+	}
 	// SLA 注入（2026-10-21 统一绑定落地）：服务请求创建即按 service_request 类型绑定
 	// sla_states；装配缺失时降级为无 SLA 绑定，不阻断创建。
 	srService.SetSLAService(ticketSLAService)

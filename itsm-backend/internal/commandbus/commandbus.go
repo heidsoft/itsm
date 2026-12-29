@@ -40,11 +40,15 @@ const (
 	CommandDeliverIncidentAlert    = "incident.alert.deliver"
 	CommandExecuteProvisioningTask = "provisioning.task.execute"
 	CommandDeliverServiceRequest   = "service_request.fulfillment.deliver"
-	CommandSendIntakeEmail         = "email_intake.email.send"
-	CommandProcessIntakeEmail      = "email_intake.message.process"
-	CommandSyncKnowledgeVector     = "knowledge.vector.sync"
-	CommandTenantBootstrapInstall  = "tenant.bootstrap.install"
-	CommandExecuteAITool           = "ai.tool.execute"
+	// CommandFinalizeServiceRequestDelivery 是交付事务提交后的幂等收口补偿命令：
+	// 覆盖 SLA 首响/解决写入与流程作业任务推进，失败由 worker 自动重试，
+	// 重试耗尽进 dead_letter 并复用 handlers/operations 的可见运营重放入口。
+	CommandFinalizeServiceRequestDelivery = "service_request.delivery.finalize"
+	CommandSendIntakeEmail                = "email_intake.email.send"
+	CommandProcessIntakeEmail             = "email_intake.message.process"
+	CommandSyncKnowledgeVector            = "knowledge.vector.sync"
+	CommandTenantBootstrapInstall         = "tenant.bootstrap.install"
+	CommandExecuteAITool                  = "ai.tool.execute"
 )
 
 var ErrLeaseLost = errors.New("operational command lease lost")

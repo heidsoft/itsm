@@ -14,10 +14,12 @@ import (
 	domainServiceRequest "itsm-backend/domain/servicerequest"
 	"itsm-backend/dto"
 	"itsm-backend/ent"
+	"itsm-backend/ent/operationalcommand"
 	"itsm-backend/ent/provisioningtask"
 	entuser "itsm-backend/ent/user"
 	"itsm-backend/handlers/cmdb"
 	"itsm-backend/handlers/service_catalog"
+	"itsm-backend/internal/commandbus"
 	"itsm-backend/internal/datascope"
 	"itsm-backend/service/sla"
 
@@ -159,18 +161,102 @@ func (s *Service) bindSLAOnCreate(ctx context.Context, tenantID, requestID int) 
 
 // OnProvisioningStarted 交付任务开始执行：SLA 首次响应从这一刻起算。
 func (s *Service) OnProvisioningStarted(ctx context.Context, tenantID, serviceRequestID, actorUserID int) {
-	s.markSLAFirstResponse(ctx, tenantID, serviceRequestID)
+	if err := s.markSLAFirstResponse(ctx, tenantID, serviceRequestID); err != nil {
+		s.logger.Warnw("交付开始时记录 SLA 首响失败", "request_id", serviceRequestID, "tenant_id", tenantID, "error", err)
+	}
 }
 
 // OnProvisioningFinished 交付任务结束：成功时记录解决并推进流程作业节点；
 // 失败不推进也不写解决时间，保留待办供修复后重试。
+//
+// 交付事务已提交，后续副作用失败不得回滚交付结论（业务已 delivered），
+// 也不得让业务永久停在 SLA / 流程不一致状态：收口失败时入队幂等的持久化
+// 补偿命令，复用既有 Command Bus outbox（worker 自动重试、dead_letter、
+// handlers/operations 可见运营重放），不重复造可靠性框架。
 func (s *Service) OnProvisioningFinished(ctx context.Context, tenantID, serviceRequestID, actorUserID int, delivered bool, detail string) {
 	if !delivered {
 		return
 	}
-	s.markSLAFirstResponse(ctx, tenantID, serviceRequestID)
-	s.markSLAResolved(ctx, tenantID, serviceRequestID)
-	s.advanceDeliveryWorkflow(ctx, tenantID, actorUserID, serviceRequestID)
+	if err := s.finalizeDeliveryFollowups(ctx, tenantID, actorUserID, serviceRequestID); err != nil {
+		s.enqueueDeliveryFinalize(ctx, tenantID, actorUserID, serviceRequestID, err)
+	}
+}
+
+// finalizeDeliveryFollowups 幂等执行交付后的三项收口副作用：SLA 首响、
+// SLA 解决、流程作业任务推进。三步各自幂等（SLA 检查时间零值、
+// CompleteBusinessWorkTasks 无待办时返回 0），可安全被 worker 重试与人工重放。
+func (s *Service) finalizeDeliveryFollowups(ctx context.Context, tenantID, actorUserID, requestID int) error {
+	var errs []error
+	if err := s.markSLAFirstResponse(ctx, tenantID, requestID); err != nil {
+		errs = append(errs, fmt.Errorf("sla first response: %w", err))
+	}
+	if err := s.markSLAResolved(ctx, tenantID, requestID); err != nil {
+		errs = append(errs, fmt.Errorf("sla resolved: %w", err))
+	}
+	if err := s.advanceDeliveryWorkflow(ctx, tenantID, actorUserID, requestID); err != nil {
+		errs = append(errs, fmt.Errorf("delivery workflow: %w", err))
+	}
+	return errors.Join(errs...)
+}
+
+// enqueueDeliveryFinalize 把交付后收口失败转成幂等持久化补偿命令。
+// 幂等键按 serviceRequestID 唯一，重复回调或并发入队命中唯一约束时视为
+// 已登记（补偿命令已存在），不产生重复命令。
+func (s *Service) enqueueDeliveryFinalize(ctx context.Context, tenantID, actorUserID, requestID int, cause error) {
+	if s.client == nil || tenantID <= 0 || requestID <= 0 {
+		s.logger.Errorw("交付后收口失败且无法入队补偿命令",
+			"request_id", requestID, "tenant_id", tenantID, "error", cause)
+		return
+	}
+	key := fmt.Sprintf("sr-delivery-finalize:%d", requestID)
+	_, err := commandbus.Enqueue(ctx, s.client, commandbus.EnqueueRequest{
+		TenantID:       tenantID,
+		CommandType:    commandbus.CommandFinalizeServiceRequestDelivery,
+		AggregateType:  "service_request",
+		AggregateID:    requestID,
+		IdempotencyKey: key,
+		Payload:        map[string]interface{}{"actorUserID": actorUserID},
+	})
+	if err != nil {
+		// 幂等键已存在（重复回调/并发）：补偿命令已登记，属正常收敛。
+		existing, qerr := s.client.OperationalCommand.Query().
+			Where(
+				operationalcommand.TenantIDEQ(tenantID),
+				operationalcommand.CommandTypeEQ(commandbus.CommandFinalizeServiceRequestDelivery),
+				operationalcommand.IdempotencyKeyEQ(key),
+			).
+			Only(ctx)
+		if qerr == nil && existing != nil {
+			return
+		}
+		s.logger.Errorw("交付后收口补偿命令入队失败，需运营人工重建",
+			"request_id", requestID, "tenant_id", tenantID, "idempotency_key", key,
+			"error", err, "cause", cause)
+		return
+	}
+	s.logger.Warnw("交付后收口副作用失败，已入队持久化补偿命令",
+		"request_id", requestID, "tenant_id", tenantID, "idempotency_key", key, "error", cause)
+}
+
+// HandleFinalizeDeliveryFollowups 是 Command Bus 的幂等收口补偿 handler。
+// 任一三步失败均返回 error 交 worker 按退避重试，耗尽后落 dead_letter 与
+// last_error，由既有 handlers/operations 运营入口查询并重放。
+func (s *Service) HandleFinalizeDeliveryFollowups(ctx context.Context, cmd *ent.OperationalCommand) error {
+	if cmd == nil {
+		return errors.New("nil service request delivery finalize command")
+	}
+	actorUserID := 0
+	if raw, ok := cmd.Payload["actorUserID"]; ok {
+		switch v := raw.(type) {
+		case float64:
+			actorUserID = int(v)
+		case int:
+			actorUserID = v
+		case int64:
+			actorUserID = int(v)
+		}
+	}
+	return s.finalizeDeliveryFollowups(ctx, cmd.TenantID, actorUserID, cmd.AggregateID)
 }
 
 func (s *Service) serviceRequestSLAStore() *sla.Store {
@@ -181,66 +267,68 @@ func (s *Service) serviceRequestSLAStore() *sla.Store {
 }
 
 // markSLAFirstResponse 只补记首次响应：重复审批或重复回调不得把响应时间越改越晚。
-func (s *Service) markSLAFirstResponse(ctx context.Context, tenantID, requestID int) {
+func (s *Service) markSLAFirstResponse(ctx context.Context, tenantID, requestID int) error {
 	store := s.serviceRequestSLAStore()
 	if store == nil {
-		return
+		return nil
 	}
 	state, err := store.GetState(ctx, tenantID, "service_request", requestID)
 	if err != nil {
-		if !ent.IsNotFound(err) {
-			s.logger.Warnw("Failed to load service request SLA state", "request_id", requestID, "error", err)
+		// 未绑定 SLA 是合法状态（同 binding 缺失口径），不是收口异常。
+		if ent.IsNotFound(err) {
+			return nil
 		}
-		return
+		return fmt.Errorf("load service request SLA state: %w", err)
 	}
 	if !state.FirstResponseAt.IsZero() {
-		return
+		return nil
 	}
 	if err := store.RecordFirstResponse(ctx, tenantID, "service_request", requestID, time.Now()); err != nil {
-		s.logger.Warnw("Failed to record service request SLA first response", "request_id", requestID, "error", err)
+		return fmt.Errorf("record service request SLA first response: %w", err)
 	}
+	return nil
 }
 
 // markSLAResolved 记录解决时间；已 breached 的状态由 Store 保持 breached。
-func (s *Service) markSLAResolved(ctx context.Context, tenantID, requestID int) {
+func (s *Service) markSLAResolved(ctx context.Context, tenantID, requestID int) error {
 	store := s.serviceRequestSLAStore()
 	if store == nil {
-		return
+		return nil
 	}
 	state, err := store.GetState(ctx, tenantID, "service_request", requestID)
 	if err != nil {
-		if !ent.IsNotFound(err) {
-			s.logger.Warnw("Failed to load service request SLA state", "request_id", requestID, "error", err)
+		if ent.IsNotFound(err) {
+			return nil
 		}
-		return
+		return fmt.Errorf("load service request SLA state: %w", err)
 	}
 	if !state.ResolvedAt.IsZero() {
-		return
+		return nil
 	}
 	if err := store.RecordResolution(ctx, tenantID, "service_request", requestID, time.Now()); err != nil {
-		s.logger.Warnw("Failed to record service request SLA resolution", "request_id", requestID, "error", err)
+		return fmt.Errorf("record service request SLA resolution: %w", err)
 	}
+	return nil
 }
 
 // advanceDeliveryWorkflow 在交付成功后关闭模板里的作业待办（执行服务/用户确认）。
-// 失败只告警：业务状态已 delivered，流程收敛问题不应把交付结果改回失败。
-func (s *Service) advanceDeliveryWorkflow(ctx context.Context, tenantID, actorUserID, requestID int) {
+// 错误上抛给 OnProvisioningFinished 入队补偿命令，不得把交付结果改回失败。
+func (s *Service) advanceDeliveryWorkflow(ctx context.Context, tenantID, actorUserID, requestID int) error {
 	if s.approvalBridge == nil {
-		return
+		return nil
 	}
 	completed, err := s.approvalBridge.CompleteBusinessWorkTasks(
 		ctx, tenantID, actorUserID, string(dto.BusinessTypeServiceRequest), requestID,
 		map[string]interface{}{"satisfied": true, "deliveryResult": "delivered"}, 5,
 	)
 	if err != nil {
-		s.logger.Warnw("交付完成后推进流程作业任务失败",
-			"request_id", requestID, "tenant_id", tenantID, "error", err)
-		return
+		return fmt.Errorf("complete delivery work tasks: %w", err)
 	}
 	if completed > 0 {
 		s.logger.Infow("交付完成后已推进流程作业任务",
 			"request_id", requestID, "tenant_id", tenantID, "completed", completed)
 	}
+	return nil
 }
 
 // Create submits a new service request
