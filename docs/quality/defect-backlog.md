@@ -1548,3 +1548,16 @@ fix(incident): keep business recovery confirmation retryable)
   - 编译与守卫：`GOFLAGS=-p=1 GOMAXPROCS=2 GOMEMLIMIT=2GiB go build ./...` PASS；`middleware`（含 `TestPrecheckMapIsFresh`）与 `internal/layering` 全包 PASS。
   - SQLite 回归：`TestAssignProcessor` PASS，覆盖授权分派/转派/幂等/归属边界/权限码/目标资格（跨租户、停用、普通员工、不存在）/状态栅栏/跨租户请求/并发 CAS 唯一赢家。
   - 真实 PostgreSQL：`TestPostgresAssignProcessor`（隔离库 `itsm_init_test_v172_p0b_assign`，复用 `ITSM_SR_IDEM_DSN`）同库连跑三轮 PASS、零 SKIP。
+## QA-0481 — 交付 CI 投影与服务请求 CI 关联分属两事务，投影持久化失败留下悬空引用（P1-C 业务引用一致性 / 事务一致性，V17.2 · 基准 `origin/main@bb8e18dcc`）
+
+- **状态**：FIXED（本轮 PR 待合并）。
+- **来源**：V17.2 §7 P1-C「验证服务申请、模拟资源交付、CI 投影……重点关注重复数据控制、投影失败的运营处理、不完整资源属性的识别与补齐，以及业务引用一致性」及 §1「事务一致性」。
+- **复现**：`internal/services/provisioning_service.go` 的 `projectDeliveredResource` 在交付主事实提交后，先以独立事务 `linkServiceRequestCI` 写 `service_requests.ci_id`，再以另一事务 `persistCIProjectionOutcome` 写 `provisioning_tasks.result.cmdbProjection` 与 `provision.ci.projected` 审计。注入投影审计写入失败后，SR 已挂 `ci_id=501`，但任务结果与投影审计均无记录，形成悬空业务引用；`linkServiceRequestCI` 的写入错误还被仅告警吞掉。
+- **根因**：「同一业务动作的多条路径/多个副作用必须同事务原子提交」判据的实例——交付后 CI 投影的三个落点（SR 关联、任务结果、审计）被拆成两个事务，且第一个事务吞错。
+- **涉及代码**：仅 `itsm-backend/internal/services/provisioning_service.go`（`projectDeliveredResource` 删除独立关联调用、`persistCIProjectionOutcome` 同事务调用 `linkServiceRequestCITx`、`linkServiceRequestCITx` 返回 error）+ 既有 `provisioning_delivery_link_test.go` 追加用例（零新增 `_test.go`，不触发 C.6.4 产物面棘轮）。零 schema / 迁移 / 路由 / 权限码 / API 契约变更；V17.2 §8 三条已确认规则未涉及。
+- **修复**：把 `linkServiceRequestCITx(ctx, tx, …)` 收敛进 `persistCIProjectionOutcome` 的事务，与 `task.result.cmdbProjection` 和 `provision.ci.projected` 审计同事务提交；关联失败返回 error 让整笔投影事务回滚，主交付结论仍不被改判。`CiIDIsNil()` 首次关联幂等栅栏与「已由用户指定 CI 不被覆盖」的语义保持不变。
+- **验收证据**：
+  - **红绿测试**：`TestExecuteTaskCIProjectionOutcomeAndServiceRequestLinkAreAtomic` 注入投影审计失败，修复前 `service_requests.ci_id` 仍为 501 精确变红（`Should be zero, but was 501`），既有正控制 `TestExecuteTaskProjectsCIAndNotifiesDeliveryFinished` 保持绿；修复后两例全绿。
+  - **反向验证**：把 `linkServiceRequestCITx` 中和回修复前的「独立事务先写关联 + 同事务调用改 `if false &&`」（保持可编译）→ 仅新用例精确变红、既有正例仍绿；`cp /tmp` + `cmp` 逐字节还原，`NEUTRALIZED` 计数 0。
+  - **真实 PostgreSQL**（V17.2 §10）：`TestPostgresExecuteTaskCIProjectionOutcomeAndServiceRequestLinkAreAtomic` 用 `ITSM_PROV_CI_LINK_DSN` 隔离库 `itsm_init_test_v172_p1c_ci_link`，租户 code / 用户名 / 云账号 ID 带 `UnixNano` 后缀，1/1 PASS、**同库连跑三轮均 PASS**；未设 DSN 时 `t.Skip`（配合零 SKIP 哨兵），库名非 `itsm_init_test_` 前缀 fail-fast。
+  - **回归**：`internal/services`、`handlers/provisioning`、`internal/layering` 整包全绿；`docs-gate`、`static-gates`、`changelog/validate.js`、`gate-at-head.sh` 与 `gofumpt` 结果见本轮 PR 记录。

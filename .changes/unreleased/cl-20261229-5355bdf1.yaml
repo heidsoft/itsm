@@ -1,0 +1,10 @@
+kind: Fixed
+body: 服务请求交付后的 CI 投影结果与服务请求 CI 关联改为同事务提交，避免投影持久化失败时留下悬空引用
+time: 2026-12-29T17:00:35.348634+08:00
+custom:
+    Breaking: "false"
+    Domain: cmdb
+    ID: cl-20261229-5355bdf1
+    PR: TBD
+    QA: QA-0481
+    Upgrade: ""

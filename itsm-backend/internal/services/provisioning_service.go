@@ -1072,10 +1072,6 @@ func (s *ProvisioningService) projectDeliveredResource(ctx context.Context, tena
 					Reason: "empty_projection_result",
 				}
 			}
-			if outcome.CIID > 0 &&
-				(outcome.Status == ProvisioningCIProjectionCreated || outcome.Status == ProvisioningCIProjectionUpdated) {
-				s.linkServiceRequestCI(ctx, tenantID, task.ServiceRequestID, outcome.CIID)
-			}
 		}
 	}
 
@@ -1085,8 +1081,9 @@ func (s *ProvisioningService) projectDeliveredResource(ctx context.Context, tena
 	}
 }
 
-// persistCIProjectionOutcome 把投影结果并入 task.result 并留审计。
-// result 是运维排障的读面，不能只写在日志里。
+// persistCIProjectionOutcome 把投影结果并入 task.result、挂到服务请求并留审计。
+// result 是运维排障的读面，不能只写在日志里；SR→CI 关联与投影结果/审计必须在
+// 同一事务内提交，避免投影事务回滚后留下悬空的服务请求引用（QA-0481）。
 func (s *ProvisioningService) persistCIProjectionOutcome(ctx context.Context, tenantID, actorUserID int, task *ent.ProvisioningTask, outcome ProvisioningCIProjectionResult) error {
 	tx, err := s.client.Tx(ctx)
 	if err != nil {
@@ -1118,6 +1115,12 @@ func (s *ProvisioningService) persistCIProjectionOutcome(ctx context.Context, te
 		Save(ctx); err != nil {
 		return err
 	}
+	if outcome.CIID > 0 &&
+		(outcome.Status == ProvisioningCIProjectionCreated || outcome.Status == ProvisioningCIProjectionUpdated) {
+		if err := s.linkServiceRequestCITx(ctx, tx, tenantID, task.ServiceRequestID, outcome.CIID); err != nil {
+			return err
+		}
+	}
 
 	body := map[string]any{
 		"taskId":           task.ID,
@@ -1147,10 +1150,11 @@ func ciProjectionAuditAction(status string) string {
 	}
 }
 
-// linkServiceRequestCI 把首次交付出的配置项挂到服务请求上。
-// 只填空值：请求若已关联用户指定的 CI，不能被自动交付结果覆盖。
-func (s *ProvisioningService) linkServiceRequestCI(ctx context.Context, tenantID, serviceRequestID, ciID int) {
-	affected, err := s.client.ServiceRequest.Update().
+// linkServiceRequestCITx 把首次交付出的配置项挂到服务请求上，与投影结果同事务提交。
+// 只填空值：请求若已关联用户指定的 CI，不能被自动交付结果覆盖；关联失败必须返回
+// 错误让整笔投影事务回滚，不得留下悬空的 SR→CI 引用。
+func (s *ProvisioningService) linkServiceRequestCITx(ctx context.Context, tx *ent.Tx, tenantID, serviceRequestID, ciID int) error {
+	affected, err := tx.ServiceRequest.Update().
 		Where(
 			servicerequest.ID(serviceRequestID),
 			servicerequest.TenantID(tenantID),
@@ -1159,12 +1163,11 @@ func (s *ProvisioningService) linkServiceRequestCI(ctx context.Context, tenantID
 		SetCiID(ciID).
 		Save(ctx)
 	if err != nil {
-		s.logger.Warnw("failed to link provisioning CI to service request",
-			"serviceRequestID", serviceRequestID, "ciID", ciID, "error", err)
-		return
+		return fmt.Errorf("link provisioning CI to service request %d: %w", serviceRequestID, err)
 	}
-	if affected > 0 {
+	if affected > 0 && s.logger != nil {
 		s.logger.Infow("service request linked to provisioned CI",
 			"serviceRequestID", serviceRequestID, "ciID", ciID)
 	}
+	return nil
 }
