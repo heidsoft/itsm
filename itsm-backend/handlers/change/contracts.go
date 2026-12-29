@@ -15,6 +15,14 @@ import (
 type ApprovalChainResolver interface {
 	ResolveApprovalPlan(ctx context.Context, tenantID int, entityType string, evalCtx dto.ApprovalEvalContext, approvals map[int][]int) (*dto.ApprovalChainEvaluation, error)
 	ShadowCompare(ctx context.Context, tenantID int, entityType string, evalCtx dto.ApprovalEvalContext, approvals map[int][]int, directPlan *dto.ApprovalChainEvaluation, directErr error) *dto.ShadowResult
+	// FindActiveChainByEntityType 区分「租户无激活链」与「解析基础设施异常」：
+	// 前者 (nil, nil) 允许回退旧逻辑；后者必须失败关闭，
+	// 不得借「解析失败回退默认链」绕过已配置审批（P0-A 规则一致性）。
+	//
+	// 与 service_request 域同名契约同口径（V17.2 P0-A 对齐）：共享层
+	// ResolveApprovalPlan 对「无链」返回的是 error（与基础设施异常混淆），
+	// 消费方无法区分；先单独调本方法查链存在性，才能把两类错误分开。
+	FindActiveChainByEntityType(ctx context.Context, tenantID int, entityType string) (*ent.ApprovalChain, error)
 }
 
 // ChangeApprovalBridge 把变更生命周期动作推进到 BPMN 流程待办，必须在业务事务内

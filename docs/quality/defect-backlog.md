@@ -1478,3 +1478,22 @@ fix(incident): keep business recovery confirmation retryable)
 - **验收证据**：SQLite 9/9 PASS；**真实 PostgreSQL 9/9 PASS、零 SKIP**（本地 PG16 隔离库 `itsm_init_test_v17_sr_queue`，同库连跑三轮均 PASS）；**反向验证双向精确命中**：中和队列放宽 → 5 例变红（越权用例与默认列表用例仍绿）；中和 `OnlyUnclaimed` 过滤 → 仅管理角色用例变红；恢复后逐字节还原；回归 `handlers/service_request` 整包 + `router`（含 SR 列表路由契约 16/16，**默认列表口径未被破坏**）+ `tests/scenarios` + `internal/layering` + `handlers/ticket` 全绿。
 - **协作**：与并行 PR #482（`fix/v17-sr-frontend-queue`，前端腿，已在真实浏览器验证权限门控）互补而非重复——本 PR 收敛为纯后端（移除本轮自建的前端组件与 API 方法），避免同一功能两套 UI 并存。
 - **顺带修复**：镜像缺少 OCI revision 标签，导致「镜像版本 ↔ 源码 SHA」无法机器核实（`docker inspect` 的 `Config.Labels` 为 null）。两个 Dockerfile 增补标准 OCI annotation（`org.opencontainers.image.revision` 等），使生产验收的「镜像 OCI revision 与源码 SHA 一致」可执行。
+
+## QA-0477 — 变更域审批链解析异常被降级为旧逻辑，静默绕过租户已配置的审批（P0 审批策略一致性，V17.2 · 基准 `origin/main@4c1d919d5`）
+
+- **状态**：FIXED（本轮 PR 待合并）。
+- **来源**：V17.2 §3 P0-A「审批策略一致性」——检查 change 与 service_request 两域的审批链解析、默认审批策略与错误处理契约，区分未配置审批链、审批规则正常解析、审批配置阻塞及基础设施异常。
+- **复现**：`handlers/change/service.go` 的 `resolveChangeChainPlan` 把「租户无激活链」与「解析基础设施异常」混在同一个 `err != nil` 分支里，`Warnw` 记日志后 `return nil, nil`（降级为旧逻辑）。共享层 `internal/services/approval_chain_evaluation.go` 的 `ResolveApprovalPlan` 对「无链」返回 `error`（`未找到实体类型 change 的激活审批链`），与基础设施异常在类型上无法区分，导致 change 域只能一起降级。调用方 `SubmitChange` 看到 `(nil, nil)` 即判定「无激活链」，回退到旧逻辑的 `ids := req.ApproverIDs` → **调用方自选审批人直接生效**，租户已配置链的层级 / `approval_type` / `threshold` / `is_required` / 审批人约束全部丢失。submit 时的 `ShadowCompare` 只写日志不阻断。
+- **根因**：`service_request` 域已修复同构缺陷（P0-A 缺陷 C：`errApprovalChainUnavailable` 失败关闭，注释明确「不得借『解析失败回退默认链』绕过已配置审批」），并在 `ApprovalChainResolver` 契约上增加 `FindActiveChainByEntityType` 先做存在性区分；**change 域未同步该语义**，其窄契约只有 `ResolveApprovalPlan` + `ShadowCompare` 两个方法。属于「同一业务动作的多条路径必须对称」判据的又一实例，与 QA-0311 / r59 / r95 同构。
+- **业务规则依据**：本条**不新增业务规则、不改审批语义、不改数据模型、不做数据迁移**；复用 service_request 域既有审批语义与共享层 `FindActiveChainByEntityType`（`NotSingular`/`NotFound` → `(nil, nil)`，其它异常 → `error`）的现有契约。V17.2 §8 三条已确认规则（SLA 重算、pending 暂停、风险评估由非申请人完成）均未触碰。
+- **修复**：
+  1. `handlers/change/contracts.go`：`ApprovalChainResolver` 窄契约补 `FindActiveChainByEntityType(ctx, tenantID, entityType) (*ent.ApprovalChain, error)`，与 service_request 域对齐；共享层 `ApprovalChainService` 已隐式满足，无新实现。
+  2. `handlers/change/service.go` 的 `resolveChangeChainPlan`：**先查链存在性再求值**——查询异常 → `InternalErrorCode` 失败关闭并给出运营可读反馈「变更审批链查询失败，无法确认审批配置，已拒绝提交以避免绕过已配置的审批」；`chain == nil` → 合法配置状态，回退旧逻辑（`return nil, nil`，语义与修复前一致）；链存在但 `ResolveApprovalPlan` 求值异常（含两次查询间链被并发删除）→ 失败关闭「变更审批链解析失败，已拒绝提交以避免绕过已配置的审批」；`plan.Blocked` 仍按既有 `ConflictCode` 报「请先配置审批人」。函数注释同步为四类状态的显式契约。
+- **边界保持**：租户真的没配置 change 审批链时仍回退旧逻辑（不把合法配置状态变成失败）；链阻塞的错误码与文案未改；跨租户 / 自审边界未触碰；拒绝路径零写入（不落 `change_approval_chains` 行，变更保持 draft）。
+- **验收证据**：
+  - **缺陷复现**（修复前探针）：注入「链存在但 `ResolveApprovalPlan` 恒返 `context.DeadlineExceeded`」的 resolver + 调用方显式 `ApproverIDs` → 提交成功（`PROBE3_RESULT=BYPASS`），证实降级路径绕过已配置链。
+  - **红绿测试**（并入既有 `change_approval_chain_test.go`，零新增 `_test.go` 以免破 C.6.4 棘轮）：`TestChange_SubmitChange_ChainResolutionErrorFailsClosed`（链存在但求值异常 → `require.Error` 且审批链行数为 0）、`TestChange_SubmitChange_NoChainStillFallsBack`（无链回退，且错误文案不得误报「审批链解析失败」）。
+  - **反向验证**：把修复中和回「不区分无链与异常、一律降级」（`if false &&` 等价的可编译中和）→ `TestChange_SubmitChange_ChainResolutionErrorFailsClosed` 精确变红；恢复后 `NEUTRALIZED` 计数为 0、复跑 PASS。
+  - **真实 PostgreSQL**（V17.2 §10）：`TestPostgresChange_ChainResolutionErrorFailsClosed` 复用 `ITSM_CHANGE_ASSESSMENT_DSN`，隔离库 `itsm_init_test_v172_change_approval`；PG 变体 1/1 PASS、**同库连跑三轮均 PASS**（租户 code / 用户名带 `UnixNano` 后缀，规避共享库 `tenants_code_key`）；未设 DSN 时 `t.Skip`（配合既有零 SKIP 哨兵口径，不静默假绿）。
+  - **回归**：`handlers/change` 整包、`handlers/service_request` 整包（接口对齐后无桩破损）、`internal/layering` 全绿；`scripts/docs-gate/run-all.sh`、`scripts/static-gates/run-all.sh`、`scripts/changelog/validate.js --base origin/main`、`scripts/parallel/gate-at-head.sh` 全绿；`gofumpt -l` 干净。
+  - **对照核查**：`service_request` 域审批语义已一致（`errApprovalChainUnavailable` / `errApprovalChainBlocked` 两类哨兵 + 失败关闭），无同类残留；SLA 的「降级为无 SLA 绑定」属可选子系统降级，不是审批绕过，不在本缺陷面内。

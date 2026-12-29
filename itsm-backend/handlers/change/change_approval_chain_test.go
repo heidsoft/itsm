@@ -4,8 +4,10 @@ import (
 	"context"
 	"database/sql"
 	"fmt"
+	"os"
 	"strings"
 	"testing"
+	"time"
 
 	"itsm-backend/dto"
 	"itsm-backend/ent"
@@ -342,4 +344,183 @@ func TestChange_Advancement_ReviewResolver(t *testing.T) {
 	updated, err = svc.TransitionStatus(ctx, changeID, tenantID, cb, "approved", "同意", "manager")
 	require.NoError(t, err)
 	require.Equal(t, string(dto.ChangeStatusApproved), updated.Status)
+}
+
+// ---------------------------------------------------------------------------
+// 审批链解析错误分类（V17.2 P0-A：与 service_request 域口径对齐）
+//
+// 修复前缺陷：resolveChangeChainPlan 把「租户无激活链」与「解析基础设施
+// 异常」混在同一个 err != nil 分支里降级为旧逻辑。共享层
+// ResolveApprovalPlan 对「无链」返回 error（与基础设施异常混淆），于是：
+// 链已配置 + 数据库抖动/求值异常 → 降级旧逻辑 → 调用方自选的
+// ApproverIDs 直接生效 → 审批层级/阈值/审批人约束全部丢失。
+// 与 service_request 域修复的 P0-A 缺陷 C（errApprovalChainUnavailable）
+// 同构——service_request 域修了，change 域漏了。
+//
+// 修复后：先调 FindActiveChainByEntityType 区分两类状态；链存在但查询/
+// 求值异常 → 失败关闭（提交被拒、不落任何审批链行）。
+// ---------------------------------------------------------------------------
+
+// errChainResolverStub 模拟「链已存在但解析时基础设施异常」的 resolver。
+// FindActiveChainByEntityType 返回一条链（存在性查询成功），
+// ResolveApprovalPlan 返回 context.DeadlineExceeded（模拟 DB 超时）。
+type errChainResolverStub struct {
+	chain *ent.ApprovalChain
+}
+
+func (s *errChainResolverStub) ResolveApprovalPlan(ctx context.Context, tenantID int, entityType string, evalCtx dto.ApprovalEvalContext, approvals map[int][]int) (*dto.ApprovalChainEvaluation, error) {
+	return nil, context.DeadlineExceeded
+}
+
+func (s *errChainResolverStub) ShadowCompare(ctx context.Context, tenantID int, entityType string, evalCtx dto.ApprovalEvalContext, approvals map[int][]int, directPlan *dto.ApprovalChainEvaluation, directErr error) *dto.ShadowResult {
+	return nil
+}
+
+func (s *errChainResolverStub) FindActiveChainByEntityType(ctx context.Context, tenantID int, entityType string) (*ent.ApprovalChain, error) {
+	if s.chain != nil {
+		return s.chain, nil
+	}
+	return &ent.ApprovalChain{ID: 1}, nil
+}
+
+// TestChange_SubmitChange_ChainResolutionErrorFailsClosed 验证：链存在但求值
+// 异常时提交失败关闭——不得降级为旧逻辑让调用方自选审批人绕过已配置链。
+func TestChange_SubmitChange_ChainResolutionErrorFailsClosed(t *testing.T) {
+	svc, client, db, tenantID := setupChangeChainTest(t)
+	ctx := context.Background()
+
+	creator := mkChangeUser(t, client, tenantID, "end_user")
+	callerPick := mkChangeUser(t, client, tenantID, "manager")
+	changeID := mkChangeDraft(t, client, tenantID, creator)
+
+	// 注入「链存在但求值必失败」（模拟 DB 抖动）。
+	svc.approvalChain = &errChainResolverStub{}
+
+	// 调用方显式指定审批人：修复前这条路径会提交成功（降级 + 自选生效），
+	// 审批层级/阈值/审批人约束全部丢失。
+	req := &dto.SubmitChangeRequest{ApproverIDs: []int{callerPick}, Comment: "submit"}
+	_, err := svc.SubmitChange(ctx, changeID, tenantID, creator, req)
+	require.Error(t, err, "链存在但求值异常必须失败关闭，不得降级为旧逻辑")
+
+	// 失败关闭必须零副作用：不落任何审批链行，变更保持 draft。
+	approvers := queryChangeChainApprovers(t, db, changeID, tenantID)
+	require.Empty(t, approvers, "解析异常被拒绝时不得写入任何审批记录")
+}
+
+// TestChange_SubmitChange_NoChainStillFallsBack 验证：租户真的没配置链时
+// 仍回退旧逻辑（合法配置状态，不是异常）——修复不能把「无链」也变成失败。
+func TestChange_SubmitChange_NoChainStillFallsBack(t *testing.T) {
+	svc, client, _, tenantID := setupChangeChainTest(t)
+	ctx := context.Background()
+
+	// 不建任何链；resolver 报告「无链」。
+	svc.approvalChain = &errChainResolverStub{chain: nil}
+
+	// 修正：无链时 FindActiveChainByEntityType 应返回 (nil, nil)。
+	// errChainResolverStub 的 chain==nil 分支返回 &ent.ApprovalChain{ID:1}
+	// 会走「链存在」路径——这里用一个真正返回 nil 的桩。
+	svc.approvalChain = &noChainResolverStub{}
+
+	creator := mkChangeUser(t, client, tenantID, "end_user")
+	changeID := mkChangeDraft(t, client, tenantID, creator)
+
+	// 无链 → 回退旧逻辑：无审批人时失败关闭（不自审），错误信息是
+	//「没有可用的变更审批人」而不是「审批链解析失败」——两类错误可区分。
+	req := &dto.SubmitChangeRequest{ApproverIDs: nil, Comment: "submit"}
+	_, err := svc.SubmitChange(ctx, changeID, tenantID, creator, req)
+	require.Error(t, err, "无链且无可用审批人时应失败关闭（禁止自审）")
+	require.NotContains(t, err.Error(), "审批链解析失败", "无链回退不得误报为解析异常")
+}
+
+// noChainResolverStub 模拟「租户无激活链」（合法配置状态）。
+type noChainResolverStub struct{}
+
+func (s *noChainResolverStub) ResolveApprovalPlan(ctx context.Context, tenantID int, entityType string, evalCtx dto.ApprovalEvalContext, approvals map[int][]int) (*dto.ApprovalChainEvaluation, error) {
+	return nil, context.DeadlineExceeded
+}
+
+func (s *noChainResolverStub) ShadowCompare(ctx context.Context, tenantID int, entityType string, evalCtx dto.ApprovalEvalContext, approvals map[int][]int, directPlan *dto.ApprovalChainEvaluation, directErr error) *dto.ShadowResult {
+	return nil
+}
+
+func (s *noChainResolverStub) FindActiveChainByEntityType(ctx context.Context, tenantID int, entityType string) (*ent.ApprovalChain, error) {
+	return nil, nil
+}
+
+// ---------------------------------------------------------------------------
+// PostgreSQL 变体（V17.2 §10：隔离真实 PostgreSQL 环境中的业务测试）
+//
+// 复用 assessment_postgres_test 的 DSN 约定（ITSM_CHANGE_ASSESSMENT_DSN），
+// 未设置时 t.Skip（配合守卫零 SKIP 哨兵的既有口径，不静默假绿）。
+// ---------------------------------------------------------------------------
+
+func TestPostgresChange_ChainResolutionErrorFailsClosed(t *testing.T) {
+	dsn := os.Getenv("ITSM_CHANGE_ASSESSMENT_DSN")
+	if dsn == "" {
+		t.Skip("ITSM_CHANGE_ASSESSMENT_DSN not set, skipping real-PostgreSQL approval-chain test")
+	}
+	// change 域 raw SQL 路径需要 *sql.DB：标准模式（rollback_step_repository_test.go）
+	// 是自己 sql.Open 再用 entsql.OpenDB 包 ent client，两个句柄都拿到。
+	db, err := sql.Open("postgres", dsn)
+	require.NoError(t, err)
+	t.Cleanup(func() { _ = db.Close() })
+	client := ent.NewClient(ent.Driver(entsql.OpenDB("postgres", db)))
+	t.Cleanup(func() { _ = client.Close() })
+	require.NoError(t, client.Schema.Create(context.Background()))
+	ctx := context.Background()
+
+	// PG 是共享测试库：租户 code / 用户名加 UnixNano 后缀，避免唯一约束冲突
+	// （第二次运行即撞 tenants_code_key——SQLite 每次新内存库看不出来）。
+	suffix := fmt.Sprintf("%d", time.Now().UnixNano())
+	tenant := client.Tenant.Create().SetName("PG链异常" + suffix).SetCode("pgchain" + suffix).
+		SetDomain("pgchain" + suffix + ".test").SetStatus("active").SaveX(ctx)
+
+	mkUser := func(role string) int {
+		return client.User.Create().SetUsername("pgc-" + role + "-" + suffix).SetEmail(role + "-" + suffix + "@example.com").
+			SetName("PG " + role).SetPasswordHash("h").SetRole(entuser.Role(role)).
+			SetActive(true).SetTenantID(tenant.ID).SaveX(ctx).ID
+	}
+	creator := mkUser("end_user")
+
+	ch := client.Change.Create().SetTitle("PG 链异常用例").SetDescription("test").
+		SetStatus("draft").SetCreatedBy(creator).SetTenantID(tenant.ID).SaveX(ctx)
+
+	// PG 上要建 change_approvals / change_approval_chains 原生表（该域 raw SQL 路径）。
+	_, err = db.ExecContext(ctx, `
+		CREATE TABLE IF NOT EXISTS change_approvals (
+			id SERIAL PRIMARY KEY, change_id INTEGER NOT NULL, tenant_id INTEGER NOT NULL,
+			approver_id INTEGER NOT NULL, status TEXT NOT NULL, comment TEXT, approved_at TIMESTAMPTZ, created_at TIMESTAMPTZ, updated_at TIMESTAMPTZ
+		);
+		CREATE TABLE IF NOT EXISTS change_approval_chains (
+			id SERIAL PRIMARY KEY, change_id INTEGER NOT NULL, tenant_id INTEGER NOT NULL,
+			level INTEGER NOT NULL, approver_id INTEGER NOT NULL, role TEXT NOT NULL, status TEXT NOT NULL,
+			is_required BOOLEAN NOT NULL, approval_type TEXT NOT NULL DEFAULT 'serial', threshold INTEGER NOT NULL DEFAULT 1, created_at TIMESTAMPTZ
+		);
+	`)
+	require.NoError(t, err)
+
+	repo := NewEntRepository(client, db)
+	logger := zaptest.NewLogger(t).Sugar()
+	svc := &Service{
+		repo:           repo,
+		logger:         logger,
+		entClient:      client,
+		approvalChain:  &errChainResolverStub{},
+		approvalBridge: service.NewBPMNApprovalBridge(client, logger),
+	}
+
+	callerPick := mkUser("manager")
+	req := &dto.SubmitChangeRequest{ApproverIDs: []int{callerPick}, Comment: "submit"}
+	_, err = svc.SubmitChange(ctx, ch.ID, tenant.ID, creator, req)
+	require.Error(t, err, "真实 PG 上：链存在但求值异常必须失败关闭")
+
+	// 零副作用：不落任何审批链行。
+	rows, rerr := db.QueryContext(ctx,
+		`SELECT count(*) FROM change_approval_chains WHERE change_id=$1 AND tenant_id=$2`, ch.ID, tenant.ID)
+	require.NoError(t, rerr)
+	defer rows.Close()
+	require.True(t, rows.Next())
+	var n int
+	require.NoError(t, rows.Scan(&n))
+	require.Zero(t, n, "解析异常被拒绝时不得写入任何审批记录")
 }
