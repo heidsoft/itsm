@@ -109,6 +109,9 @@ type Repository interface {
 	GetWithApprovals(ctx context.Context, id, tenantID int) (*ServiceRequest, []*ServiceRequestApproval, error)
 	List(ctx context.Context, tenantID int, filters ListFilters) ([]*ServiceRequest, int, error)
 	UpdateStatus(ctx context.Context, req *ServiceRequest, status string, actorID int, comment ...string) error
+	// AssignProcessor 在租户/状态/版本栅栏下原子改写履约责任人（processor_id）。
+	// 版本或状态已变化导致 0 行命中时返回 NotFoundError，由 Service 统一分类为 409 版本冲突。
+	AssignProcessor(ctx context.Context, req *ServiceRequest, assigneeID int) error
 	Update(ctx context.Context, req *ServiceRequest) error
 	Delete(ctx context.Context, req *ServiceRequest) error
 

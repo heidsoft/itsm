@@ -16,6 +16,7 @@ import (
 	"itsm-backend/ent"
 	"itsm-backend/ent/operationalcommand"
 	"itsm-backend/ent/provisioningtask"
+	entrole "itsm-backend/ent/role"
 	entuser "itsm-backend/ent/user"
 	"itsm-backend/handlers/cmdb"
 	"itsm-backend/handlers/service_catalog"
@@ -1658,6 +1659,68 @@ func (s *Service) UpdateStatus(ctx context.Context, id, tenantID, actorID int, a
 		s.advanceDeliveryWorkflow(ctx, tenantID, actorID, id)
 	}
 	return nil
+}
+
+// Assign 分派/转派服务请求的履约责任人（processor_id）。
+//
+// 业务口径（与 QA-0472 已确认的归属边界一致）：
+//   - 仅已受理（provisioning）的单据可分派；未受理先分派会让服务台自锁、无法受理；
+//   - 写面用 canOperateServiceRequest 判定操作资格：尚未归属或当前经办人本人可分派/
+//     转派，已归属他人的单据不可抢单（403）；管理员与普通服务台在已分派单据上的
+//     管理权限差异属于待产品确认语义，本实现保持与 UpdateStatus 一致的保守口径；
+//   - 目标必须是同租户、未软删、启用且具备履约角色的用户，杜绝跨租引用与分派给
+//     无法履约的普通员工；
+//   - 写入走 AssignProcessor 的租户/状态/版本 CAS，并发分派只有一个赢家（409）。
+func (s *Service) Assign(ctx context.Context, id, tenantID, actorID int, actorRole string, assigneeID int) (*ServiceRequest, error) {
+	if tenantID <= 0 || actorID <= 0 || assigneeID <= 0 {
+		return nil, common.NewUnauthorizedError("缺少认证身份或分派目标无效")
+	}
+	if s.client == nil {
+		return nil, common.NewInternalError("无法校验分派目标", errors.New("ent client missing"))
+	}
+	req, _, err := s.repo.GetWithApprovals(ctx, id, tenantID)
+	if err != nil {
+		return nil, common.NewNotFoundError("Service Request")
+	}
+	if req.Status != SRStatusProvisioning {
+		return nil, common.NewStateConflictError("仅已受理的服务请求可分派或转派履约责任人", req.Status)
+	}
+	if !canOperateServiceRequest(req, actorID, actorRole) {
+		return nil, common.NewForbiddenError("Only the current processor can transfer this service request")
+	}
+	// 同租户 + 活跃 + 未软删 + 履约角色（主角色或 m2m 附加角色）；
+	// 查询失败 fail-closed，绝不回退裸主键。
+	eligible, err := s.client.User.Query().Where(
+		entuser.ID(assigneeID),
+		entuser.TenantIDEQ(tenantID),
+		entuser.ActiveEQ(true),
+		entuser.DeletedAtIsNil(),
+		entuser.Or(
+			entuser.RoleIn(entuser.RoleAgent, entuser.RoleTechnician, entuser.RoleAdmin, entuser.RoleSuperAdmin),
+			entuser.HasRolesWith(
+				entrole.TenantIDEQ(tenantID),
+				entrole.CodeIn(RoleAgent, RoleTechnician, RoleAdmin, RoleSuperAdmin),
+			),
+		),
+	).Exist(ctx)
+	if err != nil {
+		return nil, common.NewInternalError("无法校验分派目标", err)
+	}
+	if !eligible {
+		return nil, common.NewBadRequestError("分派目标不是本租户内具备履约资格的活跃用户", nil)
+	}
+	// 幂等：分派给当前经办人直接返回，不推进版本、不写审计。
+	if req.ProcessorID != nil && *req.ProcessorID == assigneeID {
+		return req, nil
+	}
+	if err := s.repo.AssignProcessor(ctx, req, assigneeID); err != nil {
+		return nil, s.classifyWriteFailure(ctx, req, err, "Failed to assign service request processor")
+	}
+	updated, err := s.repo.Get(ctx, id, tenantID)
+	if err != nil {
+		return nil, common.NewNotFoundError("Service Request")
+	}
+	return updated, nil
 }
 
 // assertManualDeliveryBacked 校验手工交付（provisioning→delivered）有交付证据。

@@ -1,0 +1,10 @@
+kind: Added
+body: 服务请求履约分派/转派能力：新增 POST /api/v1/service-requests/{id}/assign，持有 service_request:provision 权限的当前经办人可将已受理请求转派给同租户内具备履约资格的活跃用户；目标租户/角色/状态/版本 CAS 全量校验，执行人成为 processor 后可查看详情并完成交付，并发分派只保留唯一责任人。
+time: 2026-12-29T07:20:00+08:00
+custom:
+    Breaking: "false"
+    Domain: service_catalog
+    ID: cl-20261229-7b3e1c04
+    PR: TBD
+    QA: QA-0480
+    Upgrade: ""

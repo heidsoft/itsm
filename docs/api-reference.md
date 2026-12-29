@@ -1400,6 +1400,16 @@ Authorization: Bearer <accessToken>
 
 取消请求（QA-0458）提交 `{"status":"cancelled","comment":"..."}`：`comment` 可选且不超过 500 个字符，超长返回 HTTP 400 / code 1001 且不改变请求状态。非空原因会保留原有表单字段并持久化到 `formData.cancelReason`，取消响应与后续 `GET /service-requests/{id}` 均返回该值。
 
+#### 分派与转派履约责任人（QA-0480）
+
+`POST /service-requests/{id}/assign`（`service_request:provision`）请求体 `{"assigneeId": <用户ID>, "reason": "<可选，<=500字符>"}`，把 `processor_id` 原子改写为指定执行人；成功返回更新后的 `ServiceRequestResponse`。约束：
+
+- 仅 `provisioning`（已受理）状态可分派；未受理单据不可提前分派，避免服务台自锁无法受理。
+- 操作资格与 `PUT /service-requests/{id}/status` 同口径：仅尚未归属或当前经办人本人可分派/转派；已归属他人的单据返回 HTTP 403（2003）；无 `service_request:provision` 权限码返回 HTTP 403（2003）。
+- `assigneeId` 必须是**同租户、未软删、启用且具备履约角色**（agent/technician/admin/super_admin，主角色或 m2m 附加角色）的用户；跨租户、停用、普通员工或不存在用户返回 HTTP 400（1001），零写入。
+- 分派成功后执行人成为 `processorId`，可读详情并提交交付证据；原经办人不再具备该单的履约写资格。
+- 并发分派由版本 CAS 保证唯一赢家：另一请求返回 HTTP 409（4090）或因读到新归属返回 HTTP 403（2003），绝不产生双责任人；幂等重复分派给当前经办人不推进版本。
+
 ### 交付任务失败恢复
 
 ```http

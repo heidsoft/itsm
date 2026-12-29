@@ -531,6 +531,27 @@ func (r *EntRepository) UpdateStatus(ctx context.Context, req *ServiceRequest, s
 	return update.Exec(ctx)
 }
 
+// AssignProcessor 原子改写履约责任人。
+//
+// 与 UpdateStatus 共用同一套版本 CAS + 租户 + 软删栅栏，并额外钉住 status=provisioning：
+// 分派/转派只能在受理之后进行，避免未受理单据先写 processor_id 导致服务台自锁无法受理；
+// 两个坐席并发分派/转派时只有一个 CAS 成功，另一个由 Service.classifyWriteFailure 转 409。
+func (r *EntRepository) AssignProcessor(ctx context.Context, req *ServiceRequest, assigneeID int) error {
+	if req == nil || assigneeID <= 0 {
+		return common.NewBadRequestError("分派目标无效", nil)
+	}
+	return r.client.ServiceRequest.UpdateOneID(req.ID).
+		Where(
+			servicerequest.TenantIDEQ(req.TenantID),
+			servicerequest.DeletedAtIsNil(),
+			servicerequest.VersionEQ(req.Version),
+			servicerequest.StatusEQ(SRStatusProvisioning),
+		).
+		SetProcessorID(assigneeID).
+		AddVersion(1).
+		Exec(ctx)
+}
+
 func (r *EntRepository) Update(ctx context.Context, req *ServiceRequest) error {
 	update := r.client.ServiceRequest.UpdateOneID(req.ID).
 		Where(

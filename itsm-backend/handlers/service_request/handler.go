@@ -895,6 +895,60 @@ func (h *Handler) UpdateStatus(c *gin.Context) {
 	common.Success(c, h.toDTO(fullReq, approvals))
 }
 
+// Assign handles POST /api/v1/service-requests/:id/assign
+//
+//	@Summary	分派或转派服务请求履约责任人
+//	@Description	把已受理（provisioning）服务请求的履约责任人分派或转派给同租户内具备履约资格的活跃用户。操作资格由 service_request:provision 权限码与当前经办人归属共同判定；目标必须同租户、激活且具备履约角色；并发分派由版本 CAS 保证唯一赢家（409）。
+//	@Tags	服务请求
+//	@Accept	json
+//	@Produce	json
+//	@Security	BearerAuth
+//	@Param	id	path	int	true	"服务请求ID"
+//	@Param	request	body	dto.AssignServiceRequestRequest	true	"分派目标（assigneeId）"
+//	@Success	200	{object}	common.Response{data=dto.ServiceRequestResponse}
+//	@Failure	400	{object}	common.Response
+//	@Failure	401	{object}	common.Response
+//	@Failure	403	{object}	common.Response
+//	@Failure	404	{object}	common.Response
+//	@Failure	409	{object}	common.Response
+//	@Failure	500	{object}	common.Response
+//	@Router	/api/v1/service-requests/{id}/assign [post]
+func (h *Handler) Assign(c *gin.Context) {
+	idStr := c.Param("id")
+	id, err := strconv.Atoi(idStr)
+	if err != nil {
+		common.Fail(c, common.ParamErrorCode, "Invalid ID")
+		return
+	}
+	var req dto.AssignServiceRequestRequest
+	if err := c.ShouldBindJSON(&req); err != nil {
+		common.ParamErrorWithErr(c, err, "请求参数错误")
+		return
+	}
+	tenantID, ok := handlerctx.ResolveTenantID(c)
+	if !ok {
+		return
+	}
+	// 权限判定留在 handler 层：用全部生效角色（含 m2m 附加角色）查 service_request:provision，
+	// 探测不可读时 fail-closed，与待受理队列读面同口径。
+	if !h.canProvisionServiceRequest(c, tenantID) {
+		common.Fail(c, common.ForbiddenErrorCode, "No permission to assign service requests")
+		return
+	}
+	actorID := c.GetInt("user_id")
+	actorRole := c.GetString("role")
+	if _, err := h.service.Assign(c.Request.Context(), id, tenantID, actorID, actorRole, req.AssigneeID); err != nil {
+		failServiceRequest(c, err)
+		return
+	}
+	fullReq, approvals, err := h.service.Get(c.Request.Context(), id, tenantID)
+	if err != nil {
+		common.Success(c, gin.H{"id": id, "processorId": req.AssigneeID})
+		return
+	}
+	common.Success(c, h.toDTOForActorWithCatalog(c.Request.Context(), tenantID, fullReq, approvals, actorID))
+}
+
 // Delete handles DELETE /api/v1/service-requests/:id
 //
 //	@Summary	删除服务请求
