@@ -1,0 +1,10 @@
+kind: Fixed
+body: 前端 Dockerfile 的 builder 阶段补齐 NODE_OPTIONS 构建参数传递（ARG + ENV），使宿主/CI 可通过 --build-arg NODE_OPTIONS 调整 next build 的 Node 堆上限，避免大版本构建 OOM；默认空值不改变既有行为。
+time: 2026-12-30T20:07:10.687089+08:00
+custom:
+    Breaking: "false"
+    Domain: frontend
+    ID: cl-20261230-5f2f3073
+    PR: TBD
+    QA: N/A
+    Upgrade: ""
