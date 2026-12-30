@@ -206,6 +206,42 @@ describe('ServiceRequestAPI', () => {
     });
   });
 
+  describe('assignServiceRequest', () => {
+    it('分派/转派走后端 POST /:id/assign，并回传规范化后的责任人与可选原因', async () => {
+      mockSuccessResponse({ id: 17, status: 'provisioning', processorId: 5, version: 4 });
+
+      const result = await serviceRequestAPI.assignServiceRequest(17, {
+        assigneeId: 5,
+        reason: '转交执行人完成 VPN 开通',
+      });
+
+      expect(mockFetch).toHaveBeenCalledWith(
+        'http://localhost:8090/api/v1/service-requests/17/assign',
+        expect.objectContaining({
+          method: 'POST',
+          body: JSON.stringify({ assigneeId: 5, reason: '转交执行人完成 VPN 开通' }),
+        })
+      );
+      expect(result.processorId).toBe(5);
+      expect(result.status).toBe('provisioning');
+    });
+
+    it('不向后端发送客户端伪造的 tenantId 或 actorId', async () => {
+      mockSuccessResponse({ id: 17, status: 'provisioning', processorId: 5 });
+      await serviceRequestAPI.assignServiceRequest(17, { assigneeId: 5 });
+      const assignCall = mockFetch.mock.calls.find(
+        ([url, init]) =>
+          url === 'http://localhost:8090/api/v1/service-requests/17/assign' &&
+          (init as RequestInit).method === 'POST'
+      ) as [string, RequestInit] | undefined;
+      expect(assignCall).toBeDefined();
+      const body = JSON.parse(String(assignCall?.[1].body)) as Record<string, unknown>;
+      expect(body).toEqual({ assigneeId: 5 });
+      expect(body).not.toHaveProperty('tenantId');
+      expect(body).not.toHaveProperty('actorId');
+    });
+  });
+
   describe('healthCheck', () => {
     it('should check health', async () => {
       mockSuccessResponse({ status: 'ok' });

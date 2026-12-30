@@ -1,0 +1,10 @@
+kind: Fixed
+body: 服务台履约队列补齐分派/转派执行人入口：前端 API client 接入 POST /api/v1/service-requests/{id}/assign，列表按 service_request:provision 权限与当前经办人归属显示分派弹窗，仅列出同租户具备履约资格的活跃用户；黄金路径验收脚本同步覆盖待受理队列发现、真实分派、执行人交付及虚拟机申请场景。
+time: 2026-12-30T09:30:00+08:00
+custom:
+    Breaking: "false"
+    Domain: service_catalog
+    ID: cl-20261230-a7b3c9d1
+    PR: TBD
+    QA: QA-0480
+    Upgrade: ""

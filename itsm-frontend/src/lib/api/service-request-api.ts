@@ -138,6 +138,15 @@ export interface ServiceRequestApprovalActionRequest {
   comment?: string;
 }
 
+/**
+ * 分派/转派服务请求履约责任人请求（POST /api/v1/service-requests/:id/assign）。
+ * 身份与租户归属只由后端认证上下文判定，前端禁止发送 tenantId/actorId。
+ */
+export interface ServiceRequestAssignmentRequest {
+  assigneeId: number;
+  reason?: string;
+}
+
 class ServiceRequestAPI {
   private baseURL: string;
 
@@ -356,6 +365,24 @@ class ServiceRequestAPI {
     const resp = await this.request<ServiceRequest>(`/api/v1/service-requests/${id}/status`, {
       method: 'PUT',
       body: JSON.stringify({ status, comment }),
+    });
+    return this.normalizeRequest(resp);
+  }
+
+  /**
+   * 分派或转派已受理请求的履约责任人。
+   * 后端校验操作资格、目标同租户/活跃/履约角色与版本 CAS；409 表示并发分派已有赢家。
+   */
+  async assignServiceRequest(
+    id: number,
+    payload: ServiceRequestAssignmentRequest
+  ): Promise<ServiceRequest> {
+    const resp = await this.request<ServiceRequest>(`/api/v1/service-requests/${id}/assign`, {
+      method: 'POST',
+      body: JSON.stringify({
+        assigneeId: payload.assigneeId,
+        ...(payload.reason?.trim() ? { reason: payload.reason.trim() } : {}),
+      }),
     });
     return this.normalizeRequest(resp);
   }

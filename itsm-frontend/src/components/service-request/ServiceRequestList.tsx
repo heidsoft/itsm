@@ -17,13 +17,15 @@
  */
 
 import React, { useState, useEffect } from 'react';
-import { App, Table, Tag, Button, Tabs, Card, Space, Tooltip, Popconfirm } from 'antd';
-import { Eye, RefreshCw, CheckCircle, UserCheck, ClipboardCheck } from 'lucide-react';
+import { App, Table, Tag, Button, Tabs, Card, Space, Tooltip, Popconfirm, Modal, Select, Input } from 'antd';
+import { Eye, RefreshCw, CheckCircle, UserCheck, ClipboardCheck, UserPlus } from 'lucide-react';
 import { useRouter } from 'next/navigation';
 import dayjs from 'dayjs';
 import LoadingEmptyError from '@/components/ui/LoadingEmptyError';
 
 import { ServiceRequestApi } from '@/lib/api/';
+import { UserApi } from '@/lib/api/user-api';
+import type { User } from '@/lib/api/user-api';
 import { ServiceRequestStatus, serviceRequestStatusLabel } from '@/constants/service-request';
 import type { ServiceRequest } from '@/lib/api/service-request-api';
 import { usePermissions } from '@/lib/hooks/use-permissions';
@@ -65,6 +67,13 @@ const ServiceRequestList: React.FC = () => {
   const [submittingId, setSubmittingId] = useState<number | null>(null);
   const [data, setData] = useState<ServiceRequest[]>([]);
   const [total, setTotal] = useState(0);
+  // 分派/转派弹窗：候选名单只从后端用户列表读取，并按后端同一角色词表过滤。
+  const [assignTarget, setAssignTarget] = useState<ServiceRequest | null>(null);
+  const [assignCandidates, setAssignCandidates] = useState<User[]>([]);
+  const [assigneeId, setAssigneeId] = useState<number | undefined>(undefined);
+  const [assignReason, setAssignReason] = useState('');
+  const [loadingCandidates, setLoadingCandidates] = useState(false);
+  const [assigning, setAssigning] = useState(false);
 
   const [query, setQuery] = useState<ListQuery>({
     page: 1,
@@ -152,6 +161,58 @@ const ServiceRequestList: React.FC = () => {
     record.status === ServiceRequestStatus.SECURITY_APPROVED &&
     record.processorId == null;
 
+  // 与后端 handlers/service_request/service.go::canOperateServiceRequest 同口径：
+  // admin/super_admin 可管理全租户已分派请求，其余人仅能分派自己受理的单据。
+  // 数据可见性由后端 DataScope 决定，这里只判定操作资格，不放宽列表读面。
+  const isServiceRequestAdmin =
+    currentUser?.role === 'admin' || currentUser?.role === 'super_admin';
+  const canAssign = (record: ServiceRequest) =>
+    canProvision &&
+    record.status === ServiceRequestStatus.PROVISIONING &&
+    (isServiceRequestAdmin || record.processorId === currentUser?.id);
+
+  // 与后端 Assign 的履约角色词表保持一致（主角色或 m2m 附加角色均可）。
+  const ASSIGNABLE_ROLES = new Set(['agent', 'technician', 'admin', 'super_admin']);
+  const isAssignableUser = (user: User, currentProcessorId?: number | null) =>
+    user.active &&
+    user.id !== currentProcessorId &&
+    (ASSIGNABLE_ROLES.has(user.role) ||
+      (user.roleNames ?? []).some(name => ASSIGNABLE_ROLES.has(name)));
+
+  const openAssign = async (record: ServiceRequest) => {
+    setAssignTarget(record);
+    setAssigneeId(undefined);
+    setAssignReason('');
+    setLoadingCandidates(true);
+    try {
+      const resp = await UserApi.getUsers({ page: 1, pageSize: 100 });
+      setAssignCandidates((resp.items ?? []).filter(u => isAssignableUser(u, record.processorId)));
+    } catch {
+      setAssignCandidates([]);
+      message.error('加载可分派人员失败');
+    } finally {
+      setLoadingCandidates(false);
+    }
+  };
+
+  const handleAssign = async () => {
+    if (!assignTarget || !assigneeId) return;
+    setAssigning(true);
+    try {
+      await ServiceRequestApi.assignServiceRequest(assignTarget.id, {
+        assigneeId,
+        reason: assignReason,
+      });
+      message.success('已分派履约责任人');
+      setAssignTarget(null);
+      await loadData();
+    } catch (e: unknown) {
+      message.error(e instanceof Error ? e.message : '分派失败，请刷新后重试');
+    } finally {
+      setAssigning(false);
+    }
+  };
+
   const columns = [
     {
       title: 'ID',
@@ -237,6 +298,19 @@ const ServiceRequestList: React.FC = () => {
                 受理
               </Button>
             </Popconfirm>
+          )}
+          {canAssign(record) && (
+            <Tooltip title="分派或转派履约责任人给同租户具备履约资格的执行人">
+              <Button
+                type="link"
+                size="small"
+                aria-label={`分派服务请求 ${record.id}`}
+                icon={<UserPlus />}
+                onClick={() => openAssign(record)}
+              >
+                分派
+              </Button>
+            </Tooltip>
           )}
           {canProvision && record.status === ServiceRequestStatus.PROVISIONING && (
             <Tooltip title="前往详情页提交交付证据并确认交付">
@@ -334,6 +408,53 @@ const ServiceRequestList: React.FC = () => {
           pageSizeOptions: ['10', '20', '50', '100'],
         }}
       />
+
+      <Modal
+        open={assignTarget !== null}
+        title="分派履约责任人"
+        okText="确认分派"
+        cancelText="取消"
+        confirmLoading={assigning}
+        onOk={handleAssign}
+        onCancel={() => setAssignTarget(null)}
+        destroyOnHidden
+      >
+        <div className="space-y-3 py-2">
+          <div>
+            <div className="mb-1 text-sm text-gray-600">
+              服务请求 #{assignTarget?.id} · {assignTarget?.title}
+            </div>
+            <div className="text-xs text-gray-500">
+              当前受理人：{assignTarget?.processorId ? `用户 #${assignTarget.processorId}` : '待受理'}
+            </div>
+          </div>
+          <div>
+            <label className="block mb-1 text-sm font-medium">执行人</label>
+            <Select
+              aria-label="执行人"
+              className="w-full"
+              placeholder="选择同租户具备履约资格的执行人"
+              loading={loadingCandidates}
+              value={assigneeId}
+              onChange={setAssigneeId}
+              options={assignCandidates.map(u => ({
+                value: u.id,
+                label: `${u.name || u.username}（${u.username}）`,
+              }))}
+            />
+          </div>
+          <div>
+            <label className="block mb-1 text-sm font-medium">分派说明（可选）</label>
+            <Input.TextArea
+              rows={2}
+              maxLength={500}
+              value={assignReason}
+              onChange={e => setAssignReason(e.target.value)}
+              placeholder="例如：转交技术员完成 VPN 权限开通"
+            />
+          </div>
+        </div>
+      </Modal>
     </Card>
   );
 };
