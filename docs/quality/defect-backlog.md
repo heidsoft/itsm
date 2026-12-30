@@ -1589,3 +1589,19 @@ fix(incident): keep business recovery confirmation retryable)
   - **反向验证**：①中和 `recordProjectionError` 函数体（保持可编译）→ 两用例均变红；②中和 unchanged 重试块（`if false &&`）→ 仅自愈用例变红、留痕用例仍绿。两次均 `cp /tmp` + `cmp` 逐字节还原，`NEUTRALIZED` 计数 0。
   - **真实 PostgreSQL**（V17.2 §10）：`TestPostgresDiscoveryProjectionRetryOnUnchanged` 用 `ITSM_V172_PROJ_RETRY_DSN` 隔离库 `itsm_init_test_v172_proj_retry`（库名非 `itsm_init_test_` 前缀 fail-fast 拒连），租户 code / 资源 ID 带 `UnixNano` 后缀，**同库连跑三轮均 PASS**（2.16s / 0.86s / 0.98s）；未设 DSN 时 `t.Skip`（配合零 SKIP 哨兵）。
   - **回归**：`handlers/cmdb`、`internal/layering`、`middleware` 整包全绿（带 DSN 复跑）；`gofumpt -l` 干净；`docs-gate`、`static-gates`、`changelog/validate.js`、`gate-at-head.sh` 结果见本轮 PR 记录。
+## QA-0485 — 云发现已链接 CI 的更新失败后指纹未变轮次永不重试，云上新属性永久无法回写（P1-C 云自动发现更新失败恢复，V18 · 基准 `origin/main@6ec8c86f2`）
+
+- **状态**：FIXED（本轮 PR 待合并）。
+- **来源**：V18 任务书 P1-C「第一次云发现创建 CI → 云资源属性变更 → 注入 CI 更新失败 → 下一轮发现指纹不变 → 解除故障 → 验证 CI 能够恢复到正确状态。避免无条件重复写 CI，不得反复创建相同配置项」。
+- **复现**：租户有 `cloud_vm` 类型且资源已建账。第二轮云资源属性变更（如 ResourceName `web-lur-1`→`web-lur-2`）触发 auto-update 路径：`applyResource` 先写 `cloud_resources`（`SourceFingerprint` 已前进到新指纹）再 `Project`，注入 `UpdateCI` 失败后仅靠 QA-0483 的 `recordProjectionError` 留痕（`error_code=ci_projection_failed`）。第三轮云上内容不再变化 → 指纹相等走 unchanged 短路，但 QA-0483 的自愈条件是 `findLinkedCI == nil`（只覆盖未建账资源），**已链接 CI 的失败更新永不重试**——CI 属性永久停留在旧状态，云上新属性回写无路径。
+- **根因**：自愈判据的状态空间不完整——「未建账」是一种可派生状态（`findLinkedCI`），而「已链接但上次回写失败」没有对应的可派生态：失败留痕在 `discovery_results.error_code`，但 unchanged 短路从不读它；指纹前进与回写失败之间缺少补偿路径（QA-0483 只补了 create 半边）。
+- **涉及代码**：仅 `itsm-backend/handlers/cmdb/` 三个生产文件——`repository.go`（接口新增 `FindLatestUpdateResult`）、`repository_impl.go`（按 tenant+identity+afterHash 取最新 update 行，不过滤错误码，镜像 `FindPendingDiscoveryResult` 形状）、`discovery_job_executor.go`（unchanged 分支：已链接且最新 update 行仍带 `ci_projection_failed` 时重试 `Project`，成功补恢复行收口）+ 既有 `discovery_job_executor_test.go` 追加用例与 `service_test.go` mock 新方法（零新增 `_test.go`，不触发 C.6.4 产物面棘轮）。零 schema / 迁移 / 路由 / 权限码 / API 契约变更；V18 保留的三条产品规则未涉及。
+- **修复**：
+  - **重试条件**：unchanged 分支在「类型已映射 + 已链接」时查该身份+指纹下最新一条 `action=update` 结果行，其 `ErrorCode == ci_projection_failed` 即重试 `Project`——覆盖执行器 auto-update 失败与人工 `ApplyDiscoveryResult` 回写失败（两者都留下 `afterHash=当前指纹` 的失败行）。
+  - **收口防放大**：重试成功（`updated` 且 `CIID>0`）补一条恢复行（`action=update`、`status=applied`、无错误码、`before==after==当前指纹`、`diff.op=ci_projection_recovered`），成为该指纹下最新 update 行后失败留痕不再命中，后续轮次自然停止——恢复后每轮 `ciUpdated=0`、零结果行写入；失败行本身保留，事故痕迹不丢。
+  - **不重复建账**：重试走 `Project` 的已链接分支（`updateCI`），全程不触 `CreateCI`；四轮测试每轮断言 CI 数量恒为 1。
+- **验收证据**：
+  - **红绿测试**：`TestDiscoveryJobExecutor_LinkedCIUpdateFailureRecoversOnUnchanged` 修复前精确变红于第三轮 `expected: 1, actual: 0`（`ciUpdated`——指纹未变不重试），前两轮控制组（建账成功、失败留痕、CI 停旧态）保持绿；修复后四轮全绿，QA-0483 既有两用例（`ProjectionFailureRecordedOnResult`、`UnchangedRetriesFailedProjection`）无回归。
+  - **反向验证**：中和重试判据（`failed.ErrorCode == "never_equals_neutralized"`，保持可编译）→ 同一断言行精确变红；`cp /tmp` + `cmp` 逐字节还原。
+  - **真实 PostgreSQL**：`TestPostgresDiscoveryLinkedCIUpdateRecovery` 用 `ITSM_V18_P1C_DSN` 隔离库 `itsm_init_test_v18_p1c`（库名非 `itsm_init_test_` 前缀 fail-fast 拒连，负例已实测 FAIL），租户 code / 资源 ID 带 `UnixNano` 后缀，**同库连跑三轮均 PASS**（2.23s / 0.86s / 0.86s）；未设 DSN 时 `t.Skip`（配合零 SKIP 哨兵）。
+  - **回归**：`handlers/cmdb`、`internal/layering` 整包全绿；`go build ./...` 通过；`gofumpt -l` 干净；`git diff --check` 无空白错误。

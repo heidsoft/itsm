@@ -734,11 +734,12 @@ func TestReconciliationRetirementReview(t *testing.T) {
 	check(tenant, 0)
 }
 
-// flakyCIWriter 前 N 次 CreateCI 注入失败，之后转交真实 CI 域——复现
+// flakyCIWriter 前 N 次 CreateCI / UpdateCI 注入失败，之后转交真实 CI 域——复现
 // 「一次性失败留下孤儿、后续轮次应自愈」的场景。
 type flakyCIWriter struct {
-	inner    DiscoveryCIWriter
-	failures int
+	inner          DiscoveryCIWriter
+	failures       int
+	updateFailures int
 }
 
 func (f *flakyCIWriter) CreateCI(ctx context.Context, req *dto.CreateCIRequest, tenantID int) (*dto.CIResponse, error) {
@@ -750,6 +751,10 @@ func (f *flakyCIWriter) CreateCI(ctx context.Context, req *dto.CreateCIRequest, 
 }
 
 func (f *flakyCIWriter) UpdateCI(ctx context.Context, id, tenantID int, req *dto.UpdateCIRequest) (*dto.CIResponse, error) {
+	if f.updateFailures > 0 {
+		f.updateFailures--
+		return nil, errors.New("injected transient update failure")
+	}
 	return f.inner.UpdateCI(ctx, id, tenantID, req)
 }
 
@@ -952,4 +957,191 @@ func TestPostgresDiscoveryProjectionRetryOnUnchanged(t *testing.T) {
 	cis, err = client.ConfigurationItem.Query().Where(configurationitem.TenantIDEQ(tenantID)).All(ctx)
 	require.NoError(t, err)
 	require.Len(t, cis, 1, "已链接资源不得重复建账")
+}
+
+// TestDiscoveryJobExecutor_LinkedCIUpdateFailureRecoversOnUnchanged 钉住
+// 「已链接 CI 的更新失败必须在指纹未变的轮次自愈」：云资源属性变更触发 update 回写，
+// 失败时云事实已落库、指纹已前进、结果行已留痕；但下一轮指纹相等走 unchanged 短路，
+// QA-0483 的自愈条件只覆盖未建账资源（findLinkedCI == nil），已链接的账永远不再重试，
+// 云上新属性就永久无法回写 CI。
+func TestDiscoveryJobExecutor_LinkedCIUpdateFailureRecoversOnUnchanged(t *testing.T) {
+	client := enttest.Open(t, "sqlite3", "file:disc_linked_update_recover?mode=memory&cache=shared&_fk=1")
+	defer client.Close()
+	ctx := context.Background()
+	repo := NewEntRepository(client)
+	tenantID, accountID, _ := seedDiscoveryEnv(t, repo, "disc-lur")
+	_, err := client.CIType.Create().SetName("cloud_vm").SetTenantID(tenantID).Save(ctx)
+	require.NoError(t, err)
+
+	ciSvc := service.NewConfigurationItemService(client, nopLogger(),
+		service.NewCIHistoryService(client, nopLogger()), service.NewCITagService(client, nopLogger()))
+	writer := &flakyCIWriter{inner: ciSvc}
+	projector := NewDiscoveryCIProjector(repo, writer, ciSvc, nopLogger())
+	svc := NewService(repo, nil, nopLogger())
+	resource := cloud.DiscoveredResource{
+		BaseResource:     cloud.BaseResource{ResourceID: "i-lur-1", ResourceName: "web-lur-1", Region: "cn-hangzhou", Status: "Running"},
+		CloudServiceCode: "ecs",
+	}
+	adapter := &fakeDiscoveryAdapter{
+		provider: "aliyun", serviceCode: "ecs", regions: []string{"cn-hangzhou"},
+		resources: []cloud.DiscoveredResource{resource},
+	}
+	executor := NewDiscoveryJobExecutor(repo, &fakeRegistry{adapter: adapter}, &fakeResolver{}, projector, nopLogger())
+	runJob := func() *DiscoveryJob {
+		t.Helper()
+		created, err := svc.CreateDiscoveryJob(ctx, tenantID, 9, &dto.DiscoveryJobRequest{SourceID: "ds-disc-lur"})
+		require.NoError(t, err)
+		require.NoError(t, executor.Execute(ctx, tenantID, created.ID))
+		job, err := repo.GetDiscoveryJob(ctx, tenantID, created.ID)
+		require.NoError(t, err)
+		return job
+	}
+	loadCI := func() *ent.ConfigurationItem {
+		t.Helper()
+		cis, err := client.ConfigurationItem.Query().Where(configurationitem.TenantIDEQ(tenantID)).All(ctx)
+		require.NoError(t, err)
+		require.Len(t, cis, 1, "任何轮次都不得重复建账")
+		return cis[0]
+	}
+
+	// 第一轮：正常建账。
+	job1 := runJob()
+	require.EqualValues(t, 1, job1.Summary["ciCreated"])
+	require.Equal(t, "web-lur-1", loadCI().Name)
+
+	// 第二轮：云上属性变更 + 注入 UpdateCI 失败 → 云事实落库、指纹前进、留痕，
+	// 但 CI 仍是旧状态（失败控制组）。
+	resource.ResourceName = "web-lur-2"
+	adapter.resources = []cloud.DiscoveredResource{resource}
+	writer.updateFailures = 1
+	job2 := runJob()
+	require.EqualValues(t, 1, job2.Summary["updated"])
+	require.EqualValues(t, 1, job2.Summary["ciFailed"], "正控制：注入的回写失败必须进聚合计数")
+	resources, err := repo.ListCloudResourcesByAccountService(ctx, tenantID, accountID, "ecs")
+	require.NoError(t, err)
+	require.Len(t, resources, 1)
+	require.Equal(t, "web-lur-2", resources[0].ResourceName, "云事实必须先落库")
+	results2, _, err := repo.ListDiscoveryResults(ctx, tenantID, job2.ID, 1, 100)
+	require.NoError(t, err)
+	require.Len(t, results2, 1)
+	require.Equal(t, "update", results2[0].Action)
+	require.Equal(t, "ci_projection_failed", results2[0].ErrorCode)
+	require.Equal(t, "web-lur-1", loadCI().Name, "失败控制组：CI 尚未回写")
+
+	// 第三轮：指纹未变 + 故障解除 → CI 必须恢复到云上新状态。
+	job3 := runJob()
+	require.EqualValues(t, 1, job3.Summary["unchanged"])
+	require.EqualValues(t, 1, job3.Summary["ciUpdated"], "指纹未变的轮次必须重试已链接 CI 的失败更新")
+	require.Equal(t, "web-lur-2", loadCI().Name, "解除故障后 CI 必须恢复到正确状态")
+
+	// 恢复必须留一条收口行，否则失败留痕会驱动下一轮再次重试。
+	results3, _, err := repo.ListDiscoveryResults(ctx, tenantID, job3.ID, 1, 100)
+	require.NoError(t, err)
+	require.Len(t, results3, 1)
+	require.Equal(t, "update", results3[0].Action)
+	require.Equal(t, DiscoveryResultApplied, results3[0].Status)
+	require.Empty(t, results3[0].ErrorCode)
+	require.Positive(t, results3[0].CIID)
+
+	// 第四轮：收口后不再重复回写（不放大写入）。
+	job4 := runJob()
+	require.EqualValues(t, 1, job4.Summary["unchanged"])
+	require.EqualValues(t, 0, job4.Summary["ciUpdated"], "恢复之后不得每轮无谓刷新")
+	results4, _, err := repo.ListDiscoveryResults(ctx, tenantID, job4.ID, 1, 100)
+	require.NoError(t, err)
+	require.Empty(t, results4, "恢复之后的静默轮次不得再写结果行")
+	require.Equal(t, "web-lur-2", loadCI().Name)
+}
+
+// TestPostgresDiscoveryLinkedCIUpdateRecovery 在真实 PostgreSQL 上验证已链接 CI
+// 更新失败的指纹未变自愈（V18 P1-C）。库名必须以 itsm_init_test_ 前缀开头
+// （fail-closed 防误连），未设 DSN 时 t.Skip（配合零 SKIP 哨兵）。
+func TestPostgresDiscoveryLinkedCIUpdateRecovery(t *testing.T) {
+	dsn := os.Getenv("ITSM_V18_P1C_DSN")
+	if dsn == "" {
+		t.Skip("ITSM_V18_P1C_DSN not set, skipping real-PostgreSQL linked CI update recovery test")
+	}
+	require.True(t, strings.HasPrefix(dsnDBName(t, dsn), "itsm_init_test_"),
+		"DSN 指向的库不满足 itsm_init_test_ 前缀护栏——拒绝连接（配错会破坏目标库）")
+	db, err := sql.Open("postgres", dsn)
+	require.NoError(t, err)
+	t.Cleanup(func() { _ = db.Close() })
+	client := ent.NewClient(ent.Driver(entsql.OpenDB("postgres", db)))
+	t.Cleanup(func() { _ = client.Close() })
+	ctx := context.Background()
+	require.NoError(t, client.Schema.Create(ctx))
+
+	// 真实 PG 是共享测试库：租户 code / 资源 ID 带 UnixNano 后缀，避免唯一约束冲突。
+	suffix := fmt.Sprintf("%d", time.Now().UnixNano())
+	repo := NewEntRepository(client)
+	tenantID, _, _ := seedDiscoveryEnv(t, repo, "pgrt"+suffix)
+	_, err = client.CIType.Create().SetName("cloud_vm").SetTenantID(tenantID).Save(ctx)
+	require.NoError(t, err)
+
+	ciSvc := service.NewConfigurationItemService(client, nopLogger(),
+		service.NewCIHistoryService(client, nopLogger()), service.NewCITagService(client, nopLogger()))
+	writer := &flakyCIWriter{inner: ciSvc}
+	projector := NewDiscoveryCIProjector(repo, writer, ciSvc, nopLogger())
+	svc := NewService(repo, nil, nopLogger())
+	resourceID := "i-pgrt-" + suffix
+	resource := cloud.DiscoveredResource{
+		BaseResource:     cloud.BaseResource{ResourceID: resourceID, ResourceName: "web-pgrt-1", Region: "cn-hangzhou", Status: "Running"},
+		CloudServiceCode: "ecs",
+	}
+	adapter := &fakeDiscoveryAdapter{
+		provider: "aliyun", serviceCode: "ecs", regions: []string{"cn-hangzhou"},
+		resources: []cloud.DiscoveredResource{resource},
+	}
+	executor := NewDiscoveryJobExecutor(repo, &fakeRegistry{adapter: adapter}, &fakeResolver{}, projector, nopLogger())
+	runJob := func() *DiscoveryJob {
+		t.Helper()
+		created, err := svc.CreateDiscoveryJob(ctx, tenantID, 9, &dto.DiscoveryJobRequest{SourceID: "ds-pgrt" + suffix})
+		require.NoError(t, err)
+		require.NoError(t, executor.Execute(ctx, tenantID, created.ID))
+		job, err := repo.GetDiscoveryJob(ctx, tenantID, created.ID)
+		require.NoError(t, err)
+		return job
+	}
+	loadCI := func() *ent.ConfigurationItem {
+		t.Helper()
+		cis, err := client.ConfigurationItem.Query().Where(configurationitem.TenantIDEQ(tenantID)).All(ctx)
+		require.NoError(t, err)
+		require.Len(t, cis, 1, "任何轮次都不得重复建账")
+		return cis[0]
+	}
+
+	// 第一轮：正常建账。
+	job1 := runJob()
+	require.EqualValues(t, 1, job1.Summary["ciCreated"])
+	require.Equal(t, "web-pgrt-1", loadCI().Name)
+
+	// 第二轮：云上属性变更 + 注入 UpdateCI 失败 → 留痕、指纹前进，CI 仍旧。
+	resource.ResourceName = "web-pgrt-2"
+	adapter.resources = []cloud.DiscoveredResource{resource}
+	writer.updateFailures = 1
+	job2 := runJob()
+	require.EqualValues(t, 1, job2.Summary["ciFailed"])
+	results2, _, err := repo.ListDiscoveryResults(ctx, tenantID, job2.ID, 1, 100)
+	require.NoError(t, err)
+	require.Len(t, results2, 1)
+	require.Equal(t, "ci_projection_failed", results2[0].ErrorCode)
+	require.Equal(t, "web-pgrt-1", loadCI().Name, "失败控制组：CI 尚未回写")
+
+	// 第三轮：指纹未变 + 故障解除 → CI 恢复。
+	job3 := runJob()
+	require.EqualValues(t, 1, job3.Summary["unchanged"])
+	require.EqualValues(t, 1, job3.Summary["ciUpdated"], "真实 PG 上指纹未变的轮次同样必须重试失败更新")
+	require.Equal(t, "web-pgrt-2", loadCI().Name, "解除故障后 CI 必须恢复到正确状态")
+	results3, _, err := repo.ListDiscoveryResults(ctx, tenantID, job3.ID, 1, 100)
+	require.NoError(t, err)
+	require.Len(t, results3, 1)
+	require.Empty(t, results3[0].ErrorCode)
+
+	// 第四轮：收口后静默。
+	job4 := runJob()
+	require.EqualValues(t, 0, job4.Summary["ciUpdated"])
+	results4, _, err := repo.ListDiscoveryResults(ctx, tenantID, job4.ID, 1, 100)
+	require.NoError(t, err)
+	require.Empty(t, results4, "恢复之后的静默轮次不得再写结果行")
+	require.Equal(t, "web-pgrt-2", loadCI().Name)
 }
