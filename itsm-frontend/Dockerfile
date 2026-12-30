@@ -45,6 +45,9 @@ WORKDIR /app
 
 ARG ITSM_BACKEND_URL=http://itsm-backend:8090
 ARG NEXT_PUBLIC_ENABLE_AI=true
+# 允许宿主/CI 通过 --build-arg NODE_OPTIONS 调整 next build 的 Node 堆上限；
+# 默认空值，不改变既有构建行为。仅在 builder 阶段生效，不进入生产 runtime。
+ARG NODE_OPTIONS=
 # NEXT_PUBLIC_* vars are baked at build time by Next.js. Declaring them as ARG
 # (and re-exporting them as ENV) is the only way to make them visible to the
 # inlined bundle. Default to empty so production traffic routes through nginx
@@ -65,6 +68,7 @@ ARG NEXT_PUBLIC_DEMO_TENANT=default
 
 ENV NODE_ENV=production \
     NEXT_TELEMETRY_DISABLED=1 \
+    NODE_OPTIONS=${NODE_OPTIONS} \
     ITSM_BACKEND_URL=${ITSM_BACKEND_URL} \
     NEXT_PUBLIC_ENABLE_AI=${NEXT_PUBLIC_ENABLE_AI} \
     NEXT_PUBLIC_API_URL=${NEXT_PUBLIC_API_URL} \
