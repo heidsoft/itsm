@@ -3281,3 +3281,19 @@ fix(incident): keep business recovery confirmation retryable)
   - **反向验证**：①中和分派入口判定（`canAssign` 前置 `false &&`，保持可编译）→ 5 例精确变红、其余 7 例仍绿；②中和「当前负责人」展示（移除整个 `Descriptions.Item`）→ 7 例变红、5 例仍绿。两次均 `cp /tmp` + `cmp` 逐字节还原，`NEUTRALIZED` 计数 0。
   - **真实浏览器验收**：见本轮交付报告「履约详情页验收结果」——真实 Chromium 在最新主干镜像上完成「列表页分派」与「详情页分派」两条路径，并核对分派后详情、列表与审计记录三者一致。
   - **回归**：`npx tsc --noEmit` 0 错；`npx eslint` 三个改动文件 0 告警；`npm run lint:antd` 干净。
+
+## QA-0487 — 服务请求履约责任人与 BPMN「执行服务」任务责任人分叉（P0 业务履约一致性，V19 · 基准 `origin/main@194b8efd2`）
+
+- **状态**：FIXED（本轮 PR 待合并；未部署）。
+- **来源**：V15 黄金路径验收证据 `service_request:6`：业务状态 delivered、`processor_id=4`，但 `Activity_Execute.assignee=3`（申请人），流程实例 completed。
+- **根因**：`service_requests.processor_id` 与 BPMN 任务 assignee 是两份独立写入。①引擎 `resolveTaskAssignment` 对声明 `taskPurpose=work` 的节点按 `requester_id/triggered_by` 兜底，`Activity_Execute` 因此被派给申请人；②受理/分派只改 SR 的 `processor_id`（`repository_impl.go`），从不更新已存在的活动履约任务；③BPMN 任务认领（`bpmn_task_service.claimTask`）只校验任务自身 assignee/候选人，不校验也不回写业务履约责任人，可绕过业务归属抢单。
+- **修复**（零 schema / 迁移 / 路由 / 权限码 / API 契约变更）：
+  - **权威来源唯一**：`service_requests.processor_id` 是履约责任人唯一事实源。在 `internal/services/bpmn_process_executor.go` 内联 `serviceRequestFulfillmentOwner`：`Activity_Execute` 节点解析直接读取同租户 SR 的 `processor_id`，未受理时保持待指派（`assignmentReason=service_request_not_accepted`），绝不再回退申请人；「用户确认」（`Activity_Confirm`）保留申请人兜底，确认语义独立。
+  - **事务内同步**：`UpdateStatus(→provisioning)` 与 `AssignProcessor` 改为在同一事务内先做 SR 版本 CAS，再由 `syncServiceRequestFulfillmentTask` 按 `status+assignee+updated_at` 三重 CAS 改写活动 `Activity_Execute` 任务；任一步失败整体回滚。只改 created/assigned/started/delegated 的活动任务，不改写 completed/cancelled 历史任务，终态实例幂等跳过。
+  - **任务创建/复用收敛**：`createUserTask` 新建走权威解析；复用既有活动任务时（Worker 重启/重复消息重放）把仍挂在申请人名下的遗留活动任务收敛到当前 `processor_id`。
+  - **认领守卫**：`claimTask` 对服务请求 `Activity_Execute` 增加守卫——未受理拒绝（不得绕过受理授权）、已归属他人拒绝（须走转派）、请求已终结拒绝；仅当前履约责任人幂等放行；非服务请求流程（发布流程同名节点）不受影响。
+- **验收证据**：
+  - **红绿测试**：`handlers/service_request/fulfillment_task_sync_test.go` 覆盖受理同步、转派同步、重复分派幂等、无权限分派零写入、任务同步失败整体回滚、终态迟到消息不改写、跨租户隔离；`internal/services/bpmn_process_executor_assignment_test.go` 覆盖解析/认领守卫/复用收敛/真实内置模板端到端（未受理待指派 → 已受理落 processor → 确认任务归申请人 → 无残留待办）。
+  - **真实 PostgreSQL**：`TestPostgresFulfillmentTaskSyncAcceptAndAssign`、`TestPostgresFulfillmentTaskSyncDeterministicConcurrency`（同版本并发分派，栅栏同时起跑，恰一个赢家且任务归属与赢家一致）PASS；既有 `TestPostgresStatusRowScope` / `TestPostgresQueueVisibility` / `TestPostgresAssignProcessor` 无回归。
+  - **反向验证**：中和执行器权威解析（条件恒假）→ 解析与复用两例精确变红；中和事务同步（直接 return nil）→ 受理与回滚两例精确变红；均 `cp`+`cmp` 逐字节还原。
+- **未完成边界**：存量已处于 `provisioning` 且活动任务仍挂他人的历史单据不做批量回写（禁止直接改历史任务操作者），需经一次显式转派/重派收敛；P0-A 服务目录—履约队列授权在主干不存在绑定模型（仅有 `service_request:provision` 权限与未认领可见性），需先确定目录绑定 Team/队列的权威模型与迁移方案，本轮按 Feature Freeze 不做 schema 扩张，记录为 BLOCKED 待产品决策。

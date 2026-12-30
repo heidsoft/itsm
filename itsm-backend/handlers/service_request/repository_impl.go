@@ -502,7 +502,29 @@ func (r *EntRepository) List(ctx context.Context, tenantID int, filters ListFilt
 }
 
 func (r *EntRepository) UpdateStatus(ctx context.Context, req *ServiceRequest, status string, actorID int, comment ...string) error {
-	update := r.client.ServiceRequest.UpdateOneID(req.ID).
+	// 受理（→ provisioning）会建立履约归属 processor_id，BPMN「执行服务」任务的
+	// 责任人必须与之一致（V19 P0-B）。两者在同一事务内提交：任一失败整体回滚，
+	// 不允许「业务已受理但待办仍挂在别人名下」的中间态落库。
+	if status == SRStatusProvisioning {
+		tx, err := r.client.Tx(ctx)
+		if err != nil {
+			return err
+		}
+		defer func() { _ = tx.Rollback() }()
+		if err := buildStatusUpdate(tx.Client(), req, status, actorID, comment...).Exec(ctx); err != nil {
+			return err
+		}
+		if err := syncServiceRequestFulfillmentTask(ctx, tx.Client(), req.TenantID, req.ID, actorID); err != nil {
+			return err
+		}
+		return tx.Commit()
+	}
+	return buildStatusUpdate(r.client, req, status, actorID, comment...).Exec(ctx)
+}
+
+// buildStatusUpdate 构造带租户/软删/版本 CAS 的状态更新（唯一写入定义，事务内外共用）。
+func buildStatusUpdate(client *ent.Client, req *ServiceRequest, status string, actorID int, comment ...string) *ent.ServiceRequestUpdateOne {
+	update := client.ServiceRequest.UpdateOneID(req.ID).
 		Where(
 			servicerequest.TenantIDEQ(req.TenantID),
 			servicerequest.DeletedAtIsNil(),
@@ -528,7 +550,7 @@ func (r *EntRepository) UpdateStatus(ctx context.Context, req *ServiceRequest, s
 			}
 		}
 	}
-	return update.Exec(ctx)
+	return update
 }
 
 // AssignProcessor 原子改写履约责任人。
@@ -536,11 +558,17 @@ func (r *EntRepository) UpdateStatus(ctx context.Context, req *ServiceRequest, s
 // 与 UpdateStatus 共用同一套版本 CAS + 租户 + 软删栅栏，并额外钉住 status=provisioning：
 // 分派/转派只能在受理之后进行，避免未受理单据先写 processor_id 导致服务台自锁无法受理；
 // 两个坐席并发分派/转派时只有一个 CAS 成功，另一个由 Service.classifyWriteFailure 转 409。
+// 责任人改写与 BPMN「执行服务」任务责任人同步在同一事务内完成（V19 P0-B）。
 func (r *EntRepository) AssignProcessor(ctx context.Context, req *ServiceRequest, assigneeID int) error {
 	if req == nil || assigneeID <= 0 {
 		return common.NewBadRequestError("分派目标无效", nil)
 	}
-	return r.client.ServiceRequest.UpdateOneID(req.ID).
+	tx, err := r.client.Tx(ctx)
+	if err != nil {
+		return err
+	}
+	defer func() { _ = tx.Rollback() }()
+	if err := tx.ServiceRequest.UpdateOneID(req.ID).
 		Where(
 			servicerequest.TenantIDEQ(req.TenantID),
 			servicerequest.DeletedAtIsNil(),
@@ -549,7 +577,13 @@ func (r *EntRepository) AssignProcessor(ctx context.Context, req *ServiceRequest
 		).
 		SetProcessorID(assigneeID).
 		AddVersion(1).
-		Exec(ctx)
+		Exec(ctx); err != nil {
+		return err
+	}
+	if err := syncServiceRequestFulfillmentTask(ctx, tx.Client(), req.TenantID, req.ID, assigneeID); err != nil {
+		return err
+	}
+	return tx.Commit()
 }
 
 func (r *EntRepository) Update(ctx context.Context, req *ServiceRequest) error {

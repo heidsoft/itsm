@@ -1,0 +1,10 @@
+kind: Fixed
+body: 服务请求履约责任人（processor_id）与 BPMN「执行服务」任务责任人保持一致：受理/分派/转派在同一事务内同步活动任务，任务创建与复用路径以业务履约责任人为唯一权威来源，流程任务认领不得绕过业务归属；保留申请人确认任务的独立语义，不改写已完成历史任务。
+time: 2026-12-30T22:12:00+08:00
+custom:
+    Breaking: "false"
+    Domain: service_catalog
+    ID: cl-20261230-94254324
+    PR: TBD
+    QA: QA-0487
+    Upgrade: ""
