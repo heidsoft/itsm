@@ -205,7 +205,6 @@ describe('ServiceRequestList 服务台履约队列', () => {
     });
     fireEvent.click(option);
 
-    screen.debug(undefined, 60000);
     const confirm = await screen.findByRole('button', { name: '确认分派' });
     fireEvent.click(confirm);
 

@@ -1,18 +1,18 @@
 #!/usr/bin/env python3
-"""服务目录与服务请求「VPN 权限申请」黄金路径验收脚本。
+"""服务目录与服务请求黄金路径验收脚本（--scenario vpn / vm）。
 
 仅使用 Python 标准库，按真实产品 API 契约逐步执行并产出 PASS/FAIL/BLOCKED/NOT_RUN 报告：
   S00 管理员登录、角色表、创建员工/审批人/服务台/执行人四类账号
-  S01 管理员创建禁用草稿服务目录（VPN 权限申请）
+  S01 管理员创建禁用草稿服务目录（按场景）
   S02 管理员配置并回读 formSchema
   S03 管理员配置 1 级 service_request 审批链（显式审批人）
   S04 管理员发布服务目录
   S05 普通员工检索并查看服务
   S06 普通员工提交申请（含负向、幂等、伪造身份、BPMN 实例/任务、审批人待办富化）
   S07 审批人审批（含越权、空意见拒绝负向、BPMN 推进）
-  S08 服务台受理（记录 DataScope 发现缺口）
-  S09 分派执行人员（产品缺口，BLOCKED）
-  S10 完成服务请求（含越权反向、BPMN 完成）
+  S08 服务台从待受理队列发现并受理（scope=queue）
+  S09 分派执行人员（越权校验 + 服务请求级分派 + 执行人可见性）
+  S10 执行人提交交付证据完成服务请求（含越权反向、BPMN 完成）
   S11 员工查看结果与历史（含目录/申请人富化与 SLA）
   S12 跨租户与身份欺骗反向断言（可选 --with-cross-tenant，需 super_admin）
   S13 PostgreSQL 最终一致性核对（可选 --dsn / ITSM_ACCEPTANCE_DSN + psql）
@@ -57,6 +57,7 @@ SENSITIVE_KEYS = {
 SCENARIOS = {
     "vpn": {
         "label": "VPN 权限申请",
+        "search_keyword": "VPN",
         "catalog_name": "VPN 权限申请验收",
         "catalog_category": "网络与访问",
         "catalog_description": "远程办公 VPN 权限申请与开通（黄金路径验收）",
@@ -83,6 +84,7 @@ SCENARIOS = {
     },
     "vm": {
         "label": "虚拟机申请",
+        "search_keyword": "虚拟机",
         "catalog_name": "虚拟机申请验收",
         "catalog_category": "计算资源",
         "catalog_description": "研发测试虚拟机申请与交付（黄金路径验收）",
@@ -1047,7 +1049,7 @@ def step_s04(state):
     step.assert_http("PUT 发布服务目录", status, payload)
     step.assert_eq("发布响应 status=enabled", "enabled", data.get("status"))
     step.assert_eq("发布响应 isActive=true", True, data.get("isActive"))
-    step.assert_eq("发布后 formSchema 保留", 4, len(((data.get("formSchema") or {}).get("fields")) or []))
+    step.assert_eq("发布后 formSchema 保留", len(state.cfg["form_schema"]["fields"]), len(((data.get("formSchema") or {}).get("fields")) or []))
     step.assert_eq("发布后 serviceType 保持 custom", "custom", data.get("serviceType"))
 
     gstatus, gpayload, _ = admin.call("GET", API + "/service-catalogs/%d" % state.catalog_id, note="回读已发布服务目录")
@@ -1057,7 +1059,7 @@ def step_s04(state):
     step.assert_eq("回读 isActive=true", True, gdata.get("isActive"))
     step.assert_eq("回读 requiresApproval=true", True, gdata.get("requiresApproval"))
     step.assert_eq("回读分类", state.catalog_category, gdata.get("category"))
-    step.assert_eq("回读 formSchema 完整", 4, len(((gdata.get("formSchema") or {}).get("fields")) or []))
+    step.assert_eq("回读 formSchema 完整", len(state.cfg["form_schema"]["fields"]), len(((gdata.get("formSchema") or {}).get("fields")) or []))
 
     db_after = state.db.query(sql_catalog_by_id(admin.tenant_id, state.catalog_id)) if state.db.enabled else None
     step.db = {
@@ -1086,7 +1088,7 @@ def step_s05(state):
         return step
     employee = state.employee
     qs = urllib.parse.urlencode({
-        "q": "VPN", "category": state.catalog_category, "page": 1, "pageSize": 20,
+        "q": state.cfg["search_keyword"], "category": state.catalog_category, "page": 1, "pageSize": 20,
     })
     status, payload, _ = employee.call("GET", API + "/service-catalogs/search?" + qs, note="员工搜索服务目录")
     step.assert_http("GET /service-catalogs/search", status, payload)
@@ -1119,10 +1121,10 @@ def step_s05(state):
     step.assert_eq("详情 status", "enabled", ddata.get("status"))
     step.assert_eq("详情 serviceType", "custom", ddata.get("serviceType"))
     step.assert_eq("详情 formSchema.version", 1, (ddata.get("formSchema") or {}).get("version"))
-    step.assert_eq("详情 formSchema.fields 数量", 4, len(((ddata.get("formSchema") or {}).get("fields")) or []))
+    step.assert_eq("详情 formSchema.fields 数量", len(state.cfg["form_schema"]["fields"]), len(((ddata.get("formSchema") or {}).get("fields")) or []))
     step.set_business("已发布目录", "员工可检索并查看服务详情")
     step.set_workflow("无流程实例", "无流程实例")
-    step.frontend_expectation = "员工服务目录页分类 tab 展示服务卡片，点击进入详情/申请页；申请页仅显示固定字段，不渲染 formSchema 的 4 个自定义字段（缺口）。"
+    step.frontend_expectation = "员工服务目录页分类 tab 展示服务卡片，点击进入详情/申请页；申请页按 formSchema 渲染 %d 个配置字段。" % len(state.cfg["form_schema"]["fields"])
     return step
 
 
@@ -1650,7 +1652,7 @@ def step_s07(state):
 
 
 def step_s08(state):
-    step = begin_step("S08", "服务台受理：发现缺口记录 + 受理进入 provisioning", state, account_display(state.desk))
+    step = begin_step("S08", "服务台受理：待受理队列发现 + 受理进入 provisioning", state, account_display(state.desk))
     if not state.ready or state.sr_id <= 0:
         step.skip_not_run("S07 审批未完成")
         return step
@@ -2086,10 +2088,13 @@ def step_s12(state):
     astatus, _, _ = anon.call("GET", API + "/service-requests/%d" % sr_id, note="未认证访问服务请求详情")
     step.assert_eq("未认证 GET 服务请求详情返回 401", 401, astatus)
 
-    estatus, _, _ = executor.call("GET", API + "/service-requests/%d" % sr_id, note="反向：非关联执行人查看详情")
-    step.assert_eq("非关联执行人 GET 服务请求详情返回 404", 404, estatus)
-    e2status, _, _ = executor.call("GET", API + "/service-requests/%d/approvals" % sr_id, note="反向：非关联执行人查看审批历史")
-    step.assert_eq("非关联执行人 GET 审批历史返回 404", 404, e2status)
+    desk = state.desk
+    estatus, _, _ = desk.call("GET", API + "/service-requests/%d" % sr_id, note="反向：已转出服务台查看详情")
+    step.assert_eq("已转出服务台 GET 服务请求详情返回 404", 404, estatus)
+    e2status, _, _ = desk.call("GET", API + "/service-requests/%d/approvals" % sr_id, note="反向：已转出服务台查看审批历史")
+    step.assert_eq("已转出服务台 GET 审批历史返回 404", 404, e2status)
+    xstatus, _, _ = executor.call("GET", API + "/service-requests/%d" % sr_id, note="正向：当前履约执行人查看详情")
+    step.assert_eq("当前履约执行人 GET 服务请求详情返回 200", 200, xstatus)
 
     gstatus, gpayload, _ = employee.call(
         "GET", API + "/service-requests/%d" % sr_id,
@@ -2163,7 +2168,7 @@ def step_s12(state):
                 "GET", API + "/service-catalogs/%d" % state.catalog_id, note="跨租户：租户 B 读取租户 A 目录"
             )
             step.assert_eq("租户 B GET 租户 A 服务目录返回 404", 404, cstatus)
-            sqs = urllib.parse.urlencode({"q": "VPN", "page": 1, "pageSize": 50})
+            sqs = urllib.parse.urlencode({"q": state.cfg["search_keyword"], "page": 1, "pageSize": 50})
             search_status, search_payload, _ = t2admin.call(
                 "GET", API + "/service-catalogs/search?" + sqs, note="跨租户：租户 B 搜索服务目录"
             )
@@ -2260,12 +2265,12 @@ def step_s13(state):
         step, "最终目录 enabled 且保留 form_schema",
         db_catalog,
         lambda rows: (
-            {"status": "enabled", "is_active": True, "form_schema.fields": 4},
+            {"status": "enabled", "is_active": True, "form_schema.fields": len(state.cfg["form_schema"]["fields"])},
             {"status": rows[0].get("status") if rows else None,
              "is_active": rows[0].get("is_active") if rows else None,
              "fields": len(((rows[0].get("form_schema") or {}).get("fields")) or []) if rows else None},
             bool(rows) and rows[0].get("status") == "enabled" and rows[0].get("is_active") is True
-            and len(((rows[0].get("form_schema") or {}).get("fields")) or []) == 4,
+            and len(((rows[0].get("form_schema") or {}).get("fields")) or []) == len(state.cfg["form_schema"]["fields"]),
         ),
     )
     db_check(
@@ -2273,14 +2278,14 @@ def step_s13(state):
         db_request,
         lambda rows: (
             {"status": "delivered", "catalog_id": catalog_id, "requester_id": state.employee.user_id,
-             "processor_id": state.desk.user_id, "started_at": "非空", "completed_at": "非空"},
+             "processor_id": state.executor.user_id, "started_at": "非空", "completed_at": "非空"},
             {"status": rows[0].get("status") if rows else None, "catalog_id": rows[0].get("catalog_id") if rows else None,
              "requester_id": rows[0].get("requester_id") if rows else None, "processor_id": rows[0].get("processor_id") if rows else None,
              "started_at": rows[0].get("started_at") if rows else None, "completed_at": rows[0].get("completed_at") if rows else None},
             bool(rows) and rows[0].get("status") == "delivered"
             and int(rows[0].get("catalog_id") or 0) == catalog_id
             and int(rows[0].get("requester_id") or 0) == state.employee.user_id
-            and int(rows[0].get("processor_id") or 0) == state.desk.user_id
+            and int(rows[0].get("processor_id") or 0) == state.executor.user_id
             and bool(rows[0].get("started_at")) and bool(rows[0].get("completed_at")),
         ),
     )
