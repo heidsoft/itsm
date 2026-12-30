@@ -1402,3 +1402,114 @@ func TestDeleteApprovalWorkflowCrossTenantDenied(t *testing.T) {
 	require.NoError(t, getErr)
 	require.Equal(t, tenantA, after.TenantID)
 }
+
+// 租户策略允许跳过审批且 SLA 比部门宽松。归属读取异常不能被记为正常应用租户策略。
+func TestTicketConfigScopeReadFailure(t *testing.T) {
+	for _, source := range []string{"ticket", "requester"} {
+		t.Run(source, func(t *testing.T) {
+			c, approvals, _, ctx := setupQA0386ApprovalPolicyService(t)
+			defer c.Close()
+			tenant := createQA0386PolicyTenant(t, c, ctx, "scope")
+			dept := createQA0386PolicyDepartment(t, c, ctx, tenant.ID, "ops")
+			u := createQA0386PolicyUser(t, c, ctx, tenant.ID, dept.ID, "ops")
+			deptID := dept.ID
+			if source == "requester" {
+				deptID = 0
+			}
+			item := createQA0386PolicyTicket(t, c, ctx, tenant.ID, deptID, u.ID, "incident", "SCOPE-1")
+			createQA0386PolicyWorkflow(t, c, ctx, tenant.ID, "incident")
+			createQA0386PolicyConfigRow(t, c, ctx, tenant.ID, 0, 0, "incident", false, dto.InheritModeOverride)
+			createQA0386PolicyConfigRow(t, c, ctx, tenant.ID, dept.ID, 0, "incident", true, dto.InheritModeOverride)
+			qa0387Config(t, c, ctx, tenant.ID, 0, 0, map[string]interface{}{"response_time": 90, "resolution_time": 600}, dto.InheritModeOverride)
+			qa0387Config(t, c, ctx, tenant.ID, dept.ID, 0, map[string]interface{}{"response_time": 15}, dto.InheritModeExtend)
+			sla := qa0387Service(t, c)
+			calculate := func(t *testing.T) *SLADeadlineResult {
+				t.Helper()
+				result, err := sla.CalculateSLADeadlineForTicket(ctx, tenant.ID, item.ID, 0, 0, 0, "incident", "medium")
+				require.NoError(t, err)
+				return result
+			}
+			approve := func(t *testing.T) map[string]interface{} {
+				t.Helper()
+				_, err := approvals.TriggerApproval(ctx, &ApprovalTriggerRequest{
+					TicketID: item.ID, TicketType: item.Type, Priority: item.Priority, RequesterID: u.ID, TenantID: tenant.ID,
+				})
+				require.NoError(t, err)
+				return latestQA0386ApprovalPolicyAudit(t, c, ctx, tenant.ID, item.ID)
+			}
+			require.Equal(t, 15*time.Minute, calculate(t).ResponseDeadline.Sub(sla.nowFunc()))
+			require.Equal(t, "require_by_config", approve(t)["decision"])
+			failing := true
+			fault := ent.InterceptFunc(func(next ent.Querier) ent.Querier {
+				return ent.QuerierFunc(func(ctx context.Context, q ent.Query) (ent.Value, error) {
+					if failing {
+						return nil, errors.New("injected scope read failure")
+					}
+					return next.Query(ctx, q)
+				})
+			})
+			if source == "ticket" {
+				c.Ticket.Intercept(fault)
+			} else {
+				c.User.Intercept(fault)
+			}
+			t.Run("approval", func(t *testing.T) {
+				audit := approve(t)
+				checkScopeFailureAudit(t, audit)
+				require.NotContains(t, audit, "sourceScope")
+				require.NotContains(t, audit, "sourceConfigId")
+				require.NotContains(t, audit, "sourceVersion")
+				require.NotContains(t, audit, "approvalRequired")
+			})
+			t.Run("sla", func(t *testing.T) {
+				result := calculate(t)
+				audit := qa0387Audit(t, c, ctx, tenant.ID, item.ID)
+				checkScopeFailureAudit(t, audit)
+				require.Equal(t, "default", audit["sourceScope"])
+				require.Equal(t, float64(0), audit["sourceConfigId"])
+				require.Equal(t, float64(0), audit["sourceVersion"])
+				require.Equal(t, 60*time.Minute, result.ResponseDeadline.Sub(sla.nowFunc()))
+				require.Equal(t, 480*time.Minute, result.ResolutionDeadline.Sub(sla.nowFunc()))
+			})
+			failing = false
+			require.Equal(t, 15*time.Minute, calculate(t).ResponseDeadline.Sub(sla.nowFunc()))
+			require.Equal(t, "require_by_config", approve(t)["decision"])
+		})
+	}
+}
+
+func checkScopeFailureAudit(t *testing.T, audit map[string]interface{}) {
+	t.Helper()
+	require.Equal(t, "config_read_error_fallback", audit["decision"])
+	require.Equal(t, "scope_read_error", audit["reason"])
+	require.NotEmpty(t, audit["error"])
+}
+
+func TestTicketConfigScopeStoredRequester(t *testing.T) {
+	c, approvals, _, ctx := setupQA0386ApprovalPolicyService(t)
+	defer c.Close()
+	tenant := createQA0386PolicyTenant(t, c, ctx, "stored")
+	dept := createQA0386PolicyDepartment(t, c, ctx, tenant.ID, "accounting")
+	requester := createQA0386PolicyUser(t, c, ctx, tenant.ID, dept.ID, "owner")
+	otherDept := createQA0386PolicyDepartment(t, c, ctx, tenant.ID, "other")
+	other := createQA0386PolicyUser(t, c, ctx, tenant.ID, otherDept.ID, "other")
+	item := createQA0386PolicyTicket(t, c, ctx, tenant.ID, 0, requester.ID, "incident", "SCOPE-2")
+	createQA0386PolicyWorkflow(t, c, ctx, tenant.ID, "incident")
+	req := &ApprovalTriggerRequest{TicketID: item.ID, TicketType: item.Type, Priority: item.Priority, TenantID: tenant.ID, RequesterID: other.ID}
+	_, err := approvals.TriggerApproval(ctx, req)
+	require.NoError(t, err)
+	audit := latestQA0386ApprovalPolicyAudit(t, c, ctx, tenant.ID, item.ID)
+	require.Equal(t, "no_config_matched", audit["reason"])
+	require.NotContains(t, audit, "error")
+	sla := qa0387Service(t, c)
+	_, err = sla.CalculateSLADeadlineForTicket(ctx, tenant.ID, item.ID, 0, 0, 0, "incident", "medium")
+	require.NoError(t, err)
+	require.Equal(t, "no_config_matched", qa0387Audit(t, c, ctx, tenant.ID, item.ID)["reason"])
+	createQA0386PolicyConfigRow(t, c, ctx, tenant.ID, 0, 0, "incident", false, dto.InheritModeOverride)
+	createQA0386PolicyConfigRow(t, c, ctx, tenant.ID, dept.ID, 0, "incident", true, dto.InheritModeOverride)
+	_, err = approvals.TriggerApproval(ctx, req)
+	require.NoError(t, err)
+	audit = latestQA0386ApprovalPolicyAudit(t, c, ctx, tenant.ID, item.ID)
+	require.Equal(t, "require_by_config", audit["decision"])
+	require.Equal(t, "department", audit["sourceScope"])
+}

@@ -15,7 +15,6 @@ import (
 	"itsm-backend/ent/sladefinition"
 	"itsm-backend/ent/slastate"
 	"itsm-backend/ent/ticket"
-	"itsm-backend/ent/user"
 	"itsm-backend/service/sla"
 
 	"go.uber.org/zap"
@@ -791,34 +790,6 @@ func normalizeSLAServiceType(ticketType string) string {
 	}
 }
 
-// trustedSLAScope 只取库内同租户工单的部门归属。当前数据模型没有可信的工单
-// team_id / 用户 team_id，因此 teamID 恒为 0，不为配置预览伪造团队作用域。
-func (s *TicketSLAService) trustedSLAScope(ctx context.Context, tenantID, ticketID int) (departmentID, teamID int) {
-	if s == nil || s.client == nil || tenantID <= 0 || ticketID <= 0 {
-		return 0, 0
-	}
-	t, err := s.client.Ticket.Query().
-		Where(ticket.IDEQ(ticketID), ticket.TenantIDEQ(tenantID), ticket.DeletedAtIsNil()).
-		Only(ctx)
-	if err != nil {
-		return 0, 0
-	}
-	if t.DepartmentID != 0 {
-		return t.DepartmentID, 0
-	}
-	// 工单未显式带部门时，取同租户申请人在库内的部门归属；不信任外部参数。
-	if t.RequesterID <= 0 {
-		return 0, 0
-	}
-	u, err := s.client.User.Query().
-		Where(user.IDEQ(t.RequesterID), user.TenantIDEQ(tenantID)).
-		Only(ctx)
-	if err != nil || u.DepartmentID == 0 {
-		return 0, 0
-	}
-	return u.DepartmentID, 0
-}
-
 func slaConfigMinutes(raw interface{}) (int, bool) {
 	switch v := raw.(type) {
 	case int:
@@ -862,8 +833,11 @@ func (s *TicketSLAService) resolveSLAConfigPolicy(
 	if configKey == "" {
 		return slaConfigPolicyResult{Decision: slaConfigDefault, Reason: "missing_ticket_type"}
 	}
-	departmentID, teamID := s.trustedSLAScope(ctx, tenantID, ticketID)
-	resolved, err := s.configResolver.GetEffectiveConfig(ctx, tenantID, departmentID, teamID, SLAConfigType, configKey)
+	departmentID, err := ticketConfigDepartment(ctx, s.client, tenantID, ticketID, 0)
+	if err != nil {
+		return slaConfigPolicyResult{Decision: slaConfigReadError, Reason: "scope_read_error", Err: err}
+	}
+	resolved, err := s.configResolver.GetEffectiveConfig(ctx, tenantID, departmentID, 0, SLAConfigType, configKey)
 	if err != nil {
 		if errors.Is(err, dto.ErrConfigNotFound) {
 			return slaConfigPolicyResult{Decision: slaConfigDefault, Reason: "no_config_matched"}
