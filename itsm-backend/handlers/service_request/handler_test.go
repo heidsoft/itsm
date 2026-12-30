@@ -1113,6 +1113,8 @@ func TestServiceRequestHandler_ApplyApproval_FullProgression(t *testing.T) {
 
 func TestGoldenJourney_ServiceRequestApprovedProvisionedAndDelivered(t *testing.T) {
 	r, client, tenantID, actorID, catID := srSetupRoleClient(t, "admin", "IT")
+	// 这条路径由经办人手工确认交付，不创建云资源任务。
+	client.ServiceCatalog.UpdateOneID(catID).SetServiceType("custom").ExecX(context.Background())
 	id := srCreateOne(t, r, catID)
 	srCreateSerialBPMNFixture(t, client, tenantID, id, actorID, actorID, actorID)
 	for i := 0; i < 3; i++ {
