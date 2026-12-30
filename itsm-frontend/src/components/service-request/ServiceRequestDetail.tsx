@@ -20,7 +20,7 @@ import {
   Divider,
 } from 'antd';
 import type { TimelineItemProps } from 'antd';
-import { CheckCircle, XCircle, Timer } from 'lucide-react';
+import { CheckCircle, XCircle, Timer, UserPlus } from 'lucide-react';
 import { useParams } from 'next/navigation';
 import dayjs from 'dayjs';
 
@@ -28,7 +28,11 @@ import { ServiceRequestApi } from '@/lib/api/';
 import { ServiceRequestStatus, ApprovalStatus, ApprovalAction, serviceRequestStatusLabel } from '@/constants/service-request';
 import type { ServiceRequest, ServiceRequestApproval } from '@/lib/api/service-request-api';
 import { useI18n } from '@/lib/i18n/useI18n';
+import { usePermissions } from '@/lib/hooks/use-permissions';
+import { useAuthStore } from '@/lib/store/auth-store';
+import { PERM } from '@/lib/permissions';
 import ServiceRequestProvisioningPanel from './ServiceRequestProvisioningPanel';
+import { ServiceRequestAssignModal } from './ServiceRequestAssignModal';
 
 const { Title, Text } = Typography;
 const { TextArea } = Input;
@@ -60,6 +64,11 @@ const ServiceRequestDetail: React.FC = () => {
   const { message } = App.useApp();
   const { id } = useParams() as { id: string };
   const { t } = useI18n();
+  // 分派资格以权限码判定，与后端 canProvisionServiceRequest / canOperateServiceRequest
+  // 同口径：角色可被租户增删权限，按角色名反推会静默漏掉 m2m 附加角色。
+  const { hasPermission } = usePermissions();
+  const canProvision = hasPermission(PERM.service_request.provision);
+  const currentUser = useAuthStore(state => state.user);
   // /service-requests/new 这类静态段会落进 [id]，Number("new") 是 NaN，
   // 直接拿它请求就是 GET /service-requests/NaN。非正整数一律按未找到处理。
   const requestId = Number(id);
@@ -78,6 +87,8 @@ const ServiceRequestDetail: React.FC = () => {
   const [cancelModalOpen, setCancelModalOpen] = useState(false);
   const [cancelReason, setCancelReason] = useState('');
   const [cancelling, setCancelling] = useState(false);
+  // 分派/转派目标单据：弹窗本体在共享组件里，详情页只负责传目标与刷新。
+  const [assignTarget, setAssignTarget] = useState<ServiceRequest | null>(null);
 
   const loadDetail = useCallback(async () => {
     if (!hasValidId) return;
@@ -151,6 +162,18 @@ const ServiceRequestDetail: React.FC = () => {
   };
 
   const canCancel = request ? CANCELLABLE_STATUSES.has(request.status) : false;
+
+  // 分派资格判定，与履约队列列表页同一口径：
+  // - 权限码 service_request:provision（角色可被租户增删权限，按角色名反推会静默漏掉 m2m 附加角色）；
+  // - 仅 provisioning（已受理）可分派——未受理先分派会让服务台自锁，后端也只认这一状态；
+  // - 归属口径与后端 canOperateServiceRequest 一致：管理角色（admin/super_admin）可管理全租户
+  //   已分派请求，其余人仅能分派自己受理的单据（已归属他人时后端 403，前端不给入口）。
+  const isServiceRequestAdmin =
+    currentUser?.role === 'admin' || currentUser?.role === 'super_admin';
+  const canAssign =
+    canProvision &&
+    request?.status === ServiceRequestStatus.PROVISIONING &&
+    (isServiceRequestAdmin || request?.processorId === currentUser?.id);
 
   // 渲染审批时间轴
   const renderApprovalTimeline = () => {
@@ -240,6 +263,15 @@ const ServiceRequestDetail: React.FC = () => {
                   {serviceRequestStatusLabel(request.status)}
                 </Tag>
               </Title>
+              {canAssign && (
+                <Button
+                  icon={<UserPlus />}
+                  style={{ marginTop: 12 }}
+                  onClick={() => setAssignTarget(request)}
+                >
+                  分派履约责任人
+                </Button>
+              )}
               {canCancel && (
                 <Button
                   danger
@@ -260,6 +292,12 @@ const ServiceRequestDetail: React.FC = () => {
             <Card title="请求详情">
               <Descriptions column={1} bordered>
                 <Descriptions.Item label="服务名称">{request.catalog?.name}</Descriptions.Item>
+                <Descriptions.Item label="履约状态">
+                  {serviceRequestStatusLabel(request.status)}
+                </Descriptions.Item>
+                <Descriptions.Item label="当前负责人">
+                  {request.processorId ? `用户 #${request.processorId}` : '待受理'}
+                </Descriptions.Item>
                 <Descriptions.Item label="申请原因">{request.reason}</Descriptions.Item>
                 <Descriptions.Item label="成本中心">{request.costCenter || '-'}</Descriptions.Item>
                 <Descriptions.Item label="数据分类">
@@ -348,6 +386,15 @@ const ServiceRequestDetail: React.FC = () => {
           }
         />
       </Modal>
+
+      {/* 分派/转派弹窗：与履约队列列表页共用同一组件（候选口径与提交逻辑单一事实源）。 */}
+      <ServiceRequestAssignModal
+        target={assignTarget}
+        onClose={() => setAssignTarget(null)}
+        onAssigned={() => {
+          void loadDetail();
+        }}
+      />
 
       {/* 取消确认弹窗 */}
       <Modal
