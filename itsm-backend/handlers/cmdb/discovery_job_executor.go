@@ -704,11 +704,28 @@ func (e *DiscoveryJobExecutor) applyResource(ctx context.Context, job *Discovery
 			// 已落库、指纹已前进，若短路不再回写，这台资源就成为永久孤儿——不进
 			// 待补全队列（必填项齐全），重跑发现也不再试，只剩任务汇总的聚合计数。
 			// 覆盖投影瞬时失败、租户后补 CI 类型、人工删账三类可自愈场景。
-			// 已链接的账不动：每轮无谓刷新会放大写入与历史噪声。
+			// 已链接的账平时不动：每轮无谓刷新会放大写入与历史噪声。但上一轮
+			// update 回写失败留痕的除外——指纹已前进、失败行还是该指纹下最新
+			// 一条 update 行，不重试云上新属性就永远回不去（V18 P1-C）。重试
+			// 成功补一条恢复行收口，失败留痕不再是最新的行，后续轮次自然停止。
 			if p := e.ciProjector; p != nil && p.repo != nil {
-				if _, mapped := CITypeForCloudResource(existing.ServiceCode, existing.ResourceType); mapped &&
-					p.findLinkedCI(ctx, existing) == nil {
-					return "unchanged", p.Project(ctx, existing), nil
+				if _, mapped := CITypeForCloudResource(existing.ServiceCode, existing.ResourceType); mapped {
+					if p.findLinkedCI(ctx, existing) == nil {
+						return "unchanged", p.Project(ctx, existing), nil
+					}
+					failed, err := e.repo.FindLatestUpdateResult(ctx, existing.TenantID, existing.IdentityHash, fingerprint)
+					if err != nil && !ent.IsNotFound(err) {
+						return "", CIProjectionOutcome{}, fmt.Errorf("load latest update result: %w", err)
+					}
+					if failed != nil && failed.ErrorCode == "ci_projection_failed" {
+						outcome := p.Project(ctx, existing)
+						if outcome.Status == CIProjectionUpdated && outcome.CIID > 0 {
+							if err := e.createProjectionRecoveryResult(ctx, job, existing, res, fingerprint, outcome); err != nil {
+								return "", outcome, err
+							}
+						}
+						return "unchanged", outcome, nil
+					}
 				}
 			}
 			return "unchanged", CIProjectionOutcome{}, nil
@@ -780,6 +797,32 @@ func (e *DiscoveryJobExecutor) applyResource(ctx context.Context, job *Discovery
 		return "", projection, fmt.Errorf("create update result: %w", err)
 	}
 	return action, projection, nil
+}
+
+// createProjectionRecoveryResult 给「失败留痕驱动的自愈重试成功」补一条恢复行：
+// action=update、status=applied、无错误码，成为该指纹下最新一条 update 行后收口
+// 失败留痕，后续轮次不再重试；失败行本身保留，运营仍能看到事故痕迹。云上内容
+// 未变（before/after 同指纹），diff 只标记这是一次回写恢复而非新差异。
+func (e *DiscoveryJobExecutor) createProjectionRecoveryResult(ctx context.Context, job *DiscoveryJob, existing *CloudResource, res *cloud.DiscoveredResource, fingerprint string, outcome CIProjectionOutcome) error {
+	recovery := &DiscoveryResult{
+		JobID:            job.ID,
+		CIID:             outcome.CIID,
+		Action:           "update",
+		ResourceType:     existing.ResourceType,
+		ResourceID:       existing.ResourceID,
+		ResourceIdentity: existing.IdentityHash,
+		IdentityVersion:  existing.IdentityVersion,
+		ResourceSnapshot: resourceSnapshot(res),
+		BeforeHash:       fingerprint,
+		AfterHash:        fingerprint,
+		Diff:             map[string]interface{}{"op": "ci_projection_recovered"},
+		Status:           DiscoveryResultApplied,
+		TenantID:         existing.TenantID,
+	}
+	if _, err := e.repo.CreateDiscoveryResult(ctx, recovery); err != nil {
+		return fmt.Errorf("create projection recovery result: %w", err)
+	}
+	return nil
 }
 
 func (e *DiscoveryJobExecutor) findCloudService(ctx context.Context, tenantID int, provider, serviceCode string) (*CloudService, error) {

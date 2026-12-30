@@ -62,6 +62,7 @@ type mockRepository struct {
 	transitionDiscoveryResultFn            func(ctx context.Context, tenantID, id int, fromStatus, toStatus, errorCode, errorMessage string) (int, error)
 	listDiscoveryResultsFn                 func(ctx context.Context, tenantID int, jobID int, page, pageSize int) ([]*DiscoveryResult, int, error)
 	findPendingDiscoveryResultFn           func(ctx context.Context, tenantID int, resourceIdentity, afterHash string) (*DiscoveryResult, error)
+	findLatestUpdateResultFn               func(ctx context.Context, tenantID int, resourceIdentity, afterHash string) (*DiscoveryResult, error)
 
 	// Discovery job 执行链路
 	getDiscoverySourceFn                 func(ctx context.Context, tenantID int, id string) (*DiscoverySource, error)
@@ -307,6 +308,13 @@ func (m *mockRepository) ListDiscoveryResults(ctx context.Context, tenantID int,
 func (m *mockRepository) FindPendingDiscoveryResult(ctx context.Context, tenantID int, resourceIdentity, afterHash string) (*DiscoveryResult, error) {
 	if m.findPendingDiscoveryResultFn != nil {
 		return m.findPendingDiscoveryResultFn(ctx, tenantID, resourceIdentity, afterHash)
+	}
+	return nil, &ent.NotFoundError{}
+}
+
+func (m *mockRepository) FindLatestUpdateResult(ctx context.Context, tenantID int, resourceIdentity, afterHash string) (*DiscoveryResult, error) {
+	if m.findLatestUpdateResultFn != nil {
+		return m.findLatestUpdateResultFn(ctx, tenantID, resourceIdentity, afterHash)
 	}
 	return nil, &ent.NotFoundError{}
 }

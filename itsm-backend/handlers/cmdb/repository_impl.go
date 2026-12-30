@@ -915,6 +915,26 @@ func (r *EntRepository) FindPendingDiscoveryResult(ctx context.Context, tenantID
 	return discoveryResultFromEnt(e), nil
 }
 
+// FindLatestUpdateResult 取该身份 + 指纹下最新一条 update 行（含 applied/pending/
+// rejected 与失败留痕行）。不过滤错误码：调用方看最新一行的 ErrorCode 是否还是
+// ci_projection_failed——恢复行 ID 更大且无错误码，因此收口后这里返回的行
+// 不再带失败痕迹，重试自然停止。
+func (r *EntRepository) FindLatestUpdateResult(ctx context.Context, tenantID int, resourceIdentity, afterHash string) (*DiscoveryResult, error) {
+	e, err := r.client.DiscoveryResult.Query().
+		Where(
+			discoveryresult.TenantID(tenantID),
+			discoveryresult.ResourceIdentity(resourceIdentity),
+			discoveryresult.ActionEQ("update"),
+			discoveryresult.AfterHash(afterHash),
+		).
+		Order(ent.Desc(discoveryresult.FieldID)).
+		First(ctx)
+	if err != nil {
+		return nil, err
+	}
+	return discoveryResultFromEnt(e), nil
+}
+
 func discoveryResultFromEnt(e *ent.DiscoveryResult) *DiscoveryResult {
 	if e == nil {
 		return nil

@@ -1,0 +1,10 @@
+kind: Fixed
+body: 云发现已链接 CI 的更新失败后，指纹未变的轮次现在会自动重试回写并补恢复行收口：云上属性变更回写失败不再永久丢失，恢复后不重复写入、不重复建账
+time: 2026-12-30T09:13:10.527198+08:00
+custom:
+    Breaking: "false"
+    Domain: cmdb
+    ID: cl-20261230-db32fc63
+    PR: TBD
+    QA: QA-0485
+    Upgrade: ""

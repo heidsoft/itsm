@@ -91,6 +91,10 @@ type Repository interface {
 	// manual 对账策略下资源指纹在被人工应用前不会前进，同一差异会被每轮发现
 	// 重复算出；执行器用它抑制重复待办，而不是让人工 inbox 无限堆积。
 	FindPendingDiscoveryResult(ctx context.Context, tenantID int, resourceIdentity, afterHash string) (*DiscoveryResult, error)
+	// FindLatestUpdateResult 按规范身份 + 指纹取最新一条 update 结果行（不分状态）。
+	// 执行器用它判定「该指纹下的上次回写是否还留着失败痕迹」：失败行是最新一条
+	// 就重试，恢复行（无错误码）成为最新一条就收口，避免每轮无谓刷新。
+	FindLatestUpdateResult(ctx context.Context, tenantID int, resourceIdentity, afterHash string) (*DiscoveryResult, error)
 	// GetDiscoveryResult / UpdateDiscoveryResult 是人工差异决策（apply/reject）的读写面。
 	// manual 对账策略下 update 只落 pending 结果，没有这两条通道，差异永远停在
 	// 「待人工确认」——发现算得再准，账也合不上。
