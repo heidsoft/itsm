@@ -31,9 +31,11 @@ func newDeliveryLinkService(t *testing.T) (*Service, *sla.Store, int, int) {
 func createProvisioningServiceRequest(t *testing.T, svc *Service, tenantID, requesterID int, status string) *ServiceRequest {
 	t.Helper()
 	ctx := context.Background()
+	catalog := svc.client.ServiceCatalog.Create().SetTenantID(tenantID).SetName("人工履约").
+		SetServiceType("custom").SetDeliveryTime(1).SetApprovalLevel(1).SetPrice(0).SetUnit("次").SaveX(ctx)
 	created, err := svc.client.ServiceRequest.Create().
 		SetTenantID(tenantID).
-		SetCatalogID(1).
+		SetCatalogID(catalog.ID).
 		SetRequesterID(requesterID).
 		SetTitle("交付联动测试").
 		SetStatus(status).

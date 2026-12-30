@@ -104,35 +104,18 @@ var supportedProvisioningResourceTypes = map[string]struct{}{
 	string(provisioning.ResourceECS): {},
 }
 
-// catalogServiceTypeToResourceType 把服务目录项的 service_type 映射到交付资源类型。
-//
-// 为什么必须由目录项决定（而不是猜表单）：
-// 目录项 service_type 的取值域是 vm|rds|oss|network|storage|security|custom，
-// 只有 vm（云服务器）对应真正可自动交付的云资源。custom 覆盖咨询类、IT 服务台、
-// 软件安装等**人工履约**目录项——它们没有云资源要创建。此前建任务时完全不读目录项，
-// resource_type 从表单猜且空值默认 ecs，于是「IT服务台」咨询被错当成 ECS 交付，
-// 生成一条注定失败、且会真去阿里云开机器的任务（prod 实测 O1）。
-//
-// 映射表外的目录项一律不落交付任务：没有自动交付能力的服务，只能走人工履约。
-var catalogServiceTypeToResourceType = map[string]string{
-	"vm": string(provisioning.ResourceECS),
-}
-
 // catalogDeliveryResourceType 判定服务目录项是否支持自动云资源交付。
 //
 // 返回值：
 //   - resourceType 非空且 supported=true → 支持，按该类型建交付任务；
-//   - supported=false → 人工履约目录项，调用方必须拒绝创建云资源交付任务。
+//   - supported=false → 人工履约或未知目录类型，调用方必须拒绝创建云资源交付任务。
 func catalogDeliveryResourceType(catalog *ent.ServiceCatalog) (string, bool) {
 	if catalog == nil {
 		return "", false
 	}
 	serviceType := strings.ToLower(strings.TrimSpace(catalog.ServiceType))
-	resourceType, ok := catalogServiceTypeToResourceType[serviceType]
-	if !ok {
-		return "", false
-	}
-	return resourceType, true
+	resourceType, known := provisioning.CatalogDelivery(serviceType)
+	return string(resourceType), known && resourceType != ""
 }
 
 // normalizeProvisioningResourceType 空值按 ECS 处理（历史表单未传 resource_type），

@@ -58,11 +58,11 @@ func checkStatusRowScope(t *testing.T, client *ent.Client) {
 		})
 	})
 	for _, tc := range []struct {
-		name                        string
-		tenant, actor, processor    int
-		role, current, next         string
-		httpCode, code              int
-		expectProcessorAfterSuccess bool
+		name                             string
+		tenant, actor, processor         int
+		role, current, next, catalogType string
+		httpCode, code                   int
+		expectProcessorAfterSuccess      bool
 	}{
 		// 合法受理：未归属的申请，服务台运维可以受理（受理即建立归属）。
 		{
@@ -75,6 +75,21 @@ func checkStatusRowScope(t *testing.T, client *ent.Client) {
 			name: "processor delivers own request", tenant: 1, actor: 12, processor: 12, role: "technician",
 			current: SRStatusProvisioning, next: SRStatusDelivered,
 			httpCode: http.StatusOK, code: common.SuccessCode, expectProcessorAfterSuccess: true,
+		},
+		{
+			name: "vm cannot deliver without task", tenant: 1, actor: 12, processor: 12, role: "technician",
+			catalogType: "vm", current: SRStatusProvisioning, next: SRStatusDelivered,
+			httpCode: http.StatusConflict, code: common.ConflictCode,
+		},
+		{
+			name: "unknown delivery mode", tenant: 1, actor: 12, processor: 12, role: "technician",
+			catalogType: "unrecognized", current: SRStatusProvisioning, next: SRStatusDelivered,
+			httpCode: http.StatusConflict, code: common.ConflictCode,
+		},
+		{
+			name: "foreign manual catalog", tenant: 1, actor: 12, processor: 12, role: "technician",
+			catalogType: "foreign", current: SRStatusProvisioning, next: SRStatusDelivered,
+			httpCode: http.StatusConflict, code: common.ConflictCode,
 		},
 		// 管理角色可推进未归属申请。
 		{
@@ -127,7 +142,16 @@ func checkStatusRowScope(t *testing.T, client *ent.Client) {
 		},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			create := client.ServiceRequest.Create().SetTenantID(1).SetCatalogID(1).SetRequesterID(11).
+			kind, owner := tc.catalogType, 1
+			if kind == "" {
+				kind = "network"
+			}
+			if kind == "foreign" {
+				kind, owner = "custom", 2
+			}
+			catalog := client.ServiceCatalog.Create().SetTenantID(owner).SetName(tc.name).
+				SetServiceType(kind).SetDeliveryTime(1).SetApprovalLevel(1).SetPrice(0).SetUnit("次").SaveX(ctx)
+			create := client.ServiceRequest.Create().SetTenantID(1).SetCatalogID(catalog.ID).SetRequesterID(11).
 				SetStatus(tc.current).SetComplianceAck(true).SetDataClassification("internal").
 				SetExpireAt(time.Now().Add(time.Hour)).SetTitle("VPN")
 			if tc.processor != 0 {
@@ -146,6 +170,7 @@ func checkStatusRowScope(t *testing.T, client *ent.Client) {
 			assert.Equal(t, tc.httpCode, status)
 			assert.EqualValues(t, tc.code, resp.Code)
 			after := client.ServiceRequest.GetX(ctx, req.ID)
+			t.Logf("before=%s/v%d after=%s/v%d", req.Status, req.Version, after.Status, after.Version)
 			if tc.httpCode != http.StatusOK {
 				// 拒绝路径必须零副作用：状态、经办人、版本、审批版本全部不变。
 				assert.Empty(t, writes)

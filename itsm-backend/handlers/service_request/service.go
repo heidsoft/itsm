@@ -17,6 +17,7 @@ import (
 	"itsm-backend/ent/operationalcommand"
 	"itsm-backend/ent/provisioningtask"
 	entrole "itsm-backend/ent/role"
+	"itsm-backend/ent/servicecatalog"
 	entuser "itsm-backend/ent/user"
 	"itsm-backend/handlers/cmdb"
 	"itsm-backend/handlers/service_catalog"
@@ -1733,7 +1734,7 @@ func (s *Service) Assign(ctx context.Context, id, tenantID, actorID int, actorRo
 //
 // 交付存在两种合法形态：自动交付目录项会建 provisioning_task（成功后 task=succeeded、
 // SR 被回写为 delivered）；人工履约目录项在设计上不建任务，手工推进是唯一交付路径。
-// 因此零任务放行；有任务则要求至少一条 succeeded——否则交付任务可能还在排队/执行中，
+// 因此零任务仅对明确的人工履约类型放行；有任务则要求至少一条 succeeded——否则交付任务可能还在排队/执行中，
 // 或已失败且从未成功，手工置为 delivered 会制造与任务事实矛盾的假交付，并连带把
 // SLA resolution 与 BPMN 交付节点一起污染。
 //
@@ -1751,7 +1752,19 @@ func (s *Service) assertManualDeliveryBacked(ctx context.Context, req *ServiceRe
 			fmt.Sprintf("delivery task lookup failed: %v", err))
 	}
 	if len(tasks) == 0 {
-		// 人工履约形态：目录项不支持自动交付，无任务即事实，手工交付合法。
+		catalog, err := s.client.ServiceCatalog.Query().
+			Where(servicecatalog.ID(req.CatalogID), servicecatalog.TenantID(req.TenantID)).
+			Select(servicecatalog.FieldServiceType).Only(ctx)
+		if err != nil {
+			return common.NewStateConflictError("无法确认服务目录的履约方式，拒绝手工交付", "catalog lookup failed")
+		}
+		resource, known := domainProvisioning.CatalogDelivery(strings.ToLower(strings.TrimSpace(catalog.ServiceType)))
+		if !known {
+			return common.NewStateConflictError("服务目录履约方式未知，拒绝手工交付", "unknown catalog service type")
+		}
+		if resource != "" {
+			return common.NewStateConflictError("自动交付请求缺少成功的交付任务，不能确认已交付", "missing automatic delivery task")
+		}
 		return nil
 	}
 	hasSucceeded := false

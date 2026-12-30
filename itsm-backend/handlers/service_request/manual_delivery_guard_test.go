@@ -42,9 +42,11 @@ func manualDeliverySetup(t *testing.T) (*Service, *ent.Client, *ServiceRequest) 
 		Save(ctx)
 	require.NoError(t, err)
 
+	catalog := client.ServiceCatalog.Create().SetTenantID(tenant.ID).SetName("人工履约").
+		SetServiceType("custom").SetDeliveryTime(1).SetApprovalLevel(1).SetPrice(0).SetUnit("次").SaveX(ctx)
 	created, err := client.ServiceRequest.Create().
 		SetTenantID(tenant.ID).
-		SetCatalogID(1).
+		SetCatalogID(catalog.ID).
 		SetRequesterID(requester.ID).
 		SetTitle("手工交付守卫测试").
 		SetStatus(SRStatusProvisioning).

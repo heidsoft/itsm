@@ -8,6 +8,7 @@ import (
 
 	"go.uber.org/zap"
 	"itsm-backend/common"
+	"itsm-backend/domain/provisioning"
 )
 
 // Service defines the business logic
@@ -249,15 +250,11 @@ func isValidCatalogStatus(status string) bool {
 
 const msgInvalidStatus = "状态只能是 enabled 或 disabled"
 
-var catalogServiceTypes = map[string]bool{
-	"vm": true, "rds": true, "oss": true, "network": true,
-	"storage": true, "security": true, "custom": true,
-}
-
 var catalogUnits = map[string]bool{"月": true, "次": true, "用户": true}
 
 func isValidServiceType(serviceType string) bool {
-	return catalogServiceTypes[serviceType]
+	_, known := provisioning.CatalogDelivery(serviceType)
+	return known
 }
 
 func isValidUnit(unit string) bool {

@@ -1,0 +1,10 @@
+kind: Fixed
+body: 服务请求手工确认交付时校验同租户目录类型。自动交付请求缺少成功任务时拒绝确认，目录缺失或类型未知时阻止误报已交付。
+time: 2026-12-30T07:37:03.13025+08:00
+custom:
+    Breaking: "false"
+    Domain: service_catalog
+    ID: cl-20261230-18bf680f
+    PR: TBD
+    QA: N/A
+    Upgrade: ""
