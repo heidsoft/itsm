@@ -66,7 +66,8 @@ func TestScenario10_ServiceCatalogFullLoop(t *testing.T) {
 	// ========== 1. Create service catalog ==========
 	t.Run("create service catalog", func(t *testing.T) {
 		cat, err := scSvc.Create(ctx, &service_catalog.ServiceCatalog{
-			Name: "ECS 云服务器",
+			Name:        "ECS 云服务器",
+			ServiceType: "vm",
 			// 本场景验的是三级审批全链路：目录必须声明需要审批，
 			// 否则按免审批语义直接进入履约门禁，审批行不会生成。
 			RequiresApproval: true,
@@ -226,6 +227,16 @@ func TestScenario10_ServiceCatalogFullLoop(t *testing.T) {
 	// ========== 13. Transition to delivered ==========
 	t.Run("operator transitions to delivered", func(t *testing.T) {
 		err := srSvc.UpdateStatus(ctx, srID, tid, operator.ID, "agent", "delivered")
+		require.ErrorContains(t, err, "自动交付请求缺少成功的交付任务")
+		before, _, err := srSvc.Get(ctx, srID, tid)
+		require.NoError(t, err)
+		require.Equal(t, "provisioning", before.Status)
+		require.Nil(t, before.CompletedAt)
+
+		// 模拟任务已经成功但请求尚未回写的数据库状态，验证经办人补确认。
+		client.ProvisioningTask.Create().SetTenantID(tid).SetServiceRequestID(srID).
+			SetProvider("alicloud").SetResourceType("ecs").SetStatus("succeeded").SaveX(ctx)
+		err = srSvc.UpdateStatus(ctx, srID, tid, operator.ID, "agent", "delivered")
 		require.NoError(t, err)
 
 		req, _, err := srSvc.Get(ctx, srID, tid)
