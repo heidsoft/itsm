@@ -1,0 +1,10 @@
+kind: Docs
+body: 缺陷台账状态治理：12 条已合并修复的状态行从「本轮 PR 待合并 / 待 PR」刷新为「已合并 #N + merge commit」（QA-0417/0423/0432/0471/0476/0477/0478/0479/0480/0481/0482/0483，13 个 sha 均经 origin/main 祖先核验）；补登 QA-0484 台账条目（#503 已合并但其交付会话未写台账）；同步 docs/api-reference.md 服务请求分派节的管理角色例外口径（#503 遗留的契约文档欠账）。零行为变更。
+time: 2026-12-30T10:50:00+08:00
+custom:
+    Breaking: "false"
+    Domain: docs
+    ID: cl-20261230-c03f4151
+    PR: TBD
+    QA: QA-0484
+    Upgrade: ""

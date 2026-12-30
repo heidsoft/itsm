@@ -1210,7 +1210,7 @@ fix(incident): keep business recovery confirmation retryable)
 
 ## QA-0417 — 已终结工单因异步 workflow.start 迟到命令补建 running 实例与遗留待办（P0 异步业务一致性，V10.1 · 基准 `origin/main@d85f0fc19`）
 
-- **状态**：FIXED（本轮 PR 待合并；未部署）。
+- **状态**：FIXED（已合并 #418，`27e4e2b03`；未部署）。
 - **来源**：`output/v10.1-production-acceptance-2026-12-25.md` §4 在隔离生产容器（基线 `71b16ce19`）两轮独立实测发现。PR #417 已修复同族 `service_request` 终态延迟起流并合入 `d85f0fc19`，但 `ticket` 分支未封闭；本轮回源码复核 `d85f0fc19` 确认缺陷仍在。
 - **严重程度**：P0（业务状态与工作流实例分叉，产生不可消除的非法活跃待办）。
 - **影响范围**：`itsm-backend/internal/services/workflow_start_command_handler.go` `Handle` 的 `case "ticket"`；生产链路 `internal/services/ticket_service.go:413`（建单同事务投 `workflow.start`）→ `commandbus` 异步 Worker → `WorkflowStartCommandHandler.Handle` → `TriggerProcess`。
@@ -1274,7 +1274,7 @@ fix(incident): keep business recovery confirmation retryable)
 
 ## QA-0423 — change_task 服务任务绕过变更状态机并跨租 TOCTOU 写入（P0 流程闭环/业务一致性，V11.0 RC · 基准 `origin/main@0fda1c467`）
 
-- **状态**：FIXED（本轮 PR 待合并；未部署）。
+- **状态**：FIXED（已合并 #426，`a329cb185`；未部署）。
 - **来源**：QA-0422 台账「未闭合」明示 `change_task` 的变更状态机/CAS 缺口；本轮回源码复核 `itsm-backend/service/bpmn/change_handler.go` 确认缺陷仍在，且不与在途 PR #422/#424 或活跃认领冲突。
 - **严重程度**：P0（已驳回/已取消/已关闭变更可被 BPMN 服务任务复活或改写；非法状态迁移破坏 ITIL 生命周期；读校验与裸主键写之间存在跨租 TOCTOU 窗口；软删除变更可被写回）。
 - **影响范围**：`itsm-backend/service/bpmn/change_handler.go` 的 `update_change` / `approve_change` / `reject_change` / `schedule_change` / `implement_change` / `verify_change` / `close_change` / `assess_risk`；回归并入既有 `change_status_vocabulary_test.go`（零新增 `_test.go`，C.6.4 棘轮不变）；Changie 分片 `.changes/unreleased/cl-20261225-0423a1b2.yaml`。
@@ -1292,7 +1292,7 @@ fix(incident): keep business recovery confirmation retryable)
 
 ## QA-0432 — 备份恢复演练把恢复失败降级为警告并报告虚假 PASSED（P0 恢复能力真实性，V12.0 · 基准 `origin/main@7d6aa3012`）
 
-- **状态**：FIXED（本轮 PR 待合并；未部署）。
+- **状态**：FIXED（已合并 #430，`bf328f92d`；未部署）。
 - **来源**：V12.0 专项 §19 指定优先核实「P0：备份恢复假成功」。基准 SHA `7d6aa3012` 即任务书给定的历史审查基线，说明该发现至今未被修复；台账中无同类条目（QA-0414 为 CMDB 类），`scripts/prod-restore-drill.sh` 与 `scripts/prod-backup.sh` 无活跃会话认领（`2026-12-12-restore-integrity-1` 账本已不存在，`2026-11-28-false-success-restore-4` 认领的是 `prod-post-deploy-verify.sh`）。
 - **严重程度**：P0（备份是交付底线能力；恢复演练报 PASSED 会让运维在备份已损坏、恢复已中断的情况下得到虚假安全感，直接影响「数据可恢复」这一商业交付门禁项）。
 - **影响范围**：`scripts/prod-restore-drill.sh`（恢复执行 + 断言 + PASS 判定）、`scripts/prod-backup.sh`（备份产物元数据）；新增 `scripts/prod-backup-lib.sh`（共享判定库）、`scripts/prod-restore-drill.test.sh`（判定层反向注入）、`scripts/prod-restore-drill.e2e.sh`（真实 PG 端到端反向注入）。
@@ -1418,7 +1418,7 @@ fix(incident): keep business recovery confirmation retryable)
 
 ## QA-0471 — README 双语技术栈版本与 go.mod 真相源冲突（P2 文档一致性，V15.1 · 基准 `origin/main@c96e4753d`）
 
-- **状态**：FIXED（本轮 PR 待合并）。
+- **状态**：FIXED（已合并 #471，`db9666e99`）。
 - **来源**：V15.1 专项 §6「核实 Go、Node、Next.js、React、TypeScript、Ant Design 版本」+「将测试函数和内部实现细节迁入技术文档」。
 - **复现**：`README.md` 徽章写 `Go-1.26.12` 而技术栈表写 `Go 1.25.13`，同文件自相矛盾；`README.en.md` 技术栈表同为 1.25.13。唯一真相源 `itsm-backend/go.mod` 为 `go 1.26.12`。前端版本（Next 15.5.28 / React 19.2.8 / TS 6.0.3 / antd 6.2.2）与 `itsm-frontend/package.json` 核对一致，无矛盾。
 - **修复**：两份 README 技术栈表统一为 `Go 1.26.12` 并补记 `PostgreSQL 17（pgvector）`；能力与成熟度表内联的中文 10 处、英文 4 处测试函数名（`TestQueryPhaseFilter…`、`TestInstanceStatsScopedBusinessKey` 等）迁移为指向 `docs/quality/test-coverage-matrix.md` 的验收锚点，README 保持面向用户的能力描述。冲突解决时以最新主干 README 为基，保留了在途 PR 合并带入的新能力描述（待我审批跨页查询与重试、实例按业务键统计、发现缓存隔离等），未回退任何 upstream 内容。
@@ -1465,7 +1465,7 @@ fix(incident): keep business recovery confirmation retryable)
 
 ## QA-0476 — 服务台无待受理队列：受理动作在读面看不到可受理对象（P0 业务可用性，V17 · 基准 `origin/main@541f2397d`）
 
-- **状态**：FIXED（本轮 PR 待合并）。
+- **状态**：FIXED（已合并 #483，`c88b40ecd`）。
 - **来源**：V17 §4 P0-B「服务台待受理队列」。
 - **复现**：`service_request` 的列表读面硬编码 `DataScopeOwnedOrAssigned`（仅本人创建或本人处理的单据），而**受理动作本身会写入 `processor_id`**（`repository_impl.go` 的 `UpdateStatus` → `SetProcessorID(actorID)`）。因此「尚未受理」的申请在读面既不属于申请人、也不属于任何受理人——服务台运维在列表里**看不到任何可受理的对象**。写路径在 V16（QA-0472）已把「可操作资格」与「读面可见性」分开，因此**写面能受理、读面无入口**：申请永远躺在那里没人接。这与 2026-12-08 工单域「坐席在标准流程里全程无单可接」是同一形态。
 - **业务规则依据**：工单域 `datascope.DataScopeOwnedOrAssignedOrUnclaimed` + `datascope.ClaimableScope`（2026-12-08 建立），以及 `service_request:provision` 权限码（"执行服务交付"，默认授予 agent/technician/it_admin/admin/sysadmin）。本条**复用**该模式，不新建数据模型、不新建权限码、不新建状态机。
@@ -1481,7 +1481,7 @@ fix(incident): keep business recovery confirmation retryable)
 
 ## QA-0477 — 变更域审批链解析异常被降级为旧逻辑，静默绕过租户已配置的审批（P0 审批策略一致性，V17.2 · 基准 `origin/main@4c1d919d5`）
 
-- **状态**：FIXED（本轮 PR 待合并）。
+- **状态**：FIXED（已合并 #494，`da01dc693`）。
 - **来源**：V17.2 §3 P0-A「审批策略一致性」——检查 change 与 service_request 两域的审批链解析、默认审批策略与错误处理契约，区分未配置审批链、审批规则正常解析、审批配置阻塞及基础设施异常。
 - **复现**：`handlers/change/service.go` 的 `resolveChangeChainPlan` 把「租户无激活链」与「解析基础设施异常」混在同一个 `err != nil` 分支里，`Warnw` 记日志后 `return nil, nil`（降级为旧逻辑）。共享层 `internal/services/approval_chain_evaluation.go` 的 `ResolveApprovalPlan` 对「无链」返回 `error`（`未找到实体类型 change 的激活审批链`），与基础设施异常在类型上无法区分，导致 change 域只能一起降级。调用方 `SubmitChange` 看到 `(nil, nil)` 即判定「无激活链」，回退到旧逻辑的 `ids := req.ApproverIDs` → **调用方自选审批人直接生效**，租户已配置链的层级 / `approval_type` / `threshold` / `is_required` / 审批人约束全部丢失。submit 时的 `ShadowCompare` 只写日志不阻断。
 - **根因**：`service_request` 域已修复同构缺陷（P0-A 缺陷 C：`errApprovalChainUnavailable` 失败关闭，注释明确「不得借『解析失败回退默认链』绕过已配置审批」），并在 `ApprovalChainResolver` 契约上增加 `FindActiveChainByEntityType` 先做存在性区分；**change 域未同步该语义**，其窄契约只有 `ResolveApprovalPlan` + `ShadowCompare` 两个方法。属于「同一业务动作的多条路径必须对称」判据的又一实例，与 QA-0311 / r59 / r95 同构。
@@ -1500,7 +1500,7 @@ fix(incident): keep business recovery confirmation retryable)
 
 ## QA-0478 — 云发现待补全队列漏按 provider 去重，不同云厂商同名资源 ID 互相顶掉（P1-C 投影失败运营处理 / 不完整资源属性补齐，V17.2 · 基准 `origin/main@da01dc693`）
 
-- **状态**：FIXED（本轮 PR 待合并）。
+- **状态**：FIXED（已合并 #495，`379cdbda5`）。
 - **来源**：V17.2 §7 P1-C「重点关注重复数据控制、投影失败的运营处理、不完整资源属性的识别与补齐，以及业务引用一致性」。
 - **复现**：`handlers/cmdb/discovery_manual_completion.go` 的 `ListPending` 注释声明排除口径为「已按 ref 或 `(provider, 云上资源ID)` 链接了配置项」，且 `findLinkedCI` / `FindCIByCloudResourceIdentity` 的谓词确为 `tenant_id + cloud_provider + cloud_resource_id`；但 `ListPending` 实际只按 `ci.CloudResourceID` 建 `linkedIdentities` 集合，查资源时也只查 `res.ResourceID`。于是同租户下不同云厂商恰好使用相同 `ResourceID`（如阿里云与 AWS 均有 `i-shared`）时，先建账那台会把另一台从待补全队列里顶掉。
 - **根因**：「同一业务动作的多条路径必须对称」判据的又一实例——写入侧 `newCreateCIRequest`、`findLinkedCI` 与运营读面 `ListPending` 的云资源身份口径不一致（注释与实现自相矛盾，与 QA-0477 同形态）。更严重的后果是 `CompleteManually` 调 `findLinkedCI` 判定未链接、允许建账，但运营在 `ListPending` 里根本看不到这台缺必填属性的机器，人工补全入口失效。
@@ -1515,7 +1515,7 @@ fix(incident): keep business recovery confirmation retryable)
 
 ## QA-0479 — 服务请求交付后副作用失败无持久化恢复记录，业务永久停在不一致状态（P1-A 履约异常恢复，V17.2 · 基准 `origin/main@379cdbda5`）
 
-- **状态**：FIXED（本轮 PR 待合并）。
+- **状态**：FIXED（已合并 #496，`bb8e18dcc`）。
 - **来源**：V17.2 §5 P1-A「检查服务请求交付后的 SLA 写入、工作流推进和 CMDB 投影……对于无法恢复的业务副作用，优先完善持久化状态记录、幂等处理和可见的运营恢复入口。确保业务操作成功后，不会因某一后续处理失败而永久停留在不一致状态。禁止重复开发已有可靠性框架」。
 - **复现**：`handlers/service_request/service.go` 的 `OnProvisioningFinished` 在交付事务提交后顺序调用 `markSLAFirstResponse`、`markSLAResolved`、`advanceDeliveryWorkflow`，三者失败仅 `s.logger.Warnw` 后返回。业务状态已 `delivered`，但 SLA 解决时间缺失、流程作业待办未收口，且无任何持久化待办记录，运维既查不到也无从重放。
 - **根因**：交付成功后的跨域副作用没有接入仓库既有的持久化可靠性框架。核查现有覆盖：`internal/commandbus` 已提供持久化 `operational_commands`（唯一幂等键、fencing、lease、8 次退避重试、dead_letter + `last_error`），`commandWorker.Run` 在 bootstrap 常驻，且 `handlers/operations` 已提供 dead_letter 查询、单条/批量重放与取消的可见运营恢复入口——只需把收口副作用接入该 outbox，不需另造框架。
@@ -1535,7 +1535,7 @@ fix(incident): keep business recovery confirmation retryable)
 
 ## QA-0480 — 服务请求受理后无履约责任人分派/转派入口，执行人归属无法收敛（P0-B 履约责任归属，V17.2 · 基准 `origin/main@4c1d919d5`）
 
-- **状态**：FIXED（待 PR）。
+- **状态**：FIXED（已合并 #497，`823ff86f9`）。
 - **来源与编号重分配**：V17.2 P0-B 服务请求履约责任归属链路。原 WIP 分片 `cl-20261229-7b3e1c04.yaml` 与 `docs/api-reference.md` 新增节误标 `QA-0477`（与 P0-A 变更审批链解析异常 fail-closed 的已登记条目撞号），本轮统一重分配为 `QA-0480`，并保留 main 上既有的 QA-0477/0478/0479 条目。
 - **复现**：服务请求受理（`provisioning`）时 `processor_id` 由服务台写入自己，此后没有合法入口把履约责任转交给执行人；`PUT /service-requests/:id/status` 的归属守卫又禁止他人抢单，导致受理后责任无法收敛到真正执行人，执行人也没有权属查看详情并完成交付。
 - **根因**：`service_request` 域只有受理时写 `processor_id` 的状态写路径，缺少独立的分派/转派写入口及目标用户的履约资格校验。
@@ -1550,7 +1550,7 @@ fix(incident): keep business recovery confirmation retryable)
   - 真实 PostgreSQL：`TestPostgresAssignProcessor`（隔离库 `itsm_init_test_v172_p0b_assign`，复用 `ITSM_SR_IDEM_DSN`）同库连跑三轮 PASS、零 SKIP。
 ## QA-0481 — 交付 CI 投影与服务请求 CI 关联分属两事务，投影持久化失败留下悬空引用（P1-C 业务引用一致性 / 事务一致性，V17.2 · 基准 `origin/main@bb8e18dcc`）
 
-- **状态**：FIXED（本轮 PR 待合并）。
+- **状态**：FIXED（已合并 #498，`3ced68578`）。
 - **来源**：V17.2 §7 P1-C「验证服务申请、模拟资源交付、CI 投影……重点关注重复数据控制、投影失败的运营处理、不完整资源属性的识别与补齐，以及业务引用一致性」及 §1「事务一致性」。
 - **复现**：`internal/services/provisioning_service.go` 的 `projectDeliveredResource` 在交付主事实提交后，先以独立事务 `linkServiceRequestCI` 写 `service_requests.ci_id`，再以另一事务 `persistCIProjectionOutcome` 写 `provisioning_tasks.result.cmdbProjection` 与 `provision.ci.projected` 审计。注入投影审计写入失败后，SR 已挂 `ci_id=501`，但任务结果与投影审计均无记录，形成悬空业务引用；`linkServiceRequestCI` 的写入错误还被仅告警吞掉。
 - **根因**：「同一业务动作的多条路径/多个副作用必须同事务原子提交」判据的实例——交付后 CI 投影的三个落点（SR 关联、任务结果、审计）被拆成两个事务，且第一个事务吞错。
@@ -1563,7 +1563,7 @@ fix(incident): keep business recovery confirmation retryable)
   - **回归**：`internal/services`、`handlers/provisioning`、`internal/layering` 整包全绿；`docs-gate`、`static-gates`、`changelog/validate.js`、`gate-at-head.sh` 与 `gofumpt` 结果见本轮 PR 记录。
 ## QA-0482 — 云发现待补全队列漏报必填属性枚举值不合规的资源，CI 投影 deferred 后无运营补录入口（P1-C 不完整资源属性识别与补齐 / 投影失败运营处理，V17.2 · 基准 `origin/main@bb8e18dcc`）
 
-- **状态**：FIXED（本轮 PR 待合并）。
+- **状态**：FIXED（已合并 #499，`680f85f17`）。
 - **来源**：V17.2 §7 P1-C「验证服务申请、模拟资源交付、CI 投影、资源发现、CI 关系及变更影响分析的完整链路……重点关注重复数据控制、投影失败的运营处理、不完整资源属性的识别与补齐，以及业务引用一致性」。
 - **复现**：在租户 `cloud_vm` 上定义必填枚举属性 `environment`（允许 `prod`/`stage`），云资源标签为 `{"responsible":"alice","environment":"production"}`。`DiscoveryCIProjector.Project` 返回 `CIProjectionDeferred`（`属性 环境 校验失败: 值 "production" 不在允许范围内`），但 `ListPending` 的 `satisfied` 判定只看「标签非空或有默认值」，判 `missing == 0` 而跳过该资源；`CompleteManually` 无入口可达，该云资源永久无法建账。
 - **根因**：待补全队列与 `CIAttributeValidator.NormalizeAttributes` 的属性校验口径不对称——只对齐了必填存在性与默认值填充，未对齐 `effectiveEnumValues`（与 `normalizeAttributeValue` 同源）的枚举取值表校验。
@@ -1576,7 +1576,7 @@ fix(incident): keep business recovery confirmation retryable)
   - **回归**：`handlers/cmdb`、`internal/layering`、`middleware` 整包全绿；`gofumpt -l` 干净；`docs-gate`、`static-gates`、`changelog/validate.js`、`gate-at-head.sh` 结果见本轮 PR 记录。
 ## QA-0483 — 云发现 CI 投影失败不留痕且指纹未变轮次永不重试，失败资源成永久孤儿（P1-C 投影失败的运营处理 / 业务引用一致性，V17.2 · 基准 `origin/main@bb8e18dcc`）
 
-- **状态**：FIXED（本轮 PR 待合并）。
+- **状态**：FIXED（已合并 #500，`6ec8c86f2`）。
 - **来源**：V17.2 §7 P1-C「重点关注重复数据控制、投影失败的运营处理、不完整资源属性的识别与补齐，以及业务引用一致性」。
 - **复现**：租户有 `cloud_vm` 类型，云资源标签齐全（必填项可满足）。发现执行器 `applyResource` 先落 `cloud_resources`（指纹已前进），随后 `DiscoveryCIProjector.Project` 因非属性原因失败（如瞬时 DB 错误、类型在 resolve 与 create 间被删、`ErrCIAttributeValidation` 之外的校验错误）返回 `failed`：①`discovery_results` 行仍写 `status=applied` 且 `error_code/error_message` 为空，运营只看得到 applied + 空 `ci_id`，无从定位哪台资源、为什么；②下一轮发现指纹一致走 unchanged 短路，**不再调用 Project**——该资源不进待补全队列（必填项齐全，`missing==0` 被排除）、重跑发现也不再试，唯一痕迹是任务汇总的聚合计数 `ciFailed`。`RetryDiscoveryJob` 只重试失败作业，救不了成功作业里的投影失败。
 - **根因**：两条既有判据的实例——①「同一业务动作的多个副作用必须留可定位的持久化痕迹」：`status=applied` 只表达云上事实已落库，CI 回写结果被降级成日志与聚合计数；②「自愈依赖状态可派生」：`resolveCITypeID` 注释写明「租户补上该 CI 类型后下一轮发现就该生效」，但 unchanged 短路让「下一轮」永远不会发生，指纹前进与投影失败之间没有补偿路径。
@@ -1591,7 +1591,7 @@ fix(incident): keep business recovery confirmation retryable)
   - **回归**：`handlers/cmdb`、`internal/layering`、`middleware` 整包全绿（带 DSN 复跑）；`gofumpt -l` 干净；`docs-gate`、`static-gates`、`changelog/validate.js`、`gate-at-head.sh` 结果见本轮 PR 记录。
 ## QA-0485 — 云发现已链接 CI 的更新失败后指纹未变轮次永不重试，云上新属性永久无法回写（P1-C 云自动发现更新失败恢复，V18 · 基准 `origin/main@6ec8c86f2`）
 
-- **状态**：FIXED（本轮 PR 待合并）。
+- **状态**：FIXED（已合并 #505，`f1aa4283a`；未部署）。
 - **来源**：V18 任务书 P1-C「第一次云发现创建 CI → 云资源属性变更 → 注入 CI 更新失败 → 下一轮发现指纹不变 → 解除故障 → 验证 CI 能够恢复到正确状态。避免无条件重复写 CI，不得反复创建相同配置项」。
 - **复现**：租户有 `cloud_vm` 类型且资源已建账。第二轮云资源属性变更（如 ResourceName `web-lur-1`→`web-lur-2`）触发 auto-update 路径：`applyResource` 先写 `cloud_resources`（`SourceFingerprint` 已前进到新指纹）再 `Project`，注入 `UpdateCI` 失败后仅靠 QA-0483 的 `recordProjectionError` 留痕（`error_code=ci_projection_failed`）。第三轮云上内容不再变化 → 指纹相等走 unchanged 短路，但 QA-0483 的自愈条件是 `findLinkedCI == nil`（只覆盖未建账资源），**已链接 CI 的失败更新永不重试**——CI 属性永久停留在旧状态，云上新属性回写无路径。
 - **根因**：自愈判据的状态空间不完整——「未建账」是一种可派生状态（`findLinkedCI`），而「已链接但上次回写失败」没有对应的可派生态：失败留痕在 `discovery_results.error_code`，但 unchanged 短路从不读它；指纹前进与回写失败之间缺少补偿路径（QA-0483 只补了 create 半边）。
@@ -1605,3 +1605,14 @@ fix(incident): keep business recovery confirmation retryable)
   - **反向验证**：中和重试判据（`failed.ErrorCode == "never_equals_neutralized"`，保持可编译）→ 同一断言行精确变红；`cp /tmp` + `cmp` 逐字节还原。
   - **真实 PostgreSQL**：`TestPostgresDiscoveryLinkedCIUpdateRecovery` 用 `ITSM_V18_P1C_DSN` 隔离库 `itsm_init_test_v18_p1c`（库名非 `itsm_init_test_` 前缀 fail-fast 拒连，负例已实测 FAIL），租户 code / 资源 ID 带 `UnixNano` 后缀，**同库连跑三轮均 PASS**（2.23s / 0.86s / 0.86s）；未设 DSN 时 `t.Skip`（配合零 SKIP 哨兵）。
   - **回归**：`handlers/cmdb`、`internal/layering` 整包全绿；`go build ./...` 通过；`gofumpt -l` 干净；`git diff --check` 无空白错误。
+
+
+## QA-0484 — 管理角色在已分派服务请求上被归属守卫 403 阻断，接管/改派/交付全失效（P0 业务可用性 / 履约责任归属，V17.2 · 基准 `origin/main@823ff86f9`）
+
+- **状态**：FIXED（已合并 #503，`489b5fdf9`；未部署）。
+- **来源**：`docs/api-reference.md` 与 `canOperateServiceRequest` 注释均已确认「管理角色（管理员/超级管理员）可推进全租户申请」，QA-0480 交付的分派入口与既有状态推进共用同一写面资格判定；回源码核对发现实现与已确认语义不一致（#503 交付时补登本条目，其会话未写台账）。
+- **复现**：管理员对 `processor_id` 已是他人（agent/technician）的 `provisioning` 单据调用 `PUT /api/v1/service-requests/:id/status` 或 `POST /api/v1/service-requests/:id/assign` → HTTP 403（业务码 2003），状态仍为 provisioning，管理员无法接管、改派或推进交付。修复前 SQLite `TestStatusRowScope/admin_overrides_request_owned_by_another` 403/2003、`TestAssignProcessor` 步骤 10 返回 403 而期望 200。
+- **根因**：`canOperateServiceRequest` 把「已归属他人不得抢单」守卫无例外施加于所有角色。该守卫本意是防普通服务台/技术人员互相抢单导致履约责任无主（QA-0472 边界），却连带把与读面 `DataScopeAll` 同口径的管理角色也挡住，形成「读面看得见、写面推不动」的不对称——与 QA-0476「读面无入口」互为镜像（那次是读面窄于写面，这次是写面窄于已确认语义）。
+- **修复**：`canOperateServiceRequest` 在 `isServiceRequestOperator` 之后增加 `isServiceRequestAdmin(actorRole)` 例外——管理角色（admin/super_admin）可操作全租户已分派单据；普通服务台/技术人员的抢单守卫、manager/end_user 403、跨租户 404、版本 CAS 唯一责任人约束均不变。同步 `UpdateStatus` / `Assign` / `canOperateServiceRequest` 三处注释与已确认语义一致。零 schema / 迁移 / 路由 / 权限码 / DTO / 前端变更。
+- **验收证据**：修复前 SQLite 两例精确变红（403/2003 与 403 vs 200）；修复后 SQLite PASS；真实 PostgreSQL 17 隔离库 `TestPostgresStatusRowScope` + `TestPostgresAssignProcessor` 2/2 PASS、0 SKIP；反向中和（仅摘除 4 行 admin 例外）→ 仅两新例变红、既有 19 例全绿，`cp`+`cmp` 逐字恢复；整包 `handlers/service_request` + `internal/layering` PASS，`go build` / `go vet` / pinned gofumpt / docs-gate --strict 10/10 / static-gates 8/8 通过。
+- **文档同步**：#503 交付时 `docs/api-reference.md` 分派节（QA-0480）被活跃会话认领，未越界写入；本条目所在 PR 顺带把该节「仅尚未归属或当前经办人本人可分派」补正为与实现一致的管理角色例外口径。
