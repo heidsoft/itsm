@@ -1,18 +1,18 @@
 #!/usr/bin/env python3
-"""服务目录与服务请求「VPN 权限申请」黄金路径验收脚本。
+"""服务目录与服务请求黄金路径验收脚本（--scenario vpn / vm）。
 
 仅使用 Python 标准库，按真实产品 API 契约逐步执行并产出 PASS/FAIL/BLOCKED/NOT_RUN 报告：
   S00 管理员登录、角色表、创建员工/审批人/服务台/执行人四类账号
-  S01 管理员创建禁用草稿服务目录（VPN 权限申请）
+  S01 管理员创建禁用草稿服务目录（按场景）
   S02 管理员配置并回读 formSchema
   S03 管理员配置 1 级 service_request 审批链（显式审批人）
   S04 管理员发布服务目录
   S05 普通员工检索并查看服务
   S06 普通员工提交申请（含负向、幂等、伪造身份、BPMN 实例/任务、审批人待办富化）
   S07 审批人审批（含越权、空意见拒绝负向、BPMN 推进）
-  S08 服务台受理（记录 DataScope 发现缺口）
-  S09 分派执行人员（产品缺口，BLOCKED）
-  S10 完成服务请求（含越权反向、BPMN 完成）
+  S08 服务台从待受理队列发现并受理（scope=queue）
+  S09 分派执行人员（越权校验 + 服务请求级分派 + 执行人可见性）
+  S10 执行人提交交付证据完成服务请求（含越权反向、BPMN 完成）
   S11 员工查看结果与历史（含目录/申请人富化与 SLA）
   S12 跨租户与身份欺骗反向断言（可选 --with-cross-tenant，需 super_admin）
   S13 PostgreSQL 最终一致性核对（可选 --dsn / ITSM_ACCEPTANCE_DSN + psql）
@@ -52,6 +52,66 @@ PAGE_KEYS = ["items", "total", "page", "pageSize", "totalPages"]
 SENSITIVE_KEYS = {
     "password", "token", "accesstoken", "refreshtoken", "csrftoken", "secret",
     "authorization", "cookie", "dsn", "database_dsn",
+}
+
+SCENARIOS = {
+    "vpn": {
+        "label": "VPN 权限申请",
+        "search_keyword": "VPN",
+        "catalog_name": "VPN 权限申请验收",
+        "catalog_category": "网络与访问",
+        "catalog_description": "远程办公 VPN 权限申请与开通（黄金路径验收）",
+        "form_schema": {
+            "version": 1,
+            "fields": [
+                {"key": "vpnAccount", "label": "VPN 账号", "type": "text", "required": True, "placeholder": "例如 zhangsan"},
+                {"key": "accessScope", "label": "访问网段", "type": "select", "required": True,
+                 "options": ["研发网", "测试网", "生产只读"]},
+                {"key": "durationDays", "label": "申请时长（天）", "type": "number", "required": True, "min": 1, "max": 90},
+                {"key": "reasonDetail", "label": "访问用途说明", "type": "textarea", "required": True, "maxLength": 500},
+            ],
+        },
+        "form_data": {
+            "vpnAccount": "vpn_{run_id}",
+            "accessScope": "研发网",
+            "durationDays": 30,
+            "reasonDetail": "远程研发访问内网代码仓库",
+        },
+        "negative_form_data": {"vpnAccount": "emp_neg", "accessScope": "研发网", "durationDays": 30, "reasonDetail": "负向"},
+        "title": "VPN 权限申请 - 研发网访问-{run_id}",
+        "negative_title": "VPN 权限申请缺少合规确认-{run_id}",
+        "delivery_comment": "VPN 权限已开通并交付（执行人提交交付证据）",
+    },
+    "vm": {
+        "label": "虚拟机申请",
+        "search_keyword": "虚拟机",
+        "catalog_name": "虚拟机申请验收",
+        "catalog_category": "计算资源",
+        "catalog_description": "研发测试虚拟机申请与交付（黄金路径验收）",
+        "form_schema": {
+            "version": 1,
+            "fields": [
+                {"key": "vmName", "label": "虚拟机名称", "type": "text", "required": True, "placeholder": "例如 dev-vm-01"},
+                {"key": "cpuCores", "label": "CPU 核数", "type": "number", "required": True, "min": 1, "max": 64},
+                {"key": "osImage", "label": "操作系统镜像", "type": "select", "required": True,
+                 "options": ["Ubuntu 22.04", "Rocky Linux 9", "Debian 12"]},
+                {"key": "envType", "label": "部署环境", "type": "select", "required": True,
+                 "options": ["开发", "测试", "预发"]},
+                {"key": "remark", "label": "用途备注", "type": "textarea", "required": True, "maxLength": 500},
+            ],
+        },
+        "form_data": {
+            "vmName": "vm_{run_id}",
+            "cpuCores": 4,
+            "osImage": "Ubuntu 22.04",
+            "envType": "测试",
+            "remark": "集成测试环境部署",
+        },
+        "negative_form_data": {"vmName": "vm_neg", "cpuCores": 4, "osImage": "Ubuntu 22.04", "envType": "测试", "remark": "负向"},
+        "title": "虚拟机申请 - 测试环境-{run_id}",
+        "negative_title": "虚拟机申请缺少合规确认-{run_id}",
+        "delivery_comment": "测试虚拟机已创建并交付（执行人提交交付证据）",
+    },
 }
 
 CURRENT_STEP = None
@@ -612,8 +672,10 @@ class State:
         self.accounts = []
         self.user_password = "Vpn!Acc%s9x" % self.run_id[-6:]
         self.role_ids = {}
-        self.catalog_name = "VPN 权限申请验收-%s" % self.run_id
-        self.catalog_category = "网络与访问"
+        self.scenario = getattr(args, "scenario", "vpn")
+        self.cfg = SCENARIOS[self.scenario]
+        self.catalog_name = "%s-%s" % (self.cfg["catalog_name"], self.run_id)
+        self.catalog_category = self.cfg["catalog_category"]
         self.catalog_id = 0
         self.chain_id = 0
         self.sr_id = 0
@@ -773,7 +835,7 @@ def step_s00(state):
 
 
 def step_s01(state):
-    step = begin_step("S01", "管理员创建禁用草稿服务目录（VPN 权限申请）", state, account_display(state.admin))
+    step = begin_step("S01", "管理员创建禁用草稿服务目录（%s）" % state.cfg["label"], state, account_display(state.admin))
     if not state.ready:
         step.skip_not_run("S00 账号准备未完成")
         return step
@@ -782,7 +844,7 @@ def step_s01(state):
     body = {
         "name": state.catalog_name,
         "category": state.catalog_category,
-        "description": "远程办公 VPN 权限申请与开通（黄金路径验收）",
+        "description": state.cfg["catalog_description"],
         "serviceType": "custom",
         "deliveryTime": "1",
         "unit": "次",
@@ -860,16 +922,7 @@ def step_s02(state):
         step.skip_not_run("S01 服务目录未创建")
         return step
     admin = state.admin
-    schema = {
-        "version": 1,
-        "fields": [
-            {"key": "vpnAccount", "label": "VPN 账号", "type": "text", "required": True, "placeholder": "例如 zhangsan"},
-            {"key": "accessScope", "label": "访问网段", "type": "select", "required": True,
-             "options": ["研发网", "测试网", "生产只读"]},
-            {"key": "durationDays", "label": "申请时长（天）", "type": "number", "required": True, "min": 1, "max": 90},
-            {"key": "reasonDetail", "label": "访问用途说明", "type": "textarea", "required": True, "maxLength": 500},
-        ],
-    }
+    schema = state.cfg["form_schema"]
     status, payload, _ = admin.call(
         "PUT", API + "/service-catalogs/%d" % state.catalog_id,
         {"formSchema": schema}, csrf=True, note="更新服务目录 formSchema",
@@ -897,19 +950,18 @@ def step_s02(state):
         step, "form_schema 落库",
         db_after,
         lambda rows: (
-            "form_schema.version == 1 且 fields 数量 == 4",
+            "form_schema.version == 1 且 fields 数量 == %d" % len(state.cfg["form_schema"]["fields"]),
             {"version": (rows[0].get("form_schema") or {}).get("version") if rows else None,
              "fields": len((rows[0].get("form_schema") or {}).get("fields") or []) if rows else None},
             bool(rows) and isinstance(rows[0].get("form_schema"), dict)
             and (rows[0].get("form_schema") or {}).get("version") == 1
-            and len((rows[0].get("form_schema") or {}).get("fields") or []) == 4,
+            and len((rows[0].get("form_schema") or {}).get("fields") or []) == len(state.cfg["form_schema"]["fields"]),
         ),
     )
-    step.set_business("草稿目录无 formSchema", "草稿目录已持久化申请表单定义（4 字段）")
+    step.set_business("草稿目录无 formSchema", "草稿目录已持久化申请表单定义（%d 字段）" % len(state.cfg["form_schema"]["fields"]))
     step.set_workflow("未创建流程实例", "未创建流程实例")
-    step.frontend_expectation = "员工申请页应展示 formSchema 定义的字段；当前前端申请表单为固定字段，不消费 formSchema（缺口）。"
-    step.add_gap("服务目录管理前端（service-catalog 页面）表单仅暴露 name/category/description/deliveryDays/status，无 formSchema 编辑入口；formSchema 目前需通过 API 配置。")
-    step.add_gap("服务请求申请页使用固定字段（title/reason/complianceAck/expireAt 等），未按 formSchema 动态渲染 vpnAccount/accessScope/durationDays/reasonDetail；本次通过 formData 原样提交并展示，未擅自扩展表单渲染。")
+    step.frontend_expectation = "管理员服务目录配置页可编辑 formSchema；员工申请页按 schema 渲染文本/数字/选项/日期/多行文本及必填校验。"
+    step.add_note("P1-A 已由 #502 闭合：管理员页可可视化配置 version=1 formSchema，员工申请页按 schema 渲染，后端执行一致校验。")
     step.add_note("本步仅验证 formSchema 的 API 读写与持久化契约，不修改前端产品代码。")
     return step
 
@@ -997,7 +1049,7 @@ def step_s04(state):
     step.assert_http("PUT 发布服务目录", status, payload)
     step.assert_eq("发布响应 status=enabled", "enabled", data.get("status"))
     step.assert_eq("发布响应 isActive=true", True, data.get("isActive"))
-    step.assert_eq("发布后 formSchema 保留", 4, len(((data.get("formSchema") or {}).get("fields")) or []))
+    step.assert_eq("发布后 formSchema 保留", len(state.cfg["form_schema"]["fields"]), len(((data.get("formSchema") or {}).get("fields")) or []))
     step.assert_eq("发布后 serviceType 保持 custom", "custom", data.get("serviceType"))
 
     gstatus, gpayload, _ = admin.call("GET", API + "/service-catalogs/%d" % state.catalog_id, note="回读已发布服务目录")
@@ -1007,7 +1059,7 @@ def step_s04(state):
     step.assert_eq("回读 isActive=true", True, gdata.get("isActive"))
     step.assert_eq("回读 requiresApproval=true", True, gdata.get("requiresApproval"))
     step.assert_eq("回读分类", state.catalog_category, gdata.get("category"))
-    step.assert_eq("回读 formSchema 完整", 4, len(((gdata.get("formSchema") or {}).get("fields")) or []))
+    step.assert_eq("回读 formSchema 完整", len(state.cfg["form_schema"]["fields"]), len(((gdata.get("formSchema") or {}).get("fields")) or []))
 
     db_after = state.db.query(sql_catalog_by_id(admin.tenant_id, state.catalog_id)) if state.db.enabled else None
     step.db = {
@@ -1036,7 +1088,7 @@ def step_s05(state):
         return step
     employee = state.employee
     qs = urllib.parse.urlencode({
-        "q": "VPN", "category": state.catalog_category, "page": 1, "pageSize": 20,
+        "q": state.cfg["search_keyword"], "category": state.catalog_category, "page": 1, "pageSize": 20,
     })
     status, payload, _ = employee.call("GET", API + "/service-catalogs/search?" + qs, note="员工搜索服务目录")
     step.assert_http("GET /service-catalogs/search", status, payload)
@@ -1069,11 +1121,10 @@ def step_s05(state):
     step.assert_eq("详情 status", "enabled", ddata.get("status"))
     step.assert_eq("详情 serviceType", "custom", ddata.get("serviceType"))
     step.assert_eq("详情 formSchema.version", 1, (ddata.get("formSchema") or {}).get("version"))
-    step.assert_eq("详情 formSchema.fields 数量", 4, len(((ddata.get("formSchema") or {}).get("fields")) or []))
+    step.assert_eq("详情 formSchema.fields 数量", len(state.cfg["form_schema"]["fields"]), len(((ddata.get("formSchema") or {}).get("fields")) or []))
     step.set_business("已发布目录", "员工可检索并查看服务详情")
     step.set_workflow("无流程实例", "无流程实例")
-    step.frontend_expectation = "员工服务目录页分类 tab 展示服务卡片，点击进入详情/申请页；申请页仅显示固定字段，不渲染 formSchema 的 4 个自定义字段（缺口）。"
-    step.add_gap("员工申请页未按 formSchema 动态渲染字段：表单固定为标题/原因/合规确认/到期时间等；formData 自定义键无 UI 输入控件。")
+    step.frontend_expectation = "员工服务目录页分类 tab 展示服务卡片，点击进入详情/申请页；申请页按 formSchema 渲染 %d 个配置字段。" % len(state.cfg["form_schema"]["fields"])
     return step
 
 
@@ -1107,7 +1158,7 @@ def fetch_pending_approvals(account):
 
 
 def step_s06(state):
-    step = begin_step("S06", "普通员工提交 VPN 权限申请（负向/幂等/伪造身份/BPMN/待办富化）", state, account_display(state.employee))
+    step = begin_step("S06", "普通员工提交%s（负向/幂等/伪造身份/BPMN/待办富化）" % state.cfg["label"], state, account_display(state.employee))
     if not state.ready or state.catalog_id <= 0:
         step.skip_not_run("S05 服务目录未就绪")
         return step
@@ -1117,12 +1168,12 @@ def step_s06(state):
     desk = state.desk
     tenant_id = admin.tenant_id
     expire_iso = (datetime.now(timezone.utc) + timedelta(days=30)).strftime("%Y-%m-%dT%H:%M:%SZ")
-    neg_title = "VPN 权限申请缺少合规确认-%s" % state.run_id
+    neg_title = state.cfg["negative_title"].format(run_id=state.run_id)
     neg_body = {
         "catalogId": state.catalog_id,
         "title": neg_title,
         "reason": "缺少 complianceAck 的负向用例",
-        "formData": {"vpnAccount": "emp_neg", "accessScope": "研发网", "durationDays": 30, "reasonDetail": "负向"},
+        "formData": state.cfg["negative_form_data"],
         "costCenter": "IT-ACCEPTANCE",
         "dataClassification": "internal",
         "needsPublicIp": False,
@@ -1143,18 +1194,13 @@ def step_s06(state):
     residual = [it for it in list_items(mpayload) if isinstance(it, dict) and it.get("title") == neg_title]
     step.assert_eq("负向提交未落库", [], residual)
 
-    title = "VPN 权限申请 - 研发网访问-%s" % state.run_id
+    title = state.cfg["title"].format(run_id=state.run_id)
     state.request_key = str(uuid.uuid4())
     main_body = {
         "catalogId": state.catalog_id,
         "title": title,
         "reason": "远程研发需要访问内网代码仓库与测试环境",
-        "formData": {
-            "vpnAccount": "vpn_%s" % state.run_id,
-            "accessScope": "研发网",
-            "durationDays": 30,
-            "reasonDetail": "远程研发访问内网代码仓库",
-        },
+        "formData": {k: (v.format(run_id=state.run_id) if isinstance(v, str) else v) for k, v in state.cfg["form_data"].items()},
         "costCenter": "IT-ACCEPTANCE",
         "dataClassification": "internal",
         "needsPublicIp": False,
@@ -1168,7 +1214,7 @@ def step_s06(state):
     db_before = state.db.query(sql_request_by_title(tenant_id, title)) if state.db.enabled else None
     status, payload, _ = employee.call(
         "POST", API + "/service-requests", main_body, headers={"X-Tenant-ID": "999999"},
-        csrf=True, note="员工提交 VPN 权限申请（附伪造 requesterId/tenantId 与 X-Tenant-ID）",
+        csrf=True, note="员工提交%s（附伪造 requesterId/tenantId 与 X-Tenant-ID）" % state.cfg["label"],
     )
     step.assert_http("POST /service-requests", status, payload)
     data = data_of(payload) if isinstance(data_of(payload), dict) else {}
@@ -1221,12 +1267,13 @@ def step_s06(state):
     step.assert_true("详情 manualDeliveryTarget 不向员工下发", "缺省/空", gdata.get("manualDeliveryTarget"), not gdata.get("manualDeliveryTarget"))
     step.assert_true(
         "详情包含申请表单数据",
-        {"vpnAccount": "vpn_%s" % state.run_id, "accessScope": "研发网", "durationDays": 30},
+        {k: (v.format(run_id=state.run_id) if isinstance(v, str) else v) for k, v in state.cfg["form_data"].items()},
         gdata.get("formData"),
         isinstance(gdata.get("formData"), dict)
-        and gdata["formData"].get("vpnAccount") == "vpn_%s" % state.run_id
-        and gdata["formData"].get("accessScope") == "研发网"
-        and int(gdata["formData"].get("durationDays") or 0) == 30,
+        and all(
+            str(gdata["formData"].get(k)) == str(v.format(run_id=state.run_id) if isinstance(v, str) else v)
+            for k, v in state.cfg["form_data"].items()
+        ),
     )
 
     business_key = "service_request:%d" % sr_id
@@ -1403,8 +1450,8 @@ def step_s06(state):
         )
     step.set_business("目录已发布，员工无该申请", "服务请求 submitted，currentLevel=1/totalLevels=1，审批待办已生成")
     step.set_workflow("无流程实例", "service_request_flow 实例 running，停在 Activity_Approval_L1（approval userTask pending）")
-    step.frontend_expectation = "员工『我的请求』出现新申请并显示服务名称/分类/申请人/待审批状态；审批人『待我审批』出现该请求及申请人姓名；服务台列表不显示未分配请求（缺口）。"
-    step.add_gap("服务台/执行人未成为 processor 前无法通过列表发现未分配服务请求，且 GET 详情返回 404；产品无服务台待办队列页。")
+    step.frontend_expectation = "员工『我的请求』出现新申请并显示服务名称/分类/申请人/待审批状态；审批人『待我审批』出现该请求及申请人姓名；服务台『待受理队列』出现该请求并可受理。"
+    step.add_note("P0-A 队列与详情可见性已由 #482/#497 补齐：服务台经『待受理队列』（scope=queue）发现未分配请求，受理后成为 processor 可看详情；受理前 GET 详情仍为 404 属预期防枚举口径。")
     step.add_note("请求体中的 requesterId/tenantId 与请求头 X-Tenant-ID 均为伪造值，响应证明后端只认认证上下文。")
     step.add_note("服务请求创建必须先带合规确认 complianceAck=true 与未来 expireAt；负向用例同样携带合法 expireAt 以命中合规确认分支。")
     return step
@@ -1418,6 +1465,7 @@ def step_s07(state):
     admin = state.admin
     approver = state.approver
     desk = state.desk
+    executor = state.executor
     employee = state.employee
     sr_id = state.sr_id
     tenant_id = admin.tenant_id
@@ -1604,7 +1652,7 @@ def step_s07(state):
 
 
 def step_s08(state):
-    step = begin_step("S08", "服务台受理：发现缺口记录 + 受理进入 provisioning", state, account_display(state.desk))
+    step = begin_step("S08", "服务台受理：待受理队列发现 + 受理进入 provisioning", state, account_display(state.desk))
     if not state.ready or state.sr_id <= 0:
         step.skip_not_run("S07 审批未完成")
         return step
@@ -1627,6 +1675,23 @@ def step_s08(state):
         desk_ids,
         find_by_id(ldata.get("items"), sr_id) is None,
     )
+
+    qstatus, qpayload, _ = desk.call(
+        "GET", API + "/service-requests?scope=queue&page=1&pageSize=20",
+        note="服务台从待受理队列发现未分配请求（无需预知 ID）",
+    )
+    step.assert_http("服务台 GET /service-requests?scope=queue", qstatus, qpayload)
+    qdata = page_data(qpayload)
+    step.assert_eq("待受理队列分页五键完整", sorted(PAGE_KEYS), sorted(qdata.keys()))
+    qitem = find_by_id(list_items(qpayload), sr_id)
+    step.assert_true(
+        "服务台从待受理队列发现该请求（不依赖已知编号）",
+        "scope=queue 包含 id=%d" % sr_id,
+        [it.get("id") for it in list_items(qpayload) if isinstance(it, dict)],
+        qitem is not None,
+    )
+    if qitem:
+        step.assert_true("待受理队列未分配该请求前 processorId 为空", "processorId is None", qitem.get("processorId"), qitem.get("processorId") is None)
 
     astatus, apayload, _ = admin.call(
         "GET", API + "/service-requests?status=security_approved&page=1&pageSize=20",
@@ -1698,154 +1763,123 @@ def step_s08(state):
     )
     step.set_business("security_approved，无处理人", "provisioning，processor=服务台 agent")
     step.set_workflow("Activity_Execute work userTask pending", "Activity_Execute work userTask pending")
-    step.frontend_expectation = "服务请求详情页出现人工履约面板与『确认已交付』按钮（manualDeliveryTarget=delivered）；但服务台无法在列表发现未分配请求、受理前详情 404，且页面无服务台受理/队列入口（缺口）。"
-    step.add_gap("服务台/一线（agent）DataScope 为 OwnedOrAssigned：未分配服务请求不在列表可见范围且 GET 详情 404，只能凭 ID 调用 PUT /status 受理成为 processor；前端也无服务台工作队列/受理页（服务请求页仅有我的请求/待我审批）。")
+    step.frontend_expectation = "服务台『待受理队列』展示未分配请求并可将受理；受理后『履约队列』出现该请求，详情页展示人工履约面板与『确认已交付』入口及『分派』入口。"
+    step.add_note("默认列表保持 OwnedOrAssigned，与统计卡片口径一致；服务台通过显式 scope=queue 的『待受理队列』发现未受理单据，不放宽 DataScopeAll。")
     step.add_gap("服务请求状态更新 PUT /service-requests/{id}/status 不校验行级可见性，只校验 operator 角色与状态机；任何 admin/super_admin/agent/technician 可凭 ID 受理/交付未分配请求（本脚本 S08 路径依赖此行为），需产品确认该越权风险是否接受。")
     step.add_note("UpdateStatus 成功响应为 h.toDTO(fullReq, approvals)，不含 catalog/requester/manualDeliveryTarget；人工履约目标需后续 GET 详情取得。")
     return step
 
 
 def step_s09(state):
-    step = begin_step("S09", "分派执行人员（服务请求领域无分派能力 → BLOCKED）", state, account_display(state.desk))
+    step = begin_step("S09", "分派执行人员：越权校验 + 服务请求级分派 + 执行人可见性", state, account_display(state.desk))
     if not state.ready or state.sr_id <= 0:
         step.skip_not_run("S08 服务台受理未完成")
         return step
     admin = state.admin
     desk = state.desk
     executor = state.executor
+    employee = state.employee
     sr_id = state.sr_id
     tenant_id = admin.tenant_id
 
-    work_task = state.work_task
-    if work_task is None:
-        inst_obs = fetch_instances(admin, "service_request:%d" % sr_id)
-        record_poll(inst_obs, "补查 BPMN 实例以定位履约任务")
-        inst = None
-        for it in inst_obs["items"]:
-            if isinstance(it, dict) and it.get("businessKey") == "service_request:%d" % sr_id:
-                inst = it
-                break
-        if inst is not None:
-            tasks_obs = fetch_instance_tasks(admin, inst.get("instanceId") or inst.get("id"))
-            record_poll(tasks_obs, "补查 BPMN 履约任务")
-            for t in tasks_obs["items"]:
-                if isinstance(t, dict) and t.get("taskDefinitionKey") == "Activity_Execute":
-                    work_task = t
-                    break
-            state.work_task = work_task
-    step.assert_true("已定位履约 work userTask（供 BPMN 分配探针）", "taskId 非空", work_task.get("taskId") if isinstance(work_task, dict) else None, bool(isinstance(work_task, dict) and work_task.get("taskId")))
+    # 负向 1：无 provision 权限的申请人不得分派
+    estatus, epayload, _ = employee.call(
+        "POST", API + "/service-requests/%d/assign" % sr_id,
+        {"assigneeId": executor.user_id}, csrf=True,
+        note="反向：申请人尝试分派履约责任人",
+    )
+    step.assert_eq("申请人分派返回 403", 403, estatus)
 
-    db_before = None
-    if state.db.enabled:
-        db_before = {
-            "request": state.db.query(sql_request_by_id(tenant_id, sr_id)),
-            "tasks": state.db.query(sql_tasks(tenant_id, sr_id)),
-        }
+    # 负向 2：分派目标不是具备履约资格的用户（end_user）必须被拒绝
+    bstatus, bpayload, _ = desk.call(
+        "POST", API + "/service-requests/%d/assign" % sr_id,
+        {"assigneeId": employee.user_id}, csrf=True,
+        note="反向：分派给不具备履约资格的普通员工",
+    )
+    step.assert_eq("分派给 end_user 返回 400", 400, bstatus)
 
-    probe_status = None
-    probe_payload = None
-    if isinstance(work_task, dict) and work_task.get("taskId"):
-        task_id = str(work_task["taskId"])
-        probe_status, probe_payload, _ = desk.call(
-            "PUT", API + "/bpmn/tasks/%s/assign" % urllib.parse.quote(task_id, safe=""),
-            {"assignee": str(executor.user_id)}, csrf=True,
-            note="探测：服务台通过 BPMN 任务 API 将履约任务分配给执行人（非服务请求级分派）",
-        )
-        step.assert_true(
-            "BPMN 任务分配探针未触发服务端错误",
-            "HTTP < 500",
-            {"http": probe_status, "code": probe_payload.get("code") if isinstance(probe_payload, dict) else None},
-            probe_status is not None and probe_status < 500,
-        )
-        if probe_status == 200:
-            step.assert_eq("BPMN 任务分配返回业务 code=0", 0, probe_payload.get("code") if isinstance(probe_payload, dict) else None)
-        else:
-            step.add_note("BPMN 任务分配探针返回 HTTP %s（未假定必然 200/403）" % probe_status)
-        if probe_status == 200:
-            inst_obs = fetch_instances(admin, "service_request:%d" % sr_id)
-            inst = None
-            for it in inst_obs["items"]:
-                if isinstance(it, dict) and it.get("businessKey") == "service_request:%d" % sr_id:
-                    inst = it
-                    break
-            if inst is not None:
-                tasks_obs = fetch_instance_tasks(admin, inst.get("instanceId") or inst.get("id"))
-                record_poll(tasks_obs, "核对 BPMN 任务 assignee 是否变更")
-                assigned = None
-                for t in tasks_obs["items"]:
-                    if isinstance(t, dict) and str(t.get("taskId") or "") == task_id:
-                        assigned = t
-                        break
-                step.assert_eq(
-                    "BPMN 任务 assignee 变为执行人 ID（仅流程任务层）",
-                    str(executor.user_id),
-                    str(assigned.get("assignee")) if isinstance(assigned, dict) else None,
-                )
-        step.primary["bpmnAssignProbe"] = {
-            "taskId": task_id,
-            "http": probe_status,
-            "code": probe_payload.get("code") if isinstance(probe_payload, dict) else None,
-        }
-    else:
-        step.add_note("缺少履约 workTask taskId，未执行 BPMN 分配探针。")
+    db_before = state.db.query(sql_request_by_id(tenant_id, sr_id)) if state.db.enabled else None
 
-    sstatus, spayload, _ = admin.call("GET", API + "/service-requests/%d" % sr_id, note="核对服务请求 processor 是否被分派改变")
-    step.assert_http("GET /service-requests/{id}（分派探针后）", sstatus, spayload)
-    sdata = data_of(spayload) if isinstance(data_of(spayload), dict) else {}
-    step.assert_eq("服务请求 processorId 仍为服务台账号（BPMN 分配不改变 SR）", desk.user_id, sdata.get("processorId"))
+    # 正向：服务台把已受理请求的履约责任分派给执行人
+    astatus, apayload, _ = desk.call(
+        "POST", API + "/service-requests/%d/assign" % sr_id,
+        {"assigneeId": executor.user_id, "reason": "转交执行人完成服务开通"}, csrf=True,
+        note="服务台分派执行人（SR 级 assign）",
+    )
+    step.assert_http("POST /service-requests/{id}/assign", astatus, apayload)
+    adata = data_of(apayload) if isinstance(data_of(apayload), dict) else {}
+    step.assert_eq("分派响应状态仍 provisioning", "provisioning", adata.get("status"))
+    step.assert_eq("分派响应 processorId=执行人", executor.user_id, adata.get("processorId"))
 
-    estatus, epayload, _ = executor.call("GET", API + "/service-requests/%d" % sr_id, note="执行人尝试查看被分派的服务请求")
-    step.assert_eq("执行人 GET 服务请求详情返回 404（可见性缺口证据）", 404, estatus)
+    # 执行人可见性：成为责任人后可以查看详情
+    dstatus, dpayload, _ = executor.call(
+        "GET", API + "/service-requests/%d" % sr_id,
+        note="执行人查看已分派的服务请求详情",
+    )
+    step.assert_http("执行人 GET /service-requests/{id}", dstatus, dpayload)
+    ddata = data_of(dpayload) if isinstance(data_of(dpayload), dict) else {}
+    step.assert_eq("执行人详情 processorId=执行人", executor.user_id, ddata.get("processorId"))
 
-    db_after = None
-    if state.db.enabled:
-        db_after = {
-            "request": state.db.query(sql_request_by_id(tenant_id, sr_id)),
-            "tasks": state.db.query(sql_tasks(tenant_id, sr_id)),
-        }
+    # 负向 3：转派后原受理人不再具备操作资格（admin 例外仅管理角色）
+    tstatus, tpayload, _ = desk.call(
+        "POST", API + "/service-requests/%d/assign" % sr_id,
+        {"assigneeId": desk.user_id}, csrf=True,
+        note="反向：已转派的服务台尝试抢回",
+    )
+    step.assert_eq("原受理人转派后再次分派返回 403", 403, tstatus)
+
+    # 管理员按已确认规则可管理全租户已分派请求（复核幂等分派）
+    mstatus, mpayload, _ = admin.call(
+        "POST", API + "/service-requests/%d/assign" % sr_id,
+        {"assigneeId": executor.user_id}, csrf=True,
+        note="管理员复核分派（幂等同目标）",
+    )
+    step.assert_http("管理员 POST /service-requests/{id}/assign（幂等）", mstatus, mpayload)
+    mdata = data_of(mpayload) if isinstance(data_of(mpayload), dict) else {}
+    step.assert_eq("幂等复核后 processorId 仍为执行人", executor.user_id, mdata.get("processorId"))
+
+    db_after = state.db.query(sql_request_by_id(tenant_id, sr_id)) if state.db.enabled else None
     step.db = {
         "available": state.db.enabled, "before": db_before, "after": db_after,
-        "note": state.db.note if not state.db.enabled else "分派探针前后查询 service_requests.processor_id 与 process_tasks.assignee",
+        "note": state.db.note if not state.db.enabled else "分派前后查询 service_requests.processor_id/status",
     }
     if state.db.enabled:
         db_check(
-            step, "服务请求 processor_id 未被 BPMN 分配改变",
-            (db_after or {}).get("request"),
+            step, "分派落库 processor_id=执行人 且状态仍 provisioning",
+            db_after,
             lambda rows: (
-                {"processor_id": desk.user_id},
-                {"processor_id": rows[0].get("processor_id") if rows else None},
-                bool(rows) and int(rows[0].get("processor_id") or 0) == desk.user_id,
+                {"status": "provisioning", "processor_id": executor.user_id},
+                {"status": rows[0].get("status") if rows else None, "processor_id": rows[0].get("processor_id") if rows else None},
+                bool(rows) and rows[0].get("status") == "provisioning"
+                and int(rows[0].get("processor_id") or 0) == executor.user_id,
             ),
         )
     step.set_business(
         "provisioning，processor=desk(agent)",
-        "未达成业务分派：SR.processor_id 仍为 desk(agent)；仅流程任务层 assignee 可能变为执行人（HTTP 探针 %s）" % probe_status,
+        "provisioning，processor=executor(technician)，执行人可见",
     )
     step.set_workflow(
         "Activity_Execute work userTask pending",
-        "Activity_Execute work userTask pending；assignee 变化仅存在于 process_tasks（探针 HTTP %s）" % probe_status,
+        "Activity_Execute work userTask pending（业务逻辑分派不改变流程实例）",
     )
-    step.frontend_expectation = "服务请求详情/服务台队列无『分派执行人员』控件（缺口）；执行人登录服务请求页看不到该请求，无法在业务层接手处理。"
-    step.add_gap("服务请求领域无 SR 级 assignee/分派 API 与 DTO 字段；PUT /service-requests/{id} 也不支持分派；只有 PUT /service-requests/{id}/status 将 processor_id 设为当前受理操作人。")
-    step.add_gap("BPMN PUT /bpmn/tasks/{taskId}/assign 只改 process_tasks.assignee，不更新 service_requests.processor_id；task:update 为全角色基线权限且未分配任务跳过对象级授权，不能等同于服务请求业务分派。")
-    step.add_gap("technician 非 requester/processor/approver 时 GET /service-requests/{id} 返回 404，执行人无法查看将被执行的请求；前端无分派入口。")
-    step.blocked = True
-    step.blocked_reason = "产品缺少服务请求级分派能力（无 assignee/分派 API、无 SR.processor 变更语义、执行人无权查看请求），『分派执行人员』业务步骤无法达成。"
-    step.assert_blocked(
-        "业务目标：分派执行人员",
-        "服务请求 processor_id=executor.id 且执行人可查看/处理请求",
-        "当前产品无 SR 级分派 API/字段与执行人可见性；BPMN 任务分配不改变 SR.processor_id",
-    )
+    step.frontend_expectation = "服务台在『履约队列』对已受理请求点击『分派』，从同租户具备履约资格的执行人中选择目标；执行人登录后『履约队列』出现该请求并可查看/交付。"
+    step.add_note("后端 POST /api/v1/service-requests/{id}/assign 由 #497 提供；本轮前端补齐分派弹窗与 API client，使该能力在真实页面可用。")
+    step.primary["assignment"] = {
+        "targetUserId": executor.user_id,
+        "targetRole": executor.role,
+        "http": astatus,
+    }
     return step
 
 
 def step_s10(state):
-    step = begin_step("S10", "完成服务请求：越权反向 → 服务台人工交付并推进流程至 completed", state, account_display(state.desk))
+    step = begin_step("S10", "完成服务请求：越权反向 → 执行人提交交付证据并推进流程至 completed", state, account_display(state.executor))
     if not state.ready or state.sr_id <= 0:
         step.skip_not_run("S09 前置状态未就绪")
         return step
     admin = state.admin
     desk = state.desk
+    executor = state.executor
     employee = state.employee
     sr_id = state.sr_id
     tenant_id = admin.tenant_id
@@ -1861,17 +1895,17 @@ def step_s10(state):
     step.assert_eq("越权交付后状态仍 provisioning", "provisioning", vdata.get("status"))
 
     db_before = state.db.query(sql_request_by_id(tenant_id, sr_id)) if state.db.enabled else None
-    status, payload, _ = desk.call(
+    status, payload, _ = executor.call(
         "PUT", API + "/service-requests/%d/status" % sr_id,
-        {"status": "delivered", "comment": "VPN 权限已开通并交付"}, csrf=True,
-        note="服务台完成人工交付（provisioning → delivered）",
+        {"status": "delivered", "comment": state.cfg["delivery_comment"]}, csrf=True,
+        note="执行人完成人工交付（provisioning → delivered）",
     )
     step.assert_http("PUT /service-requests/{id}/status（delivered）", status, payload)
     data = data_of(payload) if isinstance(data_of(payload), dict) else {}
     approvals = data.get("approvals") if isinstance(data.get("approvals"), list) else []
     step.assert_eq("交付响应状态 delivered", "delivered", data.get("status"))
     step.assert_true("交付响应 completedAt 已写入", "非空时间", data.get("completedAt"), bool(data.get("completedAt")))
-    step.assert_eq("交付后 processorId 仍为服务台", desk.user_id, data.get("processorId"))
+    step.assert_eq("交付后 processorId 仍为执行人", executor.user_id, data.get("processorId"))
     step.assert_eq("交付响应 approvals[0].status=approved", "approved", approvals[0].get("status") if approvals and isinstance(approvals[0], dict) else None)
     step.assert_true("交付响应无 catalog/requester/manualDeliveryTarget（UpdateStatus DTO）", "catalog/requester 缺省", {"catalog": data.get("catalog"), "requester": data.get("requester")}, not data.get("catalog") and not data.get("requester"))
 
@@ -1932,11 +1966,11 @@ def step_s10(state):
             step, "请求交付落库 delivered 且 completed_at 写入",
             (db_after or {}).get("request"),
             lambda rows: (
-                {"status": "delivered", "processor_id": desk.user_id, "completed_at": "非空"},
+                {"status": "delivered", "processor_id": executor.user_id, "completed_at": "非空"},
                 {"status": rows[0].get("status") if rows else None, "processor_id": rows[0].get("processor_id") if rows else None,
                  "completed_at": rows[0].get("completed_at") if rows else None},
                 bool(rows) and rows[0].get("status") == "delivered"
-                and int(rows[0].get("processor_id") or 0) == desk.user_id and bool(rows[0].get("completed_at")),
+                and int(rows[0].get("processor_id") or 0) == executor.user_id and bool(rows[0].get("completed_at")),
             ),
         )
         db_check(
@@ -1960,7 +1994,7 @@ def step_s10(state):
         % ("completed" if inst and inst.get("status") == "completed" else "未完成（见备注）"),
     )
     step.frontend_expectation = "服务请求详情状态显示已交付（delivered），完成时间与审批历史可见；人工履约面板按状态隐藏或提示已交付；员工『我的请求』状态更新为已交付。"
-    step.add_note("人工履约链路：服务台 agent 调 PUT /status 将 security_approved→provisioning→delivered；自定义目录无 provisioning_tasks，assertManualDeliveryBacked 放行。因 S09 无分派能力，本步由服务台 fallback 完成交付，而非执行人员。")
+    step.add_note("人工履约链路：服务台 agent 受理（security_approved→provisioning）并经 S09 分派至执行人 technician，执行人提交交付证据调 PUT /status（provisioning→delivered）；自定义目录无 provisioning_tasks，assertManualDeliveryBacked 放行。")
     step.add_gap("交付推进流程 advanceDeliveryWorkflow 失败仅 Warnw 不回滚：若流程实例未在超时内 completed，业务已 delivered 而流程不收敛，需查日志处理。")
     return step
 
@@ -2054,10 +2088,13 @@ def step_s12(state):
     astatus, _, _ = anon.call("GET", API + "/service-requests/%d" % sr_id, note="未认证访问服务请求详情")
     step.assert_eq("未认证 GET 服务请求详情返回 401", 401, astatus)
 
-    estatus, _, _ = executor.call("GET", API + "/service-requests/%d" % sr_id, note="反向：非关联执行人查看详情")
-    step.assert_eq("非关联执行人 GET 服务请求详情返回 404", 404, estatus)
-    e2status, _, _ = executor.call("GET", API + "/service-requests/%d/approvals" % sr_id, note="反向：非关联执行人查看审批历史")
-    step.assert_eq("非关联执行人 GET 审批历史返回 404", 404, e2status)
+    desk = state.desk
+    estatus, _, _ = desk.call("GET", API + "/service-requests/%d" % sr_id, note="反向：已转出服务台查看详情")
+    step.assert_eq("已转出服务台 GET 服务请求详情返回 404", 404, estatus)
+    e2status, _, _ = desk.call("GET", API + "/service-requests/%d/approvals" % sr_id, note="反向：已转出服务台查看审批历史")
+    step.assert_eq("已转出服务台 GET 审批历史返回 404", 404, e2status)
+    xstatus, _, _ = executor.call("GET", API + "/service-requests/%d" % sr_id, note="正向：当前履约执行人查看详情")
+    step.assert_eq("当前履约执行人 GET 服务请求详情返回 200", 200, xstatus)
 
     gstatus, gpayload, _ = employee.call(
         "GET", API + "/service-requests/%d" % sr_id,
@@ -2131,7 +2168,7 @@ def step_s12(state):
                 "GET", API + "/service-catalogs/%d" % state.catalog_id, note="跨租户：租户 B 读取租户 A 目录"
             )
             step.assert_eq("租户 B GET 租户 A 服务目录返回 404", 404, cstatus)
-            sqs = urllib.parse.urlencode({"q": "VPN", "page": 1, "pageSize": 50})
+            sqs = urllib.parse.urlencode({"q": state.cfg["search_keyword"], "page": 1, "pageSize": 50})
             search_status, search_payload, _ = t2admin.call(
                 "GET", API + "/service-catalogs/search?" + sqs, note="跨租户：租户 B 搜索服务目录"
             )
@@ -2156,7 +2193,7 @@ def step_s12(state):
                     "catalogId": state.catalog_id,
                     "title": "跨租户引用租户 A 目录-%s" % state.run_id,
                     "reason": "跨租户引用负向",
-                    "formData": {"vpnAccount": "cross", "accessScope": "研发网", "durationDays": 1},
+                    "formData": state.cfg["negative_form_data"],
                     "costCenter": "IT-ACCEPTANCE",
                     "dataClassification": "internal",
                     "needsPublicIp": False,
@@ -2228,12 +2265,12 @@ def step_s13(state):
         step, "最终目录 enabled 且保留 form_schema",
         db_catalog,
         lambda rows: (
-            {"status": "enabled", "is_active": True, "form_schema.fields": 4},
+            {"status": "enabled", "is_active": True, "form_schema.fields": len(state.cfg["form_schema"]["fields"])},
             {"status": rows[0].get("status") if rows else None,
              "is_active": rows[0].get("is_active") if rows else None,
              "fields": len(((rows[0].get("form_schema") or {}).get("fields")) or []) if rows else None},
             bool(rows) and rows[0].get("status") == "enabled" and rows[0].get("is_active") is True
-            and len(((rows[0].get("form_schema") or {}).get("fields")) or []) == 4,
+            and len(((rows[0].get("form_schema") or {}).get("fields")) or []) == len(state.cfg["form_schema"]["fields"]),
         ),
     )
     db_check(
@@ -2241,14 +2278,14 @@ def step_s13(state):
         db_request,
         lambda rows: (
             {"status": "delivered", "catalog_id": catalog_id, "requester_id": state.employee.user_id,
-             "processor_id": state.desk.user_id, "started_at": "非空", "completed_at": "非空"},
+             "processor_id": state.executor.user_id, "started_at": "非空", "completed_at": "非空"},
             {"status": rows[0].get("status") if rows else None, "catalog_id": rows[0].get("catalog_id") if rows else None,
              "requester_id": rows[0].get("requester_id") if rows else None, "processor_id": rows[0].get("processor_id") if rows else None,
              "started_at": rows[0].get("started_at") if rows else None, "completed_at": rows[0].get("completed_at") if rows else None},
             bool(rows) and rows[0].get("status") == "delivered"
             and int(rows[0].get("catalog_id") or 0) == catalog_id
             and int(rows[0].get("requester_id") or 0) == state.employee.user_id
-            and int(rows[0].get("processor_id") or 0) == state.desk.user_id
+            and int(rows[0].get("processor_id") or 0) == state.executor.user_id
             and bool(rows[0].get("started_at")) and bool(rows[0].get("completed_at")),
         ),
     )
@@ -2363,7 +2400,7 @@ def step_s14(state):
 
 def render_markdown(report):
     lines = []
-    lines.append("# 服务目录与服务请求「VPN 权限申请」黄金路径验收报告")
+    lines.append("# 服务目录与服务请求「%s」黄金路径验收报告" % SCENARIOS[report["meta"].get("scenario", "vpn")]["label"])
     lines.append("")
     lines.append("- 生成时间：%s" % report["meta"]["generatedAt"])
     lines.append("- 后端地址：%s" % report["meta"]["base"])
@@ -2515,7 +2552,8 @@ def load_admin_password(args):
 
 
 def parse_args():
-    parser = argparse.ArgumentParser(description="服务目录与服务请求 VPN 权限申请黄金路径验收脚本（纯标准库）")
+    parser = argparse.ArgumentParser(description="服务目录与服务请求黄金路径验收脚本（纯标准库）")
+    parser.add_argument("--scenario", choices=sorted(SCENARIOS.keys()), default="vpn", help="业务场景：vpn=VPN 权限申请，vm=虚拟机申请")
     parser.add_argument("--base", default="http://127.0.0.1", help="后端 API 基地址，默认 http://127.0.0.1")
     parser.add_argument("--frontend-base", default="http://127.0.0.1:3000", help="前端基地址（仅记录到报告，不启动浏览器）")
     parser.add_argument("--env-file", default=".env.prod", help="读取 ADMIN_PASSWORD 的环境文件，默认 .env.prod")
@@ -2588,6 +2626,7 @@ def main():
     report = {
         "meta": {
             "generatedAt": now_iso(),
+            "scenario": state.scenario,
             "base": BASE_URL,
             "frontendBase": args.frontend_base,
             "tenantId": state.admin.tenant_id,

@@ -15,6 +15,8 @@ const mockGetUserServiceRequests = jest.fn();
 const mockGetPendingApprovals = jest.fn();
 const mockGetServiceRequests = jest.fn();
 const mockUpdateServiceRequestStatus = jest.fn();
+const mockAssignServiceRequest = jest.fn();
+const mockGetUsers = jest.fn();
 
 let mockPermissions: string[] = [];
 let mockUserId = 42;
@@ -40,6 +42,13 @@ jest.mock('@/lib/api/', () => ({
     getPendingApprovals: (...args: unknown[]) => mockGetPendingApprovals(...args),
     getServiceRequests: (...args: unknown[]) => mockGetServiceRequests(...args),
     updateServiceRequestStatus: (...args: unknown[]) => mockUpdateServiceRequestStatus(...args),
+    assignServiceRequest: (...args: unknown[]) => mockAssignServiceRequest(...args),
+  },
+}));
+
+jest.mock('@/lib/api/user-api', () => ({
+  UserApi: {
+    getUsers: (...args: unknown[]) => mockGetUsers(...args),
   },
 }));
 
@@ -75,6 +84,8 @@ beforeEach(() => {
   mockGetPendingApprovals.mockResolvedValue(emptyPage);
   mockGetServiceRequests.mockResolvedValue(emptyPage);
   mockUpdateServiceRequestStatus.mockResolvedValue({});
+  mockAssignServiceRequest.mockResolvedValue({});
+  mockGetUsers.mockResolvedValue({ items: [], total: 0, page: 1, pageSize: 100, totalPages: 0 });
 });
 
 describe('ServiceRequestList 服务台履约队列', () => {
@@ -148,5 +159,75 @@ describe('ServiceRequestList 服务台履约队列', () => {
         status: 'delivered',
       })
     );
+  });
+
+  it('服务台可在履约队列把已受理请求分派给具备履约资格的执行人', async () => {
+    mockPermissions = ['service_request:read', 'service_request:provision'];
+    mockGetServiceRequests.mockResolvedValue({
+      items: [
+        {
+          ...unclaimedRequest,
+          status: 'provisioning',
+          processorId: 42,
+        },
+      ],
+      total: 1,
+      page: 1,
+      pageSize: 10,
+      totalPages: 1,
+    });
+    mockGetUsers.mockResolvedValue({
+      items: [
+        { id: 42, username: 'desk', name: '服务台', role: 'agent', active: true },
+        { id: 5, username: 'executor', name: '执行人', role: 'technician', active: true },
+        { id: 8, username: 'employee', name: '普通员工', role: 'end_user', active: true },
+      ],
+      total: 3,
+      page: 1,
+      pageSize: 100,
+      totalPages: 1,
+    });
+
+    renderList();
+    fireEvent.click(await screen.findByRole('tab', { name: '履约队列' }));
+
+    fireEvent.click(await screen.findByRole('button', { name: '分派服务请求 17' }));
+    expect(await screen.findByText('分派履约责任人')).toBeInTheDocument();
+
+    // 候选名单只含后端认可的履约角色（agent/technician/admin/super_admin），排除 end_user 与当前经办人
+    await waitFor(() => expect(mockGetUsers).toHaveBeenCalled());
+    expect(screen.queryByText('普通员工')).not.toBeInTheDocument();
+
+    const combobox = screen.getByRole('combobox', { name: '执行人' });
+    fireEvent.mouseDown(combobox);
+    const option = await screen.findByText('执行人（executor）', {
+      selector: '.ant-select-item-option-content *, .ant-select-item-option-content',
+    });
+    fireEvent.click(option);
+
+    const confirm = await screen.findByRole('button', { name: '确认分派' });
+    fireEvent.click(confirm);
+
+    await waitFor(() =>
+      expect(mockAssignServiceRequest).toHaveBeenCalledWith(
+        17,
+        expect.objectContaining({ assigneeId: 5 })
+      )
+    );
+  });
+
+  it('无 provision 权限时不显示分派入口', async () => {
+    mockPermissions = ['service_request:read', 'service_request:write'];
+    mockGetUserServiceRequests.mockResolvedValue({
+      items: [{ ...unclaimedRequest, status: 'provisioning', processorId: 99 }],
+      total: 1,
+      page: 1,
+      pageSize: 10,
+      totalPages: 1,
+    });
+
+    renderList();
+    await waitFor(() => expect(mockGetUserServiceRequests).toHaveBeenCalled());
+    expect(screen.queryByRole('button', { name: /分派服务请求/ })).not.toBeInTheDocument();
   });
 });
