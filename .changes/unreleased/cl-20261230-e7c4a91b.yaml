@@ -1,0 +1,10 @@
+kind: Fixed
+body: 服务请求履约详情页补齐分派入口：抽取出共享分派弹窗组件 ServiceRequestAssignModal 供列表页与详情页复用，消除双实现漂移；详情页按 service_request:provision 权限与经办人归属（本人受理或管理角色例外）显示「分派履约责任人」按钮，展示履约状态与当前负责人，分派后同步刷新详情。
+time: 2026-12-30T17:35:00+08:00
+custom:
+    Breaking: "false"
+    Domain: service_catalog
+    ID: cl-20261230-e7c4a91b
+    PR: TBD
+    QA: QA-0486
+    Upgrade: ""
