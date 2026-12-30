@@ -5,6 +5,6 @@ custom:
     Breaking: "false"
     Domain: service_catalog
     ID: cl-20261230-94254324
-    PR: TBD
+    PR: "#512"
     QA: QA-0487
     Upgrade: ""

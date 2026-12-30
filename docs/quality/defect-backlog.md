@@ -3284,7 +3284,7 @@ fix(incident): keep business recovery confirmation retryable)
 
 ## QA-0487 — 服务请求履约责任人与 BPMN「执行服务」任务责任人分叉（P0 业务履约一致性，V19 · 基准 `origin/main@194b8efd2`）
 
-- **状态**：FIXED（本轮 PR 待合并；未部署）。
+- **状态**：FIXED（PR #512；未部署）。
 - **来源**：V15 黄金路径验收证据 `service_request:6`：业务状态 delivered、`processor_id=4`，但 `Activity_Execute.assignee=3`（申请人），流程实例 completed。
 - **根因**：`service_requests.processor_id` 与 BPMN 任务 assignee 是两份独立写入。①引擎 `resolveTaskAssignment` 对声明 `taskPurpose=work` 的节点按 `requester_id/triggered_by` 兜底，`Activity_Execute` 因此被派给申请人；②受理/分派只改 SR 的 `processor_id`（`repository_impl.go`），从不更新已存在的活动履约任务；③BPMN 任务认领（`bpmn_task_service.claimTask`）只校验任务自身 assignee/候选人，不校验也不回写业务履约责任人，可绕过业务归属抢单。
 - **修复**（零 schema / 迁移 / 路由 / 权限码 / API 契约变更）：
