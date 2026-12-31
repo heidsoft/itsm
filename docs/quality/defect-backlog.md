@@ -3300,7 +3300,7 @@ fix(incident): keep business recovery confirmation retryable)
 
 ## QA-0488 — 服务目录无法配置并使用专属审批链，目录级审批策略不进入服务请求审批执行链路（P0 业务能力缺失 / 审批策略治理，V19.1 · 基准 `origin/main@194b8efd2`，交付基准 `origin/main@55859e4f8`）
 
-- **状态**：FIXED（本轮 PR 待合并；未部署）。
+- **状态**：FIXED（已合并 #514，`23f9e3d0d`；主干定向复验 PASS；**未部署**）。
 - **来源**：V19.1 专项「目录级审批策略闭环」——V19.0 R1 调查发现 `service_catalog_items.approval_chain_id` 是孤儿表字段（仅 seeder 写入，无路由消费），真实业务聚合根是 `service_catalogs`，该表无任何审批链绑定载体，服务请求创建时审批计划一律按租户 `service_request` 激活链生成。
 - **复现**：租户建两条有效 `entity_type=service_request` 激活链（审批人不同），两个服务目录分别期望走各自审批链。修复前：①`POST /api/v1/service-catalogs` 与 `PUT /api/v1/service-catalogs/{id}` 无任何审批链入参（`dto.CreateServiceCatalogRequest` / `UpdateServiceCatalogRequest` 无 `approvalChainId`）；②`service_catalogs` 表无 `approval_chain_id` 列（`ent/migrate/schema.go` 的 `ServiceCatalogsColumns` 24 列无该项）；③`handlers/service_request/service.go` 的 `resolveServiceRequestChain` 按实体类型取**唯一**租户激活链，两个目录无法使用不同审批链；④该函数注释自陈「若需按目录项维度绑定审批链，需为 ServiceCatalog 增加 approval_chain_id 字段（schema 变更 + 迁移），列为后续独立重构项」。后果：管理员无法为不同服务目录配置不同审批策略，目录级审批治理能力完全缺失。
 - **根因**：审批链配置模型的**载体选错 + 消费路径单一**。①载体：`service_catalog_items` 有 `approval_chain_id` 字段，但该表是孤儿表（无路由、无 handler、仅 seeder 写），服务请求真正关联的目录实体是 `service_catalogs`，配置无处落库；②消费：`resolveServiceRequestChain` 只按 `entity_type` 取租户级激活链，目录维度在审批策略解析链路上根本没有位置。
@@ -3318,6 +3318,10 @@ fix(incident): keep business recovery confirmation retryable)
   - **CI 守卫接线（否则只是纸面防御）**：`.github/workflows/pg-integration-guard.yml` 注入 `ITSM_V19_CATALOG_APPROVAL_DSN`、建库清单加入 `itsm_init_test_v19_catalog_approval`、执行步骤带零 SKIP 哨兵（DSN 未接上时用例会 Skip，统计 SKIP 行出现即红）、用例名加入「Verify no guard silently skipped」的重跑 `-run` 清单（否则重跑阶段不执行它、统计不到它的 SKIP）、paths 过滤补 `handlers/service_catalog/**`。本地按 CI 同样命令形态验证：**PASS=1、SKIP=0**。
   - **回归**：`handlers/service_catalog`（8.804s）、`handlers/service_request`（45.923s）、`internal/layering`（12.105s）**三包全绿、零失败**。
   - **门禁**：`go build` 三包通过（EXIT=0）；`gofumpt -l` 干净；`docs-gate` **10/10 PASS**；`static-gates` **8/8 PASS**；`gate-at-head` **0 FAIL / 0 WARN**（棘轮五项全等于基线：handlers 71 / shared_services 390 / service 0 / 前端页面 173）；C.9 Changie 门禁 PASS；Swagger 重新生成（`docs/{docs.go,swagger.json,swagger.yaml}` +63 行，仅新增 3 个 approvalChain* 字段）。
+  - **HTTP 契约测试**（真实 `SetupRoutes` 入口，覆盖鉴权 + 权限码 + 路由注册 + camelCase DTO）：新增 `itsm-backend/router/service_catalog_approval_chain_route_test.go`，10 个场景全通过（创建回显 / GET 回显 / 改绑 / 显式 0 清除 / 字段缺席保持原值 / 跨租户 400 / 不存在链 400 / 已停用链 400 / 实体类型不符 400 / 失效绑定如实披露）。**该用例暴露并修复一个真实产品缺陷**：失效绑定原先不回显 `approvalChainName`（管理页无从判断该换成哪条链），修复为所有失效状态也回填 Name（跨租户除外，那会暴露他租链信息）。
+  - **CI 守卫接线**（否则只是纸面防御）：`.github/workflows/pg-integration-guard.yml` 注入 `ITSM_V19_CATALOG_APPROVAL_DSN`、建库清单加入 `itsm_init_test_v19_catalog_approval`、执行步骤带零 SKIP 哨兵、用例名加入「Verify no guard silently skipped」的重跑 `-run` 清单、paths 过滤补 `handlers/service_catalog/**`。本地按 CI 同样命令形态验证：PASS=1、SKIP=0。
+  - **合并后主干定向复验**（`origin/main@23f9e3d0d`，独立干净 worktree）：`handlers/service_catalog`（6.169s）、`handlers/service_request`（13.341s）、`internal/layering`（4.270s）、`router`（13.068s）**四包全绿**；真实 PostgreSQL 隔离库**同库连跑三轮全 PASS**（1.166s / 0.922s / 0.751s）；SQLite 目录策略 12 例 PASS；HTTP 契约用例 PASS。
+  - **PR CI 终态**：#514 合并前 **29 SUCCESS + 2 SKIPPED、零红**（含 Trivy Gate——其红灯由独立 PR #515 修复 `ws` CVE 后消除），`mergeState=CLEAN`，必需 4 项（Lint/Build/Test/Frontend）全 SUCCESS，无自批（review 来自自动审查器 chatgpt-codex-connector，state=COMMENTED 非 APPROVED）。
   - **前端**：`npx tsc --noEmit` **0 错**；`jest --testPathPattern=service-catalogs` **13/13 PASS**（覆盖率阈值为全局 80% 口径，单目录运行必然不达标，非本批问题）。
 - **浏览器黄金路径（T16）**：**NOT_RUN**。原因：本机多会话并行编译导致系统持续处于深度换页状态（swap 84%+、load 30+），构建隔离验收栈与镜像的耗时超出本轮可承受范围；已用真实 PostgreSQL 集成测试覆盖同一条链路的业务语义（跨租户拒绝、绑定回显、两目录各自审批人、失败关闭零写入）。**T16 未做前本缺陷不得标记 CLOSED_VERIFIED。**
 - **未解决事项（留待 V19.2）**：`approval_level` 与 `approvers` 遗留配置仍在服务目录上保留但**不参与运行时审批决策**（运行时决策只看 `approvalChainId` → 租户链 → 系统默认）。本轮未做字段删除，删除需先评估存量数据迁移，属独立重构项。前端管理页的「审批级别」控件仍存在，**不得宣称其已参与运行时决策**。
