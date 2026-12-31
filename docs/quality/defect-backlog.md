@@ -3328,7 +3328,7 @@ fix(incident): keep business recovery confirmation retryable)
 
 ## QA-0490 — Worker 健康检查三处失真：8090 误探长期 unhealthy、kill -0 1 假健康、K8s 无探针（P1 运行时可靠性 / 部署交付，V20.0 · 基准 `origin/main@d60f6f6c9`）
 
-- **状态**：FIXED（本轮 PR 待合并；未部署）。**CLOSED_VERIFIED 待合并后主干复验**。
+- **状态**：**CLOSED_VERIFIED**（2026-12-31，PR #519 合并 `5ff2928d9`；合并后主干干净 worktree 定向测试全绿、主干镜像 OCI revision = 合并 SHA 的 worker 在隔离栈 healthy 且三端点 200，见 `docs/audits/2026-12-31-v20.0-qa0490-worker-health.md` §7。生产部署未授权，保持未部署）。
 - **来源**：V19.2 验收报告（`docs/audits/2026-12-31-v19.2-qa0488-t16-acceptance.md`）非阻断观察项——`itsm-worker` 进程 running 但容器显示 `unhealthy`。
 - **复现**（隔离栈 `itsm-v20-worker-health`，镜像 `itsm-backend:v20-194b8efd2`，`ITSM_PROCESS_MODE=worker`）：
   - ① 容器继承 Dockerfile 默认 `HEALTHCHECK curl -f http://localhost:8090/api/v1/health`，worker 不监听 8090 → `State.Health.Status=unhealthy`（running=true，进程存活）。
