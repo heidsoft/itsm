@@ -1,0 +1,10 @@
+kind: Fixed
+body: 服务请求 SLA 绑定收敛：服务请求领域没有 priority 字段，但空卷 seed 与 sql/init_sla.sql 中的 service_request 标准 SLA 定义带名义档位 medium，导致匹配链只接受 priority IS NULL 时默认安装下所有服务请求静默 unbound（sla_states 0 行、无首响/解决时限、不进入逾期检测）。新增严格限定 service_request 且空优先级的确定性兜底（按 ID 升序），计算截止时间与查询展示共用同一判据；有优先级域的档位隔离与未配置时如实 unbound 保持不变。
+time: 2027-01-01T01:15:00+08:00
+custom:
+    Breaking: "false"
+    Domain: service_catalog
+    ID: cl-20270101-0493a1b2
+    PR: "#525"
+    QA: QA-0493
+    Upgrade: ""

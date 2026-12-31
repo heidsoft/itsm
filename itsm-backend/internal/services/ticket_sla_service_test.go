@@ -863,3 +863,101 @@ func TestQA0387_TicketCreationConsumesSLAConfig(t *testing.T) {
 	assert.False(t, state.ResponseDeadline.IsZero())
 	assert.False(t, state.ResolutionDeadline.IsZero())
 }
+
+// TestTicketSLAService_PrioritylessServiceRequestBindsSeededDefinition 锁定 P1-C：
+// 服务请求领域没有 priority 字段，bindSLAOnCreate 以空优先级调用
+// CalculateSLADeadlineFromRequest("service_request", "")；而空卷 seeder 与
+// sql/init_sla.sql 为 service_request 建立的标准 SLA 定义带名义档位 priority='medium'。
+// 若匹配链只接受 priority IS NULL，默认安装下所有服务请求都会静默 unbound
+// （sla_states 0 行、bound=false），既不记录首响/解决时限，也不进入逾期检测。
+func TestTicketSLAService_PrioritylessServiceRequestBindsSeededDefinition(t *testing.T) {
+	client := enttest.Open(t, "sqlite3", testDSN())
+	defer client.Close()
+
+	slaService := NewTicketSLAService(client, zaptest.NewLogger(t).Sugar())
+	slaService.SetSLAStore(sla.NewStore(client, slaService.engine))
+	ctx := context.Background()
+
+	tenant, err := client.Tenant.Create().
+		SetName("V17 P1-C Tenant").
+		SetCode("v17-p1c-sr-sla").
+		SetDomain("v17-p1c-sr-sla.example.test").
+		SetStatus("active").
+		Save(ctx)
+	require.NoError(t, err)
+
+	// 与 pkg/seeder/seeder.go / sql/init_sla.sql 同口径的种子定义。
+	seeded, err := client.SLADefinition.Create().
+		SetName("SLA-服务请求").
+		SetServiceType("service_request").
+		SetPriority("medium").
+		SetResponseTime(480).
+		SetResolutionTime(4320).
+		SetIsActive(true).
+		SetTenantID(tenant.ID).
+		Save(ctx)
+	require.NoError(t, err)
+
+	// 正例：无优先级的 service_request 必须命中租户唯一可用的 service_request SLA 定义。
+	result, err := slaService.CalculateSLADeadlineFromRequest(ctx, tenant.ID, "service_request", "")
+	require.NoError(t, err)
+	require.NotNil(t, result)
+	assert.Equal(t, seeded.ID, result.SLADefinitionID, "服务请求无优先级，应命中租户唯一可用的 service_request SLA 定义")
+	require.NotNil(t, result.ResponseDeadline)
+	require.NotNil(t, result.ResolutionDeadline)
+	assert.Equal(t, 3840*time.Minute, result.ResolutionDeadline.Sub(*result.ResponseDeadline),
+		"解决时限 4320 分钟 - 响应时限 480 分钟")
+
+	// 两条路径（计算截止时间 / 查询展示）结论必须一致，不得分叉。
+	lookup, err := slaService.getSLADefinition(ctx, tenant.ID, "service_request", "")
+	require.NoError(t, err)
+	assert.Equal(t, seeded.ID, lookup.ID, "getSLADefinition 与 CalculateSLADeadlineFromRequest 必须命中同一定义")
+
+	// 持久化路径：SaveDeadlines 写出的 sla_states 必须带真实 definitionID 与时限。
+	store := slaService.SLAStore()
+	require.NotNil(t, store)
+	require.NoError(t, store.SaveDeadlines(ctx, tenant.ID, "service_request", 77,
+		result.SLADefinitionID, result.ResponseDeadline, result.ResolutionDeadline))
+	state, err := client.SLAState.Query().
+		Where(slastate.TenantIDEQ(tenant.ID), slastate.AggregateTypeEQ("service_request"), slastate.AggregateIDEQ(77)).
+		Only(ctx)
+	require.NoError(t, err)
+	assert.Equal(t, seeded.ID, state.SLADefinitionID)
+	assert.Equal(t, "active", state.Status)
+	assert.False(t, state.ResponseDeadline.IsZero())
+	assert.False(t, state.ResolutionDeadline.IsZero())
+
+	// 反向控制 1：有优先级的工单类型不得借走 service_request 的定义（QA-0450 档位隔离不放松）。
+	incidentResult, err := slaService.CalculateSLADeadlineFromRequest(ctx, tenant.ID, "incident", "critical")
+	require.NoError(t, err)
+	require.NotNil(t, incidentResult)
+	assert.Zero(t, incidentResult.SLADefinitionID, "incident 不得跨服务类型命中 service_request 定义")
+
+	// 反向控制 2：无可用 service_request 定义时仍须如实上报未绑定，不得伪造默认 SLA。
+	emptyTenant, err := client.Tenant.Create().
+		SetName("V17 P1-C Empty Tenant").
+		SetCode("v17-p1c-sr-sla-empty").
+		SetDomain("v17-p1c-sr-sla-empty.example.test").
+		SetStatus("active").
+		Save(ctx)
+	require.NoError(t, err)
+	unbound, err := slaService.CalculateSLADeadlineFromRequest(ctx, emptyTenant.ID, "service_request", "")
+	require.NoError(t, err)
+	require.NotNil(t, unbound)
+	assert.Zero(t, unbound.SLADefinitionID, "未配置 SLA 定义时不得伪造绑定")
+
+	// 确定性：多条同类型定义时按 ID 升序取首条，不随查询计划漂移。
+	_, err = client.SLADefinition.Create().
+		SetName("SLA-服务请求-备选").
+		SetServiceType("service_request").
+		SetPriority("low").
+		SetResponseTime(60).
+		SetResolutionTime(600).
+		SetIsActive(true).
+		SetTenantID(tenant.ID).
+		Save(ctx)
+	require.NoError(t, err)
+	second, err := slaService.CalculateSLADeadlineFromRequest(ctx, tenant.ID, "service_request", "")
+	require.NoError(t, err)
+	assert.Equal(t, seeded.ID, second.SLADefinitionID, "多条候选必须按 ID 升序确定性取首条")
+}
