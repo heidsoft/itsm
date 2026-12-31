@@ -419,6 +419,16 @@ func (s *TicketSLAService) getSLADefinition(ctx context.Context, tenantID int, t
 		return sla, nil
 	}
 
+	// 无优先级聚合根（service_request）走同一份确定性兜底判据，避免
+	// 「计算截止时间」与「查询展示」两条 SLA 路径结论分叉（QA-0493）。
+	prioritylessDef, err := findPrioritylessServiceDefinition(ctx, s.client.SLADefinition, tenantID, ticketType, priority)
+	if err != nil {
+		return nil, err
+	}
+	if prioritylessDef != nil {
+		return prioritylessDef, nil
+	}
+
 	// 如果没有匹配的类型，返回默认SLA
 	return &ent.SLADefinition{
 		ResponseTime:   60,  // 默认1小时响应
@@ -1040,6 +1050,41 @@ func findUntaggedSLADefinition(
 	return def, nil
 }
 
+// findPrioritylessServiceDefinition 为没有 priority 字段的聚合根提供确定性 SLA 兜底。
+//
+// 服务请求（service_request）没有优先级字段，bindSLAOnCreate 以空优先级调用
+// CalculateSLADeadlineFromRequest("service_request", "")；而空卷 seeder 与
+// sql/init_sla.sql 为 service_request 建立的标准 SLA 定义带名义档位 priority='medium'。
+// 若匹配链只接受 priority IS NULL，默认安装下所有服务请求都会静默 unbound
+// （sla_states 0 行、bound=false），既不记录首响与解决时限，也不进入逾期检测。
+//
+// 严格限定 serviceType == "service_request" 且 priority == ""：
+// 有优先级域（incident/change/problem/ticket）仍保持 QA-0449/0450 的档位隔离，
+// 绝不回落到「该服务类型的任意定义」。多条同类型定义时按 ID 升序取首条，
+// 保证不同数据库/查询计划下绑定结果确定。
+func findPrioritylessServiceDefinition(
+	ctx context.Context, defs *ent.SLADefinitionClient, tenantID int, serviceType, priority string,
+) (*ent.SLADefinition, error) {
+	if serviceType != "service_request" || strings.TrimSpace(priority) != "" {
+		return nil, nil
+	}
+	def, err := defs.Query().
+		Where(
+			sladefinition.TenantID(tenantID),
+			sladefinition.ServiceType(serviceType),
+			sladefinition.IsActive(true),
+		).
+		Order(ent.Asc(sladefinition.FieldID)).
+		First(ctx)
+	if ent.IsNotFound(err) {
+		return nil, nil
+	}
+	if err != nil {
+		return nil, err
+	}
+	return def, nil
+}
+
 // CalculateSLADeadlineFromRequest 根据请求参数计算SLA截止时间（包含SLADefinitionID）
 func (s *TicketSLAService) legacySLADeadlineFromRequest(ctx context.Context, tenantID int, ticketType, priority string) (*SLADeadlineResult, error) {
 	now := s.nowFunc()
@@ -1075,6 +1120,14 @@ func (s *TicketSLAService) legacySLADeadlineFromRequest(ctx context.Context, ten
 	}
 	if sla == nil {
 		sla, err = findUntaggedSLADefinition(ctx, s.client.SLADefinition, tenantID, serviceType)
+		if err != nil {
+			s.logger.Warnw("SLA definition lookup failed, using defaults",
+				"service_type", serviceType, "priority", priority, "error", err)
+			return s.unconfiguredSLADeadline(ctx, tenantID, now), nil
+		}
+	}
+	if sla == nil {
+		sla, err = findPrioritylessServiceDefinition(ctx, s.client.SLADefinition, tenantID, serviceType, priority)
 		if err != nil {
 			s.logger.Warnw("SLA definition lookup failed, using defaults",
 				"service_type", serviceType, "priority", priority, "error", err)
