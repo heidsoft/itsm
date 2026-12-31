@@ -269,6 +269,11 @@ type RouterConfig struct {
 	// WebSocket Service
 	WebSocketService *service.WebSocketService
 
+	// WSNotifyHealth 报告跨进程实时通知通道（Redis 扇出）的状态快照，供
+	// /health 与 /healthz 的 wsNotify 字段暴露（QA-0492）。为 nil 时不输出该
+	// 字段：未装配扇出的部署与测试夹具保持原有响应形状。
+	WSNotifyHealth func() any
+
 	// Global Search
 	GlobalSearchHandler *globalSearchHandler.Handler
 
@@ -380,13 +385,18 @@ func SetupRoutes(r *gin.Engine, config *RouterConfig) {
 		}
 
 		// 系统状态
-		public.GET("/health", func(c *gin.Context) {
-			c.JSON(200, gin.H{"status": "ok", "timestamp": time.Now()})
-		})
+		healthPayload := func(c *gin.Context) {
+			body := gin.H{"status": "ok", "timestamp": time.Now()}
+			// 实时通知通道状态是附加诊断字段（disabled/unavailable/ready/recovering），
+			// 不改变 liveness 语义：通道降级不影响 HTTP 服务本身的存活判定。
+			if config.WSNotifyHealth != nil {
+				body["wsNotify"] = config.WSNotifyHealth()
+			}
+			c.JSON(200, body)
+		}
+		public.GET("/health", healthPayload)
 		// /healthz 别名，兼容 K8s / 常见探针路径
-		public.GET("/healthz", func(c *gin.Context) {
-			c.JSON(200, gin.H{"status": "ok", "timestamp": time.Now()})
-		})
+		public.GET("/healthz", healthPayload)
 		public.GET("/readyz", func(c *gin.Context) {
 			readiness := checkInitializationReadiness(c.Request.Context(), config.RawDB)
 			status := 200
