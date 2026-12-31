@@ -5,17 +5,27 @@
     "qa": "QA-0492",
     "startMainSha": "cc128c3dccdd882fe6037004574b2312e8034290",
     "fixCommit": "091c374c9b726df1c5adf2440d0691a02fc1bdc5",
-    "pr": "TBD",
-    "mergedMainSha": "TBD",
-    "status": "FIXED",
-    "productionDeployed": false
+    "pr": 523,
+    "mergedMainSha": "696206474c8e1cac5ef25da0c4894601cfa1089c",
+    "status": "CLOSED_VERIFIED",
+    "productionDeployed": false,
+    "ci": {
+      "checksTotal": 29,
+      "success": 27,
+      "skipped": 2,
+      "failure": 0,
+      "backendRunId": 52999583867,
+      "qa0492Step": "success (4 PASS, 0 SKIP)"
+    }
   },
   "stack": {
     "postgres": "pgvector/pgvector:pg17 at 127.0.0.1:15641, db itsm_v201_ws",
     "redis": "redis:7-alpine at 127.0.0.1:16341",
     "prefixBinary": "/tmp/itsm-v20.1-prefix-bin (built from cc128c3dccdd882fe6037004574b2312e8034290)",
     "postfixBinary": "/tmp/itsm-v20.1-postfix-bin (built from fix/v20.1-ws-lifecycle @ 091c374c9b726df1c5adf2440d0691a02fc1bdc5)",
-    "topology": "ITSM_PROCESS_MODE=api (18800) + worker (health 18091); single-process all mode on 18801/18092"
+    "topology": "ITSM_PROCESS_MODE=api (18800) + worker (health 18091); single-process all mode on 18801/18092",
+    "mainBinary": "/tmp/itsm-v20.1-main-bin (built from merged origin/main 696206474c8e1cac5ef25da0c4894601cfa1089c, sha256 91034e556565c1419b02a52522470e8381879050e5b48c2252662bd33deb25b2)",
+    "mergedMainImage": "itsm-backend:v20-696206474 (sha256:4184c546060ee23bebc7faa171326c374a1c1a5316e88ac6bb675d7ba4ed1183, OCI revision 696206474c8e1cac5ef25da0c4894601cfa1089c)"
   },
   "verdicts": {
     "prefixStartupRedisDown": "FAIL_WS_PUSH_MISSING (notificationPersisted=1, ws 0 frames)",
@@ -37,7 +47,14 @@
     "goTestBootstrapWsFanout": "4/4 PASS",
     "goTestRouter": "133 PASS / 0 FAIL / 10 pre-existing env-gated SKIP",
     "goTestLayering": "71 PASS / 0 FAIL",
-    "workflowContractScripts": "31 pass / 0 fail"
+    "workflowContractScripts": "31 pass / 0 fail",
+    "ciQa0492Step": "success: 4/4 real-Redis tests PASS, 0 SKIP, no ::error:: (backend-ci run 52999583867)",
+    "postmergeWsnotify": "9/9 PASS, 0 SKIP (origin/main@696206474)",
+    "postmergeBootstrap": "2/2 PASS (origin/main@696206474)",
+    "postmergeRouter": "ok itsm-backend/router 13.301s",
+    "postmergeLayering": "ok itsm-backend/internal/layering 7.165s",
+    "postmergeMainStack": "state=ready/subscribed=true, NUMSUB=1, PASS_WS_PUSH_RECEIVED (1 frame, persisted=1), PASS_NOTIFICATION_HTTP, db 14=14=14, SIGTERM -> NUMSUB 0, ports closed",
+    "postmergeMainImage": "OCI revision 696206474c8e1cac5ef25da0c4894601cfa1089c == merged main SHA"
   },
   "tests": {
     "wsnotify": "ITSM_TEST_REDIS_ADDR=127.0.0.1:16341 ITSM_TEST_REDIS_PASSWORD=... go test -count=1 -v ./internal/wsnotify/",
@@ -47,8 +64,9 @@
     "ciGateCommand": "ITSM_TEST_REDIS_ADDR=127.0.0.1:56379 go test ./internal/wsnotify -v -count=1 -timeout 180s -run '^(TestFanoutCrossProcessDeliveryViaRedis|TestFanoutSubscriberRecoversAfterConnectionLoss|TestFanoutSubscriberDetectsSilentConnection|TestFanoutPublisherReportsRedisState)$'"
   },
   "evidenceDir": "output/v20.1-ws-lifecycle/evidence",
-  "evidenceFileCount": 74,
+  "evidenceFileCount": 93,
   "evidenceSha256": {
+    "ci-backend-run52999583867-qa0492-step.txt": "a2eb77752817cbb597cdac9d1d143012a11fcd934d72758d3bbe17a4862316dd",
     "postfix-all-mode-first.log": "4e2b792c991979619647e30980ad25ab4cd871132fb42427710826b6baab699a",
     "postfix-all-mode-health.json": "237a8a7e338a4c8f378ffd3708334a9b94ad05d607e9ad864f87eb0e2faef69f",
     "postfix-all-mode-recovered-metrics.txt": "f1add68118cef89a2fd4f467325f843189e311bb43c06dea8bcf3e06d9b15ace",
@@ -111,6 +129,24 @@
     "postfix-user-scope-isolation.stderr.txt": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
     "postfix-worker-log-fanout.txt": "b9d5462419ee9d9023155ec6e7b22fdbd69f68765c0ca04d89a22f466c53d22d",
     "postfix-worker.log": "8624caf7dde37baf4dc059864942ee62cf057298643ea31d27f0f99ee7cb0585",
+    "postmerge-go-test-bootstrap.txt": "62c7dc982526646b29f8b56c8178340fcb0d6509f67449132da0dcd948f6be62",
+    "postmerge-go-test-layering.txt": "9aca02e9e56f5cdd86ddd5b8450d7bb5c6947571d48cb3c08d6c9e65fb90848e",
+    "postmerge-go-test-router.txt": "0bd2633533c1237b7e0b71f07d425933cc497aeec4403321cfba0c623599a6e1",
+    "postmerge-go-test-wsnotify.txt": "a8180e561a739d651223bbfff910a35f5f2aeb46337de7c50266bc00f8ae9dc7",
+    "postmerge-main-api-fanout.log": "c949b05f308eb395ccc9761060f7f3f7a521d2ba7163c9baf61a659f908db373",
+    "postmerge-main-api-health.json": "f71e9a8fb94db883e2906b6f69a6f21c7c7e24f2ff9424c94da045539a41cc39",
+    "postmerge-main-api-metrics.txt": "0b3ce15df61d5e0fb4d27c3c00f90437b157b5d483e1ba74953fd69bb5007340",
+    "postmerge-main-db.txt": "6b243425c5999901bbd881be236faaeb06cc96c7b2da598405928b43b69ec7f5",
+    "postmerge-main-image-inspect.json": "df945e42f2421773a7e87631a5ff4a3e86e611245eb266c9b534d63066f5fea0",
+    "postmerge-main-notif-query.json": "da958bdbeb72a94a2921051c9bdd39760054e4ef9403273faacd16bb3c1e5b61",
+    "postmerge-main-numsub-after-stop.txt": "7c26c580499b222d8b48382a0e90066cd837df51ed40323bd99205981aeffc28",
+    "postmerge-main-numsub.txt": "60c7f0afe0c060a60a7b97a59f8a23f8d42e8c3d51561bdde04e0c1337d9bcf1",
+    "postmerge-main-shutdown.txt": "37f3ba6655956ea5b86a8b2a7dafebc245d3a0189c459be432014a951e88f7aa",
+    "postmerge-main-worker-fanout.log": "8e43f5faae0676628dabc37f1cd17a6fe45ba86465705db6245200d69c44a5fc",
+    "postmerge-main-worker-health.json": "c1d65db9b90ed6d1787cf847101601c9adeeff2c3cdaeaef4d295014c66a61ad",
+    "postmerge-main-worker-metrics.txt": "0b3ce15df61d5e0fb4d27c3c00f90437b157b5d483e1ba74953fd69bb5007340",
+    "postmerge-main-ws-wait.json": "ad8a9a85731f296e58562dd3ae9b515d15560ad11ac24f109bfdbac141422421",
+    "postmerge-main-ws-wait.stderr.txt": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
     "prefix-api.log": "8136dd0338467447711426c812410b442affe5ec1cd45ae4fe0ad63a4fbec233",
     "prefix-bootstrap-test-fail.txt": "740c50194160bf330ba5bef380cebd851301d8e0bbdfa28b3f269d9f2fc1ddc1",
     "prefix-db-state-redis-down.txt": "01c333763a6e99094854b064ff6da6fc971b6b2a5064f38c76e58f98510d483d",
