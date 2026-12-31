@@ -5,6 +5,6 @@ custom:
     Breaking: "false"
     Domain: platform
     ID: cl-20261231-97ea07ad
-    PR: TBD
+    PR: "#523"
     QA: QA-0492
     Upgrade: ""
