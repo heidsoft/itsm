@@ -8,7 +8,6 @@ import (
 	"net/http"
 	"os"
 	"os/signal"
-	"runtime/debug"
 	"strconv"
 	"strings"
 	"sync"
@@ -105,6 +104,7 @@ import (
 	"itsm-backend/internal/knowledgeaccess"
 	"itsm-backend/internal/schema"
 	"itsm-backend/internal/services"
+	"itsm-backend/internal/workerhealth"
 	"itsm-backend/middleware"
 	"itsm-backend/migration"
 	"itsm-backend/pkg/seeder"
@@ -132,6 +132,12 @@ type Application struct {
 	LegacyVectorStore *service.VectorStore
 	CommandWorker     *commandbus.Worker
 	SkillRegistry     *skill.SkillRegistry
+
+	// workerHealth 记录后台任务与关键依赖的真实状态，供 worker 模式健康端点
+	// （/healthz、/readyz、/healthz/dependencies）读取；workerHealthRedis 仅用于
+	// 依赖探测（Ping），不参与业务读写。
+	workerHealth      *workerhealth.Tracker
+	workerHealthRedis *redis.Client
 	ProcessEngine     *service.CustomProcessEngine
 	TimerScheduler    *service.TimerScheduler
 
@@ -1986,13 +1992,22 @@ func (app *Application) Run() {
 	}
 
 	if mode == ProcessModeWorker || mode == ProcessModeAll {
+		app.startWorkerHealthRuntime(rootCtx, mode)
+		defer app.closeWorkerHealthRuntime()
 		app.startBackgroundTasks(rootCtx)
 		app.Logger.Infow("worker schedulers started", "process_mode", mode)
 	}
 	if mode == ProcessModeWorker {
+		// Worker 不监听 Web API 端口：健康面由进程内只读端口（默认 8091）提供，
+		// 启动失败直接 fail-fast（没有可观测的健康端口等同不可运维）。
+		healthServer, healthErr := app.startWorkerHealthServer()
+		if healthErr != nil {
+			app.Logger.Fatalw("worker health endpoint failed to start", "error", healthErr)
+		}
 		<-rootCtx.Done()
 		// 取消信号只负责通知；不等待会让进程在 outbox worker 处理到一半时退出，
 		// 命令只能等租约过期后才被重新领取。
+		app.shutdownWorkerHealthServer(healthServer)
 		app.StopBackgroundTasks()
 		app.Logger.Info("worker shutdown completed")
 		return
@@ -2028,33 +2043,32 @@ func (app *Application) startBackgroundTasks(ctx context.Context) {
 	// safeGo 启动一个 panic-safe 的后台 goroutine：
 	// - 任务 panic 会被 recover 并记录完整堆栈，goroutine 不再静默退出
 	// - 自动通过 app.backgroundWG 跟踪生命周期，Stop() 中可等待优雅退出
+	// - 同时登记到 worker 健康跟踪器：panic / 运行期意外退出会让 liveness
+	//   失败，常驻任务参与 readiness（见 startBackgroundTask）
 	safeGo := func(name string, fn func()) {
-		app.backgroundWG.Add(1)
-		go func() {
-			defer app.backgroundWG.Done()
-			defer func() {
-				if r := recover(); r != nil {
-					app.Logger.Errorw("background task panicked, recovered",
-						"task", name,
-						"panic", r,
-						"stack", string(debug.Stack()),
-					)
-				}
-			}()
-			fn()
-		}()
+		app.startBackgroundTask(ctx, name, workerhealth.TaskOptions{}, fn)
+	}
+	// safeGoOneShot 启动一次性后台任务（启动自愈类）：正常完成记为 completed，
+	// 不视为运行期意外退出。
+	safeGoOneShot := func(name string, fn func()) {
+		app.startBackgroundTask(ctx, name, workerhealth.TaskOptions{OneShot: true}, fn)
 	}
 
-	// Command worker: 依赖外部 Worker 自带清理逻辑，这里仅做 panic 防护
+	// Command worker: 依赖外部 Worker 自带清理逻辑，这里仅做 panic 防护。
+	// 消费循环每轮迭代与每次租约续期回调 Touch，心跳超过 MaxSilence 未推进
+	// 即视为消费循环卡死，readiness 失败。
 	if app.CommandWorker != nil {
-		safeGo("command-worker", func() {
-			app.CommandWorker.Run(ctx)
-		})
+		commandTask := app.startBackgroundTask(ctx, "command-worker",
+			workerhealth.TaskOptions{MaxSilence: workerCommandLoopMaxSilence},
+			func() {
+				app.CommandWorker.Run(ctx)
+			})
+		app.CommandWorker.SetHeartbeatHook(commandTask.Touch)
 	}
 
 	// 服务请求审批链自愈：对存量 pending 请求按当前解析逻辑重算审批人。启动时执行一次，幂等。
 	if app.ServiceRequestRepo != nil {
-		safeGo("service-request-approval-repair", func() {
+		safeGoOneShot("service-request-approval-repair", func() {
 			repairer := service_request.NewPendingApprovalRepairer(app.ServiceRequestRepo, app.Logger)
 			sysCtx := tenantctx.SystemContext(ctx, "bootstrap:service-request-approval-repair",
 				"repair pending service request approvals across all tenants")
@@ -2407,6 +2421,12 @@ func (app *Application) startBackgroundTasks(ctx context.Context) {
 		<-ctx.Done()
 		app.TimerScheduler.Stop()
 	})
+
+	// 全部后台任务已登记并启动：此后 liveness 才允许为 true（端口先于
+	// 任务就绪时提前返回健康会掩盖启动期故障）。
+	if app.workerHealth != nil {
+		app.workerHealth.MarkRuntimeStarted()
+	}
 }
 
 // StopBackgroundTasks 等待所有由 startBackgroundTasks 启动的后台 goroutine

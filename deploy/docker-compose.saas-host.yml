@@ -305,11 +305,13 @@ services:
     networks:
       - itsm-saas-network
     healthcheck:
-      test: ["CMD", "sh", "-c", "kill -0 1"]
+      # 探测 worker 进程内真实健康面 /readyz（消费循环 + 关键依赖），
+      # 不用 kill -0 1 冒充健康。
+      test: ["CMD-SHELL", "curl -fsS \"http://127.0.0.1:$${ITSM_WORKER_HEALTH_PORT:-8091}/readyz\" >/dev/null || exit 1"]
       interval: 30s
-      timeout: 5s
+      timeout: 10s
       retries: 3
-      start_period: 10s
+      start_period: 30s
     stop_grace_period: 35s
     restart: always
     logging: *default-logging

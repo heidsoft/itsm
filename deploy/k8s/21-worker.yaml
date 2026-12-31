@@ -16,6 +16,12 @@ spec:
       containers:
         - name: worker
           image: ghcr.io/heidsoft/itsm-backend:1.6.72
+          # Worker 不监听 Web API 端口（8090）；健康面由进程内只读端口 8091 提供：
+          #   /healthz liveness（运行期与任务 goroutine 存活，不访问外部依赖）
+          #   /readyz  readiness（消费循环心跳 + PostgreSQL/Redis/命令存储依赖）
+          ports:
+            - name: worker-health
+              containerPort: 8091
           envFrom:
             - configMapRef: { name: itsm-config }
             - secretRef: { name: itsm-secrets }
@@ -23,6 +29,18 @@ spec:
             - { name: ITSM_PROCESS_MODE, value: "worker" }
             - { name: DB_HOST, value: "itsm-postgres" }
             - { name: REDIS_HOST, value: "itsm-redis" }
+          livenessProbe:
+            httpGet: { path: /healthz, port: worker-health }
+            initialDelaySeconds: 15
+            periodSeconds: 30
+            timeoutSeconds: 5
+            failureThreshold: 3
+          readinessProbe:
+            httpGet: { path: /readyz, port: worker-health }
+            initialDelaySeconds: 10
+            periodSeconds: 15
+            timeoutSeconds: 5
+            failureThreshold: 3
           resources:
             requests: { cpu: "250m", memory: "512Mi" }
             limits: { cpu: "1", memory: "1Gi" }

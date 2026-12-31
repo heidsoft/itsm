@@ -123,8 +123,16 @@ LABEL org.opencontainers.image.title="CloudMesh ITSM Backend" \
       org.opencontainers.image.version="${GIT_REF}" \
       org.opencontainers.image.licenses="Apache-2.0"
 
-HEALTHCHECK --interval=30s --timeout=10s --start-period=5s --retries=3 \
-    CMD curl -f http://localhost:8090/api/v1/health || exit 1
+# 健康检查按进程模式分流：worker 模式不监听 Web API 端口（8090），改为探测
+# 进程内提供的 worker 健康面 /readyz（消费循环进度 + PostgreSQL/Redis/命令
+# 存储依赖）；api/all 模式继续探测原有 API 健康端点。
+# 两种模式都探测真实端点，禁止用 kill -0 / 恒成功脚本冒充健康。
+HEALTHCHECK --interval=30s --timeout=10s --start-period=30s --retries=3 \
+    CMD-SHELL if [ "${ITSM_PROCESS_MODE:-all}" = "worker" ]; then \
+        curl -fsS "http://127.0.0.1:${ITSM_WORKER_HEALTH_PORT:-8091}/readyz" >/dev/null || exit 1; \
+    else \
+        curl -fsS "http://127.0.0.1:${SERVER_PORT:-8090}/api/v1/health" >/dev/null || exit 1; \
+    fi
 
 USER app
 CMD ["./main"]
