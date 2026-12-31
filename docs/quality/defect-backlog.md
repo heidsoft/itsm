@@ -3325,3 +3325,25 @@ fix(incident): keep business recovery confirmation retryable)
   - **前端**：`npx tsc --noEmit` **0 错**；`jest --testPathPattern=service-catalogs` **13/13 PASS**（覆盖率阈值为全局 80% 口径，单目录运行必然不达标，非本批问题）。
 - **浏览器黄金路径（T16）**：**14/14 PASS**（2026-12-31 V19.2 验收专项，`origin/main@46b63f4677d6`，独立 Docker 验收栈 `itsm-v19-2-accept`：pgvector/pgvector:pg17、redis:7-alpine、真实 backend(api) 与 frontend 生产镜像（postgres/redis/backend/frontend healthy，worker 进程 running 但既有健康检查误探使其显示 unhealthy）；真实 Chromium headless 149.0.7827.55）。场景与结论：T16-01 管理员创建两条不同审批链（7 checks）／T16-02 两个目录分别绑定不同链（5）／T16-03 保存刷新后列表/详情/编辑三处回显（5）／T16-04 员工提交目录A申请（4）／T16-05 员工提交目录B申请（4）／T16-06 两申请分别命中正确链且审批人互斥（7）／T16-07 审批人完成审批（6）／T16-08 审批通过进入履约（待受理队列可见 A/B 且可受理，3）／T16-09 履约人员受理并交付（7）／T16-10 员工查看终态与处理历史（5）／T16-11 未绑定目录走租户默认策略（8）／T16-12 免审批目录直通履约（8）／T16-13 失效链回显「审批链已停用」且提交 409 失败关闭零写入（11）／T16-14 跨租户绑定 400 拒绝且库内绑定未被改写（7）。全部业务动作经真实浏览器 UI；关键 HTTP 响应 34 组、PostgreSQL 快照 20 组、截图 46 张（sha256 清单入机读证据）。验收期间修正的仅为验收脚本对页面呈现与响应契约的断言（如 `/my-requests` 卡片展示目录名而非标题、履约受理入口在「待受理队列」、Playwright `resp.status()` 调用），未修改任何产品代码；`itsm-worker` 健康检查误探 8090 导致 unhealthy、WS 通知握手 403 属既有环境噪声，作为非阻断观察项登记。生产部署未授权，保持未部署。
 - **遗留未解决事项（不阻断本缺陷关闭）**：V19.2 验收专项未扩大范围处理以下遗留，保持原状——`approval_level` 与 `approvers` 遗留配置仍在服务目录上保留但**不参与运行时审批决策**（运行时决策只看 `approvalChainId` → 租户链 → 系统默认）。本轮未做字段删除，删除需先评估存量数据迁移，属独立重构项。前端管理页的「审批级别」控件仍存在，**不得宣称其已参与运行时决策**。
+
+## QA-0490 — Worker 健康检查三处失真：8090 误探长期 unhealthy、kill -0 1 假健康、K8s 无探针（P1 运行时可靠性 / 部署交付，V20.0 · 基准 `origin/main@d60f6f6c9`）
+
+- **状态**：FIXED（本轮 PR 待合并；未部署）。**CLOSED_VERIFIED 待合并后主干复验**。
+- **来源**：V19.2 验收报告（`docs/audits/2026-12-31-v19.2-qa0488-t16-acceptance.md`）非阻断观察项——`itsm-worker` 进程 running 但容器显示 `unhealthy`。
+- **复现**（隔离栈 `itsm-v20-worker-health`，镜像 `itsm-backend:v20-194b8efd2`，`ITSM_PROCESS_MODE=worker`）：
+  - ① 容器继承 Dockerfile 默认 `HEALTHCHECK curl -f http://localhost:8090/api/v1/health`，worker 不监听 8090 → `State.Health.Status=unhealthy`（running=true，进程存活）。
+  - ② compose worker healthcheck 为 `kill -0 1`：停 PostgreSQL 后 worker 日志持续 `pq: the database system is shutting down (57P03)` / `EOF`，`kill -0 1` 两次（间隔 15s）仍 exit 0、`running=true` → 依赖中断时假健康。
+  - ③ `deploy/k8s/21-worker.yaml` 无 `livenessProbe`/`readinessProbe`、无健康端口声明（K8s 不执行 Dockerfile HEALTHCHECK）→ 集群内 worker 无任何健康信号。
+- **根因**：worker 模式的健康语义缺失——进程不监听 Web API 端口（`Run()` 中 worker 分支仅等待退出信号），部署侧没有探测真实运行状态的端点；compose 为消除误报改用只证明 PID 存活的 `kill -0 1`，把误报换成了更危险的假健康。
+- **修复**：
+  - **进程内只读健康面**（`itsm-backend/internal/workerhealth/` 新包，默认端口 8091，`ITSM_WORKER_HEALTH_PORT` 可配、非法值 fail-fast）：`/healthz` liveness（仅运行期 + 常驻任务存活，不访问外部依赖）；`/readyz` readiness（叠加消费循环心跳 ≤45s 未过期 + PostgreSQL/command bus 存储/Redis 依赖探测成功且未过期）；`/healthz/dependencies` 依赖明细；仅 GET/HEAD，`no-store`。
+  - **任务状态真实化**（`bootstrap/worker_health.go` + `app.go`）：12 个后台任务统一经 `startBackgroundTask` 登记；常驻任务提前退出/panic → failed → liveness 503；一次性任务（`service-request-approval-repair`）完成记 completed；关停退出记 stopped；`command-worker` 通过 `commandbus.Worker.SetHeartbeatHook` 在每轮迭代与租约续期续心跳，消费循环停滞会反映为 readiness 失败。
+  - **部署清单**：`Dockerfile.prod` HEALTHCHECK 按 `ITSM_PROCESS_MODE` 分流（worker→`127.0.0.1:8091/readyz`，其余→`8090/api/v1/health`）；`docker-compose.prod.yml`、`deploy/docker-compose.saas.yml`、`deploy/docker-compose.saas-host.yml` worker 探针改 `/readyz`；`deploy/k8s/21-worker.yaml` 补 8091 `worker-health` 端口与 liveness/readiness 探针；`deploy/k8s/README.md` 记录语义。
+  - **构建期纠正**：首版 Dockerfile 误写 compose 的 `CMD-SHELL` 导致 `docker build` 解析失败（`Unknown type "CMD-SHELL" in HEALTHCHECK`），改回 Dockerfile 支持的 `CMD` shell 形式，并在守卫测试增加 `CMD-SHELL` 反向注入断言；docs-gate 触发路径补 `deploy/docker-compose.saas*.yml`（守卫读取的被测文件）。
+  - 零 schema/迁移/路由/权限码/API 契约/前端变更；C.6.4 表面棘轮五项不变。
+- **验收证据**（`output/v20-worker-health/evidence/`，镜像 `itsm-backend:v20-a270a7898`，OCI revision `a270a78986128c7d4bb47099c381d4c85ecea162` = 源码 SHA）：
+  - **修复前**：`prefix-worker-inspect.json`（unhealthy + 8090 探针）、`prefix-fake-healthcheck-kill0.txt`（依赖中断期间 `kill -0 1` exit 0 两次）。
+  - **修复后运行时**：正常启动容器 **healthy**、`/healthz /readyz /healthz/dependencies` 均 HTTP 200（readyz 含 12 任务、3 依赖全 ok）；停 PostgreSQL → `/healthz` 仍 200，`/readyz` 503（`database`/`command_bus_storage` unhealthy），容器 ~60s 转 **unhealthy**，重启后恢复 healthy；停 Redis → `/healthz` 仍 200，`/readyz` 503（`redis: probe timed out after 3s`），容器 ~71s 转 **unhealthy**，重启后恢复 healthy。见 `postfix-baseline-healthy.txt`、`postfix-worker-inspect-healthy.json`、`postfix-postgres-{down,recovered}.txt`、`postfix-redis-{down,recovered}.txt`。
+  - **单测/守卫**：`internal/workerhealth` 19/19 PASS；`internal/commandbus` 心跳 hook 2/2 PASS；`internal/bootstrap` 装配与任务状态 6/6 PASS；`internal/layering` PASS；`scripts/__tests__/worker-healthcheck.test.js` 8/8 PASS（5 个反向注入：旧 8090 探针、`kill -0 1`、`CMD-SHELL`、K8s 缺 readinessProbe、K8s `/api/v1/health`）；全量脚本守卫 195 pass / 0 fail。
+  - **完整报告**：`docs/audits/2026-12-31-v20.0-qa0490-worker-health.md`。
+- **未闭合**：未在真实 K8s 集群验证探针（仅清单契约守卫 + Docker 运行时验证）；消费循环停滞/任务 panic 的故障注入为单测级（未在隔离栈实机注入）；如需收敛 8091 暴露面（当前绑定全接口以适配 K8s 探 Pod IP）需集群 NetworkPolicy/Service 层；生产部署未授权。

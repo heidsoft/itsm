@@ -1,0 +1,10 @@
+kind: Fixed
+body: worker 进程内新增只读健康面（默认端口 8091，可配 ITSM_WORKER_HEALTH_PORT）：/healthz 为 liveness（仅反映运行期与任务存活，不访问外部依赖）、/readyz 为 readiness（叠加消费循环心跳与 PostgreSQL/Redis/命令存储探测）、/healthz/dependencies 为依赖健康明细。Dockerfile.prod、docker-compose.prod.yml 及 saas compose 的 worker 健康检查改为按进程模式探测真实端点，替换恒不成立的 8090 Web API 误探与掩盖依赖故障的 kill -0 1 假健康；deploy/k8s/21-worker.yaml 补齐 livenessProbe/readinessProbe 与 8091 端口声明。
+time: 2026-12-31T18:01:16.580808+08:00
+custom:
+    Breaking: "false"
+    Domain: platform
+    ID: cl-20261231-597035f4
+    PR: "#519"
+    QA: QA-0490
+    Upgrade: ""

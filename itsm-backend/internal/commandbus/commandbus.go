@@ -245,12 +245,29 @@ type Worker struct {
 	leaseTTL     time.Duration
 	pollInterval time.Duration
 	now          func() time.Time
+
+	// heartbeatHook 是消费循环的活体信号：每轮迭代与每次租约续期都会调用，
+	// 供 worker 健康面区分「在消费」与「卡死」。必须在 Run 之前设置。
+	heartbeatHook func()
 }
 
 func NewWorker(client *ent.Client, registry *Registry, logger *zap.SugaredLogger, owner string) *Worker {
 	return &Worker{
 		client: client, registry: registry, logger: logger, owner: owner,
 		leaseTTL: time.Minute, pollInterval: time.Second, now: time.Now,
+	}
+}
+
+// SetHeartbeatHook 设置消费循环进度回调（每轮迭代与每次租约续期调用一次）。
+// 回调会被并发调用（主循环与租约续期 goroutine），实现必须并发安全。
+// 必须在 Run 之前设置；传 nil 表示关闭回调。
+func (w *Worker) SetHeartbeatHook(fn func()) {
+	w.heartbeatHook = fn
+}
+
+func (w *Worker) beat() {
+	if w.heartbeatHook != nil {
+		w.heartbeatHook()
 	}
 }
 
@@ -262,6 +279,8 @@ func (w *Worker) Run(ctx context.Context) {
 		if err != nil && !errors.Is(err, context.Canceled) {
 			w.logger.Errorw("operational command worker iteration failed", "error", err, "owner", w.owner)
 		}
+		// 一轮迭代结束即代表消费循环仍在推进（无论本轮是否有命令）。
+		w.beat()
 		if processed {
 			continue
 		}
@@ -360,6 +379,9 @@ func (w *Worker) heartbeat(ctx context.Context, cmd *ent.OperationalCommand, can
 			done <- nil
 			return
 		case <-ticker.C:
+			// 长耗时命令执行期间主循环阻塞在 handler 内，租约续期成功同样证明
+			// 消费循环存活（续期失败会在下方走 ErrLeaseLost / err 路径）。
+			w.beat()
 			systemCtx := tenantctx.SystemContext(ctx, "commandbus:heartbeat", "extend an owned operational command lease")
 			_, err := w.client.OperationalCommand.UpdateOneID(cmd.ID).
 				Where(operationalcommand.StatusEQ(StatusProcessing), operationalcommand.LeaseOwnerEQ(w.owner), operationalcommand.FencingTokenEQ(cmd.FencingToken)).

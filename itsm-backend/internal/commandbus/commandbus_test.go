@@ -5,6 +5,7 @@ import (
 	"database/sql"
 	"errors"
 	"fmt"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -328,4 +329,73 @@ func TestEnqueueSQLTxIgnoresDuplicateKey(t *testing.T) {
 	count, err := client.OperationalCommand.Query().Count(ctx)
 	require.NoError(t, err)
 	require.Equal(t, 1, count)
+}
+
+// TestWorkerHeartbeatHookFiresWhileIdle 锁定消费循环空闲时也持续上报心跳：
+// worker 健康面依赖该信号区分「在消费」与「循环卡死」。
+func TestWorkerHeartbeatHookFiresWhileIdle(t *testing.T) {
+	client := newCommandTestClient(t)
+	registry := NewRegistry()
+	worker := NewWorker(client, registry, zap.NewNop().Sugar(), "worker-hb")
+	worker.pollInterval = 10 * time.Millisecond
+
+	var beats int64
+	worker.SetHeartbeatHook(func() { atomic.AddInt64(&beats, 1) })
+
+	ctx, cancel := context.WithCancel(context.Background())
+	done := make(chan struct{})
+	go func() {
+		worker.Run(ctx)
+		close(done)
+	}()
+
+	require.Eventually(t, func() bool { return atomic.LoadInt64(&beats) >= 2 }, time.Second, 5*time.Millisecond,
+		"空转消费循环也必须上报心跳")
+	cancel()
+	select {
+	case <-done:
+	case <-time.After(time.Second):
+		t.Fatal("Run 未在 ctx 取消后退出")
+	}
+}
+
+// TestWorkerHeartbeatHookFiresDuringLongHandler 锁定长耗时 handler 执行期间由
+// 租约续期继续上报心跳：否则合法慢命令会把消费循环误判为卡死。
+func TestWorkerHeartbeatHookFiresDuringLongHandler(t *testing.T) {
+	client := newCommandTestClient(t)
+	registry := NewRegistry()
+	started := make(chan struct{})
+	release := make(chan struct{})
+	require.NoError(t, registry.Register("slow.command", func(context.Context, *ent.OperationalCommand) error {
+		close(started)
+		<-release
+		return nil
+	}))
+	_, err := Enqueue(context.Background(), client, EnqueueRequest{
+		TenantID: 3, CommandType: "slow.command", AggregateType: "test", AggregateID: 1,
+		IdempotencyKey: "slow.command:1",
+	})
+	require.NoError(t, err)
+
+	worker := NewWorker(client, registry, zap.NewNop().Sugar(), "worker-hb")
+	worker.leaseTTL = 90 * time.Millisecond // 续期间隔 leaseTTL/3 = 30ms
+	var beats int64
+	worker.SetHeartbeatHook(func() { atomic.AddInt64(&beats, 1) })
+
+	done := make(chan struct{})
+	go func() {
+		_, _ = worker.RunOnce(context.Background())
+		close(done)
+	}()
+	<-started
+
+	require.Eventually(t, func() bool { return atomic.LoadInt64(&beats) >= 2 }, time.Second, 5*time.Millisecond,
+		"handler 执行期间租约续期必须继续上报心跳")
+
+	close(release)
+	select {
+	case <-done:
+	case <-time.After(time.Second):
+		t.Fatal("RunOnce 未在 handler 返回后结束")
+	}
 }
