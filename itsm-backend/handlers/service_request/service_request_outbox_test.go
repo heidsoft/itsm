@@ -378,3 +378,110 @@ func TestPostgresDeliveryFinalizeCommand_WorkerRecovers(t *testing.T) {
 	require.NoError(t, err)
 	require.Equal(t, commandbus.StatusSucceeded, recovered.Status)
 }
+
+// manualDeliveryFinalizeFixture 建一个人工履约目录（custom）下已受理的 SR 与履约操作人。
+func manualDeliveryFinalizeFixture(t *testing.T) (*ent.Client, int, int, int) {
+	t.Helper()
+	repo, client, tenantID := srOutboxSetup(t)
+	ctx := context.Background()
+
+	operator, err := client.User.Create().
+		SetUsername("md-finalize-agent").
+		SetEmail(fmt.Sprintf("md-finalize-%d@example.com", time.Now().UnixNano())).
+		SetName("Manual Delivery Agent").
+		SetPasswordHash("hash").
+		SetRole(RoleAgent).
+		SetDepartment("IT").
+		SetActive(true).
+		SetTenantID(tenantID).
+		Save(ctx)
+	require.NoError(t, err)
+
+	catalog, err := client.ServiceCatalog.Create().
+		SetTenantID(tenantID).
+		SetName("人工履约-补偿收口").
+		SetServiceType("custom").
+		SetDeliveryTime(1).
+		SetApprovalLevel(1).
+		SetPrice(0).
+		SetUnit("次").
+		SetStatus("enabled").
+		Save(ctx)
+	require.NoError(t, err)
+
+	created, err := client.ServiceRequest.Create().
+		SetTenantID(tenantID).
+		SetCatalogID(catalog.ID).
+		SetRequesterID(operator.ID).
+		SetTitle("手工交付补偿收口测试").
+		SetStatus(SRStatusProvisioning).
+		Save(ctx)
+	require.NoError(t, err)
+	_ = repo
+	return client, tenantID, created.ID, operator.ID
+}
+
+// TestManualDeliveryFinalizeEnqueuesCompensationAndRecovers 验证手工交付
+// （provisioning → delivered）与自动交付走同一幂等收口路径：交付事务提交后，
+// 若流程推进失败，业务已 delivered 不回滚，但必须入队持久化补偿命令，
+// 由真实 Command Bus Worker 在基础设施恢复后完成流程作业任务收敛。
+func TestManualDeliveryFinalizeEnqueuesCompensationAndRecovers(t *testing.T) {
+	client, tenantID, requestID, actorID := manualDeliveryFinalizeFixture(t)
+	bridge := &countingWorkBridge{err: errors.New("bpmn work task advance unavailable")}
+	repo := NewEntRepository(client)
+	svc := NewService(repo, service_catalog.NewEntRepository(client), cmdb.NewEntRepository(client),
+		client, zaptest.NewLogger(t).Sugar(), nil, WithApprovalBridge(bridge))
+	ctx := tenantctx.WithTenantID(context.Background(), tenantID)
+
+	require.NoError(t, svc.UpdateStatus(ctx, requestID, tenantID, actorID, RoleAgent, SRStatusDelivered),
+		"交付结论已提交，不得因收口副作用失败而回退给用户")
+
+	sr, err := client.ServiceRequest.Get(ctx, requestID)
+	require.NoError(t, err)
+	require.Equal(t, SRStatusDelivered, sr.Status, "交付业务状态必须保持 delivered")
+
+	cmds, err := client.OperationalCommand.Query().Where(
+		operationalcommand.TenantIDEQ(tenantID),
+		operationalcommand.CommandTypeEQ(commandbus.CommandFinalizeServiceRequestDelivery),
+		operationalcommand.AggregateTypeEQ("service_request"),
+		operationalcommand.AggregateIDEQ(requestID),
+	).All(ctx)
+	require.NoError(t, err)
+	require.Len(t, cmds, 1, "手工交付收口失败必须入队持久化补偿命令，禁止静默丢失流程/SLA 收口")
+	require.Equal(t, fmt.Sprintf("sr-delivery-finalize:%d", requestID), cmds[0].IdempotencyKey)
+	require.Equal(t, commandbus.StatusPending, cmds[0].Status)
+	require.Equal(t, 1, bridge.calls)
+
+	// 基础设施恢复：真实 worker 消费补偿命令，流程作业任务被实际推进。
+	bridge.err = nil
+	registry := commandbus.NewRegistry()
+	require.NoError(t, registry.Register(commandbus.CommandFinalizeServiceRequestDelivery, svc.HandleFinalizeDeliveryFollowups))
+	worker := commandbus.NewWorker(client, registry, zaptest.NewLogger(t).Sugar(), "manual-delivery-worker")
+	processed, err := worker.RunOnce(ctx)
+	require.NoError(t, err)
+	require.True(t, processed)
+	require.Equal(t, 2, bridge.calls, "worker 必须实际执行收口副作用，而非仅把命令标记成功")
+
+	recovered, err := client.OperationalCommand.Get(ctx, cmds[0].ID)
+	require.NoError(t, err)
+	require.Equal(t, commandbus.StatusSucceeded, recovered.Status)
+}
+
+// TestManualDeliveryFinalizeSuccessNoCompensation 是正控制：收口成功时不得制造补偿噪声。
+func TestManualDeliveryFinalizeSuccessNoCompensation(t *testing.T) {
+	client, tenantID, requestID, actorID := manualDeliveryFinalizeFixture(t)
+	bridge := &countingWorkBridge{}
+	repo := NewEntRepository(client)
+	svc := NewService(repo, service_catalog.NewEntRepository(client), cmdb.NewEntRepository(client),
+		client, zaptest.NewLogger(t).Sugar(), nil, WithApprovalBridge(bridge))
+	ctx := tenantctx.WithTenantID(context.Background(), tenantID)
+
+	require.NoError(t, svc.UpdateStatus(ctx, requestID, tenantID, actorID, RoleAgent, SRStatusDelivered))
+	require.Equal(t, 1, bridge.calls)
+	cmds, err := client.OperationalCommand.Query().Where(
+		operationalcommand.TenantIDEQ(tenantID),
+		operationalcommand.CommandTypeEQ(commandbus.CommandFinalizeServiceRequestDelivery),
+	).All(ctx)
+	require.NoError(t, err)
+	require.Empty(t, cmds, "收口成功时不应产生补偿命令")
+}

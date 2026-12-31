@@ -3395,3 +3395,14 @@ fix(incident): keep business recovery confirmation retryable)
   - **CI 门禁实跑**：`ci-backend-run52999583867-qa0492-step.txt`（`backend-ci` run 52999583867 的 `Verify realtime notification fanout on Redis (QA-0492)` 步骤：4/4 真实 Redis 用例 `--- PASS:`、0 SKIP、无 `::error::`；PR 29 项检查 27 pass / 2 skipping（条件未触发）/ 0 failure）。
   - **合并后主干复验**（`origin/main@696206474`）：`postmerge-go-test-wsnotify.txt`（9/9 PASS，0 SKIP）、`postmerge-go-test-bootstrap.txt`（2/2 PASS）、`postmerge-go-test-router.txt`、`postmerge-go-test-layering.txt`（ok）；主干二进制 `/tmp/itsm-v20.1-main-bin` 双进程栈 `postmerge-main-api-health.json`（`state=ready, subscribed=true`）、`postmerge-main-numsub.txt`（1）、`postmerge-main-ws-wait.json`（`PASS_WS_PUSH_RECEIVED`，1 帧，持久化 1）、`postmerge-main-notif-query.json`（`PASS_NOTIFICATION_HTTP`）、`postmerge-main-db.txt`（14=14=14）、`postmerge-main-shutdown.txt` + `postmerge-main-numsub-after-stop.txt`（退出后 1→0、端口关闭）；镜像 `itsm-backend:v20-696206474` 的 `org.opencontainers.image.revision = 696206474c8e1cac5ef25da0c4894601cfa1089c`（`postmerge-main-image-inspect.json`）。
 - **未闭合**：多 API 副本 WS 票据共享治理、前端断线后权威数据对账、通知全业务覆盖矩阵、大规模连接容量、通知平台重构均不在本轮范围（未开展）；all 模式运行期（非启动期）Redis 中断时 `/api/v1/ws/ticket` 会因既有 token 吊销存储 fail-closed 返回 401，属认证层既有行为、本轮未改动（单进程兼容由启动期不可达→本地回退与恢复流程验证）；真实 K8s 与多副本拓扑未验证；生产部署未授权。
+
+## QA-0489 — 服务请求手工交付收口失败被静默丢弃，业务已 delivered 但工作流/SLA 永久不收敛（P1-A 履约一致性，V17 · 基准 `origin/main@55859e4f8`）
+
+- **状态**：FIXED（PR #516；2026-12-31 在最新主干 `cc128c3dc` 上重基线并复跑红→绿与全部门禁，PR 已创建、未合并/未部署）。
+- **影响范围**：`POST /api/v1/service-requests/:id/status`（`provisioning → delivered` 手工交付路径）→ `handlers/service_request/service.go::UpdateStatus` → `markSLAFirstResponse` / `markSLAResolved` / `advanceDeliveryWorkflow`。
+- **复现步骤**：① 建人工履约目录（`service_type=custom`）与已受理 SR；② 注入 BPMN 作业任务推进失败（`CompleteBusinessWorkTasks` 返回错误）；③ 以履约操作人调用 `PUT /api/v1/service-requests/:id/status` 置 `delivered`；④ 修复前：HTTP 200，SR 已 `delivered`，但 `operational_commands` 中零条 `service_request.delivery.finalize` 补偿命令，SLA 解决与流程作业待办失败被直接丢弃，无 worker 恢复机会（与 PR #496 已为自动交付建立的持久化补偿闭环不一致）。
+- **根因**：`UpdateStatus` 的 delivered 分支直接顺序调用三个副作用并忽略其 error，未复用 `OnProvisioningFinished` 已建立的 `finalizeDeliveryFollowups` + `enqueueDeliveryFinalize` + `HandleFinalizeDeliveryFollowups` 幂等补偿链路。
+- **涉及代码**：`itsm-backend/handlers/service_request/service.go`（1 处调用收敛 + 注释），测试并入既有 `itsm-backend/handlers/service_request/service_request_outbox_test.go`（零新增文件，C.6.4 产物面计数不变）；零 schema / 迁移 / 路由 / 权限码 / DTO / API 契约变更。
+- **修复**：手工交付分支改为调用 `finalizeDeliveryFollowups`；失败时 `enqueueDeliveryFinalize` 入队幂等键 `sr-delivery-finalize:<requestID>` 的持久化补偿命令，由 Command Bus worker 按既有退避/dead_letter/运营重放机制收敛，交付业务结论不回滚。
+- **回归用例**：`TestManualDeliveryFinalizeEnqueuesCompensationAndRecovers`（红前置：0 条补偿命令 FAIL；绿后置：入队 1 条 pending、真实 worker 恢复后 `StatusSucceeded` 且 bridge 实际调用 2 次）+ 正控制 `TestManualDeliveryFinalizeSuccessNoCompensation`（收口成功零补偿噪声）。
+- **未完成边界**：补偿命令恢复依赖运行中的 Command Bus worker（bootstrap 已注册）；本轮未执行真实浏览器/最新主干镜像 VPN+VM 黄金路径复验。
