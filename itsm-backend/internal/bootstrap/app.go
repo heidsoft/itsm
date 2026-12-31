@@ -568,8 +568,9 @@ func NewApplication() *Application {
 	// 跨进程 WebSocket 通知扇出（QA-0491）：in_app 通知由 command-worker 在
 	// worker 进程投递，而客户端连接只存在于 api 进程——两个进程的 hub 各自
 	// 独立，直接推 worker 的本地 hub 客户端永远收不到。改用 wsFanout：配置了
-	// Redis 时经频道广播由持有连接的进程订阅投递；未配置/不可达时退化为仅
-	// 本进程投递（单进程 all 部署与既有行为一致）。
+	// Redis 时经频道广播由持有连接的进程订阅投递；未配置 Redis 时退化为仅
+	// 本进程投递（单进程 all 部署与既有行为一致）。已配置但暂时不可达时不再
+	// 永久降级：订阅与发布探测在后台按指数退避重建（QA-0492）。
 	wsFanout := wsnotify.New(wsService.GetHub(), newWSFanoutRedisClient(cfg, sugar), sugar)
 
 	// 通知 / 审批 / SLA / 自动化 / 序列服务（V2 子服务）
@@ -1529,6 +1530,11 @@ func NewApplication() *Application {
 		sugar.Warn("Redis not configured, rate limiter will use in-memory fallback (not suitable for distributed deployment)")
 	}
 
+	// /health、/healthz 暴露的跨进程实时通知通道状态快照（QA-0492）。
+	wsNotifyHealth := func() any {
+		return wsFanout.Status()
+	}
+
 	routerConfig := &router.RouterConfig{
 		JWTSecret:                    cfg.JWT.Secret,
 		Logger:                       sugar,
@@ -1537,6 +1543,7 @@ func NewApplication() *Application {
 		ConnectorManager:             connectorManager,
 		CSRFEnabled:                  cfg.Security.CSRFEnabled,
 		RedisRateLimiter:             redisRateLimiter,
+		WSNotifyHealth:               wsNotifyHealth,
 		TicketHandler:                ticketHandler,
 		TicketDependencyHandler:      ticketDependencyHandler.NewHandler(ticketDependencyService, sugar),
 		TicketCommentHandler:         ticketCommentHandler.NewHandler(ticketCommentService, sugar),
@@ -2016,6 +2023,9 @@ func (app *Application) Run() {
 		if healthErr != nil {
 			app.Logger.Fatalw("worker health endpoint failed to start", "error", healthErr)
 		}
+		// worker 只承担发布职责（不订阅频道）：发布侧探测把 Redis 可达性/恢复
+		// 反映到扇出状态与指标里（QA-0492）。
+		app.startWSFanoutPublisher(rootCtx)
 		<-rootCtx.Done()
 		// 取消信号只负责通知；不等待会让进程在 outbox worker 处理到一半时退出，
 		// 命令只能等租约过期后才被重新领取。

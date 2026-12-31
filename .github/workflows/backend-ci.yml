@@ -264,6 +264,15 @@ jobs:
         options: >-
           --health-cmd "pg_isready -U postgres -d itsm_qa414_pg"
           --health-interval 5s --health-timeout 5s --health-retries 12
+      # QA-0492：实时通知扇出（跨进程发布/订阅）必须对着真实 Redis 运行，
+      # 不允许以 SKIP 计为通过；一次性服务实例，不设密码。
+      redis:
+        image: redis:7-alpine
+        ports:
+          - 127.0.0.1:56379:6379
+        options: >-
+          --health-cmd "redis-cli ping"
+          --health-interval 5s --health-timeout 5s --health-retries 12
     steps:
       - name: Checkout
         uses: actions/checkout@v7
@@ -322,6 +331,36 @@ jobs:
           bash ../scripts/ci/release-lifecycle.sh --self-test
           createdb -h 127.0.0.1 -p 55414 -U postgres itsm_v106_pg
           bash ../scripts/ci/release-lifecycle.sh
+
+      - name: Verify realtime notification fanout on Redis (QA-0492)
+        # 真实 Redis 回归门禁：订阅确认→首帧投递、连接中断→退避重建→恢复后
+        # 投递、静默失联探测、worker 发布侧探测都必须实际执行；任一用例 SKIP
+        # 或缺失 PASS 行即失败（SKIP 不能计为 PASS）。
+        working-directory: itsm-backend
+        env:
+          ITSM_TEST_REDIS_ADDR: 127.0.0.1:56379
+        run: |
+          set -euo pipefail
+          log=$(mktemp)
+          go test ./internal/wsnotify -v -count=1 -timeout 180s \
+            -run '^(TestFanoutCrossProcessDeliveryViaRedis|TestFanoutSubscriberRecoversAfterConnectionLoss|TestFanoutSubscriberDetectsSilentConnection|TestFanoutPublisherReportsRedisState)$' \
+            2>&1 | tee "$log"
+          skips=$(grep -c -- '--- SKIP:' "$log" || true)
+          missing=0
+          for name in \
+            TestFanoutCrossProcessDeliveryViaRedis \
+            TestFanoutSubscriberRecoversAfterConnectionLoss \
+            TestFanoutSubscriberDetectsSilentConnection \
+            TestFanoutPublisherReportsRedisState; do
+            if ! grep -q "^--- PASS: ${name} " "$log"; then
+              echo "::error::QA-0492 Redis fanout gate missing PASS for ${name}"
+              missing=1
+            fi
+          done
+          if [[ "$skips" != 0 ]] || [[ "$missing" != 0 ]]; then
+            echo "::error::QA-0492 realtime notification fanout gate failed ($skips skips, missing=$missing)"
+            exit 1
+          fi
 
       - name: Run tests with coverage
         # Exclude ent-generated `migrations` packages from `go test`:

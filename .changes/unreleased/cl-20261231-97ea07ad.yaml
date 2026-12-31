@@ -1,0 +1,10 @@
+kind: Fixed
+body: 实时通知通道生命周期收敛：已配置 Redis 但启动期不可达时不再永久退化为进程内投递——api/all 进程的跨进程订阅按指数退避自动重建（空闲 PING 探测静默失联），worker 进程周期探测发布链路，Redis 恢复后无需重启进程即可恢复跨进程 WebSocket 推送；通道状态区分 disabled/unavailable/ready/recovering 并经 /health、/healthz 的 wsNotify 字段与 Prometheus 指标（itsm_ws_notify_*）暴露，告警日志按 30s 节流且不含通知正文与身份数据；worker 健康端口在 METRICS_REQUIRE_AUTH=false 时挂载 /metrics；CI 增加真实 Redis 服务与不可跳过的跨进程扇出回归门禁（SKIP 即失败）。
+time: 2027-01-01T00:06:10.602933+08:00
+custom:
+    Breaking: "false"
+    Domain: platform
+    ID: cl-20261231-97ea07ad
+    PR: TBD
+    QA: QA-0492
+    Upgrade: ""

@@ -17,6 +17,7 @@ import (
 	"itsm-backend/internal/commandbus"
 	"itsm-backend/internal/workerhealth"
 
+	"github.com/prometheus/client_golang/prometheus/promhttp"
 	"github.com/redis/go-redis/v9"
 )
 
@@ -148,8 +149,19 @@ func (app *Application) startWorkerHealthServer() (*http.Server, error) {
 	if err != nil {
 		return nil, fmt.Errorf("listen on worker health port %d: %w", port, err)
 	}
+	handler := workerhealth.NewHandler(app.workerHealth)
+	if os.Getenv("METRICS_REQUIRE_AUTH") == "false" {
+		// 与 API 进程 /metrics 同口径：默认不暴露，只有显式设置
+		// METRICS_REQUIRE_AUTH=false 时才在只读健康端口挂载。worker 是通知的
+		// 发布侧，发布成功/失败与扇出状态指标只存在于 worker 进程内（QA-0492）；
+		// 8091 不对外发布，安全边界与健康探针一致。
+		mux := http.NewServeMux()
+		mux.Handle("/metrics", promhttp.Handler())
+		mux.Handle("/", handler)
+		handler = mux
+	}
 	server := &http.Server{
-		Handler:           workerhealth.NewHandler(app.workerHealth),
+		Handler:           handler,
 		ReadHeaderTimeout: 5 * time.Second,
 	}
 	go func() {
