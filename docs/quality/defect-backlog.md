@@ -3350,7 +3350,7 @@ fix(incident): keep business recovery confirmation retryable)
 
 ## QA-0491 — 分离部署（api/worker 双进程）下 WebSocket 实时通知丢失：投递落在无连接的 worker 本地 hub（P1 实时通知链路，V20.0 · 基准 `origin/main@0df2bc93b`）
 
-- **状态**：**FIXED**（2026-12-31，修复提交 `b72da6bd7`；PR 合并及合并后主干复验通过后转 CLOSED_VERIFIED。生产部署未授权，保持未部署）。
+- **状态**：**CLOSED_VERIFIED**（2026-12-31，PR #521 合并 `a706f9288`；合并后主干干净 worktree 定向测试全绿、主干镜像 OCI revision = 合并 SHA 的容器化双进程拓扑上 Chromium 浏览器经 nginx 与直连 Next 均收到实时通知帧且 PostgreSQL 行一致，见 `docs/audits/2026-12-31-v20.0-qa0491-ws-fanout.md` §7。生产部署未授权，保持未部署）。
 - **复现**（隔离栈 `itsm-v20-ws`：真实 PostgreSQL 17 + Redis 7 + `origin/main@0df2bc93b` 构建二进制 `/tmp/itsm-v20-prefix-bin`，`ITSM_PROCESS_MODE=api` 与 `worker` 分进程）：通过真实 `POST /api/v1/auth/login`、`GET /api/v1/csrf-token`、`POST /api/v1/ws/ticket` 建连 WebSocket 后 `POST /api/v1/tickets` 创建工单——`operational_commands` 中 `notification.deliver` 状态 `succeeded`、`notifications` 行落库、`notification_deliveries` 为 `in_app/sent`、`GET /api/v1/notifications` 能读到新通知，但 **WebSocket 收到 0 帧**（`verdict=FAIL_WS_PUSH_MISSING`）。同一二进制改为单进程 `all` 模式对照收到 1 帧（`PASS_WS_PUSH_RECEIVED`），变量收敛到「进程是否分离」。
 - **根因**：`NewApplication()` 在 api 与 worker 进程各自创建独立的 `service.WebSocketService`/`WebSocketHub`；客户端连接只进入 api 进程，而 `commandbus.Worker`（仅 worker 进程运行）消费 `notification.deliver` 后 `pushInAppNotification` 调用 `SendToTenantUser` 推到 worker 进程本地 hub（无任何连接）。单进程 `all` 部署连接与投递同进程所以正常，生产 compose 的 api/worker 分离部署下实时推送恒丢失。
 - **修复**（零 schema / 迁移 / 路由 / 权限码 / API 契约 / 前端变更；C.6.4 表面棘轮五项不变）：
