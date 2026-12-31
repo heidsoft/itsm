@@ -275,11 +275,13 @@ func (r *EntRepository) GetApprovalChainBinding(ctx context.Context, tenantID, c
 	if chain.TenantID != tenantID {
 		return &ApprovalChainBinding{ChainID: chainID, Status: ApprovalChainBindingCrossTenant}, nil
 	}
+	// 失效状态也要带链名：管理页需要告诉管理员「原来绑的是哪条链」，
+	// 否则只剩一个 status，管理员无从判断该换成哪条。
 	if chain.EntityType != ApprovalChainEntityTypeServiceRequest {
-		return &ApprovalChainBinding{ChainID: chainID, Status: ApprovalChainBindingWrongEntityType}, nil
+		return &ApprovalChainBinding{ChainID: chainID, Status: ApprovalChainBindingWrongEntityType, Name: chain.Name}, nil
 	}
 	if chain.Status != ApprovalChainStatusActive {
-		return &ApprovalChainBinding{ChainID: chainID, Status: ApprovalChainBindingInactive}, nil
+		return &ApprovalChainBinding{ChainID: chainID, Status: ApprovalChainBindingInactive, Name: chain.Name}, nil
 	}
 	return &ApprovalChainBinding{ChainID: chainID, Status: ApprovalChainBindingOK, Name: chain.Name}, nil
 }
@@ -314,6 +316,7 @@ func (r *EntRepository) GetApprovalChainBindings(ctx context.Context, tenantID i
 	}
 	for _, chain := range chains {
 		binding := &ApprovalChainBinding{ChainID: chain.ID}
+		binding.Name = chain.Name
 		switch {
 		case chain.TenantID != tenantID:
 			binding.Status = ApprovalChainBindingCrossTenant
@@ -323,7 +326,6 @@ func (r *EntRepository) GetApprovalChainBindings(ctx context.Context, tenantID i
 			binding.Status = ApprovalChainBindingInactive
 		default:
 			binding.Status = ApprovalChainBindingOK
-			binding.Name = chain.Name
 		}
 		out[chain.ID] = binding
 	}
