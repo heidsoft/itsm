@@ -3319,4 +3319,5 @@ fix(incident): keep business recovery confirmation retryable)
   - **回归**：`handlers/service_catalog`（8.804s）、`handlers/service_request`（45.923s）、`internal/layering`（12.105s）**三包全绿、零失败**。
   - **门禁**：`go build` 三包通过（EXIT=0）；`gofumpt -l` 干净；`docs-gate` **10/10 PASS**；`static-gates` **8/8 PASS**；`gate-at-head` **0 FAIL / 0 WARN**（棘轮五项全等于基线：handlers 71 / shared_services 390 / service 0 / 前端页面 173）；C.9 Changie 门禁 PASS；Swagger 重新生成（`docs/{docs.go,swagger.json,swagger.yaml}` +63 行，仅新增 3 个 approvalChain* 字段）。
   - **前端**：`npx tsc --noEmit` **0 错**；`jest --testPathPattern=service-catalogs` **13/13 PASS**（覆盖率阈值为全局 80% 口径，单目录运行必然不达标，非本批问题）。
+- **浏览器黄金路径（T16）**：**NOT_RUN**。原因：本机多会话并行编译导致系统持续处于深度换页状态（swap 84%+、load 30+），构建隔离验收栈与镜像的耗时超出本轮可承受范围；已用真实 PostgreSQL 集成测试覆盖同一条链路的业务语义（跨租户拒绝、绑定回显、两目录各自审批人、失败关闭零写入）。**T16 未做前本缺陷不得标记 CLOSED_VERIFIED。**
 - **未解决事项（留待 V19.2）**：`approval_level` 与 `approvers` 遗留配置仍在服务目录上保留但**不参与运行时审批决策**（运行时决策只看 `approvalChainId` → 租户链 → 系统默认）。本轮未做字段删除，删除需先评估存量数据迁移，属独立重构项。前端管理页的「审批级别」控件仍存在，**不得宣称其已参与运行时决策**。
