@@ -105,6 +105,7 @@ import (
 	"itsm-backend/internal/schema"
 	"itsm-backend/internal/services"
 	"itsm-backend/internal/workerhealth"
+	"itsm-backend/internal/wsnotify"
 	"itsm-backend/middleware"
 	"itsm-backend/migration"
 	"itsm-backend/pkg/seeder"
@@ -138,8 +139,11 @@ type Application struct {
 	// 依赖探测（Ping），不参与业务读写。
 	workerHealth      *workerhealth.Tracker
 	workerHealthRedis *redis.Client
-	ProcessEngine     *service.CustomProcessEngine
-	TimerScheduler    *service.TimerScheduler
+	// WSFanout 把 WebSocket 推送经 Redis 扇出到持有客户端连接的进程（QA-0491）。
+	// worker 进程投递 in_app 通知时本进程无客户端，必须由 api 进程订阅后再推给连接。
+	WSFanout       *wsnotify.Fanout
+	ProcessEngine  *service.CustomProcessEngine
+	TimerScheduler *service.TimerScheduler
 
 	// ServiceRequestRepo 服务请求仓储（供后台审批链自愈任务使用；路由侧另有独立构造）。
 	ServiceRequestRepo service_request.Repository
@@ -561,8 +565,15 @@ func NewApplication() *Application {
 	// userID 单播推送，若此处不注入，前端虽能建连却永远收不到业务消息。
 	wsService := service.NewWebSocketService(sugar)
 
+	// 跨进程 WebSocket 通知扇出（QA-0491）：in_app 通知由 command-worker 在
+	// worker 进程投递，而客户端连接只存在于 api 进程——两个进程的 hub 各自
+	// 独立，直接推 worker 的本地 hub 客户端永远收不到。改用 wsFanout：配置了
+	// Redis 时经频道广播由持有连接的进程订阅投递；未配置/不可达时退化为仅
+	// 本进程投递（单进程 all 部署与既有行为一致）。
+	wsFanout := wsnotify.New(wsService.GetHub(), newWSFanoutRedisClient(cfg, sugar), sugar)
+
 	// 通知 / 审批 / SLA / 自动化 / 序列服务（V2 子服务）
-	notificationCommandHandler := service.NewNotificationDeliveryCommandHandler(client, connectorManager, sugar, wsService.GetHub())
+	notificationCommandHandler := service.NewNotificationDeliveryCommandHandler(client, connectorManager, sugar, wsFanout)
 	if err := commandRegistry.Register(commandbus.CommandDeliverNotification, notificationCommandHandler.Handle); err != nil {
 		sugar.Fatalw("Failed to register notification command handler", "error", err)
 	}
@@ -1663,6 +1674,7 @@ func NewApplication() *Application {
 		LegacyVectorStore: vectorStore,
 		CommandWorker:     commandWorker,
 		SkillRegistry:     skillRegistry,
+		WSFanout:          wsFanout,
 		ProcessEngine:     customProcessEngine,
 		TimerScheduler:    timerScheduler,
 
@@ -2012,6 +2024,10 @@ func (app *Application) Run() {
 		app.Logger.Info("worker shutdown completed")
 		return
 	}
+
+	// api/all 进程承载 WebSocket 客户端连接：订阅跨进程通知扇出频道，
+	// 把 worker 进程投递的 in_app 推送落入本进程的 hub（QA-0491）。
+	app.startWSFanout(rootCtx)
 
 	server := &http.Server{
 		Addr:              apiListenAddress(app.Cfg.Server.Port),

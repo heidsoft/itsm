@@ -1,0 +1,10 @@
+kind: Fixed
+body: 分离部署（api/worker 多进程）下 WebSocket 实时通知丢失修复：in_app 通知仍由 worker 进程落库与投递，但客户端仅连接 api 进程，原实现把消息推给 worker 进程内无连接的本地 hub。新增 Redis 发布订阅扇出（频道 itsm:ws:user-notify），worker 发布、api/all 进程订阅后按租户与用户单播投递；发布失败或未配置 Redis 时回退本地投递并记录告警；畸形或缺少租户/用户的载荷 fail-closed 丢弃。单进程 all 模式行为不变。
+time: 2026-12-31T19:57:17.225931+08:00
+custom:
+    Breaking: "false"
+    Domain: platform
+    ID: cl-20261231-e0c6e70a
+    PR: "#521"
+    QA: QA-0491
+    Upgrade: ""
