@@ -42,13 +42,17 @@ import {
   Switch,
   Alert,
 } from 'antd';
+import type { ColumnsType } from 'antd/es/table';
 import { ServiceCatalogApi } from '@/lib/api/service-catalog-api';
+import { httpClient } from '@/lib/api/http-client';
 import { CMDBApi } from '@/lib/api/cmdb-api';
 import { BatchActionBar, type BatchAction } from '@/components/business/BatchActionBar';
 import { buildCsv, csvDate, downloadCsv } from '@/lib/utils/csv-export';
 import type { CatalogFormField, ServiceItem, CreateServiceItemRequest } from '@/types/service-catalog';
 import { ServiceStatus } from '@/types/service-catalog';
 import CatalogFormSchemaEditor from '@/components/service-catalog/CatalogFormSchemaEditor';
+import CatalogApprovalChainSelect from '@/components/service-catalog/CatalogApprovalChainSelect';
+import CatalogApprovalChainBindingTag from '@/components/service-catalog/CatalogApprovalChainBindingTag';
 import { parseCatalogFormSchema, serializeCatalogFormSchema } from '@/lib/utils/form-schema';
 import type { CIType, CloudService } from '@/types/biz/cmdb';
 
@@ -66,6 +70,11 @@ interface CatalogFormValues {
   unit?: string;
   requiresApproval?: boolean;
   approvalLevel?: number;
+  /**
+   * 目录专属审批链绑定。0 = 使用租户默认审批策略（回退租户激活链）。
+   * 非 0 时必须是同租户、适用于服务请求的有效审批链。
+   */
+  approvalChainId?: number;
   sortOrder?: number;
   slaResponseTime?: number;
   slaResolutionTime?: number;
@@ -295,6 +304,9 @@ const ServiceCatalogManagement = () => {
       unit: values.unit ?? '',
       requiresApproval: values.requiresApproval ?? false,
       approvalLevel: values.approvalLevel ?? 0,
+      // 目录专属审批链绑定：0 = 显式使用租户默认审批策略。
+      // 必须显式提交（不省略），否则后端 PATCH 保持原值，页面显示已清除但库里还绑着。
+      approvalChainId: values.approvalChainId ?? 0,
       sortOrder: values.sortOrder ?? 0,
       slaResponseTime: values.slaResponseTime,
       slaResolutionTime: values.slaResolutionTime,
@@ -342,6 +354,7 @@ const ServiceCatalogManagement = () => {
       unit: catalog.unit,
       requiresApproval: catalog.requiresApproval ?? false,
       approvalLevel: catalog.approvalLevel ?? 0,
+      approvalChainId: catalog.approvalChainId ?? 0,
       sortOrder: catalog.sortOrder ?? 0,
       slaResponseTime: catalog.slaResponseTime,
       slaResolutionTime: catalog.slaResolutionTime,
@@ -435,6 +448,9 @@ const ServiceCatalogManagement = () => {
         price: catalog.price,
         requiresApproval: catalog.requiresApproval ?? false,
         approvalLevel: catalog.approvalLevel ?? 0,
+        // 副本不继承目录专属审批链：链是租户级资源，两个目录绑同一条链会
+        // 让「两个目录用不同审批链」的治理意图失效。
+        approvalChainId: 0,
         sortOrder: catalog.sortOrder ?? 0,
         slaResponseTime: catalog.slaResponseTime,
         slaResolutionTime: catalog.slaResolutionTime,
@@ -481,6 +497,15 @@ const ServiceCatalogManagement = () => {
           { title: '需审批', render: row => (row.requiresApproval ? '是' : '否') },
           { title: '审批级别', render: row => row.approvalLevel ?? '' },
           {
+            title: '审批链',
+            render: (row: ServiceItem) =>
+              row.approvalChainId
+                ? row.approvalChainStatus && row.approvalChainStatus !== 'ok'
+                  ? '绑定失效'
+                  : row.approvalChainName || `审批链 #${row.approvalChainId}`
+                : '租户默认',
+          },
+          {
             title: '关联CI类型',
             render: row => ciTypes.find(item => item.id === row.ciTypeId)?.name ?? '',
           },
@@ -512,7 +537,9 @@ const ServiceCatalogManagement = () => {
   };
 
   // 表格列定义
-  const columns = [
+  // 显式标注 ColumnsType：否则 TS 从首个列的 render 形状推断成
+  // `(row) => string | number | null | undefined`，后续列渲染 JSX 会类型报错。
+  const columns: ColumnsType<ServiceItem> = [
     {
       title: '服务名称',
       dataIndex: 'name',
@@ -579,6 +606,12 @@ const ServiceCatalogManagement = () => {
         ) : (
           <Text type="secondary">无需审批</Text>
         ),
+    },
+    {
+      title: '审批链',
+      key: 'approvalChain',
+      width: 160,
+      render: (_: unknown, record: ServiceItem) => <CatalogApprovalChainBindingTag catalog={record} />,
     },
     {
       title: '状态',
@@ -1063,6 +1096,14 @@ const ServiceCatalogManagement = () => {
                 </Form.Item>
               </Col>
             </Row>
+            <Form.Item
+              name="approvalChainId"
+              label="目录专属审批链"
+              tooltip="仅列出本租户、适用于服务请求且已启用的审批链"
+              extra="选择目录专属审批链后，本目录提交的服务申请按该链审批；未绑定时按租户默认审批策略执行。"
+            >
+              <CatalogApprovalChainSelect />
+            </Form.Item>
           </div>
 
           {/* SLA配置 */}
@@ -1182,6 +1223,9 @@ const ServiceCatalogManagement = () => {
               </Descriptions.Item>
               <Descriptions.Item label="需要审批">
                 {detailCatalog.requiresApproval ? `是（${detailCatalog.approvalLevel ?? 0} 级）` : '否'}
+              </Descriptions.Item>
+              <Descriptions.Item label="审批策略">
+                <CatalogApprovalChainBindingTag catalog={detailCatalog} />
               </Descriptions.Item>
               <Descriptions.Item label="CI 类型">
                 {ciTypes.find(item => item.id === detailCatalog.ciTypeId)?.name || '未关联'}

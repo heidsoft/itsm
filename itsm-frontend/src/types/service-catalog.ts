@@ -57,6 +57,18 @@ export interface ServiceItem {
   approvalLevel?: number;
   approvers?: number[];
 
+  /**
+   * 目录专属审批链绑定。0/未定义表示未绑定，服务请求回退租户激活审批链。
+   *
+   * 绑定失效（链被删/停用/跨租户）不会静默清零，而是由 approvalChainStatus
+   * 如实披露——静默清零会让管理员以为还绑着，实际审批已走别的链。
+   */
+  approvalChainId?: number;
+  /** 绑定可用性：ok / missing / inactive / wrong_entity_type / cross_tenant；空=未绑定 */
+  approvalChainStatus?: string;
+  /** 已绑定审批链名称（仅 status=ok 时有值） */
+  approvalChainName?: string;
+
   // SLA配置
   slaResponseTime?: number;
   slaResolutionTime?: number;
@@ -397,6 +409,8 @@ export interface CreateServiceItemRequest {
   serviceType?: ServiceType;
   approvalLevel?: number;
   approvers?: number[];
+  /** 目录专属审批链绑定；0 表示显式清除绑定（恢复走租户激活链） */
+  approvalChainId?: number;
   slaResponseTime?: number;
   slaResolutionTime?: number;
   sortOrder?: number;

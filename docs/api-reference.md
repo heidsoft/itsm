@@ -1875,6 +1875,9 @@ Request Body (dto.CreateServiceCatalogRequest):
 - price: 数字，缺省 0（免费/未定价）
 - requiresApproval: 布尔指针，缺省为 true；必须显式传 false 才能创建免审批目录
 - approvalLevel: 0-3，0 表示「未配置」
+- approvalChainId: 可选，目录专属审批链绑定 ID。0 / 缺省 = 未绑定（服务请求回退租户激活链）。
+  非 0 时必须是**当前租户**、**entity_type=service_request**、**status=active** 的审批链，
+  否则写入被拒绝（HTTP 400，失败关闭，不落半配置）。
 - slaResponseTime / slaResolutionTime / sortOrder / ciTypeId / cloudServiceId /
   formSchema / availableRegions / availableSpecs / status（enabled | disabled）
 ```
@@ -1888,6 +1891,10 @@ Request Body (dto.CreateServiceCatalogRequest):
 - `关联的 CI 类型不存在或未启用` / `关联的云服务不存在或未启用`（写入前按当前租户重新校验，
   跨租户 ID 一律拒绝）
 - `deliveryTime 必须为正整数天数`（绑定层解析字符串）/ `交付天数必须在 1 到 3650 之间`（领域层范围校验）
+- 审批链绑定（`approvalChainId`）：`绑定的审批链不存在，请选择一个真实存在的审批链` /
+  `绑定的审批链已停用，请先启用该审批链或改用其他审批链` /
+  `绑定的审批链不适用于服务请求，请选择实体类型为 service_request 的审批链` /
+  `绑定的审批链不属于当前租户，无法使用`。跨租户文案不暴露该链属于哪个租户。
 - `formSchema`（目录级申请表单配置）：`version=1` 为唯一受支持版本，字段 `key/label/type/required` + 类型约束
   （`text`/`textarea` 可设 `maxLength`，`number` 可设 `min`/`max`，`select` 必须给 `options`，`date` 接受
   `YYYY-MM-DD` 或 ISO 8601）；`key` 不得重复，也不得占用通用合规字段（`title`、`reason`、`quantity`、
@@ -1922,6 +1929,35 @@ Authorization: Bearer <accessToken>
 - `approvers`、`availableRegions`、`availableSpecs` 为指针切片：字段缺席保持原值，
   显式提交 `[]` 真正清空（含数据库读回），非空数组按值覆盖；响应中这三项恒为数组（空集合返回 `[]`）。
   2026-12-27 之前 DTO 用裸切片加 `len > 0` 守卫，提交 `[]` 会返回 200 但保留旧值（QA-0455，已修复）。
+- `approvalChainId` 为指针：字段缺席保持原绑定，显式提交 `0` 表示**清除目录专属绑定**
+  （恢复走租户激活链 / 系统默认策略），显式提交非 0 表示改绑到另一条链。
+  清除是合法业务动作，不做校验拒绝；改绑到不可用的链按创建同样的规则拒绝。
+
+### 服务目录级审批策略（目录专属审批链）
+
+服务请求创建时按以下优先级解析审批策略。**只有上一级确实未配置才进入下一级**：
+
+| 优先级 | 来源 | 判定条件 | 失效时行为 |
+|:--|:--|:--|:--|
+| 1 | `catalog` | 目录 `approvalChainId > 0` | 链不存在 / 已停用 / 跨租户 / 实体类型不符 / 读取异常 → **失败关闭**，拒绝提交（HTTP 409） |
+| 2 | `tenant_default` | 目录未绑定，且租户有 `entity_type=service_request` 且 `status=active` 的审批链 | 链阻塞（必需层无审批人）或解析异常 → **失败关闭**，拒绝提交 |
+| 3 | `system_default` | 目录未绑定，且租户无激活链 | 使用系统内置默认三级审批兜底 |
+| 4 | `no_approval` | 目录 `requiresApproval=false` | 不生成审批记录，直接进入履约门禁 |
+
+失败关闭的含义：已显式配置的目录绑定**不会**因为链失效而静默回退到租户链或系统默认链。
+静默回退等于绕过管理员配置——管理员在目录上绑定了「财务链」，运行时却走默认三级，
+审批层级与指定审批人实际被绕开。
+
+读面披露：`GET /service-catalogs` / `GET /service-catalogs/{id}` / `POST` / `PUT` 的响应含：
+
+- `approvalChainId`：绑定的链 ID，0 / 缺席表示未绑定。
+- `approvalChainStatus`：绑定可用性。`ok` = 有效；`missing` = 链已不存在；
+  `inactive` = 链已停用；`wrong_entity_type` = 链不属于 service_request；`cross_tenant` = 链属于他租户；
+  缺席 = 未绑定目录专属链。
+- `approvalChainName`：链名称，仅 `status=ok` 时有值。
+
+失效绑定**不会**被读面静默清零：`approvalChainStatus` 如实暴露问题，
+管理页据此显示红色失效标记而不是伪装成「未绑定」。
 
 ### 删除服务目录
 
