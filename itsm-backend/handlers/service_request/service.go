@@ -314,7 +314,8 @@ func (s *Service) markSLAResolved(ctx context.Context, tenantID, requestID int) 
 }
 
 // advanceDeliveryWorkflow 在交付成功后关闭模板里的作业待办（执行服务/用户确认）。
-// 错误上抛给 OnProvisioningFinished 入队补偿命令，不得把交付结果改回失败。
+// 错误上抛给 finalizeDeliveryFollowups 的调用方（自动交付 OnProvisioningFinished /
+// 手工交付 UpdateStatus）入队补偿命令，不得把交付结果改回失败。
 func (s *Service) advanceDeliveryWorkflow(ctx context.Context, tenantID, actorUserID, requestID int) error {
 	if s.approvalBridge == nil {
 		return nil
@@ -1624,10 +1625,12 @@ func (s *Service) UpdateStatus(ctx context.Context, id, tenantID, actorID int, a
 	case SRStatusProvisioning:
 		s.markSLAFirstResponse(ctx, tenantID, id)
 	case SRStatusDelivered:
-		// 运营手工置为已交付时走与自动交付相同的 SLA/流程收口。
-		s.markSLAFirstResponse(ctx, tenantID, id)
-		s.markSLAResolved(ctx, tenantID, id)
-		s.advanceDeliveryWorkflow(ctx, tenantID, actorID, id)
+		// 运营手工置为已交付时走与自动交付完全相同的幂等收口与补偿路径：
+		// 交付结论已提交，任一步（SLA 首响/解决、流程作业任务推进）失败都不得
+		// 回滚，但必须入队持久化补偿命令由 worker 重试，禁止静默丢弃收口。
+		if err := s.finalizeDeliveryFollowups(ctx, tenantID, actorID, id); err != nil {
+			s.enqueueDeliveryFinalize(ctx, tenantID, actorID, id, err)
+		}
 	}
 	return nil
 }

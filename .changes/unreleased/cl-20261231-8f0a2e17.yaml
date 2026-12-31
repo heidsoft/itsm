@@ -1,0 +1,10 @@
+kind: Fixed
+body: 服务请求手工交付（provisioning → delivered）与自动交付收敛为同一幂等收口与补偿路径：SLA 首响/解决或流程作业任务推进失败时入队持久化补偿命令由 worker 重试，避免业务已交付但工作流/SLA 永久不一致。
+time: 2026-12-31T11:12:00+08:00
+custom:
+    Breaking: "false"
+    Domain: service_catalog
+    ID: cl-20261231-8f0a2e17
+    PR: "#516"
+    QA: QA-0489
+    Upgrade: ""
