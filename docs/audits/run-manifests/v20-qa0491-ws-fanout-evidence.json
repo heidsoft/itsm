@@ -5,14 +5,27 @@
     "qa": "QA-0491",
     "startMainSha": "0df2bc93bc5e1fa96ee9ec93adab5fc014cbe76a",
     "fixCommit": "b72da6bd7d403f0ce83d2227cf16bc4c7442b06c",
-    "status": "FIXED",
-    "productionDeployed": false
+    "pr": 521,
+    "mergedMainSha": "a706f928838098f726ea85105fd6ee167506e206",
+    "status": "CLOSED_VERIFIED",
+    "productionDeployed": false,
+    "ci": {
+      "checksTotal": 23,
+      "success": 21,
+      "skipped": 2,
+      "failure": 0
+    }
   },
   "image": {
-    "backend": {
+    "backendPreMerge": {
       "tag": "itsm-backend:v20-b72da6bd7",
       "id": "sha256:9dcdc0b5e03bc6bf437764d2aa5d15fda8ab3f66cf176667519609fc1a2e7151",
       "ociRevision": "b72da6bd7d403f0ce83d2227cf16bc4c7442b06c"
+    },
+    "backendMerged": {
+      "tag": "itsm-backend:v20-a706f9288",
+      "id": "sha256:fce9db98fa40a027e33f87d72d9073411e9a898fb911e5e5a5931f5975912f1b",
+      "ociRevision": "a706f928838098f726ea85105fd6ee167506e206"
     },
     "frontend": {
       "tag": "itsm-frontend:v20-194b8efd2",
@@ -25,6 +38,9 @@
     "postfixHostSplitProcess": "PASS_WS_PUSH_RECEIVED",
     "postfixBrowserViaNginx": "PASS_BROWSER_WS_PUSH_RECEIVED",
     "postfixBrowserViaNextDirect": "PASS_BROWSER_WS_PUSH_RECEIVED_DIRECT_NEXT",
+    "postmergeGoTests": "wsnotify 4/4 PASS, bootstrap 2/2 PASS, layering PASS",
+    "postmergeBrowserViaNginx": "PASS_BROWSER_WS_PUSH_RECEIVED (notification id=13)",
+    "postmergeBrowserViaNextDirect": "PASS_BROWSER_WS_PUSH_RECEIVED_DIRECT_NEXT (notification id=14)",
     "goTestWsnotify": "4/4 PASS",
     "goTestBootstrapWsFanout": "2/2 PASS",
     "goTestLayering": "PASS",
@@ -38,15 +54,16 @@
   "postgres": {
     "engine": "PostgreSQL 17 (pgvector/pgvector:pg17)",
     "e2eDb": "itsm_v20_ws_e2e",
-    "observations": "6 E2E tickets, 6 notifications, 6 in_app/sent deliveries, 6 notification.deliver commands succeeded"
+    "observationsPreMerge": "6 E2E tickets, 6 created notifications, 6 in_app/sent deliveries, 6 notification.deliver commands succeeded",
+    "observationsPostMerge": "notification ids 13 and 14 created by merged-main image run; browser frames matched persisted rows"
   },
   "evidenceSha256": {
     "e2e-browser-result.json": "b1fde4f009e17b3ef659d772372abc4d19fc821a2e623fd2727bf01db7fb80b7",
     "e2e-browser-stderr.txt": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
     "e2e-db-state.txt": "bbee39b24b0a45b6691f3defac79985f248e9cdd218cfb3bb3b8dc4acbe98075",
-    "e2e-direct-final.png": "f63a1c61f075cb2922dcf6a758db6828094d5fabc0201e9369d991cd8b11b7a1",
+    "e2e-direct-final.png": "ec3898239ee69f2c6fbbc0961792037b28508199efe33b62c77483ede597df94",
     "e2e-direct-login.png": "f63a1c61f075cb2922dcf6a758db6828094d5fabc0201e9369d991cd8b11b7a1",
-    "e2e-nginx-final.png": "ec3898239ee69f2c6fbbc0961792037b28508199efe33b62c77483ede597df94",
+    "e2e-nginx-final.png": "f63a1c61f075cb2922dcf6a758db6828094d5fabc0201e9369d991cd8b11b7a1",
     "e2e-nginx-login.png": "f63a1c61f075cb2922dcf6a758db6828094d5fabc0201e9369d991cd8b11b7a1",
     "e2e-nginx-ws-status-history.txt": "043a6e11bb0c0a5588bd750a7d80ff9ebb0e9d51fcf9e8b72088e9f8b482e3b0",
     "e2e-stack-evidence.txt": "6cb693169b6367cbf1e90c945b3251467f16c08cc65293b3cf5ce249d2c7e375",
@@ -57,6 +74,11 @@
     "postfix-harness-stderr.txt": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
     "postfix-neutralization-crossprocess-fail.txt": "fbbcc74ee2b0de1c93b6fb49ff29123935124a4366d7ffeafedb40f51172b9f7",
     "postfix-split-db-and-logs.txt": "55a43c327a728255a4a6d03ce3cee74ad7709080f3b6314ab9c8573f39b9458a",
+    "postmerge-db-state.txt": "f4816e9bbda6ed6b90ad6c26d82019828e98680d0ca864563566aa3f291b874f",
+    "postmerge-e2e-browser-result.json": "dffe101c699ac733728e2aa3c15d6e28101fd83a63098df42a5cbde458f7bcca",
+    "postmerge-e2e-browser-stderr.txt": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+    "postmerge-e2e-stack-evidence.txt": "49cc64eb1f6caff754681bec7314fad17b313b503784a858389d7a0633b424d6",
+    "postmerge-go-tests.txt": "decdf53e4ca378f696283de46c675a467971b0563b3e8848ccd098c070cbfeac",
     "prefix-allmode-control-stderr.txt": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
     "prefix-allmode-control.json": "a133d474c8578cc755f139d17c25a158c13b215ea8f66339cfb8b376e3c1f39e",
     "prefix-harness-result.json": "d06c51f30b2390b446f175e386361f45142a85f0d8658db4c009f7091fff2d0d",
