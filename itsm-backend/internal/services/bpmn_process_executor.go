@@ -17,6 +17,7 @@ import (
 	"itsm-backend/ent/processtask"
 	"itsm-backend/ent/role"
 	"itsm-backend/ent/schema"
+	"itsm-backend/ent/servicerequest"
 	"itsm-backend/ent/ticketassignmentrule"
 	"itsm-backend/ent/user"
 	"itsm-backend/internal/commandbus"
@@ -1365,6 +1366,25 @@ func (e *CustomProcessEngine) resolveTaskAssignment(ctx context.Context, txc *en
 		return result
 	}
 
+	// V19 P0-B：服务请求「执行服务」节点（Activity_Execute）的执行责任人
+	// 唯一权威来源是 service_requests.processor_id，不是发起人、也不是流程启动
+	// 时冻结的变量。未受理时保持待指派（由受理/分派路径在事务内指派并同步），
+	// 避免申请人收到自己的履约待办、或任务责任人与业务负责人分叉。
+	if isFulfillmentNode, owner := e.serviceRequestFulfillmentOwner(ctx, txc, instance, task.ID); isFulfillmentNode {
+		if owner != "" {
+			result.assignee = owner
+			result.state = taskAssignmentAssigned
+			result.source = "service_request_processor"
+			return result
+		}
+		result.state = taskAssignmentUnassigned
+		result.source = "none"
+		result.reason = "service_request_not_accepted"
+		e.logger.Infow("服务请求履约任务等待受理后指派",
+			"taskID", task.ID, "businessKey", instance.BusinessKey)
+		return result
+	}
+
 	// QA-0405（P0 职责分离）：显式派单 → 租户分派规则 → 发起人兜底（仅显式声明用途的节点）。
 	// 工单起流必带 requester_id，旧顺序把发起人放在规则之前，导致服务台队列为空、
 	// 提交人看到自己的「任务分配」待办，且管理员配置的分配规则静默失效。
@@ -1420,6 +1440,14 @@ func (e *CustomProcessEngine) createUserTask(ctx context.Context, txc *ent.Clien
 			processtask.StatusNotIn("completed", "cancelled"),
 		).
 		First(ctx); existing != nil {
+		// 复用路径也做责任人收敛（Worker 重启/重复消息重放时，既有活动任务可能
+		// 还是修复前的发起人兜底归属）。只在权威责任人已存在时改写活动任务，
+		// 不触碰历史任务。
+		if isFulfillmentNode, owner := e.serviceRequestFulfillmentOwner(ctx, txc, instance, task.ID); isFulfillmentNode && owner != "" {
+			if err := e.reconcileServiceRequestFulfillmentTask(ctx, txc, existing, owner); err != nil {
+				return err
+			}
+		}
 		e.logger.Infow("createUserTask: 复用已存在的活跃任务", "existingTaskID", existing.TaskID, "node", task.ID)
 		return nil
 	}
@@ -2535,4 +2563,104 @@ func (e *CustomProcessEngine) DetectStuckInstances(ctx context.Context, tenantID
 			processinstance.StartTimeLT(olderThan),
 		).
 		All(ctx)
+}
+
+const (
+	// serviceRequestFulfillmentNodeKey 是 service_request_flow.bpmn 的履约执行节点。
+	serviceRequestFulfillmentNodeKey = "Activity_Execute"
+	// serviceRequestBusinessKeyPrefix 是服务请求流程实例的业务键前缀。
+	serviceRequestBusinessKeyPrefix = "service_request:"
+)
+
+// serviceRequestFulfillmentOwner 判定任务节点是否为「服务请求履约执行节点」，
+// 并返回该请求的权威履约责任人（service_requests.processor_id）。
+//
+// 返回值约定：
+//   - isFulfillmentNode=false：不是服务请求履约执行节点，调用方沿用原有分派规则；
+//   - isFulfillmentNode=true, owner!=""：已受理/已分派，任务必须落到 owner；
+//   - isFulfillmentNode=true, owner==""：尚未受理，任务保持待指派（不得回退发起人）。
+//
+// 查询失败时按「尚无履约责任人」处理（fail-closed：绝不回退发起人），
+// 由服务台受理/分派路径在事务内同步补齐。
+func (e *CustomProcessEngine) serviceRequestFulfillmentOwner(
+	ctx context.Context,
+	txc *ent.Client,
+	instance *ent.ProcessInstance,
+	taskDefinitionKey string,
+) (bool, string) {
+	if instance == nil || txc == nil || taskDefinitionKey != serviceRequestFulfillmentNodeKey {
+		return false, ""
+	}
+	if !strings.HasPrefix(instance.BusinessKey, serviceRequestBusinessKeyPrefix) {
+		return false, ""
+	}
+	requestID, err := strconv.Atoi(strings.TrimPrefix(instance.BusinessKey, serviceRequestBusinessKeyPrefix))
+	if err != nil || requestID <= 0 {
+		return false, ""
+	}
+	req, err := txc.ServiceRequest.Query().
+		Where(
+			servicerequest.IDEQ(requestID),
+			servicerequest.TenantIDEQ(instance.TenantID),
+			servicerequest.DeletedAtIsNil(),
+		).
+		Select(servicerequest.FieldProcessorID).
+		Only(ctx)
+	if err != nil {
+		if e.logger != nil {
+			e.logger.Warnw("解析服务请求履约责任人失败，履约任务保持待指派",
+				"businessKey", instance.BusinessKey, "tenantID", instance.TenantID, "error", err)
+		}
+		return true, ""
+	}
+	if req.ProcessorID <= 0 {
+		return true, ""
+	}
+	return true, strconv.Itoa(req.ProcessorID)
+}
+
+// reconcileServiceRequestFulfillmentTask 把复用的活动履约任务责任人收敛到权威
+// 履约责任人（Worker 重启、重复消息重放等幂等路径）。带 status/assignee/updated_at
+// CAS，命中 0 行视为并发冲突并返回错误；已完成/已取消任务不在查询范围内，不会被改写。
+func (e *CustomProcessEngine) reconcileServiceRequestFulfillmentTask(
+	ctx context.Context,
+	txc *ent.Client,
+	task *ent.ProcessTask,
+	owner string,
+) error {
+	if txc == nil || task == nil || owner == "" {
+		return nil
+	}
+	current := task.Assignee
+	vars := make(map[string]interface{}, len(task.TaskVariables)+3)
+	for k, v := range task.TaskVariables {
+		vars[k] = v
+	}
+	vars["assignmentState"] = "assigned"
+	vars["assignmentSource"] = "service_request_processor"
+	vars["assignmentReason"] = "service_request_fulfillment_owner"
+	update := txc.ProcessTask.Update().
+		Where(
+			processtask.ID(task.ID),
+			processtask.TenantIDEQ(task.TenantID),
+			processtask.StatusEQ(task.Status),
+			processtask.UpdatedAtEQ(task.UpdatedAt),
+		)
+	if current == "" {
+		update = update.Where(processtask.AssigneeIsNil())
+	} else {
+		update = update.Where(processtask.AssigneeEQ(current))
+	}
+	if current != owner {
+		update = update.SetAssignee(owner).SetAssignedTime(time.Now())
+	}
+	affected, err := update.SetTaskVariables(vars).Save(ctx)
+	if err != nil {
+		return fmt.Errorf("收敛服务请求履约任务责任人失败: %w", err)
+	}
+	if affected != 1 {
+		return common.NewStateConflictError("履约任务责任人已被并发修改，请刷新后重试",
+			fmt.Sprintf("task_id=%d", task.ID))
+	}
+	return nil
 }

@@ -19,6 +19,7 @@ import (
 	"itsm-backend/ent/processdefinition"
 	"itsm-backend/ent/processinstance"
 	"itsm-backend/ent/processtask"
+	"itsm-backend/ent/servicerequest"
 	"itsm-backend/ent/user"
 	"itsm-backend/middleware"
 	"itsm-backend/service/bpmn"
@@ -792,6 +793,11 @@ func (s *bpmnTaskService) claimTask(
 	if actor, _ := ctx.Value(bpmn.BPMNUserIDContextKey).(int); independentTask(task) && actor != currentUserID {
 		return common.NewBusinessError(common.ForbiddenCode, "只能本人认领评估", "")
 	}
+	// V19 P0-B：服务请求「执行服务」任务不得绕过业务履约责任人（processor_id）
+	// 被直接认领——否则流程待办归属与业务归属分叉，且会绕过受理的队列授权。
+	if err := guardServiceRequestFulfillmentClaim(ctx, tx.Client(), task, currentUserID); err != nil {
+		return err
+	}
 	currentUser := strconv.Itoa(currentUserID)
 	if task.Assignee != "" && task.Assignee != "0" && task.Assignee != currentUser {
 		return common.NewStateConflictError("任务已被他人认领",
@@ -834,6 +840,65 @@ func (s *bpmnTaskService) claimTask(
 	}
 	if err = tx.Commit(); err != nil {
 		return fmt.Errorf("commit claim task transaction: %w", err)
+	}
+	return nil
+}
+
+// guardServiceRequestFulfillmentClaim 保证流程任务认领与业务履约责任人
+// （service_requests.processor_id）不分叉：
+//   - 未受理的请求（processor_id 为空）：拒绝直接认领，必须先经受队列授权的受理；
+//   - 已归属他人的请求：拒绝抢单，变更须走服务请求分派/转派；
+//   - 已终结的请求：拒绝认领；
+//   - 仅当前履约责任人本人认领放行（幂等）。
+//
+// 非服务请求流程（如 release_approval_flow 的同名节点）不受影响。
+func guardServiceRequestFulfillmentClaim(ctx context.Context, client *ent.Client, task *ent.ProcessTask, currentUserID int) error {
+	if task == nil || task.TaskDefinitionKey != serviceRequestFulfillmentNodeKey {
+		return nil
+	}
+	instance, err := client.ProcessInstance.Query().
+		Where(
+			processinstance.ID(task.ProcessInstanceID),
+			processinstance.TenantIDEQ(task.TenantID),
+		).
+		Only(ctx)
+	if err != nil {
+		if ent.IsNotFound(err) {
+			return nil
+		}
+		return fmt.Errorf("查询任务所属流程实例失败: %w", err)
+	}
+	if !strings.HasPrefix(instance.BusinessKey, serviceRequestBusinessKeyPrefix) {
+		return nil
+	}
+	requestID, err := strconv.Atoi(strings.TrimPrefix(instance.BusinessKey, serviceRequestBusinessKeyPrefix))
+	if err != nil || requestID <= 0 {
+		return nil
+	}
+	req, err := client.ServiceRequest.Query().
+		Where(
+			servicerequest.IDEQ(requestID),
+			servicerequest.TenantIDEQ(task.TenantID),
+			servicerequest.DeletedAtIsNil(),
+		).
+		Only(ctx)
+	if err != nil {
+		if ent.IsNotFound(err) {
+			return common.NewNotFoundError("Service Request")
+		}
+		return fmt.Errorf("查询服务请求履约责任人失败: %w", err)
+	}
+	// 与 service_request 域状态词表一致：这些状态表示请求已终结，不再产生履约待办。
+	switch req.Status {
+	case "delivered", "rejected", "cancelled", "failed":
+		return common.NewStateConflictError("服务请求已结束，不能认领履约任务", req.Status)
+	}
+	if req.ProcessorID <= 0 {
+		return common.NewStateConflictError("服务请求尚未受理，请先受理后再认领履约任务", "processor_unassigned")
+	}
+	if req.ProcessorID != currentUserID {
+		return common.NewStateConflictError("履约任务归属当前履约责任人，请通过服务请求转派变更",
+			fmt.Sprintf("processor_id=%d", req.ProcessorID))
 	}
 	return nil
 }
