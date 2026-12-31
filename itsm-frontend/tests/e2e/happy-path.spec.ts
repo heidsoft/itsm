@@ -331,7 +331,7 @@ test.describe('ITSM 核心模块 Happy Path E2E', () => {
         title: `Happy Path Request ${Date.now()}`,
         reason: '工作需要',
         complianceAck: true,
-        expireAt: '2026-12-31T00:00:00Z',
+        expireAt: new Date(Date.now() + 7 * 24 * 60 * 60 * 1000).toISOString(),
       },
     });
     const requestJson = await verifySuccessResponse(requestResp);
