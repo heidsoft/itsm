@@ -17,6 +17,14 @@ type ApprovalChainResolver interface {
 	// 前者 (nil, nil) 允许回退存量默认三级；后者必须失败关闭，
 	// 不得借「解析失败回退默认链」绕过已配置审批（P0-A 规则一致性）。
 	FindActiveChainByEntityType(ctx context.Context, tenantID int, entityType string) (*ent.ApprovalChain, error)
+	// GetChainByID 按 ID 取一条属于本租户的审批链。目录级审批策略需要按
+	// service_catalogs.approval_chain_id 精确取链，而不是按实体类型取「最新激活链」。
+	// 跨租户或不存在必须返回错误，不得返回他租链或空链。
+	GetChainByID(ctx context.Context, tenantID, chainID int) (*ent.ApprovalChain, error)
+	// ResolvePlanForChain 对指定的一条审批链求值，产出审批计划。
+	// 目录绑定链与租户激活链共用同一求值引擎（审批人解析、会签阈值、fallback），
+	// 不引入第二套审批策略实现。
+	ResolvePlanForChain(ctx context.Context, tenantID int, chain *ent.ApprovalChain, evalCtx dto.ApprovalEvalContext) (*dto.ApprovalChainEvaluation, error)
 }
 
 // SRApprovalBridge 把服务请求生命周期动作推进到 BPMN 流程待办。

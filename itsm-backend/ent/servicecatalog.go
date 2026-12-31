@@ -40,6 +40,8 @@ type ServiceCatalog struct {
 	ApprovalLevel int `json:"approval_level,omitempty"`
 	// 审批人ID列表
 	Approvers []int `json:"approvers,omitempty"`
+	// 目录专属审批链ID，0=未绑定（回退租户激活链）
+	ApprovalChainID int `json:"approval_chain_id,omitempty"`
 	// SLA响应时间(分钟)
 	SLAResponseTime int `json:"sla_response_time,omitempty"`
 	// SLA解决时间(分钟)
@@ -101,7 +103,7 @@ func (*ServiceCatalog) scanValues(columns []string) ([]any, error) {
 			values[i] = new(sql.NullBool)
 		case servicecatalog.FieldPrice:
 			values[i] = new(sql.NullFloat64)
-		case servicecatalog.FieldID, servicecatalog.FieldDeliveryTime, servicecatalog.FieldApprovalLevel, servicecatalog.FieldSLAResponseTime, servicecatalog.FieldSLAResolutionTime, servicecatalog.FieldCiTypeID, servicecatalog.FieldCloudServiceID, servicecatalog.FieldTenantID, servicecatalog.FieldSortOrder:
+		case servicecatalog.FieldID, servicecatalog.FieldDeliveryTime, servicecatalog.FieldApprovalLevel, servicecatalog.FieldApprovalChainID, servicecatalog.FieldSLAResponseTime, servicecatalog.FieldSLAResolutionTime, servicecatalog.FieldCiTypeID, servicecatalog.FieldCloudServiceID, servicecatalog.FieldTenantID, servicecatalog.FieldSortOrder:
 			values[i] = new(sql.NullInt64)
 		case servicecatalog.FieldName, servicecatalog.FieldDescription, servicecatalog.FieldCategory, servicecatalog.FieldIcon, servicecatalog.FieldServiceType, servicecatalog.FieldUnit, servicecatalog.FieldStatus:
 			values[i] = new(sql.NullString)
@@ -195,6 +197,12 @@ func (_m *ServiceCatalog) assignValues(columns []string, values []any) error {
 				if err := json.Unmarshal(*value, &_m.Approvers); err != nil {
 					return fmt.Errorf("unmarshal field approvers: %w", err)
 				}
+			}
+		case servicecatalog.FieldApprovalChainID:
+			if value, ok := values[i].(*sql.NullInt64); !ok {
+				return fmt.Errorf("unexpected type %T for field approval_chain_id", values[i])
+			} else if value.Valid {
+				_m.ApprovalChainID = int(value.Int64)
 			}
 		case servicecatalog.FieldSLAResponseTime:
 			if value, ok := values[i].(*sql.NullInt64); !ok {
@@ -353,6 +361,9 @@ func (_m *ServiceCatalog) String() string {
 	builder.WriteString(", ")
 	builder.WriteString("approvers=")
 	builder.WriteString(fmt.Sprintf("%v", _m.Approvers))
+	builder.WriteString(", ")
+	builder.WriteString("approval_chain_id=")
+	builder.WriteString(fmt.Sprintf("%v", _m.ApprovalChainID))
 	builder.WriteString(", ")
 	builder.WriteString("sla_response_time=")
 	builder.WriteString(fmt.Sprintf("%v", _m.SLAResponseTime))

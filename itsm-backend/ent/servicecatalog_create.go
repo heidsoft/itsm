@@ -159,6 +159,20 @@ func (_c *ServiceCatalogCreate) SetApprovers(v []int) *ServiceCatalogCreate {
 	return _c
 }
 
+// SetApprovalChainID sets the "approval_chain_id" field.
+func (_c *ServiceCatalogCreate) SetApprovalChainID(v int) *ServiceCatalogCreate {
+	_c.mutation.SetApprovalChainID(v)
+	return _c
+}
+
+// SetNillableApprovalChainID sets the "approval_chain_id" field if the given value is not nil.
+func (_c *ServiceCatalogCreate) SetNillableApprovalChainID(v *int) *ServiceCatalogCreate {
+	if v != nil {
+		_c.SetApprovalChainID(*v)
+	}
+	return _c
+}
+
 // SetSLAResponseTime sets the "sla_response_time" field.
 func (_c *ServiceCatalogCreate) SetSLAResponseTime(v int) *ServiceCatalogCreate {
 	_c.mutation.SetSLAResponseTime(v)
@@ -504,6 +518,10 @@ func (_c *ServiceCatalogCreate) createSpec() (*ServiceCatalog, *sqlgraph.CreateS
 	if value, ok := _c.mutation.Approvers(); ok {
 		_spec.SetField(servicecatalog.FieldApprovers, field.TypeJSON, value)
 		_node.Approvers = value
+	}
+	if value, ok := _c.mutation.ApprovalChainID(); ok {
+		_spec.SetField(servicecatalog.FieldApprovalChainID, field.TypeInt, value)
+		_node.ApprovalChainID = value
 	}
 	if value, ok := _c.mutation.SLAResponseTime(); ok {
 		_spec.SetField(servicecatalog.FieldSLAResponseTime, field.TypeInt, value)

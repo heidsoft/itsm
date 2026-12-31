@@ -245,6 +245,33 @@ func (_u *ServiceCatalogUpdate) ClearApprovers() *ServiceCatalogUpdate {
 	return _u
 }
 
+// SetApprovalChainID sets the "approval_chain_id" field.
+func (_u *ServiceCatalogUpdate) SetApprovalChainID(v int) *ServiceCatalogUpdate {
+	_u.mutation.ResetApprovalChainID()
+	_u.mutation.SetApprovalChainID(v)
+	return _u
+}
+
+// SetNillableApprovalChainID sets the "approval_chain_id" field if the given value is not nil.
+func (_u *ServiceCatalogUpdate) SetNillableApprovalChainID(v *int) *ServiceCatalogUpdate {
+	if v != nil {
+		_u.SetApprovalChainID(*v)
+	}
+	return _u
+}
+
+// AddApprovalChainID adds value to the "approval_chain_id" field.
+func (_u *ServiceCatalogUpdate) AddApprovalChainID(v int) *ServiceCatalogUpdate {
+	_u.mutation.AddApprovalChainID(v)
+	return _u
+}
+
+// ClearApprovalChainID clears the value of the "approval_chain_id" field.
+func (_u *ServiceCatalogUpdate) ClearApprovalChainID() *ServiceCatalogUpdate {
+	_u.mutation.ClearApprovalChainID()
+	return _u
+}
+
 // SetSLAResponseTime sets the "sla_response_time" field.
 func (_u *ServiceCatalogUpdate) SetSLAResponseTime(v int) *ServiceCatalogUpdate {
 	_u.mutation.ResetSLAResponseTime()
@@ -663,6 +690,15 @@ func (_u *ServiceCatalogUpdate) sqlSave(ctx context.Context) (_node int, err err
 	if _u.mutation.ApproversCleared() {
 		_spec.ClearField(servicecatalog.FieldApprovers, field.TypeJSON)
 	}
+	if value, ok := _u.mutation.ApprovalChainID(); ok {
+		_spec.SetField(servicecatalog.FieldApprovalChainID, field.TypeInt, value)
+	}
+	if value, ok := _u.mutation.AddedApprovalChainID(); ok {
+		_spec.AddField(servicecatalog.FieldApprovalChainID, field.TypeInt, value)
+	}
+	if _u.mutation.ApprovalChainIDCleared() {
+		_spec.ClearField(servicecatalog.FieldApprovalChainID, field.TypeInt)
+	}
 	if value, ok := _u.mutation.SLAResponseTime(); ok {
 		_spec.SetField(servicecatalog.FieldSLAResponseTime, field.TypeInt, value)
 	}
@@ -1028,6 +1064,33 @@ func (_u *ServiceCatalogUpdateOne) AppendApprovers(v []int) *ServiceCatalogUpdat
 // ClearApprovers clears the value of the "approvers" field.
 func (_u *ServiceCatalogUpdateOne) ClearApprovers() *ServiceCatalogUpdateOne {
 	_u.mutation.ClearApprovers()
+	return _u
+}
+
+// SetApprovalChainID sets the "approval_chain_id" field.
+func (_u *ServiceCatalogUpdateOne) SetApprovalChainID(v int) *ServiceCatalogUpdateOne {
+	_u.mutation.ResetApprovalChainID()
+	_u.mutation.SetApprovalChainID(v)
+	return _u
+}
+
+// SetNillableApprovalChainID sets the "approval_chain_id" field if the given value is not nil.
+func (_u *ServiceCatalogUpdateOne) SetNillableApprovalChainID(v *int) *ServiceCatalogUpdateOne {
+	if v != nil {
+		_u.SetApprovalChainID(*v)
+	}
+	return _u
+}
+
+// AddApprovalChainID adds value to the "approval_chain_id" field.
+func (_u *ServiceCatalogUpdateOne) AddApprovalChainID(v int) *ServiceCatalogUpdateOne {
+	_u.mutation.AddApprovalChainID(v)
+	return _u
+}
+
+// ClearApprovalChainID clears the value of the "approval_chain_id" field.
+func (_u *ServiceCatalogUpdateOne) ClearApprovalChainID() *ServiceCatalogUpdateOne {
+	_u.mutation.ClearApprovalChainID()
 	return _u
 }
 
@@ -1478,6 +1541,15 @@ func (_u *ServiceCatalogUpdateOne) sqlSave(ctx context.Context) (_node *ServiceC
 	}
 	if _u.mutation.ApproversCleared() {
 		_spec.ClearField(servicecatalog.FieldApprovers, field.TypeJSON)
+	}
+	if value, ok := _u.mutation.ApprovalChainID(); ok {
+		_spec.SetField(servicecatalog.FieldApprovalChainID, field.TypeInt, value)
+	}
+	if value, ok := _u.mutation.AddedApprovalChainID(); ok {
+		_spec.AddField(servicecatalog.FieldApprovalChainID, field.TypeInt, value)
+	}
+	if _u.mutation.ApprovalChainIDCleared() {
+		_spec.ClearField(servicecatalog.FieldApprovalChainID, field.TypeInt)
 	}
 	if value, ok := _u.mutation.SLAResponseTime(); ok {
 		_spec.SetField(servicecatalog.FieldSLAResponseTime, field.TypeInt, value)

@@ -27412,6 +27412,10 @@
                 "name"
             ],
             "properties": {
+                "approvalChainId": {
+                    "description": "ApprovalChainID 是目录专属审批链绑定。0 = 未绑定（回退租户激活链）。\n必须是同租户、entity_type=service_request 的有效审批链，否则创建被拒（失败关闭）。",
+                    "type": "integer"
+                },
                 "approvalLevel": {
                     "description": "0 是合法值：审批级别 0 表示「未配置」。此前 min=1 让新建目录无法停留在未配置。",
                     "type": "integer",
@@ -32176,6 +32180,18 @@
         "dto.ServiceCatalogResponse": {
             "type": "object",
             "properties": {
+                "approvalChainId": {
+                    "description": "ApprovalChainID 是目录专属审批链绑定。0 表示未绑定（服务请求回退租户激活链）。\n失效绑定（链已停用/被删/跨租户）不会静默清零，而是由绑定状态字段如实披露。",
+                    "type": "integer"
+                },
+                "approvalChainName": {
+                    "description": "ApprovalChainName 是已绑定链的名称，供管理页直接展示，无需二次查询。",
+                    "type": "string"
+                },
+                "approvalChainStatus": {
+                    "description": "ApprovalChainStatus 披露当前绑定链的可用性：ok / missing / inactive / wrong_entity_type / cross_tenant。\n空串表示未绑定目录专属链。",
+                    "type": "string"
+                },
                 "approvalLevel": {
                     "type": "integer"
                 },
@@ -34253,6 +34269,10 @@
         "dto.UpdateServiceCatalogRequest": {
             "type": "object",
             "properties": {
+                "approvalChainId": {
+                    "description": "ApprovalChainID 是目录专属审批链绑定的显式更新意图：\nnil = 未提交该字段（保持原值）；非 nil = 按携带值写入，0 表示显式清除绑定。",
+                    "type": "integer"
+                },
                 "approvalLevel": {
                     "type": "integer"
                 },

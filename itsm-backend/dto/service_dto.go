@@ -116,18 +116,26 @@ type GetServiceRequestsRequest struct {
 
 // ServiceCatalogResponse 服务目录响应
 type ServiceCatalogResponse struct {
-	ID                int                    `json:"id"`
-	Name              string                 `json:"name"`
-	Category          string                 `json:"category"`
-	Description       string                 `json:"description"`
-	Icon              string                 `json:"icon,omitempty"`
-	ServiceType       string                 `json:"serviceType,omitempty"`
-	Price             float64                `json:"price,omitempty"`
-	DeliveryTime      string                 `json:"deliveryTime"`
-	Unit              string                 `json:"unit,omitempty"`
-	RequiresApproval  bool                   `json:"requiresApproval"`
-	ApprovalLevel     int                    `json:"approvalLevel,omitempty"`
-	Approvers         []int                  `json:"approvers"`
+	ID               int     `json:"id"`
+	Name             string  `json:"name"`
+	Category         string  `json:"category"`
+	Description      string  `json:"description"`
+	Icon             string  `json:"icon,omitempty"`
+	ServiceType      string  `json:"serviceType,omitempty"`
+	Price            float64 `json:"price,omitempty"`
+	DeliveryTime     string  `json:"deliveryTime"`
+	Unit             string  `json:"unit,omitempty"`
+	RequiresApproval bool    `json:"requiresApproval"`
+	ApprovalLevel    int     `json:"approvalLevel,omitempty"`
+	Approvers        []int   `json:"approvers"`
+	// ApprovalChainID 是目录专属审批链绑定。0 表示未绑定（服务请求回退租户激活链）。
+	// 失效绑定（链已停用/被删/跨租户）不会静默清零，而是由绑定状态字段如实披露。
+	ApprovalChainID int `json:"approvalChainId,omitempty"`
+	// ApprovalChainStatus 披露当前绑定链的可用性：ok / missing / inactive / wrong_entity_type / cross_tenant。
+	// 空串表示未绑定目录专属链。
+	ApprovalChainStatus string `json:"approvalChainStatus,omitempty"`
+	// ApprovalChainName 是已绑定链的名称，供管理页直接展示，无需二次查询。
+	ApprovalChainName string                 `json:"approvalChainName,omitempty"`
 	SLAResponseTime   int                    `json:"slaResponseTime,omitempty"`
 	SLAResolutionTime int                    `json:"slaResolutionTime,omitempty"`
 	SLAID             int                    `json:"slaId,omitempty"`
@@ -358,8 +366,11 @@ type CreateServiceCatalogRequest struct {
 	Unit             string  `json:"unit" binding:"omitempty,oneof=月 次 用户"`
 	RequiresApproval *bool   `json:"requiresApproval"`
 	// 0 是合法值：审批级别 0 表示「未配置」。此前 min=1 让新建目录无法停留在未配置。
-	ApprovalLevel     int                    `json:"approvalLevel" binding:"omitempty,min=0,max=3"`
-	Approvers         []int                  `json:"approvers"`
+	ApprovalLevel int   `json:"approvalLevel" binding:"omitempty,min=0,max=3"`
+	Approvers     []int `json:"approvers"`
+	// ApprovalChainID 是目录专属审批链绑定。0 = 未绑定（回退租户激活链）。
+	// 必须是同租户、entity_type=service_request 的有效审批链，否则创建被拒（失败关闭）。
+	ApprovalChainID   int                    `json:"approvalChainId,omitempty"`
 	SLAResponseTime   int                    `json:"slaResponseTime" binding:"omitempty"`
 	SLAResolutionTime int                    `json:"slaResolutionTime" binding:"omitempty"`
 	CITypeID          int                    `json:"ciTypeId,omitempty"`
@@ -378,17 +389,20 @@ type CreateServiceCatalogRequest struct {
 // 非空指针仍会跑 oneof，于是「清空计价单位」这种合法 PATCH 会被拦成通用
 // 「请求参数错误」，字段级中文提示也就丢了。
 type UpdateServiceCatalogRequest struct {
-	Name              *string                 `json:"name" binding:"omitempty,max=255"`
-	Category          *string                 `json:"category" binding:"omitempty,max=100"`
-	Description       *string                 `json:"description" binding:"omitempty,max=1000"`
-	Icon              *string                 `json:"icon" binding:"omitempty,max=255"`
-	ServiceType       *string                 `json:"serviceType" binding:"omitempty,max=50"`
-	Price             *float64                `json:"price"`
-	DeliveryTime      *string                 `json:"deliveryTime" binding:"omitempty,max=50"`
-	Unit              *string                 `json:"unit" binding:"omitempty,max=20"`
-	RequiresApproval  *bool                   `json:"requiresApproval"`
-	ApprovalLevel     *int                    `json:"approvalLevel"`
-	Approvers         *[]int                  `json:"approvers"`
+	Name             *string  `json:"name" binding:"omitempty,max=255"`
+	Category         *string  `json:"category" binding:"omitempty,max=100"`
+	Description      *string  `json:"description" binding:"omitempty,max=1000"`
+	Icon             *string  `json:"icon" binding:"omitempty,max=255"`
+	ServiceType      *string  `json:"serviceType" binding:"omitempty,max=50"`
+	Price            *float64 `json:"price"`
+	DeliveryTime     *string  `json:"deliveryTime" binding:"omitempty,max=50"`
+	Unit             *string  `json:"unit" binding:"omitempty,max=20"`
+	RequiresApproval *bool    `json:"requiresApproval"`
+	ApprovalLevel    *int     `json:"approvalLevel"`
+	Approvers        *[]int   `json:"approvers"`
+	// ApprovalChainID 是目录专属审批链绑定的显式更新意图：
+	// nil = 未提交该字段（保持原值）；非 nil = 按携带值写入，0 表示显式清除绑定。
+	ApprovalChainID   *int                    `json:"approvalChainId"`
 	SLAResponseTime   *int                    `json:"slaResponseTime"`
 	SLAResolutionTime *int                    `json:"slaResolutionTime"`
 	CITypeID          *int                    `json:"ciTypeId"`

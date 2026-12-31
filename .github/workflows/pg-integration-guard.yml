@@ -55,6 +55,7 @@ on:
       - 'itsm-backend/handlers/incident/**'
       - 'itsm-backend/handlers/learning/**'
       - 'itsm-backend/handlers/service_request/**'
+      - 'itsm-backend/handlers/service_catalog/**'
       - 'itsm-backend/handlers/skill/**'
       - 'itsm-backend/pkg/seeder/**'
       - 'itsm-backend/service/bpmn/**'
@@ -72,6 +73,7 @@ on:
       - 'itsm-backend/handlers/incident/**'
       - 'itsm-backend/handlers/learning/**'
       - 'itsm-backend/handlers/service_request/**'
+      - 'itsm-backend/handlers/service_catalog/**'
       - 'itsm-backend/handlers/skill/**'
       - 'itsm-backend/pkg/seeder/**'
       - 'itsm-backend/service/bpmn/**'
@@ -114,6 +116,8 @@ jobs:
       ITSM_QA0386_CONFIG_DSN: 'postgres://postgres:postgres@127.0.0.1:5432/itsm_init_test_config_inherit?sslmode=disable'
       # P0-B2（V13.3）：租户删除/恢复与开户的行锁并发一致性守卫（真实 PG）。
       ITSM_TENANT_LIFECYCLE_PG_DSN: 'postgres://postgres:postgres@127.0.0.1:5432/itsm_init_test_tenant_lifecycle?sslmode=disable'
+      # QA-0488：服务目录专属审批链绑定 + 目录级审批策略优先级（真实 PG）。
+      ITSM_V19_CATALOG_APPROVAL_DSN: 'postgres://postgres:postgres@127.0.0.1:5432/itsm_init_test_v19_catalog_approval?sslmode=disable'
     steps:
       - name: Checkout
         uses: actions/checkout@v7
@@ -169,7 +173,8 @@ jobs:
             itsm_init_test_bpmn_task_auth \
             itsm_init_test_on_call_ack \
             itsm_init_test_config_inherit \
-            itsm_init_test_tenant_lifecycle; do
+            itsm_init_test_tenant_lifecycle \
+            itsm_init_test_v19_catalog_approval; do
             docker exec pg-integration-guard-pg psql -U postgres -d postgres \
               -c "CREATE DATABASE ${db};" >/dev/null
             docker exec pg-integration-guard-pg psql -U postgres -d "${db}" -Atc "SELECT 1;" >/dev/null
@@ -248,6 +253,18 @@ jobs:
           # 工单消费有效配置、跨租作用域拒绝、并发 CAS 不丢版本。
           go test ./integration/ -count=1 -timeout 10m -v \
             -run 'TestQA0386_'
+          # QA-0488：服务目录专属审批链绑定 + 目录级审批策略优先级。
+          # 零 SKIP 哨兵：本守卫必须真跑在真实 PG 上，DSN 未接上时用例会
+          # t.Skip（绿但未验证），因此统计 SKIP 行，出现即红。
+          set -eo pipefail
+          catalog_result=$(mktemp)
+          go test ./handlers/service_request/ -count=1 -timeout 10m -v \
+            -run '^TestPostgres_CatalogApprovalChainBinding$' | tee "$catalog_result"
+          catalog_skips=$(grep -c '^--- SKIP:' "$catalog_result" || true)
+          if [ "$catalog_skips" -ne 0 ] || ! grep -q '^--- PASS: TestPostgres_CatalogApprovalChainBinding ' "$catalog_result"; then
+            echo "::error::目录级审批策略 PostgreSQL 守卫未执行或跳过（SKIP=${catalog_skips}）"
+            exit 1
+          fi
 
       - name: Run seeder guards
         working-directory: itsm-backend
@@ -299,7 +316,7 @@ jobs:
             "./handlers/learning/ ./internal/services/ ./service/bpmn/" \
             "./handlers/on_call/ ./integration/"; do
             go test $batch -count=1 -timeout 20m -v \
-              -run 'TestDuplicateIndexPairs|TestEnsureIndexConvergence|TestApplyMigration_EmbeddedTxControl|TestInitializationTestDatabaseGuard|TestPostgresSQLStore|TestPostgresEngine|TestUpsertDefinition_PostgreSQLDialect|TestPostgres_Pool1_IncidentCreateBindsSLAWithoutDeadlock|TestPostgres_PoolSaturation_ConcurrentIncidentCreatesDoNotExhaustPool|TestPostgres_IdempotencyUniqueConstraint|TestPGIntegration|TestTwoTenantWorkerActions_Postgres|TestTwoTenantApprovalActions_Postgres|TestTwoTenantReadsAndLists_Postgres|TestCITicketLinkTenantPostgres|TestTicketWorkflowResolve|TestTicketSuspensionPostgres|TestTicketSuspensionRestPostgres|TestTicketSuspensionRestPostgresConcurrent|TestPostgresBPMNSRCreateReplayIdempotent|TestTaskActorUsernameCollision_Postgres|TestTaskObjectAuth_TenantScope_Postgres|TestAckStatusMachine|TestAckRepository_Postgres|TestAckService_Postgres|TestAckConcurrentDecide_Postgres|TestAckAuditSink_Postgres|TestAckDispatcher_Postgres|TestQA0386_' \
+              -run 'TestDuplicateIndexPairs|TestEnsureIndexConvergence|TestApplyMigration_EmbeddedTxControl|TestInitializationTestDatabaseGuard|TestPostgresSQLStore|TestPostgresEngine|TestUpsertDefinition_PostgreSQLDialect|TestPostgres_Pool1_IncidentCreateBindsSLAWithoutDeadlock|TestPostgres_PoolSaturation_ConcurrentIncidentCreatesDoNotExhaustPool|TestPostgres_IdempotencyUniqueConstraint|TestPGIntegration|TestTwoTenantWorkerActions_Postgres|TestTwoTenantApprovalActions_Postgres|TestTwoTenantReadsAndLists_Postgres|TestCITicketLinkTenantPostgres|TestTicketWorkflowResolve|TestTicketSuspensionPostgres|TestTicketSuspensionRestPostgres|TestTicketSuspensionRestPostgresConcurrent|TestPostgresBPMNSRCreateReplayIdempotent|TestTaskActorUsernameCollision_Postgres|TestTaskObjectAuth_TenantScope_Postgres|TestAckStatusMachine|TestAckRepository_Postgres|TestAckService_Postgres|TestAckConcurrentDecide_Postgres|TestAckAuditSink_Postgres|TestAckDispatcher_Postgres|TestQA0386_|TestPostgres_CatalogApprovalChainBinding' \
               2>&1 | tee -a "$output_file" || true
           done
           grep -E '^(--- (PASS|FAIL|SKIP)|ok|FAIL|PASS)' "$output_file" | head -80

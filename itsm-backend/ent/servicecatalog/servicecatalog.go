@@ -36,6 +36,8 @@ const (
 	FieldApprovalLevel = "approval_level"
 	// FieldApprovers holds the string denoting the approvers field in the database.
 	FieldApprovers = "approvers"
+	// FieldApprovalChainID holds the string denoting the approval_chain_id field in the database.
+	FieldApprovalChainID = "approval_chain_id"
 	// FieldSLAResponseTime holds the string denoting the sla_response_time field in the database.
 	FieldSLAResponseTime = "sla_response_time"
 	// FieldSLAResolutionTime holds the string denoting the sla_resolution_time field in the database.
@@ -89,6 +91,7 @@ var Columns = []string{
 	FieldRequiresApproval,
 	FieldApprovalLevel,
 	FieldApprovers,
+	FieldApprovalChainID,
 	FieldSLAResponseTime,
 	FieldSLAResolutionTime,
 	FieldCiTypeID,
@@ -195,6 +198,11 @@ func ByRequiresApproval(opts ...sql.OrderTermOption) OrderOption {
 // ByApprovalLevel orders the results by the approval_level field.
 func ByApprovalLevel(opts ...sql.OrderTermOption) OrderOption {
 	return sql.OrderByField(FieldApprovalLevel, opts...).ToFunc()
+}
+
+// ByApprovalChainID orders the results by the approval_chain_id field.
+func ByApprovalChainID(opts ...sql.OrderTermOption) OrderOption {
+	return sql.OrderByField(FieldApprovalChainID, opts...).ToFunc()
 }
 
 // BySLAResponseTime orders the results by the sla_response_time field.

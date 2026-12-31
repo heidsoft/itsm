@@ -71,6 +71,11 @@ func (s *Service) Create(ctx context.Context, catalog *ServiceCatalog) (*Service
 	if _, err := ParseFormSchema(catalog.FormSchema); err != nil {
 		return nil, common.NewBadRequestError("申请表单配置无效："+err.Error(), err)
 	}
+	// 目录专属审批链绑定校验：显式配置了链就必须是一条真实可用链。
+	// 校验不通过一律拒绝写入，不落「链 ID 存进去了但运行时才发现失效」的半配置。
+	if err := s.validateApprovalChainBinding(ctx, catalog.TenantID, catalog.ApprovalChainID); err != nil {
+		return nil, err
+	}
 	exists, err := s.repo.NameExists(ctx, catalog.TenantID, catalog.Name, 0)
 	if err != nil {
 		return nil, common.NewInternalError("Failed to validate service catalog name", err)
@@ -86,6 +91,49 @@ func (s *Service) Create(ctx context.Context, catalog *ServiceCatalog) (*Service
 
 func (s *Service) Get(ctx context.Context, tenantID int, id int) (*ServiceCatalog, error) {
 	return s.repo.Get(ctx, tenantID, id)
+}
+
+// GetApprovalChainBindings 批量判定目录的审批链绑定状态，供读面如实回显。
+//
+// 读面必须区分「未绑定」与「绑定失效」：两者在审批运行时行为不同（未绑定回退
+// 租户激活链，失效绑定失败关闭）。若读面都显示成「未绑定」，管理员看到的与
+// 实际执行的就对不上。
+func (s *Service) GetApprovalChainBindings(ctx context.Context, tenantID int, chainIDs []int) (map[int]*ApprovalChainBinding, error) {
+	return s.repo.GetApprovalChainBindings(ctx, tenantID, chainIDs)
+}
+
+// validateApprovalChainBinding 校验目录专属审批链绑定是否可用。
+//
+// chainID == 0 是「未绑定目录专属链」的合法哨兵：服务请求此时回退租户激活链，
+// 不做校验、不报错。chainID > 0 时必须命中一条真实可用的链，否则拒绝写入。
+//
+// 失败关闭的根据：绑定一旦显式配置，它就是服务请求审批策略的第一优先级。
+// 若允许落一条失效绑定，运行时要么静默回退到租户链（绕过管理员配置），
+// 要么整条申请卡死——两者都比创建时直接拒绝更糟。
+func (s *Service) validateApprovalChainBinding(ctx context.Context, tenantID, chainID int) error {
+	if chainID <= 0 {
+		return nil
+	}
+	binding, err := s.repo.GetApprovalChainBinding(ctx, tenantID, chainID)
+	if err != nil {
+		// 读取异常同样失败关闭：查不到链状态就不能确认它是否可用。
+		return common.NewInternalError("审批链绑定校验失败", err)
+	}
+	switch binding.Status {
+	case ApprovalChainBindingOK:
+		return nil
+	case ApprovalChainBindingMissing:
+		return common.NewBadRequestError("绑定的审批链不存在，请选择一个真实存在的审批链", nil)
+	case ApprovalChainBindingInactive:
+		return common.NewBadRequestError("绑定的审批链已停用，请先启用该审批链或改用其他审批链", nil)
+	case ApprovalChainBindingWrongEntityType:
+		return common.NewBadRequestError("绑定的审批链不适用于服务请求，请选择实体类型为 service_request 的审批链", nil)
+	case ApprovalChainBindingCrossTenant:
+		// 跨租户是安全事件：文案不暴露「该链属于哪个租户」，只说不可用。
+		return common.NewBadRequestError("绑定的审批链不属于当前租户，无法使用", nil)
+	default:
+		return common.NewInternalError("审批链绑定校验失败：未知绑定状态", nil)
+	}
 }
 
 func (s *Service) List(ctx context.Context, tenantID int, filters ListFilters) ([]*ServiceCatalog, int, error) {
@@ -197,6 +245,21 @@ func (s *Service) Update(ctx context.Context, tenantID int, id int, patch *Catal
 	}
 	if patch.Approvers != nil {
 		current.Approvers = *patch.Approvers
+	}
+	// 目录专属审批链绑定的显式更新：nil = 未提交（保持原值）；非 nil = 按值写入，
+	// 0 表示显式清除绑定（恢复走租户激活链）。清除是合法业务动作，不做校验拒绝。
+	if patch.ApprovalChainID != nil {
+		chainID := *patch.ApprovalChainID
+		if chainID < 0 {
+			return nil, common.NewBadRequestError("审批链 ID 无效", nil)
+		}
+		if chainID > 0 {
+			// 绑定新链必须当场可用；链在别处失效时不能落库成「看着绑了其实不生效」。
+			if err := s.validateApprovalChainBinding(ctx, tenantID, chainID); err != nil {
+				return nil, err
+			}
+		}
+		current.ApprovalChainID = chainID
 	}
 	if patch.AvailableRegions != nil {
 		current.AvailableRegions = *patch.AvailableRegions

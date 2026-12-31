@@ -292,6 +292,50 @@ func (s *ApprovalChainService) ResolveApprovalPlan(ctx context.Context, tenantID
 	return s.Evaluate(ctx, chain, evalCtx, approvals)
 }
 
+// GetChainByID 按 ID 取一条属于本租户的审批链。
+//
+// 目录级审批策略（service_catalogs.approval_chain_id）需要精确取链，
+// 不能沿用 FindActiveChainByEntityType 的「按实体类型取最新激活链」——
+// 那会忽略目录管理员的显式绑定，让两个目录无法使用不同审批链。
+//
+// 租户隔离：查询带 TenantIDEQ 谓词，跨租户链查不到即视为不存在。
+// 返回错误而不是 (nil, nil)：调用方据此失败关闭，不得回退到别的链。
+func (s *ApprovalChainService) GetChainByID(ctx context.Context, tenantID, chainID int) (*ent.ApprovalChain, error) {
+	if chainID <= 0 || tenantID <= 0 {
+		return nil, fmt.Errorf("审批链 ID 与租户上下文均必须为正数")
+	}
+	chain, err := s.client.ApprovalChain.Query().
+		Where(
+			approvalchain.ID(chainID),
+			approvalchain.TenantIDEQ(tenantID),
+		).
+		Only(ctx)
+	if err != nil {
+		if ent.IsNotFound(err) {
+			return nil, fmt.Errorf("审批链 %d 不存在于租户 %d", chainID, tenantID)
+		}
+		return nil, err
+	}
+	return chain, nil
+}
+
+// ResolvePlanForChain 对指定的一条审批链求值产出审批计划。
+//
+// 与 ResolveApprovalPlan 的区别只在「链从哪来」：前者用调用方给定的链（目录绑定链），
+// 后者按实体类型取租户激活链。求值逻辑（审批人解析、会签阈值、fallback、条件跳过）
+// 完全共用同一实现，不存在第二套审批策略。
+func (s *ApprovalChainService) ResolvePlanForChain(ctx context.Context, tenantID int, chain *ent.ApprovalChain, evalCtx ApprovalEvalContext) (*ApprovalChainEvaluation, error) {
+	if chain == nil {
+		return nil, fmt.Errorf("审批链为空")
+	}
+	if chain.TenantID != tenantID {
+		return nil, fmt.Errorf("审批链 %d 不属于租户 %d", chain.ID, tenantID)
+	}
+	evalCtx.TenantID = tenantID
+	evalCtx.EntityType = chain.EntityType
+	return s.Evaluate(ctx, chain, evalCtx, nil)
+}
+
 // resolveChainApprovers 把一个 step 解析为「候选审批人(全量，用于会签)」,
 // 全程按 tenantID 过滤，显式 ApproverID 也校验租户归属。
 func resolveChainApprovers(ctx context.Context, client *ent.Client, logger *zap.SugaredLogger, step schema.ApprovalChainStep, evalCtx ApprovalEvalContext) ([]int, []string, error) {

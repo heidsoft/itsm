@@ -145929,6 +145929,8 @@ type ServiceCatalogMutation struct {
 	addapproval_level       *int
 	approvers               *[]int
 	appendapprovers         []int
+	approval_chain_id       *int
+	addapproval_chain_id    *int
 	sla_response_time       *int
 	addsla_response_time    *int
 	sla_resolution_time     *int
@@ -146620,6 +146622,76 @@ func (m *ServiceCatalogMutation) ResetApprovers() {
 	m.approvers = nil
 	m.appendapprovers = nil
 	delete(m.clearedFields, servicecatalog.FieldApprovers)
+}
+
+// SetApprovalChainID sets the "approval_chain_id" field.
+func (m *ServiceCatalogMutation) SetApprovalChainID(i int) {
+	m.approval_chain_id = &i
+	m.addapproval_chain_id = nil
+}
+
+// ApprovalChainID returns the value of the "approval_chain_id" field in the mutation.
+func (m *ServiceCatalogMutation) ApprovalChainID() (r int, exists bool) {
+	v := m.approval_chain_id
+	if v == nil {
+		return
+	}
+	return *v, true
+}
+
+// OldApprovalChainID returns the old "approval_chain_id" field's value of the ServiceCatalog entity.
+// If the ServiceCatalog object wasn't provided to the builder, the object is fetched from the database.
+// An error is returned if the mutation operation is not UpdateOne, or the database query fails.
+func (m *ServiceCatalogMutation) OldApprovalChainID(ctx context.Context) (v int, err error) {
+	if !m.op.Is(OpUpdateOne) {
+		return v, errors.New("OldApprovalChainID is only allowed on UpdateOne operations")
+	}
+	if m.id == nil || m.oldValue == nil {
+		return v, errors.New("OldApprovalChainID requires an ID field in the mutation")
+	}
+	oldValue, err := m.oldValue(ctx)
+	if err != nil {
+		return v, fmt.Errorf("querying old value for OldApprovalChainID: %w", err)
+	}
+	return oldValue.ApprovalChainID, nil
+}
+
+// AddApprovalChainID adds i to the "approval_chain_id" field.
+func (m *ServiceCatalogMutation) AddApprovalChainID(i int) {
+	if m.addapproval_chain_id != nil {
+		*m.addapproval_chain_id += i
+	} else {
+		m.addapproval_chain_id = &i
+	}
+}
+
+// AddedApprovalChainID returns the value that was added to the "approval_chain_id" field in this mutation.
+func (m *ServiceCatalogMutation) AddedApprovalChainID() (r int, exists bool) {
+	v := m.addapproval_chain_id
+	if v == nil {
+		return
+	}
+	return *v, true
+}
+
+// ClearApprovalChainID clears the value of the "approval_chain_id" field.
+func (m *ServiceCatalogMutation) ClearApprovalChainID() {
+	m.approval_chain_id = nil
+	m.addapproval_chain_id = nil
+	m.clearedFields[servicecatalog.FieldApprovalChainID] = struct{}{}
+}
+
+// ApprovalChainIDCleared returns if the "approval_chain_id" field was cleared in this mutation.
+func (m *ServiceCatalogMutation) ApprovalChainIDCleared() bool {
+	_, ok := m.clearedFields[servicecatalog.FieldApprovalChainID]
+	return ok
+}
+
+// ResetApprovalChainID resets all changes to the "approval_chain_id" field.
+func (m *ServiceCatalogMutation) ResetApprovalChainID() {
+	m.approval_chain_id = nil
+	m.addapproval_chain_id = nil
+	delete(m.clearedFields, servicecatalog.FieldApprovalChainID)
 }
 
 // SetSLAResponseTime sets the "sla_response_time" field.
@@ -147425,7 +147497,7 @@ func (m *ServiceCatalogMutation) Type() string {
 // order to get all numeric fields that were incremented/decremented, call
 // AddedFields().
 func (m *ServiceCatalogMutation) Fields() []string {
-	fields := make([]string, 0, 24)
+	fields := make([]string, 0, 25)
 	if m.name != nil {
 		fields = append(fields, servicecatalog.FieldName)
 	}
@@ -147458,6 +147530,9 @@ func (m *ServiceCatalogMutation) Fields() []string {
 	}
 	if m.approvers != nil {
 		fields = append(fields, servicecatalog.FieldApprovers)
+	}
+	if m.approval_chain_id != nil {
+		fields = append(fields, servicecatalog.FieldApprovalChainID)
 	}
 	if m.sla_response_time != nil {
 		fields = append(fields, servicecatalog.FieldSLAResponseTime)
@@ -147528,6 +147603,8 @@ func (m *ServiceCatalogMutation) Field(name string) (ent.Value, bool) {
 		return m.ApprovalLevel()
 	case servicecatalog.FieldApprovers:
 		return m.Approvers()
+	case servicecatalog.FieldApprovalChainID:
+		return m.ApprovalChainID()
 	case servicecatalog.FieldSLAResponseTime:
 		return m.SLAResponseTime()
 	case servicecatalog.FieldSLAResolutionTime:
@@ -147585,6 +147662,8 @@ func (m *ServiceCatalogMutation) OldField(ctx context.Context, name string) (ent
 		return m.OldApprovalLevel(ctx)
 	case servicecatalog.FieldApprovers:
 		return m.OldApprovers(ctx)
+	case servicecatalog.FieldApprovalChainID:
+		return m.OldApprovalChainID(ctx)
 	case servicecatalog.FieldSLAResponseTime:
 		return m.OldSLAResponseTime(ctx)
 	case servicecatalog.FieldSLAResolutionTime:
@@ -147697,6 +147776,13 @@ func (m *ServiceCatalogMutation) SetField(name string, value ent.Value) error {
 		}
 		m.SetApprovers(v)
 		return nil
+	case servicecatalog.FieldApprovalChainID:
+		v, ok := value.(int)
+		if !ok {
+			return fmt.Errorf("unexpected type %T for field %s", value, name)
+		}
+		m.SetApprovalChainID(v)
+		return nil
 	case servicecatalog.FieldSLAResponseTime:
 		v, ok := value.(int)
 		if !ok {
@@ -147805,6 +147891,9 @@ func (m *ServiceCatalogMutation) AddedFields() []string {
 	if m.addapproval_level != nil {
 		fields = append(fields, servicecatalog.FieldApprovalLevel)
 	}
+	if m.addapproval_chain_id != nil {
+		fields = append(fields, servicecatalog.FieldApprovalChainID)
+	}
 	if m.addsla_response_time != nil {
 		fields = append(fields, servicecatalog.FieldSLAResponseTime)
 	}
@@ -147837,6 +147926,8 @@ func (m *ServiceCatalogMutation) AddedField(name string) (ent.Value, bool) {
 		return m.AddedDeliveryTime()
 	case servicecatalog.FieldApprovalLevel:
 		return m.AddedApprovalLevel()
+	case servicecatalog.FieldApprovalChainID:
+		return m.AddedApprovalChainID()
 	case servicecatalog.FieldSLAResponseTime:
 		return m.AddedSLAResponseTime()
 	case servicecatalog.FieldSLAResolutionTime:
@@ -147878,6 +147969,13 @@ func (m *ServiceCatalogMutation) AddField(name string, value ent.Value) error {
 			return fmt.Errorf("unexpected type %T for field %s", value, name)
 		}
 		m.AddApprovalLevel(v)
+		return nil
+	case servicecatalog.FieldApprovalChainID:
+		v, ok := value.(int)
+		if !ok {
+			return fmt.Errorf("unexpected type %T for field %s", value, name)
+		}
+		m.AddApprovalChainID(v)
 		return nil
 	case servicecatalog.FieldSLAResponseTime:
 		v, ok := value.(int)
@@ -147950,6 +148048,9 @@ func (m *ServiceCatalogMutation) ClearedFields() []string {
 	if m.FieldCleared(servicecatalog.FieldApprovers) {
 		fields = append(fields, servicecatalog.FieldApprovers)
 	}
+	if m.FieldCleared(servicecatalog.FieldApprovalChainID) {
+		fields = append(fields, servicecatalog.FieldApprovalChainID)
+	}
 	if m.FieldCleared(servicecatalog.FieldSLAResponseTime) {
 		fields = append(fields, servicecatalog.FieldSLAResponseTime)
 	}
@@ -148005,6 +148106,9 @@ func (m *ServiceCatalogMutation) ClearField(name string) error {
 		return nil
 	case servicecatalog.FieldApprovers:
 		m.ClearApprovers()
+		return nil
+	case servicecatalog.FieldApprovalChainID:
+		m.ClearApprovalChainID()
 		return nil
 	case servicecatalog.FieldSLAResponseTime:
 		m.ClearSLAResponseTime()
@@ -148067,6 +148171,9 @@ func (m *ServiceCatalogMutation) ResetField(name string) error {
 		return nil
 	case servicecatalog.FieldApprovers:
 		m.ResetApprovers()
+		return nil
+	case servicecatalog.FieldApprovalChainID:
+		m.ResetApprovalChainID()
 		return nil
 	case servicecatalog.FieldSLAResponseTime:
 		m.ResetSLAResponseTime()

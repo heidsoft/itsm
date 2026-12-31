@@ -66,6 +66,12 @@ interface ServiceCatalogRaw {
   requiresApproval?: boolean;
   approvalLevel?: number;
   approvers?: Array<number | string> | null;
+  /** 目录专属审批链绑定；0/缺省=未绑定（回退租户激活链） */
+  approvalChainId?: number | string | null;
+  /** 绑定可用性：ok/missing/inactive/wrong_entity_type/cross_tenant；缺省=未绑定 */
+  approvalChainStatus?: string | null;
+  /** 已绑定审批链名称（仅 status=ok 时有值） */
+  approvalChainName?: string | null;
   slaResponseTime?: number;
   slaResolutionTime?: number;
   sortOrder?: number;
@@ -239,6 +245,11 @@ export class ServiceCatalogApi {
       // 显示成需要审批，并在编辑回填后把 false 又写回 true。
       requiresApproval: raw?.requiresApproval === true,
       approvalLevel: optionalNumber(raw?.approvalLevel),
+      // 绑定状态如实投影：失效绑定（链被停用/删除）必须能让管理页看到，
+      // 不能因为后端没给 ok 就当成「未绑定」——两者运行时行为不同。
+      approvalChainId: optionalNumber(raw?.approvalChainId),
+      approvalChainStatus: raw?.approvalChainStatus ? String(raw.approvalChainStatus) : undefined,
+      approvalChainName: raw?.approvalChainName ? String(raw.approvalChainName) : undefined,
       approvers: Array.isArray(raw?.approvers)
         ? raw.approvers.map((id: unknown) => Number(id))
         : undefined,
@@ -414,6 +425,8 @@ export class ServiceCatalogApi {
       requiresApproval: request.requiresApproval ?? true,
       approvalLevel: request.approvalLevel,
       approvers: request.approvers,
+      // 目录专属审批链绑定：0=未绑定（走租户激活链），后端校验链可用性。
+      approvalChainId: request.approvalChainId,
       slaResponseTime: request.slaResponseTime,
       slaResolutionTime: request.slaResolutionTime,
       sortOrder: request.sortOrder,
@@ -446,6 +459,9 @@ export class ServiceCatalogApi {
     }
     if (request.approvalLevel !== undefined) payload.approvalLevel = request.approvalLevel;
     if (request.approvers !== undefined) payload.approvers = request.approvers;
+    // 0 也要发出去：它表示「显式清除目录专属审批链绑定」，
+    // 不发这个键后端就保持原值，清除动作会静默失效。
+    if (request.approvalChainId !== undefined) payload.approvalChainId = request.approvalChainId;
     if (request.slaResponseTime !== undefined) {
       payload.slaResponseTime = request.slaResponseTime;
     }

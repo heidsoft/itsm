@@ -105,6 +105,11 @@ func ApprovalLevel(v int) predicate.ServiceCatalog {
 	return predicate.ServiceCatalog(sql.FieldEQ(FieldApprovalLevel, v))
 }
 
+// ApprovalChainID applies equality check predicate on the "approval_chain_id" field. It's identical to ApprovalChainIDEQ.
+func ApprovalChainID(v int) predicate.ServiceCatalog {
+	return predicate.ServiceCatalog(sql.FieldEQ(FieldApprovalChainID, v))
+}
+
 // SLAResponseTime applies equality check predicate on the "sla_response_time" field. It's identical to SLAResponseTimeEQ.
 func SLAResponseTime(v int) predicate.ServiceCatalog {
 	return predicate.ServiceCatalog(sql.FieldEQ(FieldSLAResponseTime, v))
@@ -743,6 +748,56 @@ func ApproversIsNil() predicate.ServiceCatalog {
 // ApproversNotNil applies the NotNil predicate on the "approvers" field.
 func ApproversNotNil() predicate.ServiceCatalog {
 	return predicate.ServiceCatalog(sql.FieldNotNull(FieldApprovers))
+}
+
+// ApprovalChainIDEQ applies the EQ predicate on the "approval_chain_id" field.
+func ApprovalChainIDEQ(v int) predicate.ServiceCatalog {
+	return predicate.ServiceCatalog(sql.FieldEQ(FieldApprovalChainID, v))
+}
+
+// ApprovalChainIDNEQ applies the NEQ predicate on the "approval_chain_id" field.
+func ApprovalChainIDNEQ(v int) predicate.ServiceCatalog {
+	return predicate.ServiceCatalog(sql.FieldNEQ(FieldApprovalChainID, v))
+}
+
+// ApprovalChainIDIn applies the In predicate on the "approval_chain_id" field.
+func ApprovalChainIDIn(vs ...int) predicate.ServiceCatalog {
+	return predicate.ServiceCatalog(sql.FieldIn(FieldApprovalChainID, vs...))
+}
+
+// ApprovalChainIDNotIn applies the NotIn predicate on the "approval_chain_id" field.
+func ApprovalChainIDNotIn(vs ...int) predicate.ServiceCatalog {
+	return predicate.ServiceCatalog(sql.FieldNotIn(FieldApprovalChainID, vs...))
+}
+
+// ApprovalChainIDGT applies the GT predicate on the "approval_chain_id" field.
+func ApprovalChainIDGT(v int) predicate.ServiceCatalog {
+	return predicate.ServiceCatalog(sql.FieldGT(FieldApprovalChainID, v))
+}
+
+// ApprovalChainIDGTE applies the GTE predicate on the "approval_chain_id" field.
+func ApprovalChainIDGTE(v int) predicate.ServiceCatalog {
+	return predicate.ServiceCatalog(sql.FieldGTE(FieldApprovalChainID, v))
+}
+
+// ApprovalChainIDLT applies the LT predicate on the "approval_chain_id" field.
+func ApprovalChainIDLT(v int) predicate.ServiceCatalog {
+	return predicate.ServiceCatalog(sql.FieldLT(FieldApprovalChainID, v))
+}
+
+// ApprovalChainIDLTE applies the LTE predicate on the "approval_chain_id" field.
+func ApprovalChainIDLTE(v int) predicate.ServiceCatalog {
+	return predicate.ServiceCatalog(sql.FieldLTE(FieldApprovalChainID, v))
+}
+
+// ApprovalChainIDIsNil applies the IsNil predicate on the "approval_chain_id" field.
+func ApprovalChainIDIsNil() predicate.ServiceCatalog {
+	return predicate.ServiceCatalog(sql.FieldIsNull(FieldApprovalChainID))
+}
+
+// ApprovalChainIDNotNil applies the NotNil predicate on the "approval_chain_id" field.
+func ApprovalChainIDNotNil() predicate.ServiceCatalog {
+	return predicate.ServiceCatalog(sql.FieldNotNull(FieldApprovalChainID))
 }
 
 // SLAResponseTimeEQ applies the EQ predicate on the "sla_response_time" field.
