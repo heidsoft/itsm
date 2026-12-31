@@ -8,14 +8,17 @@ import (
 	"go.uber.org/zap"
 )
 
-// PendingApprovalRepairer 对存量 pending 服务请求做审批链自愈。
+// PendingApprovalRepairer 对**旧版未冻结计划**的存量 pending 服务请求做审批链自愈。
 //
-// 背景：同部门审批人缺失时，审批人解析会兜底成 super_admin 独审，并把错误的
-// approver_ids 固化进 service_request_approvals.node。解析规则变更后，存量 pending 请求
-// 需要按新规则重算（新请求不受影响）。此任务在应用启动时执行一次，幂等：
+// 背景：同部门审批人缺失时，旧版审批人解析会兜底成 super_admin 独审，并把错误的
+// approver_ids 固化进 service_request_approvals.node。解析规则变更后，这部分历史 pending
+// 请求需要按新规则重算。此任务在应用启动时执行一次，幂等：
 //   - 仅处理未终态（pending 审批中）的请求；
 //   - 仅当重算结果与现有 approver_ids 不同才写回；
-//   - 已有明确人工决策（已 approved/rejected 的记录）不动。
+//   - 已有明确人工决策（已 approved/rejected 的记录）不动；
+//   - **提交时已冻结审批计划的记录一律不动**（见 isFrozenApprovalPlan）：目录绑定
+//     审批链、默认三级冻结计划、会签票仓与审批配置变更后的在途申请都属于已确定
+//     计划与历史，重启自愈不得按当前角色重算覆盖（P1-B / QA-0488 / #514）。
 type PendingApprovalRepairer struct {
 	repo   Repository
 	logger *zap.SugaredLogger
@@ -46,6 +49,9 @@ func (r *PendingApprovalRepairer) RunOnce(ctx context.Context, tenantID int) (in
 		for _, approval := range approvals {
 			if approval.Status != "pending" {
 				continue // 人工已决策的不动
+			}
+			if isFrozenApprovalPlan(approval.Node) {
+				continue // 提交时已冻结的审批计划与历史不动，重启不得改派
 			}
 			role := roleByStep(approval.Step)
 			if role == "" {
@@ -83,6 +89,28 @@ func (r *PendingApprovalRepairer) RunOnce(ctx context.Context, tenantID int) (in
 		}
 	}
 	return repaired, nil
+}
+
+// isFrozenApprovalPlan 判定该审批行是否带有「提交时冻结审批计划」的标记。
+//
+// Create 在落库前会经 enrichApprovalsWithApprovers / normalizeApprovalPlan 固化
+// step_label、quorum_threshold、approved_ids、approval_unstaffed；审批链路径还会写
+// quorum_type、required。旧版退化数据只有裸 approver_ids 或空 node，缺少这些标记，
+// 才允许启动自愈重算。任何带冻结标记的行（包括目录专属审批链、已产生的会签票仓）
+// 都是已确定的审批计划与历史，审批配置变化或后端重启一律不得覆盖。
+func isFrozenApprovalPlan(node map[string]interface{}) bool {
+	if node == nil {
+		return false
+	}
+	for _, key := range []string{
+		"quorum_type", "quorum_threshold", "step_label",
+		"approved_ids", "required", "approval_unstaffed",
+	} {
+		if _, ok := node[key]; ok {
+			return true
+		}
+	}
+	return false
 }
 
 // loadApprovals 加载单条请求的审批链。
