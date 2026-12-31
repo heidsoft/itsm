@@ -60,6 +60,10 @@ on:
       # = 判别力静默失配（QA-0363）。
       - 'scripts/static-gates/check-repo-go-quality.sh'
       - 'docker-compose.prod.yml'
+      # worker-healthcheck.test.js 读取这两个 saas compose 的 worker healthcheck；
+      # 不列进来则改被测文件不触发守卫，假健康探针可静默回归。
+      - 'deploy/docker-compose.saas.yml'
+      - 'deploy/docker-compose.saas-host.yml'
       # k8s-migrate-job.test.js reads these two files; edits to either must
       # re-run the entrypoint contract guard (the Job was broken for releases).
       - 'deploy/k8s/**'
@@ -135,6 +139,10 @@ on:
       # = 判别力静默失配（QA-0363）。
       - 'scripts/static-gates/check-repo-go-quality.sh'
       - 'docker-compose.prod.yml'
+      # worker-healthcheck.test.js 读取这两个 saas compose 的 worker healthcheck；
+      # 不列进来则改被测文件不触发守卫，假健康探针可静默回归。
+      - 'deploy/docker-compose.saas.yml'
+      - 'deploy/docker-compose.saas-host.yml'
       # k8s-migrate-job.test.js 读取这两个文件；清单变更必须重跑入口契约守卫。
       - 'deploy/k8s/**'
       # gate-unit-tests 会断言这些 workflow 的契约（AI-eval 管道退出码、
