@@ -7,9 +7,19 @@ import (
 
 	"itsm-backend/common"
 	"itsm-backend/ent"
+	"itsm-backend/ent/approvalchain"
 	"itsm-backend/ent/citype"
 	"itsm-backend/ent/cloudservice"
 	"itsm-backend/ent/servicecatalog"
+)
+
+// 目录专属审批链绑定用到的审批链常量。与 approval_chains 域保持同一取值口径，
+// 但在服务目录域内自持，避免本域新增共享层依赖。
+const (
+	// ApprovalChainEntityTypeServiceRequest 是服务请求审批链的实体类型值。
+	ApprovalChainEntityTypeServiceRequest = "service_request"
+	// ApprovalChainStatusActive 是激活态审批链的状态值。
+	ApprovalChainStatusActive = "active"
 )
 
 // EntRepository implements Repository using Ent
@@ -38,6 +48,7 @@ func (r *EntRepository) Create(ctx context.Context, catalog *ServiceCatalog) (*S
 		SetRequiresApproval(catalog.RequiresApproval).
 		SetApprovalLevel(catalog.ApprovalLevel).
 		SetApprovers(catalog.Approvers).
+		SetApprovalChainID(catalog.ApprovalChainID).
 		SetSLAResponseTime(catalog.SLAResponseTime).
 		SetSLAResolutionTime(catalog.SLAResolutionTime).
 		SetFormSchema(catalog.FormSchema).
@@ -169,6 +180,7 @@ func (r *EntRepository) Update(ctx context.Context, tenantID int, catalog *Servi
 		SetRequiresApproval(catalog.RequiresApproval).
 		SetApprovalLevel(catalog.ApprovalLevel).
 		SetApprovers(catalog.Approvers).
+		SetApprovalChainID(catalog.ApprovalChainID).
 		SetSLAResponseTime(catalog.SLAResponseTime).
 		SetSLAResolutionTime(catalog.SLAResolutionTime).
 		SetFormSchema(catalog.FormSchema).
@@ -236,6 +248,86 @@ func (r *EntRepository) ValidateReferences(ctx context.Context, tenantID, ciType
 		}
 	}
 	return nil
+}
+
+// GetApprovalChainBinding 按 ID 查一条审批链并判定它能否作为本租户服务请求的
+// 目录专属审批链。
+//
+// 判定顺序刻意与「失败关闭」语义对齐：先确认存在，再确认租户归属，最后才判
+// 实体类型与状态。跨租户与「不存在」必须可区分——前者是安全事件，后者是
+// 配置漂移，两者的处置文案不同。
+//
+// chainID <= 0 表示未绑定目录专属链，直接返回 Status=ApprovalChainBindingNone，
+// 不查库（0 是「未绑定」哨兵，不是链 ID）。
+func (r *EntRepository) GetApprovalChainBinding(ctx context.Context, tenantID, chainID int) (*ApprovalChainBinding, error) {
+	if chainID <= 0 {
+		return &ApprovalChainBinding{ChainID: 0, Status: ApprovalChainBindingNone}, nil
+	}
+	chain, err := r.client.ApprovalChain.Get(ctx, chainID)
+	if err != nil {
+		if ent.IsNotFound(err) {
+			return &ApprovalChainBinding{ChainID: chainID, Status: ApprovalChainBindingMissing}, nil
+		}
+		return nil, err
+	}
+	// 租户归属判定：approval_chains.tenant_id 是可空列。历史行可能没有租户，
+	// 那些行不属于任何租户，不能被当作「本租户可用」。
+	if chain.TenantID != tenantID {
+		return &ApprovalChainBinding{ChainID: chainID, Status: ApprovalChainBindingCrossTenant}, nil
+	}
+	if chain.EntityType != ApprovalChainEntityTypeServiceRequest {
+		return &ApprovalChainBinding{ChainID: chainID, Status: ApprovalChainBindingWrongEntityType}, nil
+	}
+	if chain.Status != ApprovalChainStatusActive {
+		return &ApprovalChainBinding{ChainID: chainID, Status: ApprovalChainBindingInactive}, nil
+	}
+	return &ApprovalChainBinding{ChainID: chainID, Status: ApprovalChainBindingOK, Name: chain.Name}, nil
+}
+
+// GetApprovalChainBindings 批量判定多个审批链绑定，供列表读面一次查库回显状态。
+//
+// 与 GetApprovalChainBinding 同一判定口径，只是把「按 ID 查一条」换成「按 ID 集合
+// 查多条」，避免列表页逐条目录查库。查不到的链 ID 同样在结果里标记为 missing，
+// 读面因此能如实显示「绑定的链已不存在」而不是静默显示未绑定。
+func (r *EntRepository) GetApprovalChainBindings(ctx context.Context, tenantID int, chainIDs []int) (map[int]*ApprovalChainBinding, error) {
+	out := make(map[int]*ApprovalChainBinding, len(chainIDs))
+	unique := make([]int, 0, len(chainIDs))
+	seen := make(map[int]bool, len(chainIDs))
+	for _, id := range chainIDs {
+		if id <= 0 || seen[id] {
+			continue
+		}
+		seen[id] = true
+		unique = append(unique, id)
+	}
+	for _, id := range unique {
+		out[id] = &ApprovalChainBinding{ChainID: id, Status: ApprovalChainBindingMissing}
+	}
+	if len(unique) == 0 {
+		return out, nil
+	}
+	chains, err := r.client.ApprovalChain.Query().
+		Where(approvalchain.IDIn(unique...)).
+		All(ctx)
+	if err != nil {
+		return nil, err
+	}
+	for _, chain := range chains {
+		binding := &ApprovalChainBinding{ChainID: chain.ID}
+		switch {
+		case chain.TenantID != tenantID:
+			binding.Status = ApprovalChainBindingCrossTenant
+		case chain.EntityType != ApprovalChainEntityTypeServiceRequest:
+			binding.Status = ApprovalChainBindingWrongEntityType
+		case chain.Status != ApprovalChainStatusActive:
+			binding.Status = ApprovalChainBindingInactive
+		default:
+			binding.Status = ApprovalChainBindingOK
+			binding.Name = chain.Name
+		}
+		out[chain.ID] = binding
+	}
+	return out, nil
 }
 
 func (r *EntRepository) Count(ctx context.Context, tenantID int, filters ListFilters) (int, error) {
@@ -342,6 +434,7 @@ func (r *EntRepository) toDomain(e *ent.ServiceCatalog) *ServiceCatalog {
 		RequiresApproval:  e.RequiresApproval,
 		ApprovalLevel:     e.ApprovalLevel,
 		Approvers:         approvers,
+		ApprovalChainID:   e.ApprovalChainID,
 		SLAResponseTime:   e.SLAResponseTime,
 		SLAResolutionTime: e.SLAResolutionTime,
 		CITypeID:          e.CiTypeID,

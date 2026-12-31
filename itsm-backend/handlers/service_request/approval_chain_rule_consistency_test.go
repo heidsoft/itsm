@@ -62,6 +62,16 @@ func (srFailingChainResolver) FindActiveChainByEntityType(ctx context.Context, t
 	return &ent.ApprovalChain{ID: 7, EntityType: entityType, Status: "active"}, nil
 }
 
+// GetChainByID 模拟目录专属审批链取链。目录绑定链走这条路径：取链成功但求值失败，
+// 覆盖「目录绑定了链、解析异常」这一必须失败关闭的分支。
+func (srFailingChainResolver) GetChainByID(ctx context.Context, tenantID, chainID int) (*ent.ApprovalChain, error) {
+	return &ent.ApprovalChain{ID: chainID, TenantID: tenantID, EntityType: "service_request", Status: "active"}, nil
+}
+
+func (srFailingChainResolver) ResolvePlanForChain(ctx context.Context, tenantID int, chain *ent.ApprovalChain, evalCtx dto.ApprovalEvalContext) (*dto.ApprovalChainEvaluation, error) {
+	return nil, errors.New("pg: connection reset by peer")
+}
+
 type srChainRulesFixture struct {
 	r         *gin.Engine
 	client    *ent.Client

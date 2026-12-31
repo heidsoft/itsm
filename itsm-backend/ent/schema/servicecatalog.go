@@ -29,6 +29,13 @@ func (ServiceCatalog) Fields() []ent.Field {
 		field.Bool("requires_approval").Comment("是否需要审批").Default(true),
 		field.Int("approval_level").Comment("审批级别: 1-3").Default(1),
 		field.JSON("approvers", []int{}).Comment("审批人ID列表").Optional(),
+		// 目录专属审批链绑定。0 表示「未绑定目录专属链」，此时服务请求走租户激活链；
+		// 非 0 时必须是同租户、entity_type=service_request 的有效审批链。
+		// 该字段是服务目录级审批策略的唯一载体：service_catalog_items 是孤儿表
+		// （仅 seeder 写入，无路由消费），不能作为绑定载体。
+		field.Int("approval_chain_id").
+			Comment("目录专属审批链ID，0=未绑定（回退租户激活链）").
+			Optional(),
 
 		// SLA配置
 		field.Int("sla_response_time").Comment("SLA响应时间(分钟)").Optional(),

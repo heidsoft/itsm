@@ -95,6 +95,7 @@ func (h *Handler) List(c *gin.Context) {
 	for _, cat := range catalogs {
 		responses = append(responses, h.toDTO(cat))
 	}
+	h.attachApprovalChainBindings(c, tenantID, responses)
 
 	common.Success(c, serviceCatalogListResponse(responses, total, filters.Page, filters.PageSize))
 }
@@ -130,7 +131,9 @@ func (h *Handler) Get(c *gin.Context) {
 		return
 	}
 
-	common.Success(c, h.toDTO(catalog))
+	getResp := h.toDTO(catalog)
+	h.attachApprovalChainBinding(c, tenantID, &getResp)
+	common.Success(c, getResp)
 }
 
 // Create handles CreateServiceCatalog
@@ -187,6 +190,7 @@ func (h *Handler) Create(c *gin.Context) {
 		RequiresApproval:  requiresApproval,
 		ApprovalLevel:     req.ApprovalLevel,
 		Approvers:         req.Approvers,
+		ApprovalChainID:   req.ApprovalChainID,
 		SLAResponseTime:   req.SLAResponseTime,
 		SLAResolutionTime: req.SLAResolutionTime,
 		CITypeID:          req.CITypeID,
@@ -205,7 +209,9 @@ func (h *Handler) Create(c *gin.Context) {
 		return
 	}
 
-	common.Success(c, h.toDTO(result))
+	createResp := h.toDTO(result)
+	h.attachApprovalChainBinding(c, tenantID, &createResp)
+	common.Success(c, createResp)
 }
 
 // Update handles UpdateServiceCatalog
@@ -252,6 +258,7 @@ func (h *Handler) Update(c *gin.Context) {
 		RequiresApproval:  req.RequiresApproval,
 		ApprovalLevel:     req.ApprovalLevel,
 		Approvers:         req.Approvers,
+		ApprovalChainID:   req.ApprovalChainID,
 		SLAResponseTime:   req.SLAResponseTime,
 		SLAResolutionTime: req.SLAResolutionTime,
 		CITypeID:          req.CITypeID,
@@ -279,7 +286,9 @@ func (h *Handler) Update(c *gin.Context) {
 		return
 	}
 
-	common.Success(c, h.toDTO(updated))
+	updateResp := h.toDTO(updated)
+	h.attachApprovalChainBinding(c, tenantID, &updateResp)
+	common.Success(c, updateResp)
 }
 
 func normalizeServiceCatalogRequest(req *dto.CreateServiceCatalogRequest) {
@@ -364,6 +373,7 @@ func (h *Handler) Search(c *gin.Context) {
 	for _, cat := range catalogs {
 		responses = append(responses, h.toDTO(cat))
 	}
+	h.attachApprovalChainBindings(c, tenantID, responses)
 
 	common.Success(c, serviceCatalogListResponse(responses, total, filters.Page, filters.PageSize))
 }
@@ -407,6 +417,65 @@ func serviceCatalogListResponse(items []dto.ServiceCatalogResponse, total, page,
 	}
 }
 
+// attachApprovalChainBindings 批量回显目录专属审批链的绑定状态。
+//
+// 一次查库覆盖整页目录，避免逐条目录查审批链的 N+1。绑定状态如实反映到
+// approvalChainStatus / approvalChainName：失效绑定（链被删/停用/跨租户/
+// 实体类型不符）必须显示为失效，不能显示成「未绑定」——两者的运行时行为不同，
+// 混为一谈会让管理员以为配置还在生效。
+//
+// 读面失败不阻断列表：审批链状态是附加信息，拿不到时留空比整页 500 更有用。
+func (h *Handler) attachApprovalChainBindings(c *gin.Context, tenantID int, responses []dto.ServiceCatalogResponse) {
+	chainIDs := make([]int, 0, len(responses))
+	for _, resp := range responses {
+		if resp.ApprovalChainID > 0 {
+			chainIDs = append(chainIDs, resp.ApprovalChainID)
+		}
+	}
+	if len(chainIDs) == 0 {
+		return
+	}
+	bindings, err := h.service.GetApprovalChainBindings(c.Request.Context(), tenantID, chainIDs)
+	if err != nil {
+		// 读面失败不阻断列表：绑定状态是附加信息，拿不到时留空比整页 500 更有用。
+		// 这里不静默伪装成「未绑定」——留空（status 空串）就是「状态未知」，
+		// 与真正的未绑定在响应里可区分。
+		return
+	}
+	for i := range responses {
+		if responses[i].ApprovalChainID <= 0 {
+			continue
+		}
+		binding, ok := bindings[responses[i].ApprovalChainID]
+		if !ok || binding == nil {
+			continue
+		}
+		responses[i].ApprovalChainStatus = binding.Status
+		responses[i].ApprovalChainName = binding.Name
+	}
+}
+
+// attachApprovalChainBinding 回显单个目录的审批链绑定状态。
+//
+// 单条读面（详情/创建/更新）同样要如实披露绑定是否仍然有效：写侧已保证
+// 落库时链可用，但链之后可能被停用或删除，读面必须让管理员看到「已失效」，
+// 而不是继续显示「已绑定」让人以为审批仍按这条链走。
+func (h *Handler) attachApprovalChainBinding(c *gin.Context, tenantID int, resp *dto.ServiceCatalogResponse) {
+	if resp == nil || resp.ApprovalChainID <= 0 {
+		return
+	}
+	bindings, err := h.service.GetApprovalChainBindings(c.Request.Context(), tenantID, []int{resp.ApprovalChainID})
+	if err != nil || bindings == nil {
+		return
+	}
+	binding, ok := bindings[resp.ApprovalChainID]
+	if !ok || binding == nil {
+		return
+	}
+	resp.ApprovalChainStatus = binding.Status
+	resp.ApprovalChainName = binding.Name
+}
+
 func (h *Handler) toDTO(c *ServiceCatalog) dto.ServiceCatalogResponse {
 	approvers := c.Approvers
 	if approvers == nil {
@@ -433,6 +502,7 @@ func (h *Handler) toDTO(c *ServiceCatalog) dto.ServiceCatalogResponse {
 		RequiresApproval:  c.RequiresApproval,
 		ApprovalLevel:     c.ApprovalLevel,
 		Approvers:         approvers,
+		ApprovalChainID:   c.ApprovalChainID,
 		SLAResponseTime:   c.SLAResponseTime,
 		SLAResolutionTime: c.SLAResolutionTime,
 		CITypeID:          c.CITypeID,

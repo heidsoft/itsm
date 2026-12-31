@@ -433,10 +433,13 @@ func (s *Service) Create(ctx context.Context, tenantID, requesterID int, catalog
 		newReq.ApprovedAt = &approvedAt
 		totalLevels = 0
 	} else if s.approvalChain != nil {
-		plan, perr := s.resolveServiceRequestChain(ctx, tenantID, requesterID)
+		// 审批策略按「目录绑定 > 租户激活链 > 系统默认」解析。
+		// 目录绑定（service_catalogs.approval_chain_id）是最高优先级：两个目录
+		// 可以走两条不同审批链。目录未绑定时才回退租户激活链。
+		policy, perr := s.resolveApprovalPolicy(ctx, tenantID, requesterID, cat.ApprovalChainID)
 		switch {
 		case errors.Is(perr, errApprovalChainBlocked):
-			// 激活链存在但必需层无合格审批人且策略为阻断：失败关闭，对齐 change 域 SubmitChange。
+			// 链存在但必需层无合格审批人且策略为阻断：失败关闭，对齐 change 域 SubmitChange。
 			// 不能吞成 warning 后降级默认三级——那会绕过配置的审批层级/指定审批人/会签阈值/fallback，
 			// 构成实质性审批绕过。零写入（本分支位于 Save 之前）。
 			return nil, common.NewBusinessError(common.ConflictCode,
@@ -444,10 +447,11 @@ func (s *Service) Create(ctx context.Context, tenantID, requesterID int, catalog
 		case errors.Is(perr, errApprovalChainUnavailable):
 			// P0-A 缺陷 C：解析基础设施异常必须失败关闭。此前的 perr!=nil 分支把
 			// 「无激活链」与「查询/求值异常」混在一起降级默认三级，数据库抖动即
-			// 静默绕过已配置审批链。现在无激活链由 (nil, nil) 哨兵表达，异常一律拒绝。
+			// 静默绕过已配置审批链。现在无激活链由 Source=system_default 表达，异常一律拒绝。
 			return nil, common.NewBusinessError(common.ConflictCode,
 				"审批链解析失败，为避免绕过已配置的审批层级本次提交已拒绝，请稍后重试或联系管理员核查审批链配置", "")
-		case perr == nil && plan != nil && len(plan.Levels) > 0:
+		case perr == nil && policy != nil && policy.Plan != nil && len(policy.Plan.Levels) > 0:
+			plan := policy.Plan
 			// P0-A 缺陷 A：服务请求状态机/履约门禁当前仅支持三级；超过必须拒绝提交，
 			// 不得静默 levels[:3] 丢弃第 4 级起的必需审批（审批绕过）。
 			// 动态多级审批属独立重构项，落地前配置超限一律 409。
@@ -1335,46 +1339,6 @@ func (s *Service) enrichApprovalsWithApprovers(ctx context.Context, tenantID int
 			app.Node["quorum_threshold"] = 1
 		}
 	}
-}
-
-// resolveServiceRequestChain 解析租户内 service_request 类型的激活审批链并求值。
-// 返回 (nil, nil) 表示租户无激活链，允许回退存量默认三级（存量设计）；
-// 返回 errApprovalChainBlocked 表示链存在但必需层无审批人（失败关闭）；
-// 返回 errApprovalChainUnavailable 表示解析基础设施异常（失败关闭，P0-A 缺陷 C）。
-// 注：当前按实体类型解析（租户级激活链），未绑定到具体服务目录项；
-// 若需按目录项维度绑定审批链，需为 ServiceCatalog 增加 approval_chain_id 字段
-// （schema 变更 + 迁移），列为后续独立重构项。
-func (s *Service) resolveServiceRequestChain(ctx context.Context, tenantID, requesterID int) (*dto.ApprovalChainEvaluation, error) {
-	evalCtx := dto.ApprovalEvalContext{
-		TenantID:    tenantID,
-		EntityType:  "service_request",
-		RequesterID: requesterID,
-	}
-	// 先区分「租户无激活链」与「解析基础设施异常」：此前两者都落进 perr!=nil 的
-	// 「回退默认三级」分支，数据库抖动即静默绕过已配置审批链（P0-A 缺陷 C）。
-	chain, err := s.approvalChain.FindActiveChainByEntityType(ctx, tenantID, "service_request")
-	if err != nil {
-		return nil, errApprovalChainUnavailable
-	}
-	if chain == nil {
-		return nil, nil
-	}
-
-	plan, err := s.approvalChain.ResolveApprovalPlan(ctx, tenantID, "service_request", evalCtx, nil)
-
-	// 影子双轨：新路径（BPMN Service Task）影子执行并对比，差异写日志
-	s.approvalChain.ShadowCompare(ctx, tenantID, "service_request", evalCtx, nil, plan, err)
-
-	if err != nil {
-		// 求值异常（含两次查询间链被并发删除）：失败关闭，不降级默认链。
-		return nil, errApprovalChainUnavailable
-	}
-	if plan.Blocked {
-		// 返回哨兵而非裸 error：Create 需把「链阻塞」与「无链/解析异常」区分开，
-		// 两者都必须失败关闭，但文案与处置不同。
-		return nil, errApprovalChainBlocked
-	}
-	return plan, nil
 }
 
 // ensureChainQuorumFeasible 对审批链路径的会签阈值做足额校验（失败关闭）。
