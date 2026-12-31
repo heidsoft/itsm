@@ -1,0 +1,66 @@
+{
+  "meta": {
+    "title": "CloudMesh ITSM V20.0 — QA-0491 分离部署 WebSocket 实时通知扇出验证",
+    "date": "2026-12-31",
+    "qa": "QA-0491",
+    "startMainSha": "0df2bc93bc5e1fa96ee9ec93adab5fc014cbe76a",
+    "fixCommit": "b72da6bd7d403f0ce83d2227cf16bc4c7442b06c",
+    "status": "FIXED",
+    "productionDeployed": false
+  },
+  "image": {
+    "backend": {
+      "tag": "itsm-backend:v20-b72da6bd7",
+      "id": "sha256:9dcdc0b5e03bc6bf437764d2aa5d15fda8ab3f66cf176667519609fc1a2e7151",
+      "ociRevision": "b72da6bd7d403f0ce83d2227cf16bc4c7442b06c"
+    },
+    "frontend": {
+      "tag": "itsm-frontend:v20-194b8efd2",
+      "note": "existing image, no frontend change in this round"
+    }
+  },
+  "verdicts": {
+    "prefixSplitProcess": "FAIL_WS_PUSH_MISSING",
+    "prefixAllInOneControl": "PASS_WS_PUSH_RECEIVED",
+    "postfixHostSplitProcess": "PASS_WS_PUSH_RECEIVED",
+    "postfixBrowserViaNginx": "PASS_BROWSER_WS_PUSH_RECEIVED",
+    "postfixBrowserViaNextDirect": "PASS_BROWSER_WS_PUSH_RECEIVED_DIRECT_NEXT",
+    "goTestWsnotify": "4/4 PASS",
+    "goTestBootstrapWsFanout": "2/2 PASS",
+    "goTestLayering": "PASS",
+    "neutralizationCrossProcess": "FAIL then restored PASS"
+  },
+  "tests": {
+    "command": "ITSM_TEST_REDIS_ADDR=127.0.0.1:16340 go test -count=1 -v ./internal/wsnotify",
+    "bootstrap": "go test -count=1 -v ./internal/bootstrap -run 'TestWSFanout|TestNewWSFanout'",
+    "layering": "go test -count=1 ./internal/layering"
+  },
+  "postgres": {
+    "engine": "PostgreSQL 17 (pgvector/pgvector:pg17)",
+    "e2eDb": "itsm_v20_ws_e2e",
+    "observations": "6 E2E tickets, 6 notifications, 6 in_app/sent deliveries, 6 notification.deliver commands succeeded"
+  },
+  "evidenceSha256": {
+    "e2e-browser-result.json": "b1fde4f009e17b3ef659d772372abc4d19fc821a2e623fd2727bf01db7fb80b7",
+    "e2e-browser-stderr.txt": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+    "e2e-db-state.txt": "bbee39b24b0a45b6691f3defac79985f248e9cdd218cfb3bb3b8dc4acbe98075",
+    "e2e-direct-final.png": "f63a1c61f075cb2922dcf6a758db6828094d5fabc0201e9369d991cd8b11b7a1",
+    "e2e-direct-login.png": "f63a1c61f075cb2922dcf6a758db6828094d5fabc0201e9369d991cd8b11b7a1",
+    "e2e-nginx-final.png": "ec3898239ee69f2c6fbbc0961792037b28508199efe33b62c77483ede597df94",
+    "e2e-nginx-login.png": "f63a1c61f075cb2922dcf6a758db6828094d5fabc0201e9369d991cd8b11b7a1",
+    "e2e-nginx-ws-status-history.txt": "043a6e11bb0c0a5588bd750a7d80ff9ebb0e9d51fcf9e8b72088e9f8b482e3b0",
+    "e2e-stack-evidence.txt": "6cb693169b6367cbf1e90c945b3251467f16c08cc65293b3cf5ce249d2c7e375",
+    "postfix-go-test-bootstrap-wsfanout.txt": "cee20d74f8d9bc4606d946d7528b7e46e66768663bea62a2e16bc12e1b139f81",
+    "postfix-go-test-layering.txt": "1aa0a9a570341d07a87d4baf38df46592d7fc57b644eddc3bf50aeb7f514099a",
+    "postfix-go-test-wsnotify.txt": "b0248a474346b183af8a2a0db860c6d622fdca3144708e7357d167b19217d6b1",
+    "postfix-harness-result.json": "a378d54cb2c4fc408a1c97a47ccccbccdb61cf1122af845a624c8e6b274943f6",
+    "postfix-harness-stderr.txt": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+    "postfix-neutralization-crossprocess-fail.txt": "fbbcc74ee2b0de1c93b6fb49ff29123935124a4366d7ffeafedb40f51172b9f7",
+    "postfix-split-db-and-logs.txt": "55a43c327a728255a4a6d03ce3cee74ad7709080f3b6314ab9c8573f39b9458a",
+    "prefix-allmode-control-stderr.txt": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+    "prefix-allmode-control.json": "a133d474c8578cc755f139d17c25a158c13b215ea8f66339cfb8b376e3c1f39e",
+    "prefix-harness-result.json": "d06c51f30b2390b446f175e386361f45142a85f0d8658db4c009f7091fff2d0d",
+    "prefix-harness-stderr.txt": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+    "prefix-split-db-and-logs.txt": "5762e33c61836c498509720deb80d4312076569b59e319ca72feb6395cf85661"
+  }
+}

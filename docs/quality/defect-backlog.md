@@ -3347,3 +3347,20 @@ fix(incident): keep business recovery confirmation retryable)
   - **单测/守卫**：`internal/workerhealth` 19/19 PASS；`internal/commandbus` 心跳 hook 2/2 PASS；`internal/bootstrap` 装配与任务状态 6/6 PASS；`internal/layering` PASS；`scripts/__tests__/worker-healthcheck.test.js` 8/8 PASS（5 个反向注入：旧 8090 探针、`kill -0 1`、`CMD-SHELL`、K8s 缺 readinessProbe、K8s `/api/v1/health`）；全量脚本守卫 195 pass / 0 fail。
   - **完整报告**：`docs/audits/2026-12-31-v20.0-qa0490-worker-health.md`。
 - **未闭合**：未在真实 K8s 集群验证探针（仅清单契约守卫 + Docker 运行时验证）；消费循环停滞/任务 panic 的故障注入为单测级（未在隔离栈实机注入）；如需收敛 8091 暴露面（当前绑定全接口以适配 K8s 探 Pod IP）需集群 NetworkPolicy/Service 层；生产部署未授权。
+
+## QA-0491 — 分离部署（api/worker 双进程）下 WebSocket 实时通知丢失：投递落在无连接的 worker 本地 hub（P1 实时通知链路，V20.0 · 基准 `origin/main@0df2bc93b`）
+
+- **状态**：**FIXED**（2026-12-31，修复提交 `b72da6bd7`；PR 合并及合并后主干复验通过后转 CLOSED_VERIFIED。生产部署未授权，保持未部署）。
+- **复现**（隔离栈 `itsm-v20-ws`：真实 PostgreSQL 17 + Redis 7 + `origin/main@0df2bc93b` 构建二进制 `/tmp/itsm-v20-prefix-bin`，`ITSM_PROCESS_MODE=api` 与 `worker` 分进程）：通过真实 `POST /api/v1/auth/login`、`GET /api/v1/csrf-token`、`POST /api/v1/ws/ticket` 建连 WebSocket 后 `POST /api/v1/tickets` 创建工单——`operational_commands` 中 `notification.deliver` 状态 `succeeded`、`notifications` 行落库、`notification_deliveries` 为 `in_app/sent`、`GET /api/v1/notifications` 能读到新通知，但 **WebSocket 收到 0 帧**（`verdict=FAIL_WS_PUSH_MISSING`）。同一二进制改为单进程 `all` 模式对照收到 1 帧（`PASS_WS_PUSH_RECEIVED`），变量收敛到「进程是否分离」。
+- **根因**：`NewApplication()` 在 api 与 worker 进程各自创建独立的 `service.WebSocketService`/`WebSocketHub`；客户端连接只进入 api 进程，而 `commandbus.Worker`（仅 worker 进程运行）消费 `notification.deliver` 后 `pushInAppNotification` 调用 `SendToTenantUser` 推到 worker 进程本地 hub（无任何连接）。单进程 `all` 部署连接与投递同进程所以正常，生产 compose 的 api/worker 分离部署下实时推送恒丢失。
+- **修复**（零 schema / 迁移 / 路由 / 权限码 / API 契约 / 前端变更；C.6.4 表面棘轮五项不变）：
+  - 新增 `itsm-backend/internal/wsnotify`：`Fanout` 包装本地 hub，`SendToTenantUser(tenantID,userID,msg)` 将 `Envelope{tenantId,userId,message}` JSON 发布到 Redis 频道 `itsm:ws:user-notify`（2s 超时）；发布/序列化失败自动回退本地投递并 Warn；`Run(ctx)` 在持有连接的进程订阅（`Receive` 确认订阅 + go-redis 自动重订阅）并调用 `hub.SendToTenantUser` 按租户+用户严格单播；畸形或 `tenantId<=0 || userId<=0` 的载荷 fail-closed 丢弃；无 Redis 时退化为进程内投递（单进程行为不变）。
+  - `bootstrap/ws_fanout.go`：`newWSFanoutRedisClient`（`REDIS_HOST` 空或 Ping 失败返回 nil 并 Warn，成功记录 `websocket notification fanout bridged via redis`）；`startWSFanout(ctx)`（带 panic 隔离）仅在 api/all 进程启动（`Run()` 中位于 worker 分支 `return` 之后、HTTP 服务之前）。
+  - `bootstrap/app.go`：`Application.WSFanout` 字段；`NotificationDeliveryCommandHandler` 注入 `wsFanout` 取代裸 hub。
+- **验收证据**（`output/v20-ws-fanout/evidence/`，镜像 `itsm-backend:v20-b72da6bd7`，`sha256:9dcdc0b5…`，OCI revision `b72da6bd7d403f0ce83d2227cf16bc4c7442b06c` = 源码 SHA）：
+  - **修复前/后**：`prefix-harness-result.json`（FAIL，ws 0 帧，通知已落库）、`prefix-allmode-control.json`（单进程对照 PASS 1 帧）、`postfix-harness-result.json`（双进程 PASS 1 帧，`PUBSUB NUMSUB itsm:ws:user-notify=1`）。
+  - **真实浏览器端到端**（Chromium 149 headless，容器化拓扑 api+worker+frontend+仓库 nginx 配置+PG17+Redis7，五容器 healthy）：经 nginx `101` 并收到 `{"type":"notification",…}` 帧（`PASS_BROWSER_WS_PUSH_RECEIVED`），直连 Next 配置允许来源后同样 PASS；PG 中 6 条 `E2E-WS-*` 工单对应 6 条 `notifications`、6 条 `in_app/sent` 投递、6 条 `notification.deliver` 命令 `succeeded`（`e2e-browser-result.json`、`e2e-db-state.txt`、`e2e-stack-evidence.txt`）。
+  - **单测/集成/反向**：`internal/wsnotify` 4/4 PASS（含真实 Redis 跨进程与跨用户/跨租户负向）；`internal/bootstrap` 2/2 PASS；`internal/layering` PASS；中和发布路径（`if true`）→ 跨进程用例精确 FAIL，`cp`+`cmp` 逐字节还原后 4/4 全绿（`postfix-neutralization-crossprocess-fail.txt`）。
+  - **V19.2 WS 403 归因**：`CheckOrigin` 默认要求 `Origin == http(s)://r.Host`；隔离栈非默认端口 19450 + nginx `Host $host`（去端口）导致来源不匹配 403，配置既有部署项 `WEBSOCKET_ALLOWED_ORIGINS` 即通过（未改产品代码）；属验收环境代理/端口配置问题，非认证失败，非应用缺陷。同时更正「Next.js rewrites 不升级 WebSocket」的旧推断：配置允许来源后直连 Next 同样可升级并收帧。
+  - **完整报告**：`docs/audits/2026-12-31-v20.0-qa0491-ws-fanout.md`；机读清单 `docs/audits/run-manifests/v20-qa0491-ws-fanout-evidence.json`。
+- **未闭合**：Redis 启动期不可达时退化进程内模式且不会自动切回（有 Warn，需重启）；运行期发布失败回退本地（worker 本地无连接，等价该条丢失并告警）；浏览器端到端使用既有前端镜像 `itsm-frontend:v20-194b8efd2`（本轮未改前端）；P1-C 默认审批策略确定性与 P1-D 审批/履约可靠性本轮未开展（NOT_RUN）；生产部署未授权。
