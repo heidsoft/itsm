@@ -54,6 +54,18 @@ function composeService(text, service) {
 function assertDockerfileHealthcheck(text, label = 'Dockerfile.prod') {
   const body = stripComments(text);
   assert.match(body, /^HEALTHCHECK\b/m, `${label}: 必须保留 HEALTHCHECK`);
+  // Dockerfile 的 HEALTHCHECK 只认 CMD / NONE；写成 compose 的 CMD-SHELL 会让
+  // `docker build` 在解析阶段直接失败（本轮实测 `Unknown type "CMD-SHELL"`）。
+  assert.doesNotMatch(
+    body,
+    /^HEALTHCHECK[\s\S]*?\bCMD-SHELL\b/m,
+    `${label}: HEALTHCHECK 必须用 Dockerfile 支持的 CMD（shell 形式），不能写 CMD-SHELL`
+  );
+  assert.match(
+    body,
+    /^HEALTHCHECK[^\n]*\n(?:.*\\\n)*?\s*CMD\s/m,
+    `${label}: HEALTHCHECK 必须使用 CMD 形式`
+  );
   // 必须按进程模式分流：worker 探测进程内 8091 的 /readyz。
   assert.match(
     body,
@@ -115,11 +127,18 @@ test('Dockerfile.prod probes worker health endpoint in worker mode', () => {
 test('Dockerfile HEALTHCHECK still rejects the old unconditional 8090 probe (reverse injection)', () => {
   const original = readFileSync(dockerfilePath, 'utf8');
   const broken = original.replace(
-    /HEALTHCHECK[\s\S]*?fi\n/,
+    /^HEALTHCHECK[\s\S]*?fi\n/m,
     'HEALTHCHECK --interval=30s --timeout=10s --start-period=5s --retries=3 \\\n    CMD curl -f http://localhost:8090/api/v1/health || exit 1\n'
   );
   assert.notEqual(broken, original, '反向注入未生效');
   assert.throws(() => assertDockerfileHealthcheck(broken), /worker 模式/);
+});
+
+test('Dockerfile HEALTHCHECK guard rejects the compose-only CMD-SHELL form (reverse injection)', () => {
+  const original = readFileSync(dockerfilePath, 'utf8');
+  const broken = original.replace('    CMD if [', '    CMD-SHELL if [');
+  assert.notEqual(broken, original, '反向注入未生效');
+  assert.throws(() => assertDockerfileHealthcheck(broken), /CMD-SHELL/);
 });
 
 test('compose worker healthchecks probe /readyz instead of kill -0', () => {

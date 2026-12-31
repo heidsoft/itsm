@@ -127,8 +127,11 @@ LABEL org.opencontainers.image.title="CloudMesh ITSM Backend" \
 # 进程内提供的 worker 健康面 /readyz（消费循环进度 + PostgreSQL/Redis/命令
 # 存储依赖）；api/all 模式继续探测原有 API 健康端点。
 # 两种模式都探测真实端点，禁止用 kill -0 / 恒成功脚本冒充健康。
+# 语法注意：Dockerfile 的 HEALTHCHECK 只接受 CMD / NONE，不接受 compose 的
+# CMD-SHELL 简写；这里的 shell 形式 CMD 即由 /bin/sh -c 执行（构建期
+# `Unknown type "CMD-SHELL" in HEALTHCHECK` 会直接让镜像构建失败）。
 HEALTHCHECK --interval=30s --timeout=10s --start-period=30s --retries=3 \
-    CMD-SHELL if [ "${ITSM_PROCESS_MODE:-all}" = "worker" ]; then \
+    CMD if [ "${ITSM_PROCESS_MODE:-all}" = "worker" ]; then \
         curl -fsS "http://127.0.0.1:${ITSM_WORKER_HEALTH_PORT:-8091}/readyz" >/dev/null || exit 1; \
     else \
         curl -fsS "http://127.0.0.1:${SERVER_PORT:-8090}/api/v1/health" >/dev/null || exit 1; \
