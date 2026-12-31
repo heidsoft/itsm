@@ -168,11 +168,11 @@ func TestPostgres_CatalogApprovalChainBinding(t *testing.T) {
 	submit := func(catalogID int) int {
 		t.Helper()
 		created, cerr := svc.Create(ctx, tenantA.ID, requester.ID, catalogID, &ServiceRequest{
-			Title:             "PG catalog policy " + srUID(),
-			Reason:            "verify",
-			ComplianceAck:     true,
+			Title:              "PG catalog policy " + srUID(),
+			Reason:             "verify",
+			ComplianceAck:      true,
 			DataClassification: "internal",
-			ExpireAt:          ptrTime(time.Now().Add(72 * time.Hour)),
+			ExpireAt:           ptrTime(time.Now().Add(72 * time.Hour)),
 		})
 		require.NoError(t, cerr)
 		return created.ID
