@@ -4,6 +4,7 @@ import (
 	"context"
 	"testing"
 
+	"github.com/lib/pq"
 	_ "github.com/mattn/go-sqlite3"
 
 	"itsm-backend/dto"
@@ -609,6 +610,44 @@ func TestPostgresApprovalEvalInfraFailClosed(t *testing.T) {
 	assert.False(t, plan.Blocked)
 	require.Len(t, plan.Levels, 1)
 	assert.Equal(t, "satisfied", plan.Levels[0].Status)
+
+	// 真实事务进入失败态，ctx 仍有效。普通查询错误也必须阻断自动审批。
+	tx, err := client.Tx(ctx)
+	require.NoError(t, err)
+	defer func() { _ = tx.Rollback() }()
+	_, err = tx.Tenant.Create().SetName(tn.Name).SetCode(tn.Code).SetDomain(tn.Domain).SetStatus("active").Save(ctx)
+	require.True(t, ent.IsConstraintError(err), "期望重复租户触发约束错误，实际 %v", err)
+	broken := NewApprovalChainService(tx.Client(), zaptest.NewLogger(t).Sugar())
+	evalCtx.Amount = 50
+	for _, role := range []string{"dept_manager:1", "team_leader:1", "temp_team_leader:1", "project_manager:1", "amount_based:0-100:manager"} {
+		t.Run(role, func(t *testing.T) {
+			chain.Chain[0].Role = role
+			// 同一配置在正常连接上确实无人可审，允许显式 fallback。
+			normal, err := svc.Evaluate(ctx, chain, evalCtx, nil)
+			require.NoError(t, err)
+			require.True(t, normal.Passed)
+			require.True(t, normal.Levels[0].FallbackTriggered)
+			failed, err := broken.Evaluate(ctx, chain, evalCtx, nil)
+			require.NoError(t, ctx.Err())
+			require.Error(t, err, "查询异常不得触发 auto_approve，实际计划 %+v", failed)
+			require.Nil(t, failed)
+			var pgErr *pq.Error
+			require.ErrorAs(t, err, &pgErr)
+			require.Equal(t, pq.ErrorCode("25P02"), pgErr.Code)
+		})
+	}
+	t.Run("escalate_by_id", func(t *testing.T) {
+		chain.Chain[0] = schema.ApprovalChainStep{Level: 1, IsRequired: true, FallbackAction: FallbackEscalate, FallbackApproverID: 1}
+		normal, err := svc.Evaluate(ctx, chain, evalCtx, nil)
+		require.NoError(t, err)
+		require.True(t, normal.Blocked)
+		failed, err := broken.Evaluate(ctx, chain, evalCtx, nil)
+		require.Error(t, err)
+		require.Nil(t, failed)
+		var pgErr *pq.Error
+		require.ErrorAs(t, err, &pgErr)
+		require.Equal(t, pq.ErrorCode("25P02"), pgErr.Code)
+	})
 }
 
 // 强制验收矩阵：全部 blocked、pending 与 blocked 混合时求值结果不得被当作通过。

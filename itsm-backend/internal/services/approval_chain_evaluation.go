@@ -54,27 +54,8 @@ type ApprovalLevelEval = dto.ApprovalLevelEval
 // ApprovalChainEvaluation 值类型唯一实现在 dto 包；此处保留同名别名以保持 service 包公开 API。
 type ApprovalChainEvaluation = dto.ApprovalChainEvaluation
 
-// approvalResolverInfraError 标记审批人解析过程中的基础设施异常（数据库查询失败、
-// 上下文取消/超时等），与「配置中无可用审批人」严格区分。
-//
-// 内核不变量：基础设施异常必须失败关闭并返回 error，绝不能被当作「该层无人可审」
-// 交给 fallback=auto_approve 静默放行；配置/业务不可用才允许按链上策略触发 fallback。
-type approvalResolverInfraError struct {
-	err error
-}
-
-func (e *approvalResolverInfraError) Error() string { return e.err.Error() }
-func (e *approvalResolverInfraError) Unwrap() error { return e.err }
-
-func infraResolverError(err error) error {
-	if err == nil {
-		return nil
-	}
-	return &approvalResolverInfraError{err: err}
-}
-
 func isInfraResolverError(err error) bool {
-	var target *approvalResolverInfraError
+	var target *approver.QueryError
 	return errors.As(err, &target) ||
 		errors.Is(err, context.Canceled) ||
 		errors.Is(err, context.DeadlineExceeded)
@@ -389,7 +370,7 @@ func resolveChainApprovers(ctx context.Context, client *ent.Client, logger *zap.
 			if ent.IsNotFound(err) {
 				return nil, nil, fmt.Errorf("审批人 %d 不可用（不属于租户 %d 或已停用）", step.ApproverID, evalCtx.TenantID)
 			}
-			return nil, nil, infraResolverError(fmt.Errorf("查询指定审批人 %d 失败: %w", step.ApproverID, err))
+			return nil, nil, fmt.Errorf("查询指定审批人 %d 失败: %w", step.ApproverID, &approver.QueryError{Err: err})
 		}
 		if u == nil {
 			return nil, nil, fmt.Errorf("审批人 %d 不可用（不属于租户 %d 或已停用）", step.ApproverID, evalCtx.TenantID)
@@ -413,7 +394,7 @@ func resolveChainApprovers(ctx context.Context, client *ent.Client, logger *zap.
 	case "group":
 		ids, names, err := bpmn.NewGroupResolver(client).ExpandGroupsToUsers(ctx, evalCtx.TenantID, assigneeValue)
 		if err != nil {
-			return nil, nil, infraResolverError(err)
+			return nil, nil, &approver.QueryError{Err: err}
 		}
 		return ids, names, nil
 	case "dept_manager", "team_leader", "project_manager", "temp_team_leader":
@@ -437,7 +418,7 @@ func resolveChainApprovers(ctx context.Context, client *ent.Client, logger *zap.
 		registry.Register(approver.NewTempTeamResolver())
 		infos, err := registry.Resolve(ctx, client, assigneeType, appCtx)
 		if err != nil {
-			return nil, nil, wrapResolverError(ctx, err)
+			return nil, nil, err
 		}
 		return approverInfosToIDs(infos)
 	case "amount_based":
@@ -452,7 +433,7 @@ func resolveChainApprovers(ctx context.Context, client *ent.Client, logger *zap.
 			Amount:   evalCtx.Amount,
 		})
 		if err != nil {
-			return nil, nil, wrapResolverError(ctx, err)
+			return nil, nil, err
 		}
 		return approverInfosToIDs(infos)
 	case "review":
@@ -465,18 +446,6 @@ func resolveChainApprovers(ctx context.Context, client *ent.Client, logger *zap.
 	}
 }
 
-// wrapResolverError 保留 approver 解析器的业务错误语义（如部门不存在、金额档位未命中，
-// 仍可由链上 fallback 处理），只把上下文取消/超时提升为基础设施异常。
-func wrapResolverError(ctx context.Context, err error) error {
-	if err == nil {
-		return nil
-	}
-	if ctx.Err() != nil || isInfraResolverError(err) {
-		return infraResolverError(err)
-	}
-	return err
-}
-
 // resolveReviewMembers 按评审组类型（REVIEW/EREVIEW）解析活跃成员用户，租户隔离。
 func resolveReviewMembers(ctx context.Context, client *ent.Client, tenantID int, boardType string) ([]int, []string, error) {
 	if boardType != "REVIEW" && boardType != "EREVIEW" {
@@ -486,7 +455,7 @@ func resolveReviewMembers(ctx context.Context, client *ent.Client, tenantID int,
 		Where(changereviewmember.Type(boardType), changereviewmember.TenantID(tenantID), changereviewmember.IsActive(true)).
 		All(ctx)
 	if err != nil {
-		return nil, nil, infraResolverError(err)
+		return nil, nil, &approver.QueryError{Err: err}
 	}
 	ids := make([]int, 0, len(members))
 	names := make([]string, 0, len(members))
@@ -502,7 +471,7 @@ func resolveReviewMembers(ctx context.Context, client *ent.Client, tenantID int,
 			if ent.IsNotFound(uerr) {
 				continue
 			}
-			return nil, nil, infraResolverError(uerr)
+			return nil, nil, &approver.QueryError{Err: uerr}
 		}
 		if u == nil {
 			continue
@@ -535,7 +504,7 @@ func usersByRole(ctx context.Context, client *ent.Client, tenantID int, role str
 		).
 		All(ctx)
 	if err != nil {
-		return nil, nil, infraResolverError(err)
+		return nil, nil, &approver.QueryError{Err: err}
 	}
 	ids := make([]int, 0, len(users))
 	names := make([]string, 0, len(users))
@@ -553,6 +522,9 @@ func resolveFallbackApprovers(ctx context.Context, client *ent.Client, logger *z
 		u, err := client.User.Query().
 			Where(user.ID(fallbackApproverID), user.TenantIDEQ(evalCtx.TenantID), user.Active(true)).
 			Only(ctx)
+		if err != nil && !ent.IsNotFound(err) {
+			return nil, nil, &approver.QueryError{Err: err}
+		}
 		if err == nil && u != nil {
 			return []int{u.ID}, []string{u.Name}, nil
 		}
