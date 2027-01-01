@@ -3497,7 +3497,7 @@ fix(incident): keep business recovery confirmation retryable)
 
 ## QA-0499 — 服务请求缺少 priority，带 conditionPriorities 的必需审批层被永久跳过（P0 求值上下文完整性 / 内核 K1.1 P0-B 续）
 
-- **状态**：FIXED（PR 待创建；隔离树 `/private/tmp/itsm-k12-srprio`；基线 `origin/fix/kernel-approval-levels`@`c6cc422a8`（PR #529），依赖 #529 先合并）。
+- **状态**：FIXED（PR #538 已创建，head `118832959`；CI 全绿 30 checks / 0 fail；Codex 独立审核通过；基线 `origin/fix/kernel-approval-levels`@`c6cc422a8`（PR #529），依赖 #529 先合并）。
 - **严重程度**：P0（审批绕过）。`service_requests` 表既无 `priority` 列，`dto.CreateServiceRequestRequest` 也不接收 priority，`handlers/service_request/approval_policy.go::resolveApprovalPolicy` 构造的 `dto.ApprovalEvalContext` 只填 TenantID/EntityType/RequesterID。求值引擎 `stepAppliesToContext` 对「带 ConditionPriorities 但上下文 priority 为空」的层判定 `priority_not_match` 并整层跳过（`satisfied`）。后果：管理员在服务请求审批链上配置的「紧急件加审」层**永不生效**，紧急件与普通件走同一条审批路径——必要审批被静默绕过，且读面无任何异常可查。
 - **影响范围**：`ent/schema/servicerequest.go`、`dto/service_dto.go`、`handlers/service_request/{entity,handler,service,approval_policy,repository_impl}.go`、`itsm-backend/migrations/20270101_add_service_request_priority.sql`（+_down.sql）、`handlers/service_request/service_request_priority_test.go`。
 - **复现步骤**：① 创建 entity_type=service_request 的激活审批链，L1 必需 `ConditionPriorities=["urgent"]`、L2 无条件；② 以 priority=urgent 提交服务请求；③ 修复前实测该申请只生成 L2 一层待办（L1 因上下文缺 priority 被跳过），紧急件加审被静默丢弃。修复后 L1 正常产生待办。反向验证：中和「上下文携带 priority」这一处后，`TestServiceRequest_Create_PriorityConditionEvaluatesAgainstRequestPriority` 精确由 PASS 转 FAIL（期望 2 层实际 1 层）。
@@ -3522,3 +3522,14 @@ fix(incident): keep business recovery confirmation retryable)
   - 本 PR 以 PR #529（QA-0494）为基线，#529 合并后本 PR 可直接合并；两者在 `handlers/service_request/service.go` 有文件重叠（改动位置不同），合并顺序为 #529 → 本 PR。
   - 步骤标签与链层级的语义错配本身（标签是服务请求三级语义 `manager/it/security`，链的角色是 `manager/agent` 等）仍需产品确认口径：当前按链层级位置分配标签，链若使用第 4 种角色仍落到 `security` 标签，属既有设计的延伸风险。
   - 服务请求的 priority 尚无独立更新接口（仅创建时写入）；后续如需调整优先级需另行设计并同步审批链重算语义。
+
+## QA-0500 — 服务请求审批计划在后端重启时被启动自愈覆盖，冻结计划与审批人错位（P1 审批计划冻结 / Kernel K1.2 集成验收 · PR #526）
+
+- **状态**：FIXED（PR #526 已创建，head `a49a84bf1`；CI 全绿。**原 PR 复用了 QA-0494 编号，与 #529 的内核公共契约缺陷是两件不同的事，本轮治理分配独立编号 QA-0500**；原始 PR #526 中的 `QA-0494` 标记与提交历史保留在 PR 描述与 changie 分片中，不改写历史关联）。
+- **严重程度**：P1（审批计划冻结被破坏）。#514（QA-0488）已实现目录级审批链绑定并在提交时把审批计划冻结进 `service_request_approvals.node`，但 `internal/bootstrap/app.go` 在 worker/all 进程启动时仍执行旧的 `PendingApprovalRepairer.RunOnce`，对所有 `pending` 审批行按**当前角色**重算 `node.approver_ids`，完全忽略提交时冻结的目录专属审批链、默认三级计划与会签票仓。后果：审批配置变化或进程重启后，已提交申请的审批人被静默改派，且 `approver_names` 仍保留冻结时的旧值 → 审批计划与审批人姓名错位、历史记录与当前审批人不一致。
+- **影响范围**：`handlers/service_request/repair.go`（自愈判定）、`handlers/service_request/repair_test.go`；触发面为 `internal/bootstrap/app.go` 的 worker/all 启动路径。
+- **复现步骤**：① 目录 #23 绑定 1 级审批链 #1，显式审批人 `[3]`；新增同研发部 manager `[8]` 制造角色解析差异；② 员工提交待审批服务请求 #4，冻结计划 `approver_ids=[3], approver_names=["VPN 验收审批人"]`；③ 重启 worker（触发启动自愈）后：`approver_ids` 被静默改写成 `[8]`，`approver_names` 仍为「VPN 验收审批人」→ 审批计划与审批人姓名错位、已提交申请的审批人被改派。
+- **根因**：自愈器的判据是「pending 审批行按当前角色重算审批人」，但没有「该行的审批计划已被冻结」的判定；自愈与冻结两套语义在同一批数据上竞争，谁后写谁赢。
+- **修复**：新增冻结计划标记判定（`quorum_type`、`quorum_threshold`、`step_label`、`approved_ids`、`required`、`approval_unstaffed`），仅对缺少这些标记的旧版退化数据执行自愈；带冻结标记的计划与历史一律不动。
+- **回归用例**：`handlers/service_request/repair_test.go`（冻结计划不被自愈改写 + 旧版退化数据仍可自愈的正控制组）。
+- **未闭合**：旧版退化数据（无冻结标记）的自愈仍按当前角色重算，其口径是否应改为「冻结时快照」需产品确认；本条仅保证新冻结语义不再被启动自愈覆盖。
