@@ -487,7 +487,7 @@
 
 判定：**PASS → CLOSED_VERIFIED（PG 并发面）**。证据：`docs/audits/2026-12-27-v14-sso-atomic-pg-reverify.md`。
 
-## V25 · QA-0499 分派规则数字型条件等值判断（2027-01-01，基准 `origin/main@8a9eeb7d7`）
+## V25 · QA-0501 分派规则数字型条件等值判断（2027-01-01，基准 `origin/main@8a9eeb7d7`）
 
 | 判据 | 结果 | 证据 |
 |:---|:---:|:---|

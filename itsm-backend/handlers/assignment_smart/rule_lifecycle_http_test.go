@@ -275,7 +275,7 @@ func TestAssignmentRuleLifecycle(t *testing.T) {
 	})
 }
 
-// QA-0499（P1）：分派规则的数字型条件（category_id / department_id）永远匹配不上。
+// QA-0501（P1）：分派规则的数字型条件（category_id / department_id）永远匹配不上。
 // case 里 conditions 来自 JSON（数字解码为 float64），而 compareValue 用 interface ==
 // 比较：int(3) == float64(3) 恒为 false，导致「分类/部门 equals」规则保存成功、试运行
 // 回「条件不匹配」、绑定到工单类型的自动分派也永不命中。

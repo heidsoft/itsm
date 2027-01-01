@@ -337,7 +337,7 @@ func (s *TicketAssignmentRuleService) matchRule(
 // compareValue 比较值。
 // conditions 经 JSON 解码，数字为 float64，而工单字段是 int / string；
 // 直接 interface == 会因动态类型不同（int 3 != float64 3）恒为 false，
-// 导致 category_id / department_id 的 equals 永不命中、not_equals 反向误判（QA-0499）。
+// 导致 category_id / department_id 的 equals 永不命中、not_equals 反向误判（QA-0501）。
 // 数值先按数值比较（与 greater_than/less_than 共用 toFloat64 口径），其余按文本比较。
 func (s *TicketAssignmentRuleService) compareValue(actual interface{}, operator string, expected interface{}) bool {
 	switch operator {
