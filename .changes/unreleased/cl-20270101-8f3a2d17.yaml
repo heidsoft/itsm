@@ -5,6 +5,6 @@ custom:
     Breaking: "false"
     Domain: cmdb
     ID: cl-20270101-8f3a2d17
-    PR: TBD
+    PR: "#540"
     QA: QA-0502
     Upgrade: ""
