@@ -2,6 +2,7 @@ package service
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"sort"
 	"strconv"
@@ -52,6 +53,32 @@ type ApprovalLevelEval = dto.ApprovalLevelEval
 
 // ApprovalChainEvaluation 值类型唯一实现在 dto 包；此处保留同名别名以保持 service 包公开 API。
 type ApprovalChainEvaluation = dto.ApprovalChainEvaluation
+
+// approvalResolverInfraError 标记审批人解析过程中的基础设施异常（数据库查询失败、
+// 上下文取消/超时等），与「配置中无可用审批人」严格区分。
+//
+// 内核不变量：基础设施异常必须失败关闭并返回 error，绝不能被当作「该层无人可审」
+// 交给 fallback=auto_approve 静默放行；配置/业务不可用才允许按链上策略触发 fallback。
+type approvalResolverInfraError struct {
+	err error
+}
+
+func (e *approvalResolverInfraError) Error() string { return e.err.Error() }
+func (e *approvalResolverInfraError) Unwrap() error { return e.err }
+
+func infraResolverError(err error) error {
+	if err == nil {
+		return nil
+	}
+	return &approvalResolverInfraError{err: err}
+}
+
+func isInfraResolverError(err error) bool {
+	var target *approvalResolverInfraError
+	return errors.As(err, &target) ||
+		errors.Is(err, context.Canceled) ||
+		errors.Is(err, context.DeadlineExceeded)
+}
 
 // EvaluateApprovalChain 对一条审批链求值。
 // approvals 为「level -> 已批准该层的用户ID列表」；传 nil 表示尚未有任何批准（用于生成审批计划）。
@@ -143,7 +170,17 @@ func EvaluateApprovalChain(ctx context.Context, client *ent.Client, logger *zap.
 			}
 			ids, names, err := resolveChainApprovers(ctx, client, logger, st, evalCtx)
 			if err != nil {
-				// 解析失败视为无审批人（触发 fallback），仅记录不中断。
+				// 基础设施异常（DB 故障/ctx 取消）必须失败关闭，不得被 fallback
+				// 特别是 auto_approve 静默降级为自动审批。
+				if isInfraResolverError(err) || ctx.Err() != nil {
+					if logger != nil {
+						logger.Errorw("审批链步骤审批人解析基础设施异常，求值失败关闭",
+							"level", lvl, "role", st.Role, "err", err)
+					}
+					return nil, fmt.Errorf("审批链第 %d 层审批人解析失败（基础设施异常），求值失败关闭: %w", lvl, err)
+				}
+				// 配置/业务不可用（如指定审批人停用、角色不存在）视为无审批人，
+				// 按链上 fallback 策略处理，仅记录不中断。
 				if logger != nil {
 					logger.Warnw("审批链步骤审批人解析失败", "level", lvl, "role", st.Role, "err", err)
 				}
@@ -174,6 +211,9 @@ func EvaluateApprovalChain(ctx context.Context, client *ent.Client, logger *zap.
 				lv.Status = "satisfied"
 			case FallbackEscalate:
 				escIDs, escNames, eerr := resolveFallbackApprovers(ctx, client, logger, fallbackApproverID, fallbackRole, evalCtx)
+				if eerr != nil && (isInfraResolverError(eerr) || ctx.Err() != nil) {
+					return nil, fmt.Errorf("审批链第 %d 层兜底审批人解析失败（基础设施异常），求值失败关闭: %w", lvl, eerr)
+				}
 				if eerr == nil && len(escIDs) > 0 {
 					lv.ApproverIDs = escIDs
 					lv.ApproverNames = escNames
@@ -345,7 +385,13 @@ func resolveChainApprovers(ctx context.Context, client *ent.Client, logger *zap.
 		u, err := client.User.Query().
 			Where(user.ID(step.ApproverID), user.TenantIDEQ(evalCtx.TenantID), user.Active(true)).
 			Only(ctx)
-		if err != nil || u == nil {
+		if err != nil {
+			if ent.IsNotFound(err) {
+				return nil, nil, fmt.Errorf("审批人 %d 不可用（不属于租户 %d 或已停用）", step.ApproverID, evalCtx.TenantID)
+			}
+			return nil, nil, infraResolverError(fmt.Errorf("查询指定审批人 %d 失败: %w", step.ApproverID, err))
+		}
+		if u == nil {
 			return nil, nil, fmt.Errorf("审批人 %d 不可用（不属于租户 %d 或已停用）", step.ApproverID, evalCtx.TenantID)
 		}
 		return []int{u.ID}, []string{u.Name}, nil
@@ -363,9 +409,13 @@ func resolveChainApprovers(ctx context.Context, client *ent.Client, logger *zap.
 
 	switch assigneeType {
 	case "role":
-		return usersByRole(client, evalCtx.TenantID, assigneeValue)
+		return usersByRole(ctx, client, evalCtx.TenantID, assigneeValue)
 	case "group":
-		return bpmn.NewGroupResolver(client).ExpandGroupsToUsers(ctx, evalCtx.TenantID, assigneeValue)
+		ids, names, err := bpmn.NewGroupResolver(client).ExpandGroupsToUsers(ctx, evalCtx.TenantID, assigneeValue)
+		if err != nil {
+			return nil, nil, infraResolverError(err)
+		}
+		return ids, names, nil
 	case "dept_manager", "team_leader", "project_manager", "temp_team_leader":
 		scopeID, err := strconv.Atoi(assigneeValue)
 		if err != nil {
@@ -387,7 +437,7 @@ func resolveChainApprovers(ctx context.Context, client *ent.Client, logger *zap.
 		registry.Register(approver.NewTempTeamResolver())
 		infos, err := registry.Resolve(ctx, client, assigneeType, appCtx)
 		if err != nil {
-			return nil, nil, err
+			return nil, nil, wrapResolverError(ctx, err)
 		}
 		return approverInfosToIDs(infos)
 	case "amount_based":
@@ -402,7 +452,7 @@ func resolveChainApprovers(ctx context.Context, client *ent.Client, logger *zap.
 			Amount:   evalCtx.Amount,
 		})
 		if err != nil {
-			return nil, nil, err
+			return nil, nil, wrapResolverError(ctx, err)
 		}
 		return approverInfosToIDs(infos)
 	case "review":
@@ -411,8 +461,20 @@ func resolveChainApprovers(ctx context.Context, client *ent.Client, logger *zap.
 		return resolveReviewMembers(ctx, client, evalCtx.TenantID, assigneeValue)
 	default:
 		// 当作纯角色名处理
-		return usersByRole(client, evalCtx.TenantID, assigneeType)
+		return usersByRole(ctx, client, evalCtx.TenantID, assigneeType)
 	}
+}
+
+// wrapResolverError 保留 approver 解析器的业务错误语义（如部门不存在、金额档位未命中，
+// 仍可由链上 fallback 处理），只把上下文取消/超时提升为基础设施异常。
+func wrapResolverError(ctx context.Context, err error) error {
+	if err == nil {
+		return nil
+	}
+	if ctx.Err() != nil || isInfraResolverError(err) {
+		return infraResolverError(err)
+	}
+	return err
 }
 
 // resolveReviewMembers 按评审组类型（REVIEW/EREVIEW）解析活跃成员用户，租户隔离。
@@ -424,7 +486,7 @@ func resolveReviewMembers(ctx context.Context, client *ent.Client, tenantID int,
 		Where(changereviewmember.Type(boardType), changereviewmember.TenantID(tenantID), changereviewmember.IsActive(true)).
 		All(ctx)
 	if err != nil {
-		return nil, nil, err
+		return nil, nil, infraResolverError(err)
 	}
 	ids := make([]int, 0, len(members))
 	names := make([]string, 0, len(members))
@@ -436,7 +498,13 @@ func resolveReviewMembers(ctx context.Context, client *ent.Client, tenantID int,
 		u, uerr := client.User.Query().
 			Where(user.ID(m.UserID), user.TenantIDEQ(tenantID), user.Active(true)).
 			Only(ctx)
-		if uerr != nil || u == nil {
+		if uerr != nil {
+			if ent.IsNotFound(uerr) {
+				continue
+			}
+			return nil, nil, infraResolverError(uerr)
+		}
+		if u == nil {
 			continue
 		}
 		ids = append(ids, u.ID)
@@ -452,7 +520,7 @@ func resolveReviewMembers(ctx context.Context, client *ent.Client, tenantID int,
 // 保持同一判据。Tier 2 实践角色（change_manager 等）与 Tier 3 MSP 角色只通过
 // user_roles M2M 边授予、不进 users.role 枚举（domain/role 词表分层），
 // 此前仅 RoleEQ 主角色会把 role:<实践角色> 恒解析为 0 审批人（V3.0 第 22 轮）。
-func usersByRole(client *ent.Client, tenantID int, role string) ([]int, []string, error) {
+func usersByRole(ctx context.Context, client *ent.Client, tenantID int, role string) ([]int, []string, error) {
 	users, err := client.User.Query().
 		Where(
 			user.TenantIDEQ(tenantID),
@@ -465,9 +533,9 @@ func usersByRole(client *ent.Client, tenantID int, role string) ([]int, []string
 				),
 			),
 		).
-		All(context.Background())
+		All(ctx)
 	if err != nil {
-		return nil, nil, err
+		return nil, nil, infraResolverError(err)
 	}
 	ids := make([]int, 0, len(users))
 	names := make([]string, 0, len(users))
