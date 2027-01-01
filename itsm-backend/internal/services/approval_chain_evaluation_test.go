@@ -610,3 +610,41 @@ func TestPostgresApprovalEvalInfraFailClosed(t *testing.T) {
 	require.Len(t, plan.Levels, 1)
 	assert.Equal(t, "satisfied", plan.Levels[0].Status)
 }
+
+// 强制验收矩阵：全部 blocked、pending 与 blocked 混合时求值结果不得被当作通过。
+func TestEvaluateApprovalChain_BlockedMatrix(t *testing.T) {
+	client, svc, ctx := newEvalClient(t)
+	defer client.Close()
+	tn := mkEvalTenant(t, ctx, client, "blocked-matrix")
+	mkEvalUser(t, ctx, client, tn.ID, "manager", "blocked-mgr")
+
+	// 全部 blocked：两层必需且均无审批人，默认 fallback=block
+	allBlocked := mkChainEntity(t, ctx, client, tn.ID, "change", []schema.ApprovalChainStep{
+		{Level: 1, Role: "group:no_group_1", Name: "L1", IsRequired: true, FallbackAction: FallbackBlock},
+		{Level: 2, Role: "group:no_group_2", Name: "L2", IsRequired: true, FallbackAction: FallbackBlock},
+	})
+	plan, err := svc.Evaluate(ctx, allBlocked, ApprovalEvalContext{TenantID: tn.ID, EntityType: "change"}, nil)
+	require.NoError(t, err)
+	require.NotNil(t, plan)
+	assert.True(t, plan.Blocked, "全部 blocked 必须置 Blocked=true")
+	assert.False(t, plan.Passed, "全部 blocked 不得被视为通过")
+	assert.Equal(t, 1, plan.PendingLevel)
+	require.Len(t, plan.Levels, 2)
+	for _, lv := range plan.Levels {
+		assert.Equal(t, "blocked", lv.Status)
+	}
+
+	// pending + blocked 混合：L1 有审批人（pending），L2 必需层无审批人（blocked）
+	mixed := mkChainEntity(t, ctx, client, tn.ID, "change", []schema.ApprovalChainStep{
+		{Level: 1, Role: "manager", Name: "L1", IsRequired: true, FallbackAction: FallbackBlock},
+		{Level: 2, Role: "group:no_group_2", Name: "L2", IsRequired: true, FallbackAction: FallbackBlock},
+	})
+	plan, err = svc.Evaluate(ctx, mixed, ApprovalEvalContext{TenantID: tn.ID, EntityType: "change"}, nil)
+	require.NoError(t, err)
+	require.NotNil(t, plan)
+	assert.True(t, plan.Blocked, "混合 blocked 必须置 Blocked=true")
+	assert.False(t, plan.Passed, "混合 blocked 不得被视为通过")
+	require.Len(t, plan.Levels, 2)
+	assert.Equal(t, "pending", plan.Levels[0].Status)
+	assert.Equal(t, "blocked", plan.Levels[1].Status)
+}
