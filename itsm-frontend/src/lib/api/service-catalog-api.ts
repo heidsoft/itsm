@@ -608,6 +608,11 @@ export class ServiceCatalogApi {
         ? String(request.formData?.costCenter)
         : undefined,
       expireAt: request.formData?.expireAt ? request.formData?.expireAt : undefined,
+      // 审批求值上下文的可信优先级（后端 QA-0499 / PR #538）。
+      // 必须透传到顶层：后端 CreateServiceRequestRequest 优先读顶层 priority，
+      // 缺失时才回退 formData.priority；不透传则永远走缺省 medium，
+      // 带 condition_priorities 的审批层在真实用户路径上永不触发。
+      priority: request.priority,
       // 提交幂等键：透传给后端按 (租户, 申请人, requestId) 去重。
       requestId: request.requestId,
     };

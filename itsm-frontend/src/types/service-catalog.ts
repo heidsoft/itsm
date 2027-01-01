@@ -241,7 +241,7 @@ export interface ServiceRequest {
   serviceName: string;
 
   status: ServiceRequestStatus;
-  priority: 'low' | 'medium' | 'high' | 'urgent';
+  priority: ServiceRequestPriority;
 
   // 请求内容
   formData: Record<string, any>;
@@ -425,12 +425,25 @@ export interface CreateServiceItemRequest {
 export type UpdateServiceItemRequest = Partial<CreateServiceItemRequest>;
 
 /**
+ * 服务请求优先级取值口径 —— 与后端 `dto.CreateServiceRequestRequest.Priority`
+ * 的 `oneof=low medium high critical urgent` 严格一致（后端按不区分大小写比较，
+ * 取值非法一律拒绝）。
+ *
+ * 此前本文件散落两份 4 档词表（low|medium|high|urgent），缺 `critical`，
+ * 与后端 5 档口径不一致：前端无法选择 critical，带 critical 条件的审批层
+ * 在真实用户路径上永不命中。改由单一来源导出，避免再次分叉。
+ */
+export const SERVICE_REQUEST_PRIORITIES = ['low', 'medium', 'high', 'critical', 'urgent'] as const;
+
+export type ServiceRequestPriority = (typeof SERVICE_REQUEST_PRIORITIES)[number];
+
+/**
  * 创建服务请求
  */
 export interface CreateServiceRequestRequest {
   serviceId: string;
   formData: Record<string, any>;
-  priority?: 'low' | 'medium' | 'high' | 'urgent';
+  priority?: ServiceRequestPriority;
   additionalNotes?: string;
   requestedFor?: number;
   /**
