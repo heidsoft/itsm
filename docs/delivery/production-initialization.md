@@ -24,6 +24,50 @@
 5. 启动 Web 实例。只有 `GET /api/v1/readyz` 返回 200 才允许接入流量。
 6. 对 private、saas 或 saas_msp 的目标租户执行开通验证，并保留 run ID。
 
+## 环境文件生成（首次部署必做）
+
+生产 compose 用 `${VAR:?...}` 声明必需变量：**缺任意一个，compose 会在解析阶段
+直接退出**，容器一个都起不来。生成流程如下。
+
+```bash
+make prod-init          # 生成 .env.prod，自动填入随机密钥
+# 手工设置 ADMIN_PASSWORD（系统管理员口令）与 VERSION（固定 release tag）
+make prod-service-token # 用发行镜像内的生成器签发 ITSM_BACKEND_TOKEN
+make prod-init-check    # 校验核心必需变量齐全，不通过则拒绝部署
+```
+
+`make prod-init` 自动生成的随机密钥：
+
+| 变量 | 用途 | 生成方式 |
+|:---|:---|:---|
+| `DB_PASSWORD` | PostgreSQL 口令 | `openssl rand -hex 32` |
+| `REDIS_PASSWORD` | Redis 口令 | `openssl rand -hex 32` |
+| `JWT_SECRET` | 会话与 service token 签名密钥 | `openssl rand -hex 32` |
+| `CONNECTOR_CONFIG_ENCRYPTION_KEY` | 连接器配置加密密钥（≥16 字符） | `openssl rand -hex 32` |
+| `AI_SERVICE_TOKEN` | backend / worker / ai-service 之间的 X-Service-Token | `openssl rand -hex 32` |
+
+必须由人设定的项：
+
+| 变量 | 说明 |
+|:---|:---|
+| `ADMIN_PASSWORD` | 系统管理员口令。init 容器用它一次性创建管理员账号 |
+| `VERSION` | 固定 release tag（如 `v1.6.74`），禁止 `latest` |
+| `ITSM_BACKEND_TOKEN` | ai-service 回连 Go 后端的**签名 service JWT** |
+
+`ITSM_BACKEND_TOKEN` 不能填随机串：随机串会被后端 `AuthMiddleware` 以 JWT 解析失败
+拒绝，sidecar 回连 401 后**静默降级**为规则分诊，AI 分诊能力静默失效且无报错。
+`make prod-service-token` 用发行镜像内的 `./service-token-gen` 签发，底层命令形如：
+
+```bash
+docker run --rm --entrypoint ./service-token-gen \
+  --env-file .env.prod itsm-backend:<version> \
+  -tenant-id 1 -ttl 8760h
+```
+
+`--env-file .env.prod` 让生成器直接读到与后端同一份签名密钥，无需手工传递。
+`-tenant-id` 必须填 sidecar 被允许访问的固定租户（私有化部署为 `1`），禁止由请求
+参数自报租户。轮换时重新签发并覆盖 `.env.prod`，旧 token 到期即失效。
+
 Docker Compose 必须显式传入环境文件：
 
 ```bash

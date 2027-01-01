@@ -332,7 +332,12 @@ func (s *Service) applyUpdate(
 				}); err != nil {
 					return err
 				}
-				return s.terminateWorkflowTx(ctx, txc, updated, tenantID, actorID, "工单更新为关闭")
+				if err := s.terminateWorkflowTx(ctx, txc, updated, tenantID, actorID, "工单更新为关闭"); err != nil {
+					return err
+				}
+				// 关闭同样是无计时终态：approved → closed 等未经过 resolved 的路径
+				// 也必须同事务收口 SLA（已收口的 resolved → closed 幂等跳过）。
+				return s.settleTerminalSLATx(ctx, txc.Client(), tenantID, current.ID)
 			})
 	case *params.Status == common.TicketStatusResolved:
 		// 解决：字段写入与 SLA 收口同事务（与 /resolve、UpdateStatus(resolved) 同源），
@@ -381,6 +386,13 @@ func (s *Service) applyUpdate(
 		}
 		s.logger.Warnw("工单重开未回写 SLA：缺少事务重开记录器，sla_states 会停留在已收口状态",
 			"ticket_id", current.ID, "tenant_id", tenantID, "status", *params.Status)
+	case isTicketTerminalStatus(*params.Status):
+		// 取消 / 拒绝是无计时终态：状态写入与 SLA 收口同事务（含退出 pending 时
+		// 已自动暂停的 SLA），否则终态工单的 sla_states 永久停留 active/paused。
+		return updater.UpdateTicketWithTxHook(ctx, current.ID, params, tenantID,
+			func(ctx context.Context, tx *ent.Tx, _ *Ticket) error {
+				return s.settleTerminalSLATx(ctx, tx.Client(), tenantID, current.ID)
+			})
 	}
 
 	// pending 联动：进入 pending 自动暂停、退出 pending 到在办态恢复自动暂停，
@@ -716,8 +728,31 @@ func (s *Service) recordWorkflowActionTx(ctx context.Context, txc *ent.Client, i
 // 状态机允许 resolved -> open / in_progress（见 common.ticketStatusTransitions）；
 // 这两条都清工单 resolved_at/closed_at，必须同步恢复权威 SLA 计时。
 func isTicketReopen(current, next string) bool {
-	return current == common.TicketStatusResolved &&
-		(next == common.TicketStatusOpen || next == common.TicketStatusInProgress)
+	if next != common.TicketStatusOpen && next != common.TicketStatusInProgress {
+		return false
+	}
+	// resolved → 重开与 rejected → 重新受理同构：两者进入时都已把 SLA 收口
+	// （resolved 走解决事务、rejected 走终态收口），回到在办态必须同事务复活计时。
+	return current == common.TicketStatusResolved || current == common.TicketStatusRejected
+}
+
+// isTicketTerminalStatus 判断目标状态是否属于「不再计时」的终态。
+// resolved 由解决分支单独收口；closed 继承 resolved 的收口（并从 approved 关闭时补收口）；
+// cancelled / rejected 走终态收口。
+func isTicketTerminalStatus(status string) bool {
+	return status == common.TicketStatusCancelled || status == common.TicketStatusRejected
+}
+
+// settleTerminalSLATx 在调用方事务内收口终态工单的 SLA（resolved_at + met/breached
+// + 清内联暂停标记）。未注入终态记录器时显式告警而非静默——与解决/重开钩子同口径。
+func (s *Service) settleTerminalSLATx(ctx context.Context, txc *ent.Client, tenantID, ticketID int) error {
+	recorder, ok := s.slaMonitor.(TicketSLATerminalRecorder)
+	if !ok {
+		s.logger.Warnw("工单进入终态未收口 SLA：缺少终态记录器，sla_states 会停留在 active/paused",
+			"ticket_id", ticketID, "tenant_id", tenantID)
+		return nil
+	}
+	return recorder.SettleTerminalTx(ctx, txc, tenantID, ticketID, time.Now())
 }
 
 // CloseTicket closes a ticket.
@@ -779,12 +814,15 @@ func (s *Service) closeWithWorkflowTermination(
 		}); err != nil {
 			return err
 		}
-		if s.terminator == nil {
-			return nil
+		if s.terminator != nil {
+			// 把事务 client 原样交给终止器：它必须在这同一个事务里读写流程实例表，
+			// 否则「状态回滚、实例已终止」是反方向的脏状态。
+			if err := s.terminator.TerminateTicketWorkflowTx(c, txc, tenantID, actorID, current.ID, reason); err != nil {
+				return err
+			}
 		}
-		// 把事务 client 原样交给终止器：它必须在这同一个事务里读写流程实例表，
-		// 否则「状态回滚、实例已终止」是反方向的脏状态。
-		return s.terminator.TerminateTicketWorkflowTx(c, txc, tenantID, actorID, current.ID, reason)
+		// 关闭是无计时终态：与流程终止同事务收口 SLA（resolved → closed 幂等跳过）。
+		return s.settleTerminalSLATx(c, txc, tenantID, current.ID)
 	}
 	return closer.CloseTicketWithTxHook(ctx, current.ID, current.Version, tenantID, hook)
 }
@@ -850,6 +888,20 @@ func (s *Service) UpdateStatus(ctx context.Context, ticketID int, status string,
 				})
 		}
 		s.logger.Warnw("工单重开未回写 SLA：缺少事务重开钩子或记录器，sla_states 会停留在已收口状态",
+			"ticket_id", ticketID, "tenant_id", tenantID, "status", status)
+	}
+	if isTicketTerminalStatus(status) {
+		// 取消 / 拒绝是无计时终态：状态写入与 SLA 收口同事务（含从 pending
+		// 退出时已自动暂停的 SLA），与 /tickets/:id 的终态分支同源。
+		updater, supportsHook := s.repo.(TxTicketLifecycleUpdater)
+		if supportsHook {
+			st := status
+			return updater.UpdateTicketWithTxHook(ctx, ticketID, &UpdateParams{Status: &st, Version: current.Version}, tenantID,
+				func(ctx context.Context, tx *ent.Tx, _ *Ticket) error {
+					return s.settleTerminalSLATx(ctx, tx.Client(), tenantID, ticketID)
+				})
+		}
+		s.logger.Warnw("工单状态变更缺少事务钩子：终态 SLA 收口未生效",
 			"ticket_id", ticketID, "tenant_id", tenantID, "status", status)
 	}
 	if hook := s.pendingLifecycleHook(tenantID, ticketID, current.Status, status); hook != nil {

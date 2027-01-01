@@ -3424,7 +3424,6 @@ fix(incident): keep business recovery confirmation retryable)
   - 变更：`handlers/change/change_approval_chain_test.go::TestChange_SubmitChange_SatisfiedLevelNotProjected`（条件跳过层不投影为审批人）。
 - **验收证据**：本地真实 PostgreSQL 17（临时容器 `127.0.0.1:25432` 库 `itsm_init_test_kernel_r1`）上 `TestPostgres_CatalogApprovalChainBinding` 与 `TestPostgres_CatalogApprovalChainBinding_ActionableLevels` 均 PASS，既有 `TestPostgresChange_ChainResolutionErrorFailsClosed` PASS；SQLite 包级回归 `go test ./handlers/service_request/ ./handlers/change/ ./internal/services/ ./internal/layering/ -count=1` 全绿；`go build ./...` 通过。
 - **未闭合**：服务请求求值上下文仍未传入 `priority`（`handlers/service_request/approval_policy.go` 只填 TenantID/EntityType/RequesterID），带优先级条件的链目前恒跳过；`ResolveApprovalPlan` 对「无激活链」仍返回非哨兵 error 迫使调用方两段查询；BPMN `approval_chain_task` 仍原样输出含 satisfied 层的 levels JSON，若后续流程按该 JSON 生成人工任务需同样按本契约过滤。CI 真实 PG 执行结果待 PR 运行回填。
-
 ## QA-0495 — 审批链审批人解析基础设施异常被静默降级为 auto_approve（P0 审批决策语义安全性 / Kernel K1.1 P0-A · 基准 `origin/main@33c8df02f`）
 
 - **状态**：FIXED（PR 待创建；隔离树 `/private/tmp/itsm-k11-p0a`；基于最新主干 `33c8df02f`，不依赖未合并的 PR #529）。
@@ -3445,7 +3444,6 @@ fix(incident): keep business recovery confirmation retryable)
   - 修复前 RED：恢复旧 `approval_chain_evaluation.go` 后前两例精确 FAIL（`An error is expected but got nil`），控制组 PASS；`cp` + `cmp` 逐字恢复修复版后全绿。
   - K1.2 复验（PR #532，基于 `ba12517b0`）在隔离 PostgreSQL 17 事务中触发唯一约束冲突，保持调用上下文有效。原实现的五种解析路径将查询失败判作 `satisfied`，指定兜底审批人路径丢失错误。修复后 `TestPostgresApprovalEvalInfraFailClosed` 六个子用例均返回空计划并保留 SQLSTATE 25P02，零跳过。正常连接下同一配置继续按显式策略自动通过或阻塞。
 - **未闭合**：`ResolveApprovalPlan` 对「无激活链」仍返回非哨兵 error（P1-A）；BPMN `approval_chain_task` 输出完整 `levels` 与 `blocked`/`pending_level` 的消费者契约另案审查（P0-C）。
-
 ## QA-0496 — BPMN 审批链任务 priority 非字符串被静默转空串，条件审批层遭跳过（P0 求值上下文完整性 / Kernel K1.1 P0-B · 基准 `origin/main@33c8df02f`）
 
 - **状态**：FIXED（PR 待创建；隔离树 `/private/tmp/itsm-k11-p0b`）。
@@ -3460,7 +3458,6 @@ fix(incident): keep business recovery confirmation retryable)
 - **修复**（零 schema / 迁移 / 路由 / 权限码 / API 契约 / 前端变更；不新增优先级词表，保持合法条件策略兼容）：`resolvePlan` 在 `priority` 变量存在且非 nil 时严格校验其必须为 string，否则返回 error 阻塞流程并拒绝调用 resolver；缺失或 nil 仍按可选语义为空串。
 - **回归用例**：`TestApprovalChainHandler_InvalidPriorityTypeFailsClosed`（修复前 RED、修复后 GREEN、`cp` + `cmp` 逐字还原）；`TestStepAppliesToContext_TableDriven` 补齐 `priority missing` 与 `priority invalid value` 两例，连同既有匹配/不匹配/大小写不敏感构成完整矩阵；`go test ./service/bpmn/ ./internal/services/` 相关用例全绿。
 - **未闭合**：`service_request` 无 priority 字段（见上）；`ResolveApprovalPlan` 无激活链的非哨兵错误（P1-A）；BPMN `blocked=true` 仍返回 Success 另案处理（P0-C）。
-
 ## QA-0497 — BPMN approval_chain_task 在 blocked 时仍返回成功，阻塞层进入自动通过流程（P0 BPMN 投影一致性 / Kernel K1.1 P0-C · 基准 `origin/main@33c8df02f`）
 
 - **状态**：FIXED（PR 待创建；隔离树 `/private/tmp/itsm-k11-p0c`）。
@@ -3474,7 +3471,6 @@ fix(incident): keep business recovery confirmation retryable)
 - **修复**（零 schema / 迁移 / 路由 / 权限码 / 输出 JSON 字段变更；历史流程契约兼容）：`blocked=true` 时记录 Error 日志并返回 error 阻塞流程；`levels` / `blocked` / `pending_level` 等输出字段在非阻塞路径完全不变，全层 `satisfied` 仍按既有语义放行。
 - **回归用例**：`TestApprovalChainHandler_BlockedFailsClosed`（修复前 RED、反向验证 RED、修复后 GREEN）、`TestApprovalChainHandler_AllSatisfiedStillSucceeds`（控制组，防「一律拒绝」假修复）；`go test ./service/bpmn/ -count=1` 全包 PASS。
 - **未闭合**：`dto.ApprovalChainEvaluation.ActionableLevels()` 公共契约尚未进入主干（PR #529 未合并），因此本轮未向 BPMN 输出新增 `actionable_levels` 字段；合并后如需由 BPMN 生成人工任务，必须复用该契约而非重复遍历 `levels`。
-
 ## QA-0498 — ResolveApprovalPlan 无激活链与基础设施异常不可区分，调用方重复两段式查询（P1 解析错误契约 / Kernel K1.1 P1-A · 基准 `origin/main@33c8df02f`）
 
 - **状态**：FIXED（PR 待创建；隔离树 `/private/tmp/itsm-k11-p1a`）。
@@ -3494,7 +3490,6 @@ fix(incident): keep business recovery confirmation retryable)
   - 真实 PostgreSQL 17：`TestPostgresResolveApprovalPlanErrorContract`（激活链命中、跨租户无链哨兵、停用链哨兵、取消 ctx 非哨兵），已加入 `pg-integration-guard.yml` 批处理 `-run` 选择器纳入零 SKIP 哨兵；既有 `TestPostgres_CatalogApprovalChainBinding` 与 `TestPostgresChange_ChainResolutionErrorFailsClosed` 均 PASS。
   - 包级回归：`go build ./...`、`go test ./handlers/change/ ./handlers/service_request/ ./internal/services/ ./internal/layering/ -count=1` 全绿；`noChainResolverStub` 改为返回公共哨兵后 `TestChange_SubmitChange_NoChainStillFallsBack` 与 `TestChange_SubmitChange_ChainResolutionErrorFailsClosed` 均通过。
 - **未闭合**：BPMN `ApprovalChainResolverAdapter.ResolveApprovalPlanRaw` 仍将无激活链作为 error 阻塞流程，是否改为无审批策略需产品确认；`FindActiveChainByEntityType` 接口方法尚未从两域契约中移除（受分层白名单约束，留待后续收敛）。
-
 ## QA-0499 — 服务请求缺少 priority，带 conditionPriorities 的必需审批层被永久跳过（P0 求值上下文完整性 / 内核 K1.1 P0-B 续）
 
 - **状态**：FIXED（PR #538 已创建，head `118832959`；CI 全绿 30 checks / 0 fail；Codex 独立审核通过；基线 `origin/fix/kernel-approval-levels`@`c6cc422a8`（PR #529），依赖 #529 先合并）。
@@ -3522,7 +3517,6 @@ fix(incident): keep business recovery confirmation retryable)
   - 本 PR 以 PR #529（QA-0494）为基线，#529 合并后本 PR 可直接合并；两者在 `handlers/service_request/service.go` 有文件重叠（改动位置不同），合并顺序为 #529 → 本 PR。
   - 步骤标签与链层级的语义错配本身（标签是服务请求三级语义 `manager/it/security`，链的角色是 `manager/agent` 等）仍需产品确认口径：当前按链层级位置分配标签，链若使用第 4 种角色仍落到 `security` 标签，属既有设计的延伸风险。
   - 服务请求的 priority 尚无独立更新接口（仅创建时写入）；后续如需调整优先级需另行设计并同步审批链重算语义。
-
 ## QA-0500 — 服务请求审批计划在后端重启时被启动自愈覆盖，冻结计划与审批人错位（P1 审批计划冻结 / Kernel K1.2 集成验收 · PR #526）
 
 - **状态**：FIXED（PR #526 已创建，head `a49a84bf1`；CI 全绿。**原 PR 复用了 QA-0494 编号，与 #529 的内核公共契约缺陷是两件不同的事，本轮治理分配独立编号 QA-0500**；原始 PR #526 中的 `QA-0494` 标记与提交历史保留在 PR 描述与 changie 分片中，不改写历史关联）。
@@ -3533,7 +3527,6 @@ fix(incident): keep business recovery confirmation retryable)
 - **修复**：新增冻结计划标记判定（`quorum_type`、`quorum_threshold`、`step_label`、`approved_ids`、`required`、`approval_unstaffed`），仅对缺少这些标记的旧版退化数据执行自愈；带冻结标记的计划与历史一律不动。
 - **回归用例**：`handlers/service_request/repair_test.go`（冻结计划不被自愈改写 + 旧版退化数据仍可自愈的正控制组）。
 - **未闭合**：旧版退化数据（无冻结标记）的自愈仍按当前角色重算，其口径是否应改为「冻结时快照」需产品确认；本条仅保证新冻结语义不再被启动自愈覆盖。
-
 ## QA-0501 — 服务请求申请表单无优先级输入项，条件审批层在真实用户路径上永不触发（P1 前端功能闭环 / Kernel K1.2 P1-A）
 
 - **状态**：FIXED（PR #543 已创建，head `3e652c904`；真实浏览器 E2E 2/2 PASS，隔离栈 PG 实测 `priority=urgent / total_levels=3 / current_level=1`、审批行三级齐备；基线 `origin/fix/k12-service-request-priority`@`118832959`（PR #538），依赖 #538 先合并）。
@@ -3551,3 +3544,17 @@ fix(incident): keep business recovery confirmation retryable)
   - `src/lib/api/__tests__/service-catalog-api.test.ts::createServiceRequest` 组内新增 3 例（priority 透传顶层 / 未指定时不透传由后端归一 / critical 档可透传），并入既有测试文件（零新增产物面文件）。
   - 反向验证：中和 API 层 `priority: request.priority` 一行后，API 层 2 例精确转红（`把 priority 透传到请求体顶层`、`critical 档位可透传`），`cp` + `cmp` 逐字还原后全绿；表单层用例在 API 层中和时仍绿——据此补齐了 API 层用例（先只写表单层用例时反向验证未转红，暴露出 API 层透传未被覆盖的盲区）。
 - **未闭合**：`src/types/approval-chain.ts` 的 `APPROVAL_CONDITION_PRIORITIES`（审批链条件优先级词表）仍是 4 档且缺 `urgent`，管理员在审批链配置界面无法选择 `urgent` 条件——与本条同源但属审批链配置界面，不在本 PR 范围，留作独立条目；服务请求详情页仍未展示 priority 字段（后端响应已带），前端可读性缺口留作后续。
+## QA-0502 — CMDB 更新 CI 关系时 relationshipType 被静默忽略，PUT 返回成功但数据库类型不变（P1，API 成功但状态错误）
+
+- **状态**：FIXED（本 PR 待合并；未部署）。
+- **来源**：CMDB 关系更新写路径核对：`dto.UpdateCIRelationshipRequest` 提供 `relationshipType` 字段，前端 `UpdateRelationshipRequest` 也声明了该字段，但服务层校验后未写入更新 builder。
+- **影响范围**：`PUT /api/v1/cmdb/relationships/{id}`（路由 `router/cmdb_routes.go`）→ `ProductionService.UpdateCIRelationship` → `CIRelationshipService.UpdateCIRelationship`（`itsm-backend/internal/services/ci_relationship_service.go`）。
+- **复现步骤**：创建 `depends_on` 关系后调用 `PUT /api/v1/cmdb/relationships/{id}`，请求体 `{"relationshipType":"hosts"}`。修复前：HTTP 200、`code=0`、响应 `data.relationshipType=depends_on`，数据库 `ci_relationships.relationship_type` 仍为 `depends_on`；调用方看到成功却拿不到任何变更。
+- **根因**：`UpdateCIRelationship` 对 `req.RelationshipType` 调用了 `validateRelationshipType`，但随后构造的 `UpdateOneID(...).Where(TenantIDEQ(...))` 只写入 `strength` / `impact_level` / `description` / `metadata` / `is_active`，漏掉 `SetRelationshipType`，校验后的关系类型被静默丢弃。同文件的创建路径 `CreateCIRelationship` 正常写入该字段，因此创建、更新两条路径语义不一致。
+- **修复**：`UpdateCIRelationship` 在更新 builder 中按请求写入 `SetRelationshipType(string(*req.RelationshipType))`。既有词表校验（非法类型 400，不落库）与 `(tenant_id, source_ci_id, target_ci_id, relationship_type)` 唯一约束（变更为已存在类型时 409 冲突，不改写原值）保持不变；仅更新类型时不覆盖其他字段（如 strength）。零 schema / 迁移 / 路由 / 权限码 / DTO / 前端变更。
+- **验收证据**：
+  - **红绿测试**（新增 `itsm-backend/handlers/cmdb/relationship_update_type_test.go`，经 Gin + 真实 `ProductionService`/`CIRelationshipService` 入口）：修复前 `TestUpdateCIRelationship_PersistsRelationshipType` 精确失败（期望 `hosts`，HTTP 响应与数据库均为 `depends_on`），`TestUpdateCIRelationship_TypeChangeToDuplicateIsConflict` 精确失败（期望 409，实际 200 返回旧值）；`TestUpdateCIRelationship_InvalidTypeRejected` 作为既有校验守卫保持 PASS。修复后 3/3 PASS。
+  - **反向验证**：仅摘除 `SetRelationshipType` 新增块（保持可编译）→ 上述 2 例精确变红、守卫例仍绿；`cp` 备份 + `cmp` 校验逐字节还原一致，还原后 3/3 PASS。
+  - **真实 PostgreSQL**：本机隔离 PostgreSQL 14.18（库名 `itsm_init_test_qa0502_cmdb_reltype`，仅监听 127.0.0.1:55432）走同一 HTTP 入口验证：合法 `depends_on → hosts` 持久化且 `strength=critical` 未被覆盖；非法类型 400 且不改库；变更为已存在类型返回 409（PG `23505` 唯一约束 `cirelationship_tenant_source_target_type`）且不改库，`TestPostgresQA0502CIRelationshipTypeUpdate` PASS（1.13s）；`psql` 回查落库行 `id=1 hosts/critical`、`id=2 connects_to/critical`。该临时 PG 用例未入库（未配置 CI 守卫的 PG 用例会静默 skip，不制造假绿）。
+  - **回归**：`go build ./...` PASS；`go test ./handlers/cmdb/ ./internal/layering/ -count=1` 两包 PASS；`go test ./internal/services/ -run 'CIRelationship|Relationship' -count=1` PASS。
+  - **门禁**：`docs-gate --strict` 10/10 PASS；`static-gates` 8/8 PASS；`gate-at-head.sh` C.6 判定行一致、0 FAIL/0 WARN；`node scripts/changelog/validate.js --base origin/main` PASS；`git diff --check` 干净；C.6.4 表面棘轮五项均等于基线（新增测试在既有 handlers/cmdb 域内，未扩张域包或共享服务文件数）。
