@@ -301,6 +301,9 @@ func (s *ApprovalChainService) FindActiveChainByEntityType(ctx context.Context, 
 // 在流程编排中消费审批链配置。已有调用方（change/service_request）待迁移。
 // BPMN 路径通过 ApprovalChainResolverAdapter → ResolveApprovalPlan 间接使用此方法。
 func (s *ApprovalChainService) ResolveApprovalPlan(ctx context.Context, tenantID int, entityType string, evalCtx ApprovalEvalContext, approvals map[int][]int) (*ApprovalChainEvaluation, error) {
+	if tenantID <= 0 || strings.TrimSpace(entityType) == "" {
+		return nil, fmt.Errorf("审批链解析上下文不合法：tenant_id=%d entity_type=%q", tenantID, entityType)
+	}
 	evalCtx.TenantID = tenantID
 	evalCtx.EntityType = entityType
 	chain, err := s.FindActiveChainByEntityType(ctx, tenantID, entityType)
@@ -308,7 +311,9 @@ func (s *ApprovalChainService) ResolveApprovalPlan(ctx context.Context, tenantID
 		return nil, err
 	}
 	if chain == nil {
-		return nil, fmt.Errorf("未找到实体类型 %s 的激活审批链（租户 %d）", entityType, tenantID)
+		// 无激活链是合法空策略信号；包装哨兵错误让调用方单次查询即可区分
+		// 「未配置审批链」与「数据库/求值异常」，不再各自重复两段式查询。
+		return nil, fmt.Errorf("%w: 实体类型 %s（租户 %d）", dto.ErrNoActiveApprovalChain, entityType, tenantID)
 	}
 	return s.Evaluate(ctx, chain, evalCtx, approvals)
 }
