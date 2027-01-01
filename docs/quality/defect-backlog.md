@@ -3455,7 +3455,7 @@ fix(incident): keep business recovery confirmation retryable)
 
 ## QA-0501 — 服务请求申请表单无优先级输入项，条件审批层在真实用户路径上永不触发（P1 前端功能闭环 / Kernel K1.2 P1-A）
 
-- **状态**：FIXED（PR 待创建；隔离树 `/tmp/itsm-k12-frontend`；基线 `origin/fix/k12-service-request-priority`@`118832959`（PR #538），依赖 #538 先合并）。
+- **状态**：FIXED（PR #543 已创建，head `9ea68ff10`；真实浏览器 E2E 2/2 PASS，隔离栈 PG 实测 `priority=urgent / total_levels=3 / current_level=1`、审批行三级齐备；基线 `origin/fix/k12-service-request-priority`@`118832959`（PR #538），依赖 #538 先合并）。
 - **严重程度**：P1（产品能力未闭环，非审批绕过）。后端 QA-0499（PR #538）已把 `priority` 接入审批求值上下文，带 `condition_priorities` 的必需审批层按申请自身优先级求值；但前端**申请表单完全没有优先级输入项**，且 API 层 `createServiceRequest` **不透传 `priority`**，导致所有真实用户提交一律落到缺省 `medium`。后果：管理员配置的「紧急件加审」层在生产路径上永不触发——后端能力可用但用户无法触达，K1.1 的审批求值上下文完整性在端到端链路上仍是断的。另有一处词表分叉：前端 `types/service-catalog.ts` 的优先级类型只有 `low|medium|high|urgent`（缺 `critical`），与后端 `oneof=low medium high critical urgent` 不一致；`types/approval-chain.ts` 的条件优先级词表同样只有 4 档（缺 `urgent`），管理员在审批链配置界面无法选择 `urgent`。
 - **影响范围**：`itsm-frontend/src/app/(main)/service-catalog/request/[id]/page.tsx`（申请表单）、`itsm-frontend/src/lib/api/service-catalog-api.ts`（提交载荷）、`itsm-frontend/src/lib/api/service-request-api.ts`（响应类型）、`itsm-frontend/src/types/service-catalog.ts`（词表单一来源）、`itsm-frontend/src/app/(main)/service-catalog/__tests__/request-priority.test.tsx`（新增）。
 - **复现步骤**：① 目录绑定一条带 `condition_priorities=["urgent"]` 必需层的服务请求审批链；② 以普通员工身份在浏览器打开 `/service-catalog/request/<id>` 申请页；③ 修复前表单无「优先级」字段，无法选择任何优先级；④ 即使手工在网络层构造 `priority: "urgent"`，API 层 `createServiceRequest` 的 payload 也不含该字段（payload 白名单里没有 priority），后端仍按缺省 `medium` 求值 → 紧急件加审层被跳过。
