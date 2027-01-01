@@ -1,5 +1,14 @@
 package dto
 
+import "errors"
+
+// ErrNoActiveApprovalChain 表示租户下未配置指定实体类型的激活审批链。
+//
+// 这是「合法的空策略」信号，不是基础设施异常：调用方据此进入系统默认策略
+// 或旧逻辑兜底；其余 error（数据库故障、策略求值失败、上下文不合法）必须
+// 失败关闭，绝不能被误认为「没有审批策略」。
+var ErrNoActiveApprovalChain = errors.New("未找到激活审批链")
+
 // 审批链求值/影子比对的值类型（原定义在共享层 service/approval_chain_*.go）。
 // 唯一实现在本包；service 侧保留同名别名，类型身份与字段形状完全一致。
 

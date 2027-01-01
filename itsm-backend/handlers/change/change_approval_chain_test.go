@@ -470,11 +470,13 @@ func TestChange_SubmitChange_NoChainStillFallsBack(t *testing.T) {
 	require.NotContains(t, err.Error(), "审批链解析失败", "无链回退不得误报为解析异常")
 }
 
-// noChainResolverStub 模拟「租户无激活链」（合法配置状态）。
+// noChainResolverStub 模拟「租户无激活链」（合法配置状态），按 K1.1 P1-A
+// 公共哨兵契约返回 dto.ErrNoActiveApprovalChain；与 errChainResolverStub
+// 的 context.DeadlineExceeded（基础设施异常）严格区分。
 type noChainResolverStub struct{}
 
 func (s *noChainResolverStub) ResolveApprovalPlan(ctx context.Context, tenantID int, entityType string, evalCtx dto.ApprovalEvalContext, approvals map[int][]int) (*dto.ApprovalChainEvaluation, error) {
-	return nil, context.DeadlineExceeded
+	return nil, dto.ErrNoActiveApprovalChain
 }
 
 func (s *noChainResolverStub) ShadowCompare(ctx context.Context, tenantID int, entityType string, evalCtx dto.ApprovalEvalContext, approvals map[int][]int, directPlan *dto.ApprovalChainEvaluation, directErr error) *dto.ShadowResult {

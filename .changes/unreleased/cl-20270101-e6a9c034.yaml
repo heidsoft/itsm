@@ -1,0 +1,10 @@
+kind: Changed
+body: 审批链解析引入无激活链哨兵错误，服务请求与变更管理单次调用即可区分无链回退与数据库/求值异常，消除重复查询。
+time: 2027-01-01T15:38:00+08:00
+custom:
+    Breaking: "false"
+    Domain: workflow
+    ID: cl-20270101-e6a9c034
+    PR: "TBD"
+    QA: "QA-0498"
+    Upgrade: ""
