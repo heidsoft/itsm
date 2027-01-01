@@ -1,0 +1,10 @@
+kind: Fixed
+body: 修复 CMDB 更新 CI 关系时 relationshipType 被静默忽略：PUT /api/v1/cmdb/relationships/{id} 原先返回成功但数据库关系类型保持不变；现按请求持久化合法关系类型，非法类型仍返回 400，变更后与既有关系类型冲突返回 409 且不改写原值。
+time: 2027-01-01T20:50:56.480419+08:00
+custom:
+    Breaking: "false"
+    Domain: cmdb
+    ID: cl-20270101-8f3a2d17
+    PR: TBD
+    QA: QA-0502
+    Upgrade: ""
