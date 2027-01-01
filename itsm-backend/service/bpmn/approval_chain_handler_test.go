@@ -213,11 +213,7 @@ func TestApprovalChainHandler_SetViaRegistry(t *testing.T) {
 	assert.NotNil(t, ah.resolver, "resolver must be injected via registry setter")
 }
 
-// QA-0496：BPMN 变量 priority 类型非法时不得静默转成空串继续求值，
-// 否则带 ConditionPriorities 的必需审批层会以 priority_not_match 被跳过。
-func TestApprovalChainHandler_InvalidPriorityTypeFailsClosed(t *testing.T) {
-	mock := &mockApprovalChainResolver{chainID: 42, levelsJSON: []byte("[]"), passed: true}
-
+// QA-0497：blocked 层不得因求值返回 Success=true 而进入自动通过流程。
 func TestApprovalChainHandler_BlockedFailsClosed(t *testing.T) {
 	mock := &mockApprovalChainResolver{
 		chainID: 42, levelsJSON: []byte(`[{"level":1,"status":"blocked"}]`),
@@ -230,14 +226,16 @@ func TestApprovalChainHandler_BlockedFailsClosed(t *testing.T) {
 		"tenant_id":    5,
 		"entity_type":  "change",
 		"requester_id": 20,
-		"priority":     3, // 数字类型，非约定的 string
+		"priority":     "high",
 		"action":       "resolve_plan",
 	}
 	ctx := context.WithValue(context.Background(), BPMNTenantIDContextKey, 5)
-	_, err := h.Execute(ctx, nil, vars)
-	require.Error(t, err, "priority 类型非法必须失败关闭，不得静默降级为空串")
-	assert.Equal(t, 0, mock.calls, "上下文非法时不得触发审批链求值")
+	result, err := h.Execute(ctx, nil, vars)
+	require.Error(t, err, "blocked=true 必须阻塞流程，不得返回成功继续流转")
+	assert.Nil(t, result)
+}
 
+// 控制组：全部 satisfied（blocked=false, passed=true）仍按既有 JSON 契约放行。
 func TestApprovalChainHandler_AllSatisfiedStillSucceeds(t *testing.T) {
 	mock := &mockApprovalChainResolver{
 		chainID: 42, levelsJSON: []byte(`[{"level":1,"status":"satisfied"}]`),
@@ -261,4 +259,22 @@ func TestApprovalChainHandler_AllSatisfiedStillSucceeds(t *testing.T) {
 	assert.Equal(t, true, result.OutputVars["passed"])
 	assert.Equal(t, false, result.OutputVars["blocked"])
 	assert.Equal(t, `[{"level":1,"status":"satisfied"}]`, result.OutputVars["levels"])
+}
+
+func TestApprovalChainHandler_InvalidPriorityTypeFailsClosed(t *testing.T) {
+	mock := &mockApprovalChainResolver{chainID: 42, levelsJSON: []byte("[]"), passed: true}
+	h := NewApprovalChainServiceTaskHandler(nil, zaptest.NewLogger(t).Sugar())
+	h.SetApprovalChainResolver(mock)
+
+	vars := map[string]interface{}{
+		"tenant_id":    5,
+		"entity_type":  "change",
+		"requester_id": 20,
+		"priority":     3, // 数字类型，非约定的 string
+		"action":       "resolve_plan",
+	}
+	ctx := context.WithValue(context.Background(), BPMNTenantIDContextKey, 5)
+	_, err := h.Execute(ctx, nil, vars)
+	require.Error(t, err, "priority 类型非法必须失败关闭，不得静默降级为空串")
+	assert.Equal(t, 0, mock.calls, "上下文非法时不得触发审批链求值")
 }
