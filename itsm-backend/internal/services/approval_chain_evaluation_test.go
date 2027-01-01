@@ -529,4 +529,84 @@ func TestApprovalChainEvaluation_ActionableLevels(t *testing.T) {
 	// nil 接收者防御：返回空而不是 panic。
 	var nilEval *dto.ApprovalChainEvaluation
 	assert.Nil(t, nilEval.ActionableLevels())
+
+func TestEvaluateApprovalChain_InfraErrorDoesNotAutoApprove(t *testing.T) {
+	client, svc, ctx := newEvalClient(t)
+	defer client.Close()
+	tn := mkEvalTenant(t, ctx, client, "infra-auto")
+	chain := mkChainEntity(t, ctx, client, tn.ID, "change", []schema.ApprovalChainStep{
+		{Level: 1, Role: "group:managers", Name: "L1", IsRequired: true, ApprovalType: "serial", FallbackAction: FallbackAutoApprove},
+	})
+	evalCtx := ApprovalEvalContext{TenantID: tn.ID, EntityType: "change", RequesterID: 1}
+
+	canceled, cancel := context.WithCancel(ctx)
+	cancel()
+	plan, err := svc.Evaluate(canceled, chain, evalCtx, nil)
+	require.Error(t, err, "审批人解析发生基础设施异常时必须失败关闭，不得自动审批")
+	require.Nil(t, plan)
+}
+
+// 角色解析路径同样不得忽略调用方 ctx（usersByRole 曾使用 context.Background()）。
+func TestEvaluateApprovalChain_UsersByRoleRespectsContext(t *testing.T) {
+	client, svc, ctx := newEvalClient(t)
+	defer client.Close()
+	tn := mkEvalTenant(t, ctx, client, "infra-role")
+	mkEvalUser(t, ctx, client, tn.ID, "manager", "infra-role-mgr")
+	chain := mkChainEntity(t, ctx, client, tn.ID, "change", []schema.ApprovalChainStep{
+		{Level: 1, Role: "manager", Name: "L1", IsRequired: true, ApprovalType: "serial", FallbackAction: FallbackAutoApprove},
+	})
+	evalCtx := ApprovalEvalContext{TenantID: tn.ID, EntityType: "change", RequesterID: 1}
+
+	canceled, cancel := context.WithCancel(ctx)
+	cancel()
+	plan, err := svc.Evaluate(canceled, chain, evalCtx, nil)
+	require.Error(t, err, "ctx 已取消时角色解析必须失败关闭，不得继续求值")
+	require.Nil(t, plan)
+}
+
+// 合法配置语义不变：无匹配审批人（非基础设施异常）仍按显式 auto_approve 通过。
+func TestEvaluateApprovalChain_ConfigUnavailableStillAutoApproves(t *testing.T) {
+	client, svc, ctx := newEvalClient(t)
+	defer client.Close()
+	tn := mkEvalTenant(t, ctx, client, "cfg-auto")
+	chain := mkChainEntity(t, ctx, client, tn.ID, "change", []schema.ApprovalChainStep{
+		{Level: 1, Role: "group:no_such_group", Name: "L1", IsRequired: true, ApprovalType: "serial", FallbackAction: FallbackAutoApprove},
+	})
+	evalCtx := ApprovalEvalContext{TenantID: tn.ID, EntityType: "change", RequesterID: 1}
+
+	plan, err := svc.Evaluate(ctx, chain, evalCtx, nil)
+	require.NoError(t, err)
+	require.NotNil(t, plan)
+	assert.True(t, plan.Passed)
+	assert.False(t, plan.Blocked)
+	require.Len(t, plan.Levels, 1)
+	assert.Equal(t, "satisfied", plan.Levels[0].Status)
+	assert.True(t, plan.Levels[0].FallbackTriggered)
+}
+
+// 真实 PostgreSQL 验证：审批人解析基础设施异常必须失败关闭，不得静默 auto_approve。
+// 复用同包既有的隔离 schema 夹具（ITSM_CI_LINK_TEST_DSN），零新增基础设施。
+func TestPostgresApprovalEvalInfraFailClosed(t *testing.T) {
+	ctx, client := newCILinkPostgresSchema(t)
+	svc := NewApprovalChainService(client, zaptest.NewLogger(t).Sugar())
+	tn := mkEvalTenant(t, ctx, client, "pg-infra")
+	chain := mkChainEntity(t, ctx, client, tn.ID, "change", []schema.ApprovalChainStep{
+		{Level: 1, Role: "group:managers", Name: "L1", IsRequired: true, ApprovalType: "serial", FallbackAction: FallbackAutoApprove},
+	})
+	evalCtx := ApprovalEvalContext{TenantID: tn.ID, EntityType: "change", RequesterID: 1}
+
+	canceled, cancel := context.WithCancel(ctx)
+	cancel()
+	plan, err := svc.Evaluate(canceled, chain, evalCtx, nil)
+	require.Error(t, err, "真实 PG 上查询上下文取消必须失败关闭，不得自动审批")
+	require.Nil(t, plan)
+
+	// 控制组：正常上下文下组不存在仍按显式 auto_approve 放行（不破坏合法配置语义）。
+	plan, err = svc.Evaluate(ctx, chain, evalCtx, nil)
+	require.NoError(t, err)
+	require.NotNil(t, plan)
+	assert.True(t, plan.Passed)
+	assert.False(t, plan.Blocked)
+	require.Len(t, plan.Levels, 1)
+	assert.Equal(t, "satisfied", plan.Levels[0].Status)
 }
