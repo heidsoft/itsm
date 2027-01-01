@@ -3494,3 +3494,30 @@ fix(incident): keep business recovery confirmation retryable)
   - 真实 PostgreSQL 17：`TestPostgresResolveApprovalPlanErrorContract`（激活链命中、跨租户无链哨兵、停用链哨兵、取消 ctx 非哨兵），已加入 `pg-integration-guard.yml` 批处理 `-run` 选择器纳入零 SKIP 哨兵；既有 `TestPostgres_CatalogApprovalChainBinding` 与 `TestPostgresChange_ChainResolutionErrorFailsClosed` 均 PASS。
   - 包级回归：`go build ./...`、`go test ./handlers/change/ ./handlers/service_request/ ./internal/services/ ./internal/layering/ -count=1` 全绿；`noChainResolverStub` 改为返回公共哨兵后 `TestChange_SubmitChange_NoChainStillFallsBack` 与 `TestChange_SubmitChange_ChainResolutionErrorFailsClosed` 均通过。
 - **未闭合**：BPMN `ApprovalChainResolverAdapter.ResolveApprovalPlanRaw` 仍将无激活链作为 error 阻塞流程，是否改为无审批策略需产品确认；`FindActiveChainByEntityType` 接口方法尚未从两域契约中移除（受分层白名单约束，留待后续收敛）。
+
+## QA-0499 — 服务请求缺少 priority，带 conditionPriorities 的必需审批层被永久跳过（P0 求值上下文完整性 / 内核 K1.1 P0-B 续）
+
+- **状态**：FIXED（PR 待创建；隔离树 `/private/tmp/itsm-k12-srprio`；基线 `origin/fix/kernel-approval-levels`@`c6cc422a8`（PR #529），依赖 #529 先合并）。
+- **严重程度**：P0（审批绕过）。`service_requests` 表既无 `priority` 列，`dto.CreateServiceRequestRequest` 也不接收 priority，`handlers/service_request/approval_policy.go::resolveApprovalPolicy` 构造的 `dto.ApprovalEvalContext` 只填 TenantID/EntityType/RequesterID。求值引擎 `stepAppliesToContext` 对「带 ConditionPriorities 但上下文 priority 为空」的层判定 `priority_not_match` 并整层跳过（`satisfied`）。后果：管理员在服务请求审批链上配置的「紧急件加审」层**永不生效**，紧急件与普通件走同一条审批路径——必要审批被静默绕过，且读面无任何异常可查。
+- **影响范围**：`ent/schema/servicerequest.go`、`dto/service_dto.go`、`handlers/service_request/{entity,handler,service,approval_policy,repository_impl}.go`、`itsm-backend/migrations/20270101_add_service_request_priority.sql`（+_down.sql）、`handlers/service_request/service_request_priority_test.go`。
+- **复现步骤**：① 创建 entity_type=service_request 的激活审批链，L1 必需 `ConditionPriorities=["urgent"]`、L2 无条件；② 以 priority=urgent 提交服务请求；③ 修复前实测该申请只生成 L2 一层待办（L1 因上下文缺 priority 被跳过），紧急件加审被静默丢弃。修复后 L1 正常产生待办。反向验证：中和「上下文携带 priority」这一处后，`TestServiceRequest_Create_PriorityConditionEvaluatesAgainstRequestPriority` 精确由 PASS 转 FAIL（期望 2 层实际 1 层）。
+- **根因**：求值上下文的完整性责任落在调用方，但服务请求侧从未提供 priority 数据源——既无持久化列，也无 DTO 字段与写入口校验，属于「引擎支持了条件语义，但业务域没有喂数据」的类型错误。叠加一处既有缺陷：服务请求投影按过滤后的下标分配步骤标签与层级编号（`stepLabels[i]`），条件跳过后链上后续层会拿到靠前的标签（如链上 L2 拿到 manager），而审批资格判定 `checkEligibility` 按标签匹配角色，导致该层实际配置的审批人（如 agent）被判无资格，形成「无人可批」死锁。
+- **修复**（零路由 / 权限码 / 破坏性 API 契约变更；ent schema 变更已按规范重新生成 `ent/`（8 个文件）并配套手写 SQL 迁移）：
+  - `ent/schema/servicerequest.go`：新增 `priority` 字段（NOT NULL、默认 `medium`），取值口径与工单一致（low|medium|high|critical|urgent），不另立词表；
+  - `itsm-backend/migrations/20270101_add_service_request_priority.sql`（+_down.sql）：手写迁移，`ADD COLUMN IF NOT EXISTS` 幂等，附非法值兜底归一与 `(tenant_id, priority)` 索引；不参与唯一约束，无存量重复检测负担；
+  - `dto/service_dto.go`：请求 DTO 新增 `priority`（`oneof=low medium high critical urgent`），响应 DTO 与 `ToServiceRequestResponse` 补 `priority`（后端恒定返回，满足前端 `ServiceRequestRaw.priority` 契约）；
+  - `handlers/service_request/entity.go` / `repository_impl.go`：领域实体与读写全链路映射 priority（创建、幂等创建、更新三处写入口 + 读回）；
+  - `handlers/service_request/handler.go`：`normalizeCreateServiceRequest` 归一优先级（顶层字段优先，兼容 `formData.priority`，缺省归一 `medium`）；
+  - `handlers/service_request/service.go`：`Create` 校验优先级合法性（非法值失败关闭，不静默修正——把紧急件当普通件求值同样等于绕过该层审批）；
+  - `handlers/service_request/approval_policy.go`：`resolveApprovalPolicy` 接收 priority 并写入 `dto.ApprovalEvalContext.Priority`，条件审批层按请求自身优先级求值；
+  - `handlers/service_request/service.go`：步骤标签与审批行 Level 改按链**原层级**（`lv.Level`）分配，不再用过滤后下标，消除条件跳过后的标签错位死锁。
+- **回归用例**：
+  - `TestServiceRequest_Create_PriorityConditionEvaluatesAgainstRequestPriority`（urgent 命中 → 两级待办，审批人分别为链内 manager/agent；修复前精确红）
+  - `TestServiceRequest_Create_PriorityConditionSkipsOnNonMatch`（low 不命中 → L1 按条件跳过，只剩 L2，合法条件策略不被破坏）
+  - `TestServiceRequest_Create_PriorityPersistedAndDefaulted`（缺省落 medium、非法值拒绝）
+  - 真实 PostgreSQL 17：`TestPostgres_CatalogApprovalChainBinding_PriorityContext`（列建成与落库、urgent 命中/ low 跳过的求值闭环、缺省落库、跨租户读取拒绝），与既有 `TestPostgres_CatalogApprovalChainBinding`、`..._ActionableLevels` 同库同轮 PASS；用例名沿用既有 `-run` 前缀，自动纳入 `pg-integration-guard.yml` 批处理零 SKIP 哨兵。
+  - 反向验证：中和「上下文携带 priority」后精确转红，`cp` + `cmp` 逐字还原修复版后全绿。
+- **未闭合**：
+  - 本 PR 以 PR #529（QA-0494）为基线，#529 合并后本 PR 可直接合并；两者在 `handlers/service_request/service.go` 有文件重叠（改动位置不同），合并顺序为 #529 → 本 PR。
+  - 步骤标签与链层级的语义错配本身（标签是服务请求三级语义 `manager/it/security`，链的角色是 `manager/agent` 等）仍需产品确认口径：当前按链层级位置分配标签，链若使用第 4 种角色仍落到 `security` 标签，属既有设计的延伸风险。
+  - 服务请求的 priority 尚无独立更新接口（仅创建时写入）；后续如需调整优先级需另行设计并同步审批链重算语义。
