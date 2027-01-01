@@ -24,19 +24,19 @@ type CreateServiceRequestRequest struct {
 	Reason    string         `json:"reason" binding:"omitempty,max=2000"`
 	FormData  map[string]any `json:"formData" binding:"omitempty"`
 
-	CostCenter         string     `json:"costCenter" binding:"omitempty,max=100"`
-	DataClassification string     `json:"dataClassification" binding:"omitempty,oneof=public internal confidential restricted"`
+	CostCenter         string `json:"costCenter" binding:"omitempty,max=100"`
+	DataClassification string `json:"dataClassification" binding:"omitempty,oneof=public internal confidential restricted"`
 	// Priority 审批求值上下文用的可信优先级。取值口径与工单一致：
 	// low | medium | high | critical | urgent；缺省为 medium。
 	//
 	// 为什么必须有它：审批链步骤的 conditionPriorities 是跨聚合通用语义，
 	// 服务请求若不带优先级，带优先级条件的必需层会被永久按「不匹配」跳过
 	// （等于绕过该层审批）。词表与工单共用，不另立一套。
-	Priority        string     `json:"priority" binding:"omitempty,oneof=low medium high critical urgent"`
-	NeedsPublicIP   bool       `json:"needsPublicIp"`
-	SourceIPWhitelist []string `json:"sourceIpWhitelist" binding:"omitempty"`
-	ExpireAt        *time.Time `json:"expireAt" binding:"omitempty"`
-	ComplianceAck   bool       `json:"complianceAck"`
+	Priority          string     `json:"priority" binding:"omitempty,oneof=low medium high critical urgent"`
+	NeedsPublicIP     bool       `json:"needsPublicIp"`
+	SourceIPWhitelist []string   `json:"sourceIpWhitelist" binding:"omitempty"`
+	ExpireAt          *time.Time `json:"expireAt" binding:"omitempty"`
+	ComplianceAck     bool       `json:"complianceAck"`
 	// RequestID 提交幂等键：客户端在提交时生成并复用，同一 (租户,申请人,requestId) 只落一条申请。
 	// 兼容期可选；空串按未提交处理。最长 128 与 ent schema request_key 字段一致。
 	RequestID string `json:"requestId" binding:"omitempty,max=128"`
@@ -179,14 +179,14 @@ type ServiceRequestResponse struct {
 	FormData      map[string]any `json:"formData,omitempty"`
 	FormFields    map[string]any `json:"formFields,omitempty"`
 
-	CostCenter         string     `json:"costCenter,omitempty"`
-	DataClassification string     `json:"dataClassification,omitempty"`
+	CostCenter         string `json:"costCenter,omitempty"`
+	DataClassification string `json:"dataClassification,omitempty"`
 	// Priority 审批求值上下文用的可信优先级；后端恒定返回（缺省为 medium）。
-	Priority         string     `json:"priority"`
-	NeedsPublicIP    bool       `json:"needsPublicIp"`
-	SourceIPWhitelist  []string   `json:"sourceIpWhitelist,omitempty"`
-	ExpireAt           *time.Time `json:"expireAt,omitempty"`
-	ComplianceAck      bool       `json:"complianceAck"`
+	Priority          string     `json:"priority"`
+	NeedsPublicIP     bool       `json:"needsPublicIp"`
+	SourceIPWhitelist []string   `json:"sourceIpWhitelist,omitempty"`
+	ExpireAt          *time.Time `json:"expireAt,omitempty"`
+	ComplianceAck     bool       `json:"complianceAck"`
 
 	CurrentLevel   int        `json:"currentLevel"`
 	TotalLevels    int        `json:"totalLevels"`
