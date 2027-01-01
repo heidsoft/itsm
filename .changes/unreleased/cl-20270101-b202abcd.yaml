@@ -1,0 +1,10 @@
+kind: Fixed
+body: 服务请求 SLA 状态查询失败时返回 HTTP 500 和业务码 5001，避免把读取故障显示为未绑定。
+time: 2027-01-01T10:40:00+08:00
+custom:
+    Breaking: "false"
+    Domain: service_catalog
+    ID: cl-20270101-b202abcd
+    PR: "TBD"
+    QA: "N/A"
+    Upgrade: ""
