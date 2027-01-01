@@ -6,5 +6,5 @@ custom:
     Domain: service_catalog
     ID: cl-20270101-0494f6a1
     PR: "#526"
-    QA: QA-0500
+    QA: QA-0506
     Upgrade: ""
