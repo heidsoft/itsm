@@ -3415,8 +3415,8 @@ fix(incident): keep business recovery confirmation retryable)
 - **复现步骤**：① 创建租户与激活审批链，L1 必需 `Role="group:managers"`、`FallbackAction="auto_approve"`；② 以已取消的 ctx 调用 `EvaluateApprovalChain`（真实 PG 上 `ExpandGroupsToUsers` 查询返回 `context.Canceled`）；③ 修复前实测 `err=nil`、`plan.Passed=true`、`plan.Blocked=false`、`plan.Levels[0].Status="satisfied"`（测试 `TestEvaluateApprovalChain_InfraErrorDoesNotAutoApprove` / `TestPostgresApprovalEvalInfraFailClosed` 期望 error 却返回 nil）。角色路径 `Role="manager"` 同样因 `usersByRole` 忽略 ctx 而继续求值（`TestEvaluateApprovalChain_UsersByRoleRespectsContext` 修复前红）。
 - **根因**：内核未区分「配置/业务不可用（审批人停用、角色不存在、部门不存在）」与「基础设施异常（DB 故障、ctx 取消/超时）」；前者才属于 fallback 策略的适用域，后者必须返回 error 失败关闭。
 - **修复**（零 schema / 迁移 / 路由 / 权限码 / 破坏性 API 契约 / 前端变更；未新增 `internal/services/*.go`，C.6.4 产物面计数不变）：
-  - 新增内部错误类型 `approvalResolverInfraError` 与判定 `isInfraResolverError`，仅用于标记基础设施异常；
-  - `resolveChainApprovers` 对指定审批人查询（仅 `ent.IsNotFound` 归为配置不可用）、`group:`、`role:`/默认角色名、`review:` 成员查询的 DB 错误包装为基础设施异常；`approver` 解析器通过 `wrapResolverError` 仅把 ctx 取消/超时提升为基础设施异常，保留既有业务错误触发 fallback 的语义；
+  - 审批人解析器与求值器共享 `approver.QueryError`，保留底层错误链，由 `isInfraResolverError` 识别查询异常和上下文取消、超时；
+  - `resolveChainApprovers` 对指定审批人查询（仅 `ent.IsNotFound` 归为配置不可用）、`group:`、`role:`/默认角色名、`review:` 成员查询的 DB 错误包装为基础设施异常；部门、团队、临时团队、项目、金额及指定兜底审批人查询失败时返回错误，保留正常查询无人可审时的 fallback 语义；
   - `EvaluateApprovalChain` 在步骤审批人与 `escalate` 兜底审批人解析遇到基础设施异常时立即返回 error 失败关闭，不再进入 fallback；
   - `usersByRole` 改为接收并传递调用方 `ctx`，不再使用 `context.Background()`；`resolveReviewMembers` 的成员用户查询仅在 NotFound 时跳过，其余 DB 错误失败关闭。
 - **回归用例**（测试并入既有 `internal/services/approval_chain_evaluation_test.go`）：
@@ -3425,4 +3425,5 @@ fix(incident): keep business recovery confirmation retryable)
   - `TestEvaluateApprovalChain_ConfigUnavailableStillAutoApproves`（正常配置语义控制组，不制造假修复）
   - 真实 PostgreSQL 17：`TestPostgresApprovalEvalInfraFailClosed`（复用同包 `newCILinkPostgresSchema` 隔离 schema 夹具；取消 ctx 失败关闭 + 正常 ctx 下 auto_approve 兼容），已加入 `pg-integration-guard.yml` 批处理 `-run` 选择器，由零 SKIP 哨兵保证执行。
   - 修复前 RED：恢复旧 `approval_chain_evaluation.go` 后前两例精确 FAIL（`An error is expected but got nil`），控制组 PASS；`cp` + `cmp` 逐字恢复修复版后全绿。
+  - K1.2 复验（PR #532，基于 `ba12517b0`）在隔离 PostgreSQL 17 事务中触发唯一约束冲突，保持调用上下文有效。原实现的五种解析路径将查询失败判作 `satisfied`，指定兜底审批人路径丢失错误。修复后 `TestPostgresApprovalEvalInfraFailClosed` 六个子用例均返回空计划并保留 SQLSTATE 25P02，零跳过。正常连接下同一配置继续按显式策略自动通过或阻塞。
 - **未闭合**：`ResolveApprovalPlan` 对「无激活链」仍返回非哨兵 error（P1-A）；BPMN `approval_chain_task` 输出完整 `levels` 与 `blocked`/`pending_level` 的消费者契约另案审查（P0-C）。
