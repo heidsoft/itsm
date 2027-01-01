@@ -114,7 +114,7 @@ func EvaluateApprovalChain(ctx context.Context, client *ent.Client, logger *zap.
 			// 整个 level 因上下文不匹配被跳过：直接计入 satisfied，不进入审批人解析。
 			result.Levels = append(result.Levels, ApprovalLevelEval{
 				Level:        lvl,
-				Status:       "satisfied",
+				Status:       dto.ApprovalLevelStatusSatisfied,
 				Skipped:      true,
 				SkipReason:   skipReason,
 				ApprovalType: "serial",
@@ -171,24 +171,24 @@ func EvaluateApprovalChain(ctx context.Context, client *ent.Client, logger *zap.
 			lv.FallbackAction = fallbackAction
 			switch fallbackAction {
 			case FallbackAutoApprove:
-				lv.Status = "satisfied"
+				lv.Status = dto.ApprovalLevelStatusSatisfied
 			case FallbackEscalate:
 				escIDs, escNames, eerr := resolveFallbackApprovers(ctx, client, logger, fallbackApproverID, fallbackRole, evalCtx)
 				if eerr == nil && len(escIDs) > 0 {
 					lv.ApproverIDs = escIDs
 					lv.ApproverNames = escNames
-					lv.Status = "pending"
+					lv.Status = dto.ApprovalLevelStatusPending
 				} else {
-					lv.Status = "blocked"
+					lv.Status = dto.ApprovalLevelStatusBlocked
 					blocked = true
 				}
 			default: // block / auto_reject / 未知 → 失败关闭
-				lv.Status = "blocked"
+				lv.Status = dto.ApprovalLevelStatusBlocked
 				blocked = true
 			}
 		case len(allApprovers) == 0 && !levelRequired:
 			// 非必需层且无审批人 → 视为自动通过
-			lv.Status = "satisfied"
+			lv.Status = dto.ApprovalLevelStatusSatisfied
 		default:
 			// 计算阈值
 			if approvalType == "parallel" || approvalType == "all" {
@@ -207,9 +207,9 @@ func EvaluateApprovalChain(ctx context.Context, client *ent.Client, logger *zap.
 				}
 			}
 			if approved >= lv.Threshold {
-				lv.Status = "satisfied"
+				lv.Status = dto.ApprovalLevelStatusSatisfied
 			} else {
-				lv.Status = "pending"
+				lv.Status = dto.ApprovalLevelStatusPending
 			}
 		}
 
@@ -221,14 +221,14 @@ func EvaluateApprovalChain(ctx context.Context, client *ent.Client, logger *zap.
 	passed := true
 	pending := 0
 	for _, lv := range result.Levels {
-		if lv.Status == "blocked" {
+		if lv.Status == dto.ApprovalLevelStatusBlocked {
 			passed = false
 			if pending == 0 {
 				pending = lv.Level
 			}
 			break
 		}
-		if lv.Status != "satisfied" {
+		if lv.Status != dto.ApprovalLevelStatusSatisfied {
 			passed = false
 			if pending == 0 {
 				pending = lv.Level
