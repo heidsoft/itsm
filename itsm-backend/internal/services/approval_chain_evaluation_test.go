@@ -5,6 +5,7 @@ import (
 	"testing"
 
 	"github.com/lib/pq"
+	"github.com/lib/pq/pqerror"
 	_ "github.com/mattn/go-sqlite3"
 
 	"itsm-backend/dto"
@@ -633,7 +634,7 @@ func TestPostgresApprovalEvalInfraFailClosed(t *testing.T) {
 			require.Nil(t, failed)
 			var pgErr *pq.Error
 			require.ErrorAs(t, err, &pgErr)
-			require.Equal(t, pq.ErrorCode("25P02"), pgErr.Code)
+			require.Equal(t, pqerror.InFailedSQLTransaction, pgErr.Code)
 		})
 	}
 	t.Run("escalate_by_id", func(t *testing.T) {
@@ -646,7 +647,7 @@ func TestPostgresApprovalEvalInfraFailClosed(t *testing.T) {
 		require.Nil(t, failed)
 		var pgErr *pq.Error
 		require.ErrorAs(t, err, &pgErr)
-		require.Equal(t, pq.ErrorCode("25P02"), pgErr.Code)
+		require.Equal(t, pqerror.InFailedSQLTransaction, pgErr.Code)
 	})
 }
 
