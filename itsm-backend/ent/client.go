@@ -18008,22 +18008,6 @@ func (c *SLAViolationClient) QuerySLADefinition(_m *SLAViolation) *SLADefinition
 	return query
 }
 
-// QueryTicket queries the ticket edge of a SLAViolation.
-func (c *SLAViolationClient) QueryTicket(_m *SLAViolation) *TicketQuery {
-	query := (&TicketClient{config: c.config}).Query()
-	query.path = func(context.Context) (fromV *sql.Selector, _ error) {
-		id := _m.ID
-		step := sqlgraph.NewStep(
-			sqlgraph.From(slaviolation.Table, slaviolation.FieldID, id),
-			sqlgraph.To(ticket.Table, ticket.FieldID),
-			sqlgraph.Edge(sqlgraph.M2O, true, slaviolation.TicketTable, slaviolation.TicketColumn),
-		)
-		fromV = sqlgraph.Neighbors(_m.driver.Dialect(), step)
-		return fromV, nil
-	}
-	return query
-}
-
 // Hooks returns the client hooks.
 func (c *SLAViolationClient) Hooks() []Hook {
 	return c.hooks.SLAViolation
@@ -21354,22 +21338,6 @@ func (c *TicketClient) QueryCcUsers(_m *Ticket) *TicketCCQuery {
 			sqlgraph.From(ticket.Table, ticket.FieldID, id),
 			sqlgraph.To(ticketcc.Table, ticketcc.FieldID),
 			sqlgraph.Edge(sqlgraph.O2M, false, ticket.CcUsersTable, ticket.CcUsersColumn),
-		)
-		fromV = sqlgraph.Neighbors(_m.driver.Dialect(), step)
-		return fromV, nil
-	}
-	return query
-}
-
-// QuerySLAViolations queries the sla_violations edge of a Ticket.
-func (c *TicketClient) QuerySLAViolations(_m *Ticket) *SLAViolationQuery {
-	query := (&SLAViolationClient{config: c.config}).Query()
-	query.path = func(context.Context) (fromV *sql.Selector, _ error) {
-		id := _m.ID
-		step := sqlgraph.NewStep(
-			sqlgraph.From(ticket.Table, ticket.FieldID, id),
-			sqlgraph.To(slaviolation.Table, slaviolation.FieldID),
-			sqlgraph.Edge(sqlgraph.O2M, false, ticket.SLAViolationsTable, ticket.SLAViolationsColumn),
 		)
 		fromV = sqlgraph.Neighbors(_m.driver.Dialect(), step)
 		return fromV, nil

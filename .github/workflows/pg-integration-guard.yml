@@ -122,6 +122,8 @@ jobs:
       ITSM_TENANT_LIFECYCLE_PG_DSN: 'postgres://postgres:postgres@127.0.0.1:5432/itsm_init_test_tenant_lifecycle?sslmode=disable'
       # QA-0488：服务目录专属审批链绑定 + 目录级审批策略优先级（真实 PG）。
       ITSM_V19_CATALOG_APPROVAL_DSN: 'postgres://postgres:postgres@127.0.0.1:5432/itsm_init_test_v19_catalog_approval?sslmode=disable'
+      # QA-0504：sla_violations 多态身份（ticket/incident/problem 同表）三域违约落库与幂等。
+      ITSM_SLA_VIOLATION_DSN: 'postgres://postgres:postgres@127.0.0.1:5432/itsm_init_test_sla_violation?sslmode=disable'
     steps:
       - name: Checkout
         uses: actions/checkout@v7
@@ -180,7 +182,8 @@ jobs:
             itsm_init_test_config_inherit \
             itsm_init_test_tenant_lifecycle \
             itsm_init_test_v202_sr_sla \
-            itsm_init_test_v19_catalog_approval; do
+            itsm_init_test_v19_catalog_approval \
+            itsm_init_test_sla_violation; do
             docker exec pg-integration-guard-pg psql -U postgres -d postgres \
               -c "CREATE DATABASE ${db};" >/dev/null
             docker exec pg-integration-guard-pg psql -U postgres -d "${db}" -Atc "SELECT 1;" >/dev/null
@@ -243,6 +246,26 @@ jobs:
           passed=$(grep -c '^--- PASS: TestPostgres' "$result" || true)
           if [ "$skips" -ne 0 ] || [ "$passed" -ne 4 ]; then
             echo "::error::工单 pending SLA / 升级重算 PostgreSQL 回归未完整执行（SKIP=${skips} PASS=${passed}，期望 PASS=4）"
+            exit 1
+          fi
+
+      - name: Verify SLA violation persistence across ticket/incident/problem (QA-0504)
+        working-directory: itsm-backend
+        # QA-0504：sla_violations 用 ticket_type + ticket_id 多态定位聚合根，但
+        # ticket_id 曾挂着指向 tickets(id) 的必填外键、未解决唯一索引又不含
+        # ticket_type；事件/问题违约写入在 PostgreSQL 上被约束拒绝并被静默吞掉。
+        # 本守卫在真实 PG 上验证三域违约真实落库、跨表同 ID 不互斥、重复扫描幂等，
+        # 以及外键已移除/唯一索引按类型与租户隔离。
+        # 零 SKIP 哨兵：DSN 未接上或用例被跳过时必须 ::error::，防止假绿。
+        run: |
+          set -eo pipefail
+          result=$(mktemp)
+          go test ./internal/services/ -count=1 -timeout 10m -v \
+            -run '^TestSLAViolationPersistence_Postgres' | tee "$result"
+          skips=$(grep -c '^--- SKIP:' "$result" || true)
+          passed=$(grep -c '^--- PASS: TestSLAViolationPersistence_Postgres' "$result" || true)
+          if [ "$skips" -ne 0 ] || [ "$passed" -ne 4 ]; then
+            echo "::error::SLA 违约多态持久化 PostgreSQL 守卫未完整执行（SKIP=${skips} PASS=${passed}，期望 PASS=4）"
             exit 1
           fi
 

@@ -141627,6 +141627,8 @@ type SLAViolationMutation struct {
 	addcreated_by         *int
 	ticket_type           *string
 	sla_name              *string
+	ticket_id             *int
+	addticket_id          *int
 	violation_type        *string
 	violation_time        *time.Time
 	violation_occurred_at *time.Time
@@ -141649,8 +141651,6 @@ type SLAViolationMutation struct {
 	clearedFields         map[string]struct{}
 	sla_definition        *int
 	clearedsla_definition bool
-	ticket                *int
-	clearedticket         bool
 	done                  bool
 	oldValue              func(context.Context) (*SLAViolation, error)
 	predicates            []predicate.SLAViolation
@@ -141920,12 +141920,13 @@ func (m *SLAViolationMutation) ResetSLAName() {
 
 // SetTicketID sets the "ticket_id" field.
 func (m *SLAViolationMutation) SetTicketID(i int) {
-	m.ticket = &i
+	m.ticket_id = &i
+	m.addticket_id = nil
 }
 
 // TicketID returns the value of the "ticket_id" field in the mutation.
 func (m *SLAViolationMutation) TicketID() (r int, exists bool) {
-	v := m.ticket
+	v := m.ticket_id
 	if v == nil {
 		return
 	}
@@ -141949,9 +141950,28 @@ func (m *SLAViolationMutation) OldTicketID(ctx context.Context) (v int, err erro
 	return oldValue.TicketID, nil
 }
 
+// AddTicketID adds i to the "ticket_id" field.
+func (m *SLAViolationMutation) AddTicketID(i int) {
+	if m.addticket_id != nil {
+		*m.addticket_id += i
+	} else {
+		m.addticket_id = &i
+	}
+}
+
+// AddedTicketID returns the value that was added to the "ticket_id" field in this mutation.
+func (m *SLAViolationMutation) AddedTicketID() (r int, exists bool) {
+	v := m.addticket_id
+	if v == nil {
+		return
+	}
+	return *v, true
+}
+
 // ResetTicketID resets all changes to the "ticket_id" field.
 func (m *SLAViolationMutation) ResetTicketID() {
-	m.ticket = nil
+	m.ticket_id = nil
+	m.addticket_id = nil
 }
 
 // SetViolationType sets the "violation_type" field.
@@ -142668,33 +142688,6 @@ func (m *SLAViolationMutation) ResetSLADefinition() {
 	m.clearedsla_definition = false
 }
 
-// ClearTicket clears the "ticket" edge to the Ticket entity.
-func (m *SLAViolationMutation) ClearTicket() {
-	m.clearedticket = true
-	m.clearedFields[slaviolation.FieldTicketID] = struct{}{}
-}
-
-// TicketCleared reports if the "ticket" edge to the Ticket entity was cleared.
-func (m *SLAViolationMutation) TicketCleared() bool {
-	return m.clearedticket
-}
-
-// TicketIDs returns the "ticket" edge IDs in the mutation.
-// Note that IDs always returns len(IDs) <= 1 for unique edges, and you should use
-// TicketID instead. It exists only for internal usage by the builders.
-func (m *SLAViolationMutation) TicketIDs() (ids []int) {
-	if id := m.ticket; id != nil {
-		ids = append(ids, *id)
-	}
-	return
-}
-
-// ResetTicket resets all changes to the "ticket" edge.
-func (m *SLAViolationMutation) ResetTicket() {
-	m.ticket = nil
-	m.clearedticket = false
-}
-
 // Where appends a list predicates to the SLAViolationMutation builder.
 func (m *SLAViolationMutation) Where(ps ...predicate.SLAViolation) {
 	m.predicates = append(m.predicates, ps...)
@@ -142742,7 +142735,7 @@ func (m *SLAViolationMutation) Fields() []string {
 	if m.sla_name != nil {
 		fields = append(fields, slaviolation.FieldSLAName)
 	}
-	if m.ticket != nil {
+	if m.ticket_id != nil {
 		fields = append(fields, slaviolation.FieldTicketID)
 	}
 	if m.violation_type != nil {
@@ -143047,6 +143040,9 @@ func (m *SLAViolationMutation) AddedFields() []string {
 	if m.addcreated_by != nil {
 		fields = append(fields, slaviolation.FieldCreatedBy)
 	}
+	if m.addticket_id != nil {
+		fields = append(fields, slaviolation.FieldTicketID)
+	}
 	if m.addexpected_time != nil {
 		fields = append(fields, slaviolation.FieldExpectedTime)
 	}
@@ -143069,6 +143065,8 @@ func (m *SLAViolationMutation) AddedField(name string) (ent.Value, bool) {
 	switch name {
 	case slaviolation.FieldCreatedBy:
 		return m.AddedCreatedBy()
+	case slaviolation.FieldTicketID:
+		return m.AddedTicketID()
 	case slaviolation.FieldExpectedTime:
 		return m.AddedExpectedTime()
 	case slaviolation.FieldActualTime:
@@ -143092,6 +143090,13 @@ func (m *SLAViolationMutation) AddField(name string, value ent.Value) error {
 			return fmt.Errorf("unexpected type %T for field %s", value, name)
 		}
 		m.AddCreatedBy(v)
+		return nil
+	case slaviolation.FieldTicketID:
+		v, ok := value.(int)
+		if !ok {
+			return fmt.Errorf("unexpected type %T for field %s", value, name)
+		}
+		m.AddTicketID(v)
 		return nil
 	case slaviolation.FieldExpectedTime:
 		v, ok := value.(int)
@@ -143247,12 +143252,9 @@ func (m *SLAViolationMutation) ResetField(name string) error {
 
 // AddedEdges returns all edge names that were set/added in this mutation.
 func (m *SLAViolationMutation) AddedEdges() []string {
-	edges := make([]string, 0, 2)
+	edges := make([]string, 0, 1)
 	if m.sla_definition != nil {
 		edges = append(edges, slaviolation.EdgeSLADefinition)
-	}
-	if m.ticket != nil {
-		edges = append(edges, slaviolation.EdgeTicket)
 	}
 	return edges
 }
@@ -143265,17 +143267,13 @@ func (m *SLAViolationMutation) AddedIDs(name string) []ent.Value {
 		if id := m.sla_definition; id != nil {
 			return []ent.Value{*id}
 		}
-	case slaviolation.EdgeTicket:
-		if id := m.ticket; id != nil {
-			return []ent.Value{*id}
-		}
 	}
 	return nil
 }
 
 // RemovedEdges returns all edge names that were removed in this mutation.
 func (m *SLAViolationMutation) RemovedEdges() []string {
-	edges := make([]string, 0, 2)
+	edges := make([]string, 0, 1)
 	return edges
 }
 
@@ -143287,12 +143285,9 @@ func (m *SLAViolationMutation) RemovedIDs(name string) []ent.Value {
 
 // ClearedEdges returns all edge names that were cleared in this mutation.
 func (m *SLAViolationMutation) ClearedEdges() []string {
-	edges := make([]string, 0, 2)
+	edges := make([]string, 0, 1)
 	if m.clearedsla_definition {
 		edges = append(edges, slaviolation.EdgeSLADefinition)
-	}
-	if m.clearedticket {
-		edges = append(edges, slaviolation.EdgeTicket)
 	}
 	return edges
 }
@@ -143303,8 +143298,6 @@ func (m *SLAViolationMutation) EdgeCleared(name string) bool {
 	switch name {
 	case slaviolation.EdgeSLADefinition:
 		return m.clearedsla_definition
-	case slaviolation.EdgeTicket:
-		return m.clearedticket
 	}
 	return false
 }
@@ -143316,9 +143309,6 @@ func (m *SLAViolationMutation) ClearEdge(name string) error {
 	case slaviolation.EdgeSLADefinition:
 		m.ClearSLADefinition()
 		return nil
-	case slaviolation.EdgeTicket:
-		m.ClearTicket()
-		return nil
 	}
 	return fmt.Errorf("unknown SLAViolation unique edge %s", name)
 }
@@ -143329,9 +143319,6 @@ func (m *SLAViolationMutation) ResetEdge(name string) error {
 	switch name {
 	case slaviolation.EdgeSLADefinition:
 		m.ResetSLADefinition()
-		return nil
-	case slaviolation.EdgeTicket:
-		m.ResetTicket()
 		return nil
 	}
 	return fmt.Errorf("unknown SLAViolation edge %s", name)
@@ -171343,9 +171330,6 @@ type TicketMutation struct {
 	cc_users                   map[int]struct{}
 	removedcc_users            map[int]struct{}
 	clearedcc_users            bool
-	sla_violations             map[int]struct{}
-	removedsla_violations      map[int]struct{}
-	clearedsla_violations      bool
 	sla_alert_history          map[int]struct{}
 	removedsla_alert_history   map[int]struct{}
 	clearedsla_alert_history   bool
@@ -173973,60 +173957,6 @@ func (m *TicketMutation) ResetCcUsers() {
 	m.removedcc_users = nil
 }
 
-// AddSLAViolationIDs adds the "sla_violations" edge to the SLAViolation entity by ids.
-func (m *TicketMutation) AddSLAViolationIDs(ids ...int) {
-	if m.sla_violations == nil {
-		m.sla_violations = make(map[int]struct{})
-	}
-	for i := range ids {
-		m.sla_violations[ids[i]] = struct{}{}
-	}
-}
-
-// ClearSLAViolations clears the "sla_violations" edge to the SLAViolation entity.
-func (m *TicketMutation) ClearSLAViolations() {
-	m.clearedsla_violations = true
-}
-
-// SLAViolationsCleared reports if the "sla_violations" edge to the SLAViolation entity was cleared.
-func (m *TicketMutation) SLAViolationsCleared() bool {
-	return m.clearedsla_violations
-}
-
-// RemoveSLAViolationIDs removes the "sla_violations" edge to the SLAViolation entity by IDs.
-func (m *TicketMutation) RemoveSLAViolationIDs(ids ...int) {
-	if m.removedsla_violations == nil {
-		m.removedsla_violations = make(map[int]struct{})
-	}
-	for i := range ids {
-		delete(m.sla_violations, ids[i])
-		m.removedsla_violations[ids[i]] = struct{}{}
-	}
-}
-
-// RemovedSLAViolations returns the removed IDs of the "sla_violations" edge to the SLAViolation entity.
-func (m *TicketMutation) RemovedSLAViolationsIDs() (ids []int) {
-	for id := range m.removedsla_violations {
-		ids = append(ids, id)
-	}
-	return
-}
-
-// SLAViolationsIDs returns the "sla_violations" edge IDs in the mutation.
-func (m *TicketMutation) SLAViolationsIDs() (ids []int) {
-	for id := range m.sla_violations {
-		ids = append(ids, id)
-	}
-	return
-}
-
-// ResetSLAViolations resets all changes to the "sla_violations" edge.
-func (m *TicketMutation) ResetSLAViolations() {
-	m.sla_violations = nil
-	m.clearedsla_violations = false
-	m.removedsla_violations = nil
-}
-
 // AddSLAAlertHistoryIDs adds the "sla_alert_history" edge to the SLAAlertHistory entity by ids.
 func (m *TicketMutation) AddSLAAlertHistoryIDs(ids ...int) {
 	if m.sla_alert_history == nil {
@@ -175433,7 +175363,7 @@ func (m *TicketMutation) ResetField(name string) error {
 
 // AddedEdges returns all edge names that were set/added in this mutation.
 func (m *TicketMutation) AddedEdges() []string {
-	edges := make([]string, 0, 17)
+	edges := make([]string, 0, 16)
 	if m.comments != nil {
 		edges = append(edges, ticket.EdgeComments)
 	}
@@ -175460,9 +175390,6 @@ func (m *TicketMutation) AddedEdges() []string {
 	}
 	if m.cc_users != nil {
 		edges = append(edges, ticket.EdgeCcUsers)
-	}
-	if m.sla_violations != nil {
-		edges = append(edges, ticket.EdgeSLAViolations)
 	}
 	if m.sla_alert_history != nil {
 		edges = append(edges, ticket.EdgeSLAAlertHistory)
@@ -175546,12 +175473,6 @@ func (m *TicketMutation) AddedIDs(name string) []ent.Value {
 			ids = append(ids, id)
 		}
 		return ids
-	case ticket.EdgeSLAViolations:
-		ids := make([]ent.Value, 0, len(m.sla_violations))
-		for id := range m.sla_violations {
-			ids = append(ids, id)
-		}
-		return ids
 	case ticket.EdgeSLAAlertHistory:
 		ids := make([]ent.Value, 0, len(m.sla_alert_history))
 		for id := range m.sla_alert_history {
@@ -175594,7 +175515,7 @@ func (m *TicketMutation) AddedIDs(name string) []ent.Value {
 
 // RemovedEdges returns all edge names that were removed in this mutation.
 func (m *TicketMutation) RemovedEdges() []string {
-	edges := make([]string, 0, 17)
+	edges := make([]string, 0, 16)
 	if m.removedcomments != nil {
 		edges = append(edges, ticket.EdgeComments)
 	}
@@ -175621,9 +175542,6 @@ func (m *TicketMutation) RemovedEdges() []string {
 	}
 	if m.removedcc_users != nil {
 		edges = append(edges, ticket.EdgeCcUsers)
-	}
-	if m.removedsla_violations != nil {
-		edges = append(edges, ticket.EdgeSLAViolations)
 	}
 	if m.removedsla_alert_history != nil {
 		edges = append(edges, ticket.EdgeSLAAlertHistory)
@@ -175698,12 +175616,6 @@ func (m *TicketMutation) RemovedIDs(name string) []ent.Value {
 			ids = append(ids, id)
 		}
 		return ids
-	case ticket.EdgeSLAViolations:
-		ids := make([]ent.Value, 0, len(m.removedsla_violations))
-		for id := range m.removedsla_violations {
-			ids = append(ids, id)
-		}
-		return ids
 	case ticket.EdgeSLAAlertHistory:
 		ids := make([]ent.Value, 0, len(m.removedsla_alert_history))
 		for id := range m.removedsla_alert_history {
@@ -175734,7 +175646,7 @@ func (m *TicketMutation) RemovedIDs(name string) []ent.Value {
 
 // ClearedEdges returns all edge names that were cleared in this mutation.
 func (m *TicketMutation) ClearedEdges() []string {
-	edges := make([]string, 0, 17)
+	edges := make([]string, 0, 16)
 	if m.clearedcomments {
 		edges = append(edges, ticket.EdgeComments)
 	}
@@ -175761,9 +175673,6 @@ func (m *TicketMutation) ClearedEdges() []string {
 	}
 	if m.clearedcc_users {
 		edges = append(edges, ticket.EdgeCcUsers)
-	}
-	if m.clearedsla_violations {
-		edges = append(edges, ticket.EdgeSLAViolations)
 	}
 	if m.clearedsla_alert_history {
 		edges = append(edges, ticket.EdgeSLAAlertHistory)
@@ -175811,8 +175720,6 @@ func (m *TicketMutation) EdgeCleared(name string) bool {
 		return m.clearednotifications
 	case ticket.EdgeCcUsers:
 		return m.clearedcc_users
-	case ticket.EdgeSLAViolations:
-		return m.clearedsla_violations
 	case ticket.EdgeSLAAlertHistory:
 		return m.clearedsla_alert_history
 	case ticket.EdgeRootCauseAnalyses:
@@ -175878,9 +175785,6 @@ func (m *TicketMutation) ResetEdge(name string) error {
 		return nil
 	case ticket.EdgeCcUsers:
 		m.ResetCcUsers()
-		return nil
-	case ticket.EdgeSLAViolations:
-		m.ResetSLAViolations()
 		return nil
 	case ticket.EdgeSLAAlertHistory:
 		m.ResetSLAAlertHistory()

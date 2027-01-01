@@ -154,19 +154,33 @@ func (s *DashboardService) GetSLAComplianceData(ctx context.Context, tenantID in
 	var responseBreachedCount, resolutionBreachedCount int
 
 	// SLAViolation 是独立表，一个工单可能有多条违规记录，按 ticket_id 去重
-	// 分子必须与分母同口径：只统计近30天内创建且未删除的工单的违规
-	violations, err := s.client.SLAViolation.Query().
+	// 分子必须与分母同口径：只统计近30天内创建且未删除的工单的违规。
+	// ticket_id 是多态聚合根 ID（ticket/incident/problem 同表），没有指向 tickets
+	// 的外键 edge 可做 HasTicketWith 联表；改为先取同口径工单 ID 集合，再限定
+	// ticket_type='ticket' 与同租户查询，避免事件/问题同号违约被计进工单合规率。
+	cohortIDs, cohortErr := s.client.Ticket.Query().
 		Where(
-			slaviolation.TenantID(tenantID),
-			slaviolation.ResolvedAtIsNil(),
-			slaviolation.HasTicketWith(
-				ticket.CreatedAtGTE(thirtyDaysAgo),
-				ticket.DeletedAtIsNil(),
-			),
+			ticket.TenantID(tenantID),
+			ticket.CreatedAtGTE(thirtyDaysAgo),
+			ticket.DeletedAtIsNil(),
 		).
-		All(ctx)
-	if err != nil {
-		s.logger.Warnw("failed to query sla violations for compliance data", "error", err)
+		IDs(ctx)
+	var violations []*ent.SLAViolation
+	var violationErr error
+	if cohortErr != nil {
+		violationErr = cohortErr
+	} else if len(cohortIDs) > 0 {
+		violations, violationErr = s.client.SLAViolation.Query().
+			Where(
+				slaviolation.TenantID(tenantID),
+				slaviolation.ResolvedAtIsNil(),
+				slaviolation.TicketTypeEQ("ticket"),
+				slaviolation.TicketIDIn(cohortIDs...),
+			).
+			All(ctx)
+	}
+	if violationErr != nil {
+		s.logger.Warnw("failed to query sla violations for compliance data", "error", violationErr)
 		breachedTicketCount = 0
 	} else {
 		// 用 map 对 ticket_id 去重。

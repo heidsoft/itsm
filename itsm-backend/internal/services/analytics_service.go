@@ -312,7 +312,12 @@ func (s *AnalyticsService) calculateSummary(ctx context.Context, tenantID int, t
 			ids = append(ids, t.ID)
 		}
 		violations, err := s.client.SLAViolation.Query().
-			Where(slaviolation.TenantIDEQ(tenantID), slaviolation.TicketIDIn(ids...)).
+			Where(
+				slaviolation.TenantIDEQ(tenantID),
+				// 多态 ticket_id：只认工单域违约，事件/问题同号记录不得拉低工单合规率。
+				slaviolation.TicketTypeEQ("ticket"),
+				slaviolation.TicketIDIn(ids...),
+			).
 			All(ctx)
 		if err != nil {
 			return dto.AnalyticsSummary{}, fmt.Errorf("query sla violations for analytics summary: %w", err)

@@ -56,8 +56,6 @@ const (
 	FieldUpdatedAt = "updated_at"
 	// EdgeSLADefinition holds the string denoting the sla_definition edge name in mutations.
 	EdgeSLADefinition = "sla_definition"
-	// EdgeTicket holds the string denoting the ticket edge name in mutations.
-	EdgeTicket = "ticket"
 	// Table holds the table name of the slaviolation in the database.
 	Table = "sla_violations"
 	// SLADefinitionTable is the table that holds the sla_definition relation/edge.
@@ -67,13 +65,6 @@ const (
 	SLADefinitionInverseTable = "sla_definitions"
 	// SLADefinitionColumn is the table column denoting the sla_definition relation/edge.
 	SLADefinitionColumn = "sla_definition_id"
-	// TicketTable is the table that holds the ticket relation/edge.
-	TicketTable = "sla_violations"
-	// TicketInverseTable is the table name for the Ticket entity.
-	// It exists in this package in order to avoid circular dependency with the "ticket" package.
-	TicketInverseTable = "tickets"
-	// TicketColumn is the table column denoting the ticket relation/edge.
-	TicketColumn = "ticket_id"
 )
 
 // Columns holds all SQL columns for slaviolation fields.
@@ -271,24 +262,10 @@ func BySLADefinitionField(field string, opts ...sql.OrderTermOption) OrderOption
 		sqlgraph.OrderByNeighborTerms(s, newSLADefinitionStep(), sql.OrderByField(field, opts...))
 	}
 }
-
-// ByTicketField orders the results by ticket field.
-func ByTicketField(field string, opts ...sql.OrderTermOption) OrderOption {
-	return func(s *sql.Selector) {
-		sqlgraph.OrderByNeighborTerms(s, newTicketStep(), sql.OrderByField(field, opts...))
-	}
-}
 func newSLADefinitionStep() *sqlgraph.Step {
 	return sqlgraph.NewStep(
 		sqlgraph.From(Table, FieldID),
 		sqlgraph.To(SLADefinitionInverseTable, FieldID),
 		sqlgraph.Edge(sqlgraph.M2O, true, SLADefinitionTable, SLADefinitionColumn),
-	)
-}
-func newTicketStep() *sqlgraph.Step {
-	return sqlgraph.NewStep(
-		sqlgraph.From(Table, FieldID),
-		sqlgraph.To(TicketInverseTable, FieldID),
-		sqlgraph.Edge(sqlgraph.M2O, true, TicketTable, TicketColumn),
 	)
 }

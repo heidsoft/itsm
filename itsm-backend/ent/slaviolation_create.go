@@ -8,7 +8,6 @@ import (
 	"fmt"
 	"itsm-backend/ent/sladefinition"
 	"itsm-backend/ent/slaviolation"
-	"itsm-backend/ent/ticket"
 	"time"
 
 	"entgo.io/ent/dialect/sql/sqlgraph"
@@ -275,11 +274,6 @@ func (_c *SLAViolationCreate) SetSLADefinition(v *SLADefinition) *SLAViolationCr
 	return _c.SetSLADefinitionID(v.ID)
 }
 
-// SetTicket sets the "ticket" edge to the Ticket entity.
-func (_c *SLAViolationCreate) SetTicket(v *Ticket) *SLAViolationCreate {
-	return _c.SetTicketID(v.ID)
-}
-
 // Mutation returns the SLAViolationMutation object of the builder.
 func (_c *SLAViolationCreate) Mutation() *SLAViolationMutation {
 	return _c.mutation
@@ -431,9 +425,6 @@ func (_c *SLAViolationCreate) check() error {
 	if len(_c.mutation.SLADefinitionIDs()) == 0 {
 		return &ValidationError{Name: "sla_definition", err: errors.New(`ent: missing required edge "SLAViolation.sla_definition"`)}
 	}
-	if len(_c.mutation.TicketIDs()) == 0 {
-		return &ValidationError{Name: "ticket", err: errors.New(`ent: missing required edge "SLAViolation.ticket"`)}
-	}
 	return nil
 }
 
@@ -471,6 +462,10 @@ func (_c *SLAViolationCreate) createSpec() (*SLAViolation, *sqlgraph.CreateSpec)
 	if value, ok := _c.mutation.SLAName(); ok {
 		_spec.SetField(slaviolation.FieldSLAName, field.TypeString, value)
 		_node.SLAName = value
+	}
+	if value, ok := _c.mutation.TicketID(); ok {
+		_spec.SetField(slaviolation.FieldTicketID, field.TypeInt, value)
+		_node.TicketID = value
 	}
 	if value, ok := _c.mutation.ViolationType(); ok {
 		_spec.SetField(slaviolation.FieldViolationType, field.TypeString, value)
@@ -547,23 +542,6 @@ func (_c *SLAViolationCreate) createSpec() (*SLAViolation, *sqlgraph.CreateSpec)
 			edge.Target.Nodes = append(edge.Target.Nodes, k)
 		}
 		_node.SLADefinitionID = nodes[0]
-		_spec.Edges = append(_spec.Edges, edge)
-	}
-	if nodes := _c.mutation.TicketIDs(); len(nodes) > 0 {
-		edge := &sqlgraph.EdgeSpec{
-			Rel:     sqlgraph.M2O,
-			Inverse: true,
-			Table:   slaviolation.TicketTable,
-			Columns: []string{slaviolation.TicketColumn},
-			Bidi:    false,
-			Target: &sqlgraph.EdgeTarget{
-				IDSpec: sqlgraph.NewFieldSpec(ticket.FieldID, field.TypeInt),
-			},
-		}
-		for _, k := range nodes {
-			edge.Target.Nodes = append(edge.Target.Nodes, k)
-		}
-		_node.TicketID = nodes[0]
 		_spec.Edges = append(_spec.Edges, edge)
 	}
 	return _node, _spec
