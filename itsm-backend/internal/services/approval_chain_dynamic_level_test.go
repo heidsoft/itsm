@@ -448,6 +448,24 @@ func TestStepAppliesToContext_TableDriven(t *testing.T) {
 			evalCtx:   ApprovalEvalContext{Priority: "urgent"},
 			wantMatch: true,
 		},
+		{
+			// 缺失上下文：现有白名单语义返回 priority_not_match（跳过该层）。
+			// 调用方职责是提供可信 priority（BPMN 严格 string 校验），不得传空串。
+			name:       "priority missing",
+			step:       schema.ApprovalChainStep{ConditionPriorities: []string{"urgent", "high"}},
+			evalCtx:    ApprovalEvalContext{Priority: ""},
+			wantMatch:  false,
+			wantReason: "priority_not_match",
+		},
+		{
+			// 非法值：不在白名单内按不匹配处理，与合法低优先级同口径，
+			// 不引入未确认的新优先级词表。
+			name:       "priority invalid value",
+			step:       schema.ApprovalChainStep{ConditionPriorities: []string{"urgent", "high"}},
+			evalCtx:    ApprovalEvalContext{Priority: "P0!"},
+			wantMatch:  false,
+			wantReason: "priority_not_match",
+		},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
