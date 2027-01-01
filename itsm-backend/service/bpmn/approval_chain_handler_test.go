@@ -217,6 +217,12 @@ func TestApprovalChainHandler_SetViaRegistry(t *testing.T) {
 // 否则带 ConditionPriorities 的必需审批层会以 priority_not_match 被跳过。
 func TestApprovalChainHandler_InvalidPriorityTypeFailsClosed(t *testing.T) {
 	mock := &mockApprovalChainResolver{chainID: 42, levelsJSON: []byte("[]"), passed: true}
+
+func TestApprovalChainHandler_BlockedFailsClosed(t *testing.T) {
+	mock := &mockApprovalChainResolver{
+		chainID: 42, levelsJSON: []byte(`[{"level":1,"status":"blocked"}]`),
+		passed: false, pendingLevel: 1, blocked: true,
+	}
 	h := NewApprovalChainServiceTaskHandler(nil, zaptest.NewLogger(t).Sugar())
 	h.SetApprovalChainResolver(mock)
 
@@ -231,4 +237,28 @@ func TestApprovalChainHandler_InvalidPriorityTypeFailsClosed(t *testing.T) {
 	_, err := h.Execute(ctx, nil, vars)
 	require.Error(t, err, "priority 类型非法必须失败关闭，不得静默降级为空串")
 	assert.Equal(t, 0, mock.calls, "上下文非法时不得触发审批链求值")
+
+func TestApprovalChainHandler_AllSatisfiedStillSucceeds(t *testing.T) {
+	mock := &mockApprovalChainResolver{
+		chainID: 42, levelsJSON: []byte(`[{"level":1,"status":"satisfied"}]`),
+		passed: true, pendingLevel: 0, blocked: false,
+	}
+	h := NewApprovalChainServiceTaskHandler(nil, zaptest.NewLogger(t).Sugar())
+	h.SetApprovalChainResolver(mock)
+
+	vars := map[string]interface{}{
+		"tenant_id":    5,
+		"entity_type":  "change",
+		"requester_id": 20,
+		"priority":     "low",
+		"action":       "resolve_plan",
+	}
+	ctx := context.WithValue(context.Background(), BPMNTenantIDContextKey, 5)
+	result, err := h.Execute(ctx, nil, vars)
+	require.NoError(t, err)
+	require.NotNil(t, result)
+	assert.True(t, result.Success)
+	assert.Equal(t, true, result.OutputVars["passed"])
+	assert.Equal(t, false, result.OutputVars["blocked"])
+	assert.Equal(t, `[{"level":1,"status":"satisfied"}]`, result.OutputVars["levels"])
 }
