@@ -339,6 +339,9 @@ func (s *CIRelationshipService) UpdateCIRelationship(ctx context.Context, id, te
 	update := s.client.CIRelationship.UpdateOneID(id).
 		Where(cirelationship.TenantIDEQ(tenantID))
 
+	if req.RelationshipType != nil {
+		update.SetRelationshipType(string(*req.RelationshipType))
+	}
 	if req.Strength != nil {
 		update.SetStrength(cirelationship.Strength(*req.Strength))
 	}
