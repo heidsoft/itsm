@@ -213,7 +213,6 @@ func TestServiceRequestSLARouteContract(t *testing.T) {
 		require.Zero(t, e.Code)
 		assert.Contains(t, string(e.Data), `"bound":false`)
 	})
-
 }
 
 // srSLAEnvelope 是 { code, message, data } 的解析目标。
