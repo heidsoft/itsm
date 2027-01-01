@@ -51,6 +51,8 @@ const (
 	CommandExecuteAITool                  = "ai.tool.execute"
 )
 
+var errHandlerFinished = errors.New("command handler finished")
+
 var ErrLeaseLost = errors.New("operational command lease lost")
 
 type Handler func(context.Context, *ent.OperationalCommand) error
@@ -340,11 +342,11 @@ func (w *Worker) RunOnce(ctx context.Context) (bool, error) {
 	if !ok {
 		return true, w.fail(systemCtx, claimed, fmt.Errorf("no handler registered for %s", claimed.CommandType))
 	}
-	handlerCtx, cancelHandler := context.WithCancel(tenantctx.WithTenantID(ctx, claimed.TenantID))
+	handlerCtx, cancelHandler := context.WithCancelCause(tenantctx.WithTenantID(ctx, claimed.TenantID))
 	heartbeatDone := make(chan error, 1)
 	go w.heartbeat(handlerCtx, claimed, cancelHandler, heartbeatDone)
 	handlerErr := handler(handlerCtx, claimed)
-	cancelHandler()
+	cancelHandler(errHandlerFinished)
 	heartbeatErr := <-heartbeatDone
 	if heartbeatErr != nil {
 		return true, heartbeatErr
@@ -366,7 +368,7 @@ func (w *Worker) RunOnce(ctx context.Context) (bool, error) {
 	return true, err
 }
 
-func (w *Worker) heartbeat(ctx context.Context, cmd *ent.OperationalCommand, cancel context.CancelFunc, done chan<- error) {
+func (w *Worker) heartbeat(ctx context.Context, cmd *ent.OperationalCommand, cancel context.CancelCauseFunc, done chan<- error) {
 	interval := w.leaseTTL / 3
 	if interval <= 0 {
 		interval = time.Second
@@ -387,12 +389,18 @@ func (w *Worker) heartbeat(ctx context.Context, cmd *ent.OperationalCommand, can
 				Where(operationalcommand.StatusEQ(StatusProcessing), operationalcommand.LeaseOwnerEQ(w.owner), operationalcommand.FencingTokenEQ(cmd.FencingToken)).
 				SetLeaseExpiresAt(w.now().Add(w.leaseTTL)).Save(systemCtx)
 			if ent.IsNotFound(err) {
-				cancel()
+				cancel(ErrLeaseLost)
 				done <- ErrLeaseLost
 				return
 			}
 			if err != nil {
-				cancel()
+				// RunOnce stops the heartbeat when the handler returns. An interrupted
+				// renewal in that case must still reach the fenced final update.
+				if errors.Is(err, context.Canceled) && context.Cause(ctx) == errHandlerFinished {
+					done <- nil
+					return
+				}
+				cancel(err)
 				done <- err
 				return
 			}
