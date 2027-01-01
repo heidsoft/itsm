@@ -578,3 +578,124 @@ func TestResumeSLA_PreventsReBreachLoop(t *testing.T) {
 	require.Len(t, violations, 1, "不得因再扫描新建第二条违规")
 	assert.True(t, violations[0].IsResolved, "原违规回收后保持 resolved")
 }
+
+// TestSLAViolations_SkipsTerminalTickets 终态工单（cancelled / rejected）不得再被
+// SLA 扫描判定违约并产生违约记录与超时通知：工单被取消/拒绝后业务已终结，
+// 继续按原 deadline 判违约会把用户主动取消的工单记成 SLA 违约，并向操作者
+// 发送「SLA 已超时」通知。正控制保证非终态工单仍正常判定，避免「一律不判」式假修。
+func TestSLAViolations_SkipsTerminalTickets(t *testing.T) {
+	for _, terminal := range []string{"cancelled", "rejected"} {
+		t.Run(terminal, func(t *testing.T) {
+			client, service, ctx := setupSLAMonitorTest(t)
+			defer client.Close()
+
+			tn, err := createSLATestTenant(ctx, client, "term-"+terminal)
+			require.NoError(t, err)
+			user, err := createSLATestUser(ctx, client, tn.ID, "term-"+terminal)
+			require.NoError(t, err)
+			def, err := createSLATestDefinition(ctx, client, tn.ID, "Term SLA "+terminal)
+			require.NoError(t, err)
+
+			past := time.Now().Add(-2 * time.Hour)
+			newTicket := func(number, status string) *ent.Ticket {
+				tk, terr := client.Ticket.Create().
+					SetTitle("终态 SLA 工单 " + number).
+					SetTicketNumber(number).
+					SetStatus(status).
+					SetPriority("medium").
+					SetType("incident").
+					SetTenantID(tn.ID).
+					SetRequesterID(user.ID).
+					Save(ctx)
+				require.NoError(t, terr)
+				_, serr := client.SLAState.Create().
+					SetTenantID(tn.ID).
+					SetAggregateType("ticket").
+					SetAggregateID(tk.ID).
+					SetSLADefinitionID(def.ID).
+					SetStatus("active").
+					SetResponseDeadline(past).
+					SetResolutionDeadline(past).
+					Save(ctx)
+				require.NoError(t, serr)
+				return tk
+			}
+
+			// 正控制：非终态工单按过期 deadline 必须照常判违约。
+			openTk := newTicket("TKT-SLA-TERM-OPEN-"+terminal, "in_progress")
+			// 终态工单：已取消 / 已拒绝。
+			terminalTk := newTicket("TKT-SLA-TERM-"+terminal, terminal)
+
+			stats, err := service.CheckSLAViolations(ctx, tn.ID)
+			require.NoError(t, err)
+			require.GreaterOrEqual(t, stats.NewViolations, 1, "非终态过期工单必须照常判违约（正控制）")
+
+			openCount, err := client.SLAViolation.Query().
+				Where(slaviolation.TenantIDEQ(tn.ID), slaviolation.TicketIDEQ(openTk.ID)).
+				Count(ctx)
+			require.NoError(t, err)
+			require.GreaterOrEqual(t, openCount, 1, "正控制工单必须产生违约记录")
+
+			terminalCount, err := client.SLAViolation.Query().
+				Where(slaviolation.TenantIDEQ(tn.ID), slaviolation.TicketIDEQ(terminalTk.ID)).
+				Count(ctx)
+			require.NoError(t, err)
+			assert.Equal(t, 0, terminalCount, "终态工单 %s 不得产生 SLA 违约记录", terminal)
+		})
+	}
+}
+
+// TestSLAViolations_SkipsTerminalIncidentsAndProblems 事件与问题域同口径：终态
+// （事件 cancelled / closed、问题 closed）即使 resolved_at 为空也不得再进入
+// SLA 违约判定。正控制保证在办的事件/问题仍照常被纳入检查。
+//
+// 注：此处以 TotalChecked（进入判定的聚合根数）为判别信号，而非违约记录条数——
+// sla_violations.ticket_id 上存在指向 tickets(id) 的外键，事件/问题违约写入
+// 在 SQLite 会触发 FK 约束（见 ent/migrate/schema.go SLAViolationsTable），
+// 属于另一条独立的存量缺陷，不在本用例断言范围内。
+func TestSLAViolations_SkipsTerminalIncidentsAndProblems(t *testing.T) {
+	client, service, ctx := setupSLAMonitorTest(t)
+	defer client.Close()
+
+	tn, err := createSLATestTenant(ctx, client, "term-ip")
+	require.NoError(t, err)
+	user, err := createSLATestUser(ctx, client, tn.ID, "term-ip")
+	require.NoError(t, err)
+	def, err := createSLATestDefinition(ctx, client, tn.ID, "Term SLA IP")
+	require.NoError(t, err)
+
+	past := time.Now().Add(-2 * time.Hour)
+	seed := func(aggregateType string, aggregateID int) {
+		_, serr := client.SLAState.Create().
+			SetTenantID(tn.ID).
+			SetAggregateType(aggregateType).
+			SetAggregateID(aggregateID).
+			SetSLADefinitionID(def.ID).
+			SetStatus("active").
+			SetResponseDeadline(past).
+			SetResolutionDeadline(past).
+			Save(ctx)
+		require.NoError(t, serr)
+	}
+
+	// 正控制：在办事件与在办问题。
+	openInc := client.Incident.Create().SetTitle("open-inc").SetIncidentNumber("INC-TERM-OPEN").
+		SetStatus("in_progress").SetPriority("medium").SetReporterID(user.ID).SetTenantID(tn.ID).SaveX(ctx)
+	seed("incident", openInc.ID)
+	openPr := client.Problem.Create().SetProblemNumber("PR-TERM-OPEN").SetTitle("open-problem").
+		SetStatus("investigating").SetCreatedBy(user.ID).SetTenantID(tn.ID).SaveX(ctx)
+	seed("problem", openPr.ID)
+
+	// 终态：取消事件、关闭问题（均不写 resolved_at）。
+	cancelledInc := client.Incident.Create().SetTitle("cancelled-inc").SetIncidentNumber("INC-TERM-CANCELLED").
+		SetStatus("cancelled").SetPriority("medium").SetReporterID(user.ID).SetTenantID(tn.ID).SaveX(ctx)
+	seed("incident", cancelledInc.ID)
+	closedPr := client.Problem.Create().SetProblemNumber("PR-TERM-CLOSED").SetTitle("closed-problem").
+		SetStatus("closed").SetCreatedBy(user.ID).SetTenantID(tn.ID).SaveX(ctx)
+	seed("problem", closedPr.ID)
+
+	stats, err := service.CheckSLAViolations(ctx, tn.ID)
+	require.NoError(t, err)
+	// 仅 2 个在办聚合根进入判定；终态的取消事件与关闭问题必须被排除。
+	assert.Equal(t, 2, stats.TotalChecked, "终态事件/问题不得进入 SLA 违约判定（仅统计在办 2 条）")
+}

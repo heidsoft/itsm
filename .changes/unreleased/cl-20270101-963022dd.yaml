@@ -1,0 +1,10 @@
+kind: Fixed
+body: 终态工单（取消/拒绝/关闭）与状态写入同事务收口 SLA，不再产生超时违约与通知；rejected 重新受理后恢复计时
+time: 2027-01-01T20:29:02.573022+08:00
+custom:
+    Breaking: "false"
+    Domain: ticket
+    ID: cl-20270101-963022dd
+    PR: TBD
+    QA: QA-0503
+    Upgrade: ""

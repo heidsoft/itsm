@@ -326,7 +326,18 @@ func (s *Store) RecordResolution(ctx context.Context, tenantID int, aggregateTyp
 // 收敛，affected=0 视为对方已写入。已 breached 的状态保持 breached，迟到解决
 // 不抹除违规事实。
 func (s *Store) RecordResolutionInTx(ctx context.Context, tx *ent.Tx, tenantID int, aggregateType string, aggregateID int, at time.Time) error {
-	state, err := tx.SLAState.Query().
+	return s.recordResolutionOnClient(ctx, tx.Client(), tenantID, aggregateType, aggregateID, at)
+}
+
+// RecordResolutionOnClient 与 RecordResolutionInTx 共用同一判定与幂等语义，
+// 供只持有事务 client（tx.Client()）的调用方（如工单关闭钩子）使用。
+// 调用方必须传入事务绑定的 client，不得传入独立 client。
+func (s *Store) RecordResolutionOnClient(ctx context.Context, txc *ent.Client, tenantID int, aggregateType string, aggregateID int, at time.Time) error {
+	return s.recordResolutionOnClient(ctx, txc, tenantID, aggregateType, aggregateID, at)
+}
+
+func (s *Store) recordResolutionOnClient(ctx context.Context, txc *ent.Client, tenantID int, aggregateType string, aggregateID int, at time.Time) error {
+	state, err := txc.SLAState.Query().
 		Where(
 			slastate.TenantID(tenantID),
 			slastate.AggregateType(aggregateType),
@@ -346,7 +357,7 @@ func (s *Store) RecordResolutionInTx(ctx context.Context, tx *ent.Tx, tenantID i
 		return nil
 	}
 
-	upd := tx.SLAState.Update().
+	upd := txc.SLAState.Update().
 		Where(
 			slastate.ID(state.ID),
 			slastate.ResolvedAtIsNil(),
