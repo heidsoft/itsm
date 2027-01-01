@@ -189,6 +189,50 @@ WebSocket 通知通道握手失败（`Unexpected resp`），已定位为**验收
 代理），故被 origin 校验拒绝。前端重连策略正常（指数退避 1s→2s→4s→8s→16s，上限 5 次，
 `maxReconnectAttempts=5`），非无限重连风暴。生产栈经 nginx 同源访问时不受影响。
 
+### 4.3.2 核心业务闭环验收（真实 API + 数据库核对）
+
+在上述生产栈上以真实 HTTP 调用逐条验证，每条都同时核对 API 返回、数据库落库与最终状态。
+
+**工单全生命周期**（`POST /tickets` → 分派 → 处理 → 挂起 → 恢复 → 解决 → 关闭）：
+
+| 步骤 | API | code | 工单 status | 落库核对 |
+|:---|:---|:---:|:---|:---|
+| 创建 | `POST /api/v1/tickets` | 0 | `new` | `TKT-202701-000002`，assignee 空，tenant_id=1 |
+| 分派 | `POST /tickets/:id/assign` | 0 | `open` | assignee_id=1 |
+| 处理中 | `PUT /tickets/:id/status` | 0 | `in_progress` | — |
+| 挂起 | `PUT /tickets/:id/status` | 0 | `pending` | — |
+| 恢复 | `PUT /tickets/:id/status` | 0 | `in_progress` | — |
+| 解决 | `POST /tickets/:id/resolve` | 0 | `resolved` | resolved_at 已写 |
+| 关闭 | `POST /tickets/:id/close` | 0 | `closed` | resolved_at + closed_at 均已写 |
+
+> 注：工单域的"挂起"对应状态机的 `pending`（等待态），非 `on_hold` —— 后者是事件域用词。
+> 状态机单一事实源为 `common.ticketStatusTransitions`。
+
+**SLA 绑定 / 暂停 / 恢复**（`PUT /tickets/:id/sla/pause` · `sla/resume` · `GET /tickets/:id/sla`）：
+
+- 暂停 → `code=0`，自动绑定 SLA 定义 `SLA-P1-高`（slaDefinitionId=2），返回响应/解决截止时间
+- 恢复 → `code=0`，截止时间相应顺延（暂停时长被扣除）
+- 落库核对：`sla_states` 行 `aggregate_type=ticket`、`aggregate_id=2`、`status=active`
+- 说明：`sla_states.sla_policy_id` 为空属设计如此 —— 该列由 BPMN 流程绑定写入，工单未绑定流程时为空；
+  实际生效的 SLA 定义通过 API 的 `slaDefinitionId` 暴露
+
+**服务目录申请 → 三级审批链 → 人工交付**：
+
+| 步骤 | 结果 |
+|:---|:---|
+| 目录查询 | `GET /service-catalog` → 20 项，含需审批（API网关/测试环境/域名申请/网络接入）与免审批（代码仓库/CI-CD流水线）两类 |
+| 提交申请 | `POST /service-requests` → `code=0`、`status=submitted`（必填 `complianceAck` + `expireAt`） |
+| 审批链解析 | 首次提交被拒并给出**可操作的错误**：「以下审批级别没有可审批的人：第 1 级（manager，需 role=manager）、第 2 级（it，需 role=it_admin）、第 3 级（security，需 role=security_admin）…请为每个角色至少分配一名其他用户」 |
+| 补齐审批人 | 创建 `manager` / `it_admin` / `security_admin` 三个用户后，审批链正常解析 |
+| 三级审批 | `manager_approved` → `it_approved` → `security_approved`，每级 `code=0` |
+| 审批留痕 | `service_request_approvals` 3 行 `approved`，审批人姓名逐级正确 |
+| 履约 | `security_approved` → `provisioning` → `delivered`，每步 `code=0` |
+| 越权防护 | 在未受理态分派被正确拒绝：`4090 仅已受理的服务请求可分派或转派履约责任人` |
+| 审计 | `audit_logs` 58 条 |
+
+**权限与反馈质量**：上述过程中所有拒绝路径均返回**准确且可理解**的中文原因（缺角色说明、状态约束说明、
+合规确认必填、IP 白名单必填、过期时间必填），未出现空消息、错误码错配或"前端成功但后端失败"。
+
 ### 4.4 安装路径对照（三种方式）
 
 | 路径 | 状态 | 说明 |
