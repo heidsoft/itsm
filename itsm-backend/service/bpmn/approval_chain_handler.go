@@ -3,6 +3,7 @@ package bpmn
 import (
 	"context"
 	"fmt"
+	"strings"
 
 	"itsm-backend/dto"
 	"itsm-backend/ent"
@@ -99,7 +100,17 @@ func (h *ApprovalChainServiceTaskHandler) resolvePlan(ctx context.Context, varia
 		return nil, fmt.Errorf("审批链求值缺少有效的 requester_id")
 	}
 
-	priority := GetStringFromVars(variables, "priority")
+	// priority 约定为 string（可选）。非字符串类型不得静默转成空串继续求值：
+	// 空 priority 会让带 ConditionPriorities 的必需层按 priority_not_match 被跳过，
+	// 等于把类型错误变成静默绕过必要审批。上下文不合法时失败关闭。
+	var priority string
+	if raw, ok := variables["priority"]; ok && raw != nil {
+		p, isString := raw.(string)
+		if !isString {
+			return nil, fmt.Errorf("审批链求值 priority 变量类型非法（要求 string，实际 %T），失败关闭以避免条件审批层被静默跳过", raw)
+		}
+		priority = strings.TrimSpace(p)
+	}
 	var amount float64
 	if v, ok := variables["amount"]; ok {
 		switch val := v.(type) {

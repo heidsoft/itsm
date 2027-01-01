@@ -3406,3 +3406,18 @@ fix(incident): keep business recovery confirmation retryable)
 - **修复**：手工交付分支改为调用 `finalizeDeliveryFollowups`；失败时 `enqueueDeliveryFinalize` 入队幂等键 `sr-delivery-finalize:<requestID>` 的持久化补偿命令，由 Command Bus worker 按既有退避/dead_letter/运营重放机制收敛，交付业务结论不回滚。
 - **回归用例**：`TestManualDeliveryFinalizeEnqueuesCompensationAndRecovers`（红前置：0 条补偿命令 FAIL；绿后置：入队 1 条 pending、真实 worker 恢复后 `StatusSucceeded` 且 bridge 实际调用 2 次）+ 正控制 `TestManualDeliveryFinalizeSuccessNoCompensation`（收口成功零补偿噪声）。
 - **未完成边界**：补偿命令恢复依赖运行中的 Command Bus worker（bootstrap 已注册）；本轮未执行真实浏览器/最新主干镜像 VPN+VM 黄金路径复验。
+
+## QA-0496 — BPMN 审批链任务 priority 非字符串被静默转空串，条件审批层遭跳过（P0 求值上下文完整性 / Kernel K1.1 P0-B · 基准 `origin/main@33c8df02f`）
+
+- **状态**：FIXED（PR 待创建；隔离树 `/private/tmp/itsm-k11-p0b`）。
+- **严重程度**：P0（求值上下文完整性）。`service/bpmn/approval_chain_handler.go::resolvePlan` 用 `GetStringFromVars(variables, "priority")` 读取优先级，非 string 类型一路静默返回 `""`；求值引擎 `stepAppliesToContext` 把空串判为 `priority_not_match`，带 `ConditionPriorities` 的必需层被当作条件跳过（`satisfied`）。类型错误因此变成静默绕过必要审批。
+- **priority 来源/类型/默认值/匹配规则核查（P0-B 证据）**：
+  - `change`：`ent/schema/change.go` 定义 `priority` 为 string、`Default("medium")`；`handlers/change/service.go::SubmitChange` 传数据库实体 `c.Priority` 给 `resolveChangeChainPlan`，属可信业务数据。
+  - `service_request`：`ent/schema/service_request.go` 无 `priority` 字段，`handlers/service_request/approval_policy.go` 构造 `ApprovalEvalContext` 仅填 TenantID/EntityType/RequesterID；带 `ConditionPriorities` 的 `service_request` 链会命中 `priority_not_match`。是否给服务请求引入优先级字段属产品决策，本轮不新增未经确认的审批策略，登记为未闭合边界。
+  - `BPMN approval_chain_task`：变量约定 `priority (string, 可选)`；`GetStringFromVars` 仅接受 string，其余静默空串。
+  - `stepAppliesToContext`：大小写不敏感、白名单语义（`strings.EqualFold(strings.TrimSpace(...))`），非空优先级仅在白名单内匹配；金额条件为闭区间且 0 表示无限制。
+- **影响范围**：`service/bpmn/approval_chain_handler.go`（BPMN Service Task 求值入口）；`internal/services/approval_chain_dynamic_level_test.go`（优先级匹配/不匹配/缺失/非法值验收矩阵）。
+- **复现步骤**：调用 `approval_chain_task / resolve_plan`，`variables["priority"] = 3`（数字）；修复前 `err=nil`、resolver 被调用且收到 `priority=""`，链上带 `ConditionPriorities` 的必需层被跳过（`TestApprovalChainHandler_InvalidPriorityTypeFailsClosed` 修复前 `An error is expected but got nil`）。
+- **修复**（零 schema / 迁移 / 路由 / 权限码 / API 契约 / 前端变更；不新增优先级词表，保持合法条件策略兼容）：`resolvePlan` 在 `priority` 变量存在且非 nil 时严格校验其必须为 string，否则返回 error 阻塞流程并拒绝调用 resolver；缺失或 nil 仍按可选语义为空串。
+- **回归用例**：`TestApprovalChainHandler_InvalidPriorityTypeFailsClosed`（修复前 RED、修复后 GREEN、`cp` + `cmp` 逐字还原）；`TestStepAppliesToContext_TableDriven` 补齐 `priority missing` 与 `priority invalid value` 两例，连同既有匹配/不匹配/大小写不敏感构成完整矩阵；`go test ./service/bpmn/ ./internal/services/` 相关用例全绿。
+- **未闭合**：`service_request` 无 priority 字段（见上）；`ResolveApprovalPlan` 无激活链的非哨兵错误（P1-A）；BPMN `blocked=true` 仍返回 Success 另案处理（P0-C）。

@@ -1,0 +1,10 @@
+kind: Fixed
+body: BPMN 审批链求值任务的 priority 变量为非字符串时失败关闭，不再静默转成空串导致条件审批层被跳过。
+time: 2027-01-01T14:48:00+08:00
+custom:
+    Breaking: "false"
+    Domain: workflow
+    ID: cl-20270101-c3e8a517
+    PR: "TBD"
+    QA: "QA-0496"
+    Upgrade: ""
