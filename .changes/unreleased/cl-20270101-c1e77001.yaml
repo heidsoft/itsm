@@ -1,0 +1,10 @@
+kind: Fixed
+body: 异步命令失败时按完整字符保存错误摘要，替换无效编码和空字符，避免错误文本阻断重试或死信状态写入。
+time: 2027-01-01T09:39:00+08:00
+custom:
+    Breaking: "false"
+    Domain: platform
+    ID: cl-20270101-c1e77001
+    PR: TBD
+    QA: N/A
+    Upgrade: ""
