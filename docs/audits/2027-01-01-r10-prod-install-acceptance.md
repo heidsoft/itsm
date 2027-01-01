@@ -194,8 +194,28 @@ WebSocket 通知通道握手失败（`Unexpected resp`），已定位为**验收
 | 路径 | 状态 | 说明 |
 |:---|:---:|:---|
 | Git Clone | 可用 | `git clone` + `make dev-start-docker`；dev compose 全本地 build |
-| ZIP 下载 | 可用 | README 指向 **main 分支 ZIP**（非稳定 tag）→ 版本漂移风险，见 §6 |
+| ZIP 下载 | **本轮修复后可用** | 实测：`https://github.com/heidsoft/itsm/archive/refs/heads/main.zip`（31 MB / 7213 条目 / CRC 全通 / 111 个迁移 SQL / 种子文件在），在解压目录完整跑通 prod 路径（compose 解析 0 → init 0 → 5 容器 healthy → readyz 200 → 登录 code=0 → 建单 `TKT-202701-000002`）。README 指向 **main 分支 ZIP**（非稳定 tag）→ 版本漂移风险，见 §6 |
 | 稳定版镜像 | **本轮修复后可用** | 修复前 prod 路径三处阻断；GHCR 镜像需自行 `docker pull` 并配合 prod compose 的镜像名 |
+
+#### 4.4.1 子网修复的对照实验（同一台机器、同一冲突环境）
+
+为证明子网修复不是纸面改动，在**存在 `172.28.0.0/16` 冲突网络**（`tmp_default`，模拟用户机器上
+其他 Docker 项目占用常见网段）的同一台机器上分别用两份 compose 启动：
+
+| compose 来源 | `docker compose up` 结果 |
+|:---|:---|
+| main 分支 ZIP（未修复，硬编码 `172.28.0.0/16`） | **失败**：`invalid pool request: Pool overlaps with other one on this address space` |
+| 本轮修复版（`${ITSM_PROD_SUBNET:-172.30.0.0/16}`） | **成功**：postgres/redis/init/backend/worker 全 healthy，`readyz=200`，登录 code=0，建单 `TKT-202701-000002` |
+
+这正是陌生用户首装最常见的失败形态之一，且**与产品功能无关、纯环境耦合**。
+
+#### 4.4.2 ZIP 路径的次要摩擦点（非阻断）
+
+main 分支 ZIP 中有 9 个含中文文件名的条目（`docs/images/01-仪表盘.png` 等文档截图）。
+macOS 自带 `unzip` 遇到这些条目会报 `write error` / `Bad file descriptor` 并以非零码退出，
+需改用图形工具或 `ditto -x -k` 解压。**不影响安装与运行**——除 `docs/images/` 外全部条目
+正常解压，交付文件（Makefile / 两个 compose / `.env.prod.example` / Dockerfile / 迁移 / 种子）
+全部齐全。建议后续把文档截图改为 ASCII 文件名。
 
 ---
 
