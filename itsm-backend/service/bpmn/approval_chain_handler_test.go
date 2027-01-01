@@ -212,3 +212,23 @@ func TestApprovalChainHandler_SetViaRegistry(t *testing.T) {
 	ah := h.(*ApprovalChainServiceTaskHandler)
 	assert.NotNil(t, ah.resolver, "resolver must be injected via registry setter")
 }
+
+// QA-0496：BPMN 变量 priority 类型非法时不得静默转成空串继续求值，
+// 否则带 ConditionPriorities 的必需审批层会以 priority_not_match 被跳过。
+func TestApprovalChainHandler_InvalidPriorityTypeFailsClosed(t *testing.T) {
+	mock := &mockApprovalChainResolver{chainID: 42, levelsJSON: []byte("[]"), passed: true}
+	h := NewApprovalChainServiceTaskHandler(nil, zaptest.NewLogger(t).Sugar())
+	h.SetApprovalChainResolver(mock)
+
+	vars := map[string]interface{}{
+		"tenant_id":    5,
+		"entity_type":  "change",
+		"requester_id": 20,
+		"priority":     3, // 数字类型，非约定的 string
+		"action":       "resolve_plan",
+	}
+	ctx := context.WithValue(context.Background(), BPMNTenantIDContextKey, 5)
+	_, err := h.Execute(ctx, nil, vars)
+	require.Error(t, err, "priority 类型非法必须失败关闭，不得静默降级为空串")
+	assert.Equal(t, 0, mock.calls, "上下文非法时不得触发审批链求值")
+}
