@@ -3452,3 +3452,21 @@ fix(incident): keep business recovery confirmation retryable)
   - 本 PR 以 PR #529（QA-0494）为基线，#529 合并后本 PR 可直接合并；两者在 `handlers/service_request/service.go` 有文件重叠（改动位置不同），合并顺序为 #529 → 本 PR。
   - 步骤标签与链层级的语义错配本身（标签是服务请求三级语义 `manager/it/security`，链的角色是 `manager/agent` 等）仍需产品确认口径：当前按链层级位置分配标签，链若使用第 4 种角色仍落到 `security` 标签，属既有设计的延伸风险。
   - 服务请求的 priority 尚无独立更新接口（仅创建时写入）；后续如需调整优先级需另行设计并同步审批链重算语义。
+
+## QA-0501 — 服务请求申请表单无优先级输入项，条件审批层在真实用户路径上永不触发（P1 前端功能闭环 / Kernel K1.2 P1-A）
+
+- **状态**：FIXED（PR 待创建；隔离树 `/tmp/itsm-k12-frontend`；基线 `origin/fix/k12-service-request-priority`@`118832959`（PR #538），依赖 #538 先合并）。
+- **严重程度**：P1（产品能力未闭环，非审批绕过）。后端 QA-0499（PR #538）已把 `priority` 接入审批求值上下文，带 `condition_priorities` 的必需审批层按申请自身优先级求值；但前端**申请表单完全没有优先级输入项**，且 API 层 `createServiceRequest` **不透传 `priority`**，导致所有真实用户提交一律落到缺省 `medium`。后果：管理员配置的「紧急件加审」层在生产路径上永不触发——后端能力可用但用户无法触达，K1.1 的审批求值上下文完整性在端到端链路上仍是断的。另有一处词表分叉：前端 `types/service-catalog.ts` 的优先级类型只有 `low|medium|high|urgent`（缺 `critical`），与后端 `oneof=low medium high critical urgent` 不一致；`types/approval-chain.ts` 的条件优先级词表同样只有 4 档（缺 `urgent`），管理员在审批链配置界面无法选择 `urgent`。
+- **影响范围**：`itsm-frontend/src/app/(main)/service-catalog/request/[id]/page.tsx`（申请表单）、`itsm-frontend/src/lib/api/service-catalog-api.ts`（提交载荷）、`itsm-frontend/src/lib/api/service-request-api.ts`（响应类型）、`itsm-frontend/src/types/service-catalog.ts`（词表单一来源）、`itsm-frontend/src/app/(main)/service-catalog/__tests__/request-priority.test.tsx`（新增）。
+- **复现步骤**：① 目录绑定一条带 `condition_priorities=["urgent"]` 必需层的服务请求审批链；② 以普通员工身份在浏览器打开 `/service-catalog/request/<id>` 申请页；③ 修复前表单无「优先级」字段，无法选择任何优先级；④ 即使手工在网络层构造 `priority: "urgent"`，API 层 `createServiceRequest` 的 payload 也不含该字段（payload 白名单里没有 priority），后端仍按缺省 `medium` 求值 → 紧急件加审层被跳过。
+- **根因**：K1.1 的 #538 把 priority 做成了「后端单方面能力」，但没有同步前端契约——`CreateServiceRequestRequest`（前端）虽已有 `priority?` 字段，词表却与后端不一致且缺 `critical`；表单未渲染该字段；API 层构造 payload 时未透传。三个缺口叠加，后端能力在真实用户路径上不可达。
+- **修复**：
+  - `src/types/service-catalog.ts`：新增单一来源 `SERVICE_REQUEST_PRIORITIES`（5 档）与 `ServiceRequestPriority` 类型，替换此前散落的两份 4 档字面量词表，`ServiceRequest.priority` 与 `CreateServiceRequestRequest.priority` 统一引用；
+  - `src/lib/api/service-request-api.ts`：`ServiceRequest` 响应类型补 `priority?: ServiceRequestPriority`（此前该类型无此字段，响应数据到不了消费方）；
+  - `src/app/(main)/service-catalog/request/[id]/page.tsx`：申请表单新增「优先级」选择项（默认 `medium`，与后端缺省归一一致），提交时写入载荷**顶层** `priority` 字段（后端 `CreateServiceRequestRequest` 优先读顶层，缺失才回退 `formData.priority`，放顶层避免被自定义表单字段覆盖）；
+  - `src/lib/api/service-catalog-api.ts`：`createServiceRequest` 的 payload 补 `priority` 透传（此前 payload 白名单不含该字段，表单选的值到不了后端）。
+- **回归用例**：
+  - `src/app/(main)/service-catalog/__tests__/request-priority.test.tsx::申请表单提供优先级选择并随载荷提交`（修复前精确红：`Unable to find a label with the text of: 优先级`）；`::优先级可选项覆盖后端全部五档`（五档齐全，含此前缺失的 `critical` 与 `urgent`）。
+  - `src/lib/api/__tests__/service-catalog-api.test.ts::createServiceRequest` 组内新增 3 例（priority 透传顶层 / 未指定时不透传由后端归一 / critical 档可透传），并入既有测试文件（零新增产物面文件）。
+  - 反向验证：中和 API 层 `priority: request.priority` 一行后，API 层 2 例精确转红（`把 priority 透传到请求体顶层`、`critical 档位可透传`），`cp` + `cmp` 逐字还原后全绿；表单层用例在 API 层中和时仍绿——据此补齐了 API 层用例（先只写表单层用例时反向验证未转红，暴露出 API 层透传未被覆盖的盲区）。
+- **未闭合**：`src/types/approval-chain.ts` 的 `APPROVAL_CONDITION_PRIORITIES`（审批链条件优先级词表）仍是 4 档且缺 `urgent`，管理员在审批链配置界面无法选择 `urgent` 条件——与本条同源但属审批链配置界面，不在本 PR 范围，留作独立条目；服务请求详情页仍未展示 priority 字段（后端响应已带），前端可读性缺口留作后续。
