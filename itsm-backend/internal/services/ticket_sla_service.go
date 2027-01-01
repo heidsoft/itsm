@@ -764,9 +764,10 @@ func (s *TicketSLAService) calculateSLADeadline(
 			StartTime:      now,
 		})
 		result = &SLADeadlineResult{
-			ResponseDeadline:   computed.ResponseDeadline,
-			ResolutionDeadline: computed.ResolutionDeadline,
-			BusinessHoursOnly:  len(policy.BusinessHours) > 0,
+			InheritedPolicyApplied: true,
+			ResponseDeadline:       computed.ResponseDeadline,
+			ResolutionDeadline:     computed.ResolutionDeadline,
+			BusinessHoursOnly:      len(policy.BusinessHours) > 0,
 		}
 	case slaConfigReadError, slaConfigInvalid:
 		// 明确的安全策略：有限的自然时间默认值，绝不产生无限期 SLA，也不读跨租配置。

@@ -6,13 +6,16 @@ import (
 	"fmt"
 	"net/http"
 	"net/http/httptest"
+	"os"
 	"strings"
 	"testing"
 	"time"
 
 	"itsm-backend/common"
+	"itsm-backend/dto"
 	"itsm-backend/ent"
 	"itsm-backend/ent/enttest"
+	"itsm-backend/ent/slastate"
 	cmdbHandler "itsm-backend/handlers/cmdb"
 	scHandler "itsm-backend/handlers/service_catalog"
 	srHandler "itsm-backend/handlers/service_request"
@@ -21,6 +24,7 @@ import (
 	"itsm-backend/service/sla"
 
 	"github.com/gin-gonic/gin"
+	_ "github.com/lib/pq"
 	_ "github.com/mattn/go-sqlite3"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
@@ -38,7 +42,13 @@ import (
 func TestServiceRequestSLARouteContract(t *testing.T) {
 	ctx := context.Background()
 	dsn := fmt.Sprintf("file:router_sr_sla_%d?mode=memory&cache=shared&_fk=1", time.Now().UnixNano())
-	client := enttest.Open(t, "sqlite3", dsn)
+	driver := "sqlite3"
+	if os.Getenv("ITSM_V202_PG") == "1" {
+		driver = "postgres"
+		dsn = "postgres://postgres@127.0.0.1:5432/itsm_init_test_v202_sr_sla?sslmode=disable"
+	}
+	client := enttest.Open(t, driver, dsn)
+	t.Logf("SLA route database=%s", driver)
 	t.Cleanup(func() { client.Close() })
 
 	logger := zaptest.NewLogger(t).Sugar()
@@ -162,6 +172,48 @@ func TestServiceRequestSLARouteContract(t *testing.T) {
 		w, env = do(t, http.MethodGet, "/api/v1/service-requests/abc/sla", "", userA)
 		assert.Equal(t, http.StatusBadRequest, w, "body=%s", string(env.Data))
 	})
+	t.Run("继承策略无定义时持久化时限且不影响其他租户", func(t *testing.T) {
+		slaSvc.SetConfigResolver(service.NewConfigInheritanceService(client, logger))
+		client.DomainConfig.Create().
+			SetConfigType(service.SLAConfigType).SetConfigKey("service_request").
+			SetConfigValue(map[string]interface{}{"response_time": 37, "resolution_time": 345, "business_hours": map[string]interface{}{"is_24_7": true}}).
+			SetInheritMode(dto.InheritModeOverride).SetTenantID(tenantA.ID).
+			SetDepartmentID(0).SetTeamID(0).SetIsActive(true).SaveX(ctx)
+		start := time.Now()
+		id := createRequest(t, userA, catA.ID)
+		end := time.Now()
+		w, e := do(t, http.MethodGet, fmt.Sprintf("/api/v1/service-requests/%d/sla", id), "", userA)
+		require.Equal(t, http.StatusOK, w)
+		require.Zero(t, e.Code)
+		var info dto.ServiceRequestSLAResponse
+		require.NoError(t, json.Unmarshal(e.Data, &info))
+		assert.True(t, info.Bound, string(e.Data))
+		assert.NotContains(t, string(e.Data), "slaDefinitionId")
+		state, err := client.SLAState.Query().Where(slastate.TenantID(tenantA.ID), slastate.AggregateType("service_request"), slastate.AggregateID(id), slastate.SLADefinitionIDIsNil()).Only(ctx)
+		require.NoError(t, err)
+		require.NotNil(t, info.ResponseDeadline)
+		require.NotNil(t, info.ResolutionDeadline)
+		assert.True(t, state.ResponseDeadline.Equal(*info.ResponseDeadline))
+		assert.True(t, state.ResolutionDeadline.Equal(*info.ResolutionDeadline))
+		assert.WithinRange(t, state.ResponseDeadline, start.Add(37*time.Minute), end.Add(37*time.Minute))
+		assert.WithinRange(t, state.ResolutionDeadline, start.Add(345*time.Minute), end.Add(345*time.Minute))
+		other := createRequest(t, userB, catB.ID)
+		b, err := slaSvc.SLAStore().GetState(ctx, tenantB.ID, "service_request", other)
+		require.NoError(t, err)
+		assert.Positive(t, b.SLADefinitionID)
+		t.Logf("request=%d definition=NULL response=%s resolution=%s HTTP=%d data=%s", id, state.ResponseDeadline, state.ResolutionDeadline, w, e.Data)
+	})
+	t.Run("读取策略出错时兜底时限不能形成绑定", func(t *testing.T) {
+		slaSvc.SetConfigResolver(srUnavailablePolicy{})
+		id := createRequest(t, userA, catA.ID)
+		_, err := slaSvc.SLAStore().GetState(ctx, tenantA.ID, "service_request", id)
+		require.True(t, ent.IsNotFound(err))
+		w, e := do(t, http.MethodGet, fmt.Sprintf("/api/v1/service-requests/%d/sla", id), "", userA)
+		require.Equal(t, http.StatusOK, w)
+		require.Zero(t, e.Code)
+		assert.Contains(t, string(e.Data), `"bound":false`)
+	})
+
 }
 
 // srSLAEnvelope 是 { code, message, data } 的解析目标。
@@ -169,4 +221,10 @@ type srSLAEnvelope struct {
 	Code    int             `json:"code"`
 	Message string          `json:"message"`
 	Data    json.RawMessage `json:"data"`
+}
+
+type srUnavailablePolicy struct{}
+
+func (srUnavailablePolicy) GetEffectiveConfig(context.Context, int, int, int, string, string) (*dto.ResolvedConfig, error) {
+	return nil, fmt.Errorf("policy unavailable")
 }

@@ -1,0 +1,10 @@
+kind: Fixed
+body: 服务请求命中有效继承策略后保存响应和解决时限，无独立 SLA 定义时也能查询绑定状态。未配置策略或定义的请求仍显示未绑定。
+time: 2027-01-01T07:28:00+08:00
+custom:
+    Breaking: "false"
+    Domain: service_catalog
+    ID: cl-20270101-b3c202af
+    PR: "TBD"
+    QA: "N/A"
+    Upgrade: ""

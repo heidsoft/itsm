@@ -134,11 +134,8 @@ var _ ProvisioningDeliveryListener = (*Service)(nil)
 // SetSLAService 注入 SLA 服务（装配缺失时服务请求降级为无 SLA 绑定，不阻断创建）。
 func (s *Service) SetSLAService(slaSvc SRSLAService) { s.slaSvc = slaSvc }
 
-// bindSLAOnCreate 服务请求创建后绑定 SLA：按 service_type="service_request" 匹配
-// SLA 定义并写入 sla_states（与工单/事件/问题同一 Store、同一多态表）。
-// 服务请求无 priority 字段——匹配走「不带优先级」的定义（租户为服务请求
-// 单独配的定义即可命中）；无匹配定义即不绑定（与问题域同一决策：
-// 不套用隐藏默认值，避免存量请求被静默绑上非预期时限）。
+// bindSLAOnCreate 仅绑定真实定义或有效继承策略。后者的定义外键为 NULL。
+// 未配置、配置读取失败及非法配置生成的兜底时限不能作为绑定依据。
 func (s *Service) bindSLAOnCreate(ctx context.Context, tenantID, requestID int) {
 	if s.slaSvc == nil {
 		return
@@ -149,7 +146,7 @@ func (s *Service) bindSLAOnCreate(ctx context.Context, tenantID, requestID int) 
 			"tenant_id", tenantID, "request_id", requestID, "error", err)
 		return
 	}
-	if slaResult == nil || slaResult.SLADefinitionID == 0 {
+	if slaResult == nil || (slaResult.SLADefinitionID == 0 && !slaResult.InheritedPolicyApplied) {
 		return
 	}
 	store := s.slaSvc.SLAStore()
