@@ -56,6 +56,17 @@ func (s *SLAMonitorService) SetSLAStore(store *sla.Store) {
 	s.slaStore = store
 }
 
+// slaTerminalTicketStatuses 是「业务已终结、不再计入 SLA 计时」的工单状态。
+// resolved 由解决事务收口（resolved_at 非空），closed 继承 resolved 的收口；
+// cancelled / rejected 不写 resolved_at，是扫描口径必须显式排除的两个终态。
+// 单一事实源：扫描过滤与终态收口（SettleTerminalTx）共用同一词表。
+var slaTerminalTicketStatuses = []string{
+	common.TicketStatusResolved,
+	common.TicketStatusClosed,
+	common.TicketStatusCancelled,
+	common.TicketStatusRejected,
+}
+
 // RecordResolutionTx 在调用方事务内记录 ticket 解决时间，供 handlers/ticket
 // 把「工单状态置 resolved」与「SLA 权威状态收口」放进同一事务。
 func (s *SLAMonitorService) RecordResolutionTx(ctx context.Context, tx *ent.Tx, tenantID, ticketID int, at time.Time) error {
@@ -63,6 +74,28 @@ func (s *SLAMonitorService) RecordResolutionTx(ctx context.Context, tx *ent.Tx, 
 		return err
 	}
 	return s.slaStore.RecordResolutionInTx(ctx, tx, tenantID, "ticket", ticketID, at)
+}
+
+// SettleTerminalTx 在调用方事务内收口进入终态（cancelled / rejected / closed）
+// 的工单 SLA：写入 resolved_at 并按权威 deadline 判定 met/breached（暂停中的
+// 工单以暂停时刻为有效判定点），同时清掉工单内联暂停标记，避免「工单已终结、
+// sla_states 仍 active/paused」的半截事实。幂等：已收口（resolved_at 非空）直接返回。
+// 只接受事务绑定的 client（tx.Client()），传独立 client 会脱离调用方事务。
+func (s *SLAMonitorService) SettleTerminalTx(ctx context.Context, txc *ent.Client, tenantID, ticketID int, at time.Time) error {
+	if err := s.requireSLAStore(); err != nil {
+		return err
+	}
+	if err := s.slaStore.RecordResolutionOnClient(ctx, txc, tenantID, "ticket", ticketID, at); err != nil {
+		return err
+	}
+	// 内联字段与权威表同事务对齐：终态不再保留 paused 标记（与正常 resolved 工单
+	// 内联 sla_status=active 的口径一致）。
+	return txc.Ticket.UpdateOneID(ticketID).
+		Where(ticket.TenantID(tenantID), ticket.DeletedAtIsNil()).
+		SetSLAStatus("active").
+		ClearSLAPausedAt().
+		ClearSLAPauseReason().
+		Exec(ctx)
 }
 
 // ReopenTx 在调用方事务内重新激活 ticket 的 SLA 权威状态，供 handlers/ticket
@@ -379,12 +412,17 @@ func (s *SLAMonitorService) CheckSLAViolations(ctx context.Context, tenantID int
 	}
 
 	for {
+		// 终态工单（cancelled / rejected / closed）不再计时：业务已终结，
+		// 继续按原 deadline 判违约会把用户主动取消/拒绝的工单记成 SLA 违约
+		// 并推送「SLA 已超时」通知。resolved_at 过滤不足以覆盖 cancelled /
+		// rejected（终态迁移不写 resolved_at），必须显式按状态排除。
 		tickets, err := s.client.Ticket.Query().
 			Where(
 				ticket.TenantIDEQ(tenantID),
 				ticket.IDIn(slaBoundTicketIDs...),
 				ticket.ResolvedAtIsNil(),
 				ticket.DeletedAtIsNil(),
+				ticket.StatusNotIn(slaTerminalTicketStatuses...),
 			).
 			Limit(pageSize).
 			Offset(offset).
@@ -547,6 +585,13 @@ func (s *SLAMonitorService) checkIncidentSLAViolations(ctx context.Context, tena
 			incident.IDIn(slaBoundIncidentIDs...),
 			incident.ResolvedAtIsNil(),
 			incident.DeletedAtIsNil(),
+			// 终态事件（resolved / closed / cancelled）不再计时：与工单同口径，
+			// 取消/关闭不写 resolved_at，必须显式按状态排除。
+			incident.StatusNotIn(
+				common.IncidentStatusResolved,
+				common.IncidentStatusClosed,
+				common.IncidentStatusCancelled,
+			),
 		).
 		All(ctx)
 	if err != nil {
@@ -756,6 +801,8 @@ func (s *SLAMonitorService) checkProblemSLAViolations(ctx context.Context, tenan
 			problem.IDIn(slaBoundProblemIDs...),
 			problem.ResolvedAtIsNil(),
 			problem.DeletedAtIsNil(),
+			// 注释口径必须落到查询上：closed 即使 resolved_at 为空也不再计时。
+			problem.StatusNotIn(common.ProblemStatusResolved, common.ProblemStatusClosed),
 		).
 		All(ctx)
 	if err != nil {
