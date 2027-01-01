@@ -2,6 +2,7 @@ package service
 
 import (
 	"context"
+	"errors"
 	"testing"
 
 	_ "github.com/mattn/go-sqlite3"
@@ -476,4 +477,86 @@ func TestResolveReviewMembers_TenantScopedAndActive(t *testing.T) {
 	require.NoError(t, err)
 	assert.ElementsMatch(t, []int{local.ID}, ids)
 	assert.ElementsMatch(t, []string{local.Name}, names)
+}
+
+// ---- QA-0498：ResolveApprovalPlan 无激活链哨兵错误与基础设施异常可区分 ----
+func TestResolveApprovalPlan_NoChainSentinel(t *testing.T) {
+	client, svc, ctx := newEvalClient(t)
+	defer client.Close()
+	tn := mkEvalTenant(t, ctx, client, "sentinel-none")
+	_, err := svc.ResolveApprovalPlan(ctx, tn.ID, "change", ApprovalEvalContext{
+		TenantID: tn.ID, EntityType: "change",
+	}, nil)
+	require.Error(t, err)
+	assert.ErrorIs(t, err, dto.ErrNoActiveApprovalChain, "无激活链必须返回可区分哨兵错误")
+}
+
+func TestResolveApprovalPlan_DBErrorIsNotNoChain(t *testing.T) {
+	client, svc, ctx := newEvalClient(t)
+	defer client.Close()
+	tn := mkEvalTenant(t, ctx, client, "sentinel-db")
+	canceled, cancel := context.WithCancel(ctx)
+	cancel()
+	_, err := svc.ResolveApprovalPlan(canceled, tn.ID, "change", ApprovalEvalContext{
+		TenantID: tn.ID, EntityType: "change",
+	}, nil)
+	require.Error(t, err)
+	assert.NotErrorIs(t, err, dto.ErrNoActiveApprovalChain, "数据库/上下文异常不得被误认为无激活链")
+}
+
+func TestResolveApprovalPlan_InvalidContextFailsClosed(t *testing.T) {
+	client, svc, ctx := newEvalClient(t)
+	defer client.Close()
+	tn := mkEvalTenant(t, ctx, client, "sentinel-ctx")
+	for _, tc := range []struct {
+		tenantID   int
+		entityType string
+	}{
+		{0, "change"},
+		{-1, "change"},
+		{tn.ID, ""},
+		{tn.ID, "   "},
+	} {
+		_, err := svc.ResolveApprovalPlan(ctx, tc.tenantID, tc.entityType, ApprovalEvalContext{}, nil)
+		require.Error(t, err, "租户或实体类型上下文不合法必须失败关闭")
+		assert.NotErrorIs(t, err, dto.ErrNoActiveApprovalChain, "非法上下文不得退化为无链信号")
+	}
+}
+
+// 真实 PostgreSQL 验证 ResolveApprovalPlan 的错误契约：
+// 无激活链/停用链/跨租户 → 哨兵；DB 异常 → 非哨兵失败关闭。
+func TestPostgresResolveApprovalPlanErrorContract(t *testing.T) {
+	ctx, client := newCILinkPostgresSchema(t)
+	svc := NewApprovalChainService(client, zaptest.NewLogger(t).Sugar())
+	tnA := mkEvalTenant(t, ctx, client, "pg-contract-a")
+	tnB := mkEvalTenant(t, ctx, client, "pg-contract-b")
+	chain := mkChainEntity(t, ctx, client, tnA.ID, "change", []schema.ApprovalChainStep{
+		{Level: 1, Role: "manager", Name: "L1", IsRequired: true, ApprovalType: "serial"},
+	})
+	evalCtx := ApprovalEvalContext{TenantID: tnA.ID, EntityType: "change"}
+
+	// 租户 A 有激活链 → 正常求值
+	plan, err := svc.ResolveApprovalPlan(ctx, tnA.ID, "change", evalCtx, nil)
+	require.NoError(t, err)
+	require.NotNil(t, plan)
+	assert.Equal(t, chain.ID, plan.ChainID)
+
+	// 租户 B 无激活链（跨租户隔离）→ 哨兵
+	_, err = svc.ResolveApprovalPlan(ctx, tnB.ID, "change", ApprovalEvalContext{TenantID: tnB.ID, EntityType: "change"}, nil)
+	require.Error(t, err)
+	assert.True(t, errors.Is(err, dto.ErrNoActiveApprovalChain))
+
+	// 链停用 → 视为无激活链哨兵
+	_, err = client.ApprovalChain.UpdateOneID(chain.ID).SetStatus("inactive").Save(ctx)
+	require.NoError(t, err)
+	_, err = svc.ResolveApprovalPlan(ctx, tnA.ID, "change", evalCtx, nil)
+	require.Error(t, err)
+	assert.True(t, errors.Is(err, dto.ErrNoActiveApprovalChain))
+
+	// 数据库上下文取消 → 非哨兵错误，调用方必须失败关闭
+	canceled, cancel := context.WithCancel(ctx)
+	cancel()
+	_, err = svc.ResolveApprovalPlan(canceled, tnA.ID, "change", evalCtx, nil)
+	require.Error(t, err)
+	assert.False(t, errors.Is(err, dto.ErrNoActiveApprovalChain))
 }

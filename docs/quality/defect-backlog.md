@@ -3406,3 +3406,23 @@ fix(incident): keep business recovery confirmation retryable)
 - **修复**：手工交付分支改为调用 `finalizeDeliveryFollowups`；失败时 `enqueueDeliveryFinalize` 入队幂等键 `sr-delivery-finalize:<requestID>` 的持久化补偿命令，由 Command Bus worker 按既有退避/dead_letter/运营重放机制收敛，交付业务结论不回滚。
 - **回归用例**：`TestManualDeliveryFinalizeEnqueuesCompensationAndRecovers`（红前置：0 条补偿命令 FAIL；绿后置：入队 1 条 pending、真实 worker 恢复后 `StatusSucceeded` 且 bridge 实际调用 2 次）+ 正控制 `TestManualDeliveryFinalizeSuccessNoCompensation`（收口成功零补偿噪声）。
 - **未完成边界**：补偿命令恢复依赖运行中的 Command Bus worker（bootstrap 已注册）；本轮未执行真实浏览器/最新主干镜像 VPN+VM 黄金路径复验。
+
+## QA-0498 — ResolveApprovalPlan 无激活链与基础设施异常不可区分，调用方重复两段式查询（P1 解析错误契约 / Kernel K1.1 P1-A · 基准 `origin/main@33c8df02f`）
+
+- **状态**：FIXED（PR 待创建；隔离树 `/private/tmp/itsm-k11-p1a`）。
+- **严重程度**：P1（审批策略来源判定歧义 + 重复查询竞态）。`ResolveApprovalPlan` 对「租户未配置/不存在/已停用激活审批链」返回普通 `fmt.Errorf`，与数据库查询失败、策略求值失败、上下文不合法完全无法区分；`change` 与 `service_request` 为避免把数据库抖动误认为「无审批策略」，各自先调 `FindActiveChainByEntityType` 再调 `ResolveApprovalPlan`，造成重复查询及两次查询间链被并发删除/停用的竞态。
+- **六场景审查结论（P1-A 证据）**：
+  - 未配置 / 链不存在 / 已停用：`FindActiveChainByEntityType` 返回 `(nil, nil)`，旧 `ResolveApprovalPlan` 返回普通 error（与本应失败关闭的异常同形）；
+  - 数据库查询失败：返回原始 Ent error；
+  - 策略求值失败：返回 `EvaluateApprovalChain` 的 error（含 QA-0495 修复的基础设施异常失败关闭）；
+  - 租户或资源上下文不合法：旧实现无入口校验，`tenantID<=0` / `entityType` 空白会直接落库查询。
+- **影响范围**：`dto/approval_chain_eval_dto.go`（公共哨兵）、`internal/services/approval_chain_evaluation.go`（`ResolveApprovalPlan`）、`handlers/service_request/approval_policy.go`（第二级租户默认链）、`handlers/change/service.go::resolveChangeChainPlan`；`handlers/change/change_approval_chain_test.go` 中 `noChainResolverStub` 随新契约更新。
+- **修复**（零 schema / 迁移 / 路由 / 权限码 / HTTP API 契约 / 前端变更；不新增跨层依赖）：
+  - `dto.ErrNoActiveApprovalChain` 作为「合法空策略」公共哨兵，语义明确区别于基础设施异常；
+  - `ResolveApprovalPlan` 入口校验 `tenantID>0` 且 `entityType` 非空，无激活链时返回 `fmt.Errorf("%w: ...", dto.ErrNoActiveApprovalChain)`；
+  - `service_request/approval_policy.go` 与 `change/service.go` 均改为单次调用 `ResolveApprovalPlan` + `errors.Is(err, dto.ErrNoActiveApprovalChain)`：无链进入系统默认/旧逻辑，其余 error 一律失败关闭；`FindActiveChainByEntityType` 接口方法保留仅为兼容既有 stub 与分层契约。
+- **回归用例**：
+  - 内核：`TestResolveApprovalPlan_NoChainSentinel`（修复前 RED：`Target error should be in err chain`）、`TestResolveApprovalPlan_DBErrorIsNotNoChain`、`TestResolveApprovalPlan_InvalidContextFailsClosed`；反向验证恢复旧实现后精确 RED、`cp` + `cmp` 逐字还原后 GREEN。
+  - 真实 PostgreSQL 17：`TestPostgresResolveApprovalPlanErrorContract`（激活链命中、跨租户无链哨兵、停用链哨兵、取消 ctx 非哨兵），已加入 `pg-integration-guard.yml` 批处理 `-run` 选择器纳入零 SKIP 哨兵；既有 `TestPostgres_CatalogApprovalChainBinding` 与 `TestPostgresChange_ChainResolutionErrorFailsClosed` 均 PASS。
+  - 包级回归：`go build ./...`、`go test ./handlers/change/ ./handlers/service_request/ ./internal/services/ ./internal/layering/ -count=1` 全绿；`noChainResolverStub` 改为返回公共哨兵后 `TestChange_SubmitChange_NoChainStillFallsBack` 与 `TestChange_SubmitChange_ChainResolutionErrorFailsClosed` 均通过。
+- **未闭合**：BPMN `ApprovalChainResolverAdapter.ResolveApprovalPlanRaw` 仍将无激活链作为 error 阻塞流程，是否改为无审批策略需产品确认；`FindActiveChainByEntityType` 接口方法尚未从两域契约中移除（受分层白名单约束，留待后续收敛）。

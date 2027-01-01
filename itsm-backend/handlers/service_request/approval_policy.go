@@ -2,6 +2,7 @@ package service_request
 
 import (
 	"context"
+	"errors"
 
 	"itsm-backend/dto"
 )
@@ -78,28 +79,24 @@ func (s *Service) resolveApprovalPolicy(ctx context.Context, tenantID, requester
 	}
 
 	// 第二级：租户针对 service_request 的激活审批链。
-	// 区分「租户无激活链」与「解析基础设施异常」：前者可继续回退系统默认，
-	// 后者必须失败关闭（数据库抖动不得静默绕过已配置审批）。
-	chain, err := s.approvalChain.FindActiveChainByEntityType(ctx, tenantID, "service_request")
-	if err != nil {
-		return nil, errApprovalChainUnavailable
-	}
-	if chain == nil {
-		// 租户无激活链：进入第三级系统默认策略。
-		return &approvalPolicy{Source: ApprovalPolicySourceSystemDefault}, nil
-	}
-
+	// 单次调用即通过 dto.ErrNoActiveApprovalChain 哨兵区分「租户无激活链」
+	// （合法空策略 → 系统默认）与「数据库/求值异常」（失败关闭），
+	// 消除此前两段式查询间的并发竞态与重复查询。
 	plan, err := s.approvalChain.ResolveApprovalPlan(ctx, tenantID, "service_request", evalCtx, nil)
 
 	// 影子双轨：新路径（BPMN Service Task）影子执行并对比，差异写日志。
 	s.approvalChain.ShadowCompare(ctx, tenantID, "service_request", evalCtx, nil, plan, err)
 
+	if errors.Is(err, dto.ErrNoActiveApprovalChain) {
+		// 租户无激活链：进入第三级系统默认策略。
+		return &approvalPolicy{Source: ApprovalPolicySourceSystemDefault}, nil
+	}
 	if err != nil {
-		// 求值异常（含两次查询间链被并发删除）：失败关闭，不降级默认链。
+		// 求值/数据库异常：失败关闭，不降级默认链。
 		return nil, errApprovalChainUnavailable
 	}
 	if plan.Blocked {
 		return nil, errApprovalChainBlocked
 	}
-	return &approvalPolicy{Source: ApprovalPolicySourceTenantDefault, ChainID: chain.ID, Plan: plan}, nil
+	return &approvalPolicy{Source: ApprovalPolicySourceTenantDefault, ChainID: plan.ChainID, Plan: plan}, nil
 }
