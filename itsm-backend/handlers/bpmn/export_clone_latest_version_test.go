@@ -179,3 +179,51 @@ func TestDesignerVersionConfiguration(t *testing.T) {
 	require.Equal(t, []any{float64(local.ID)}, saved["approvers"])
 	require.Equal(t, false, saved["requireApproval"])
 }
+
+func TestInstanceBoundDefinition(t *testing.T) {
+	f := newExportCloneFixture(t)
+	ctx := context.Background()
+	defs := f.client.ProcessDefinition.Query().Order(ent.Asc(processdefinition.FieldVersion)).AllX(ctx)
+	require.Len(t, defs, 2)
+	const path = "/api/v1/bpmn/process-instances"
+	for i, d := range defs {
+		id := fmt.Sprintf("bound-%d", i)
+		f.client.ProcessInstance.Create().
+			SetProcessInstanceID(id).SetProcessDefinitionKey(f.key).SetProcessDefinitionID(d.ID).
+			SetTenantID(1).SetStartTime(time.Now()).SetStatus("running").SetVersion(18).SaveX(ctx)
+		data := decodeExportData(t, doAuthedRequest(t, f.router, http.MethodGet, path+"/"+id, nil, 1, 7))
+		assert.Equal(t, d.Name, data["processDefinitionName"])
+		assert.Equal(t, d.Version, data["processDefinitionVersion"])
+		assert.EqualValues(t, 18, data["version"])
+		bound := decodeExportData(t, doAuthedRequest(t, f.router, http.MethodGet, "/api/v1/bpmn/process-definitions/"+f.key+"?version="+d.Version, nil, 1, 7))
+		assert.Equal(t, string(d.BpmnXML), bound["bpmnXml"])
+	}
+	page := decodeExportData(t, doAuthedRequest(t, f.router, http.MethodGet, path, nil, 1, 7))
+	rows := page["items"].([]interface{})
+	require.Len(t, rows, 2)
+	for _, row := range rows {
+		data := row.(map[string]interface{})
+		assert.Equal(t, map[string]string{"bound-0": "1.0.0", "bound-1": "1.1.0"}[data["instanceId"].(string)], data["processDefinitionVersion"])
+	}
+}
+
+func TestInstanceUnresolvableDefinition(t *testing.T) {
+	f := newExportCloneFixture(t)
+	ctx := context.Background()
+	original := f.client.ProcessDefinition.Query().Where(processdefinition.IsLatest(false)).OnlyX(ctx)
+	foreign := f.client.ProcessDefinition.Create().SetKey(f.key).SetName("其他租户").SetVersion("2.0.0").
+		SetTenantID(2).SetDeploymentID(original.DeploymentID).SetBpmnXML(original.BpmnXML).SetDeployedAt(time.Now()).SaveX(ctx)
+	for _, tc := range []struct {
+		id, key string
+		defID   int
+	}{
+		{"foreign", f.key, foreign.ID},
+		{"mismatch", "other-flow", original.ID},
+	} {
+		f.client.ProcessInstance.Create().SetProcessInstanceID(tc.id).SetProcessDefinitionKey(tc.key).
+			SetProcessDefinitionID(tc.defID).SetTenantID(1).SetStartTime(time.Now()).SetStatus("running").SaveX(ctx)
+		data := decodeExportData(t, doAuthedRequest(t, f.router, http.MethodGet, "/api/v1/bpmn/process-instances/"+tc.id, nil, 1, 7))
+		assert.NotContains(t, data, "processDefinitionName")
+		assert.NotContains(t, data, "processDefinitionVersion")
+	}
+}

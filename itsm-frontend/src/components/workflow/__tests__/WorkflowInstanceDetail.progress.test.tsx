@@ -10,7 +10,7 @@
  */
 
 import React from 'react';
-import { fireEvent, render, screen, waitFor } from '@testing-library/react';
+import { act, fireEvent, render, screen, waitFor } from '@testing-library/react';
 
 import WorkflowInstanceDetail from '@/components/workflow/WorkflowInstanceDetail';
 import { WorkflowApi } from '@/lib/api/workflow-api';
@@ -52,6 +52,7 @@ const mockGetProcessTimeline = BPMNDashboardApi.getProcessTimeline as jest.Mocke
 const baseInstance = {
   id: 'inst-1',
   processDefinitionKey: 'incident_emergency_flow',
+  processDefinitionVersion: '1.0.0',
   businessKey: 'incident:2',
   status: 'running',
   startTime: '2026-11-15T00:00:00Z',
@@ -63,7 +64,7 @@ describe('WorkflowInstanceDetail 工作流可用性增强', () => {
     mockGetInstance.mockResolvedValue({} as never);
     mockGetNodeInstances.mockResolvedValue([] as never);
     mockGetProcessTimeline.mockResolvedValue([] as never);
-    mockGetWorkflow.mockResolvedValue({ bpmnXml: '<definitions />' } as never);
+    mockGetWorkflow.mockResolvedValue({ version: '1.0.0', bpmnXml: '<definitions />' } as never);
   });
 
   it('基本信息展示当前节点（字段从实例透传，不再靠任务表反推）', async () => {
@@ -173,7 +174,7 @@ describe('WorkflowInstanceDetail 工作流可用性增强', () => {
     fireEvent.click(screen.getByText('流程进度'));
 
     await waitFor(() =>
-      expect(mockGetWorkflow).toHaveBeenCalledWith('incident_emergency_flow')
+      expect(mockGetWorkflow).toHaveBeenCalledWith('incident_emergency_flow', '1.0.0')
     );
     const preview = await screen.findByTestId('bpmn-preview');
     expect(preview).toHaveAttribute('data-active', 'Activity_AutoAssign');
@@ -190,7 +191,7 @@ describe('WorkflowInstanceDetail 工作流可用性增强', () => {
   });
 
   it('定义无 XML 时明确说明没有可渲染图形', async () => {
-    mockGetWorkflow.mockResolvedValueOnce({ bpmnXml: '' } as never);
+    mockGetWorkflow.mockResolvedValueOnce({ version: '1.0.0', bpmnXml: '' } as never);
 
     render(<WorkflowInstanceDetail instanceId="inst-8" initialInstance={baseInstance} />);
     fireEvent.click(screen.getByText('流程进度'));
@@ -232,10 +233,10 @@ describe('WorkflowInstanceDetail 工作流可用性增强', () => {
     );
 
     fireEvent.click(screen.getByText('流程进度'));
-    await waitFor(() => expect(mockGetWorkflow).toHaveBeenCalledWith('flow_a'));
+    await waitFor(() => expect(mockGetWorkflow).toHaveBeenCalledWith('flow_a', '1.0.0'));
     expect(await screen.findByTestId('bpmn-preview')).toHaveAttribute('data-active', 'NodeA');
 
-    mockGetWorkflow.mockResolvedValueOnce({ bpmnXml: '<definitions new />' } as never);
+    mockGetWorkflow.mockResolvedValueOnce({ version: '1.0.0', bpmnXml: '<definitions new />' } as never);
     rerender(
       <WorkflowInstanceDetail
         instanceId="inst-b"
@@ -250,8 +251,46 @@ describe('WorkflowInstanceDetail 工作流可用性增强', () => {
 
     fireEvent.click(screen.getByText('基本信息'));
     fireEvent.click(screen.getByText('流程进度'));
-    await waitFor(() => expect(mockGetWorkflow).toHaveBeenCalledWith('flow_b'));
+    await waitFor(() => expect(mockGetWorkflow).toHaveBeenCalledWith('flow_b', '1.0.0'));
     expect(await screen.findByTestId('bpmn-preview')).toHaveAttribute('data-active', 'NodeB');
     expect(mockGetWorkflow).toHaveBeenCalledTimes(2);
+  });
+
+  it('缺失绑定版本时不请求最新版', async () => {
+    render(<WorkflowInstanceDetail instanceId="legacy" initialInstance={{
+      ...(baseInstance as object), processDefinitionVersion: undefined,
+    } as never} />);
+    fireEvent.click(screen.getByText('流程进度'));
+    expect(await screen.findByText(/缺少流程定义版本/)).toBeInTheDocument();
+    expect(mockGetWorkflow).not.toHaveBeenCalled();
+  });
+
+  it('同 Key 切换版本后忽略前一实例迟到的 XML', async () => {
+    let resolveOld!: (value: Awaited<ReturnType<typeof WorkflowApi.getWorkflow>>) => void;
+    mockGetWorkflow
+      .mockImplementationOnce(() => new Promise(resolve => { resolveOld = resolve; }))
+      .mockResolvedValueOnce({ version: '1.1.0', bpmnXml: '<new />' } as never);
+    const { rerender } = render(
+      <WorkflowInstanceDetail instanceId="old" initialInstance={baseInstance} />
+    );
+    fireEvent.click(screen.getByText('流程进度'));
+    await waitFor(() => expect(mockGetWorkflow).toHaveBeenCalledTimes(1));
+    rerender(
+      <WorkflowInstanceDetail instanceId="new" initialInstance={{
+        ...(baseInstance as object), processDefinitionVersion: '1.1.0',
+      } as never} />
+    );
+    const preview = await screen.findByTestId('bpmn-preview');
+    expect(mockGetWorkflow).toHaveBeenLastCalledWith('incident_emergency_flow', '1.1.0');
+    await act(async () => resolveOld({ version: '1.0.0', bpmnXml: '<late-old />' } as never));
+    expect(preview).toHaveAttribute('data-xml-length', String('<new />'.length));
+  });
+
+  it('响应版本不符时拒绝画图', async () => {
+    mockGetWorkflow.mockResolvedValueOnce({ version: '1.1.0', bpmnXml: '<wrong />' } as never);
+    render(<WorkflowInstanceDetail instanceId="old" initialInstance={baseInstance} />);
+    fireEvent.click(screen.getByText('流程进度'));
+    expect(await screen.findByText(/返回的流程定义版本与实例不一致/)).toBeInTheDocument();
+    expect(screen.queryByTestId('bpmn-preview')).toBeNull();
   });
 });

@@ -1,0 +1,10 @@
+kind: Fixed
+body: 流程实例按启动时绑定的版本显示名称和流程图，无法确定版本时提示用户，避免在新版图上误标历史节点。
+time: 2027-01-01T22:49:14.950941+08:00
+custom:
+    Breaking: "false"
+    Domain: workflow
+    ID: cl-20270101-bf3c1d09
+    PR: TBD
+    QA: QA-0505
+    Upgrade: ""
