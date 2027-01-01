@@ -3451,7 +3451,7 @@ fix(incident): keep business recovery confirmation retryable)
   - 本 PR 以 PR #529（QA-0494）为基线，#529 合并后本 PR 可直接合并；两者在 `handlers/service_request/service.go` 有文件重叠（改动位置不同），合并顺序为 #529 → 本 PR。
   - 步骤标签与链层级的语义错配本身（标签是服务请求三级语义 `manager/it/security`，链的角色是 `manager/agent` 等）仍需产品确认口径：当前按链层级位置分配标签，链若使用第 4 种角色仍落到 `security` 标签，属既有设计的延伸风险。
   - 服务请求的 priority 尚无独立更新接口（仅创建时写入）；后续如需调整优先级需另行设计并同步审批链重算语义。
-## QA-0501 — 服务请求申请表单无优先级输入项，条件审批层在真实用户路径上永不触发（P1 前端功能闭环 / Kernel K1.2 P1-A）
+## QA-0507 — 服务请求申请表单无优先级输入项，条件审批层在真实用户路径上永不触发（P1 前端功能闭环 / Kernel K1.2 P1-A）
 
 - **状态**：FIXED（PR #543 已创建，head `9ea68ff10`；真实浏览器 E2E 2/2 PASS，隔离栈 PG 实测 `priority=urgent / total_levels=3 / current_level=1`、审批行三级齐备；基线 `origin/fix/k12-service-request-priority`@`118832959`（PR #538），依赖 #538 先合并）。
 - **严重程度**：P1（产品能力未闭环，非审批绕过）。后端 QA-0499（PR #538）已把 `priority` 接入审批求值上下文，带 `condition_priorities` 的必需审批层按申请自身优先级求值；但前端**申请表单完全没有优先级输入项**，且 API 层 `createServiceRequest` **不透传 `priority`**，导致所有真实用户提交一律落到缺省 `medium`。后果：管理员配置的「紧急件加审」层在生产路径上永不触发——后端能力可用但用户无法触达，K1.1 的审批求值上下文完整性在端到端链路上仍是断的。另有一处词表分叉：前端 `types/service-catalog.ts` 的优先级类型只有 `low|medium|high|urgent`（缺 `critical`），与后端 `oneof=low medium high critical urgent` 不一致；`types/approval-chain.ts` 的条件优先级词表同样只有 4 档（缺 `urgent`），管理员在审批链配置界面无法选择 `urgent`。
