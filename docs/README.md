@@ -8,7 +8,7 @@
 
 | 角色 | 建议阅读 |
 |:---|:---|
-| 试用者 | [开源产品能力说明](./product/open-source-release-capability.md)、[README 快速开始](../README.md#快速开始)、[安装指南](./install.md) |
+| 试用者 | [开源产品能力说明](./product/open-source-release-capability.md)、[README 快速开始](../README.md#快速开始)、[安装指南](./install.md)、[核心操作路径](./delivery/user-core-operations-guide.md) |
 | 部署人员 | [部署优化报告](./deployment-optimization.md)、[运维运行手册](./delivery/production-initialization.md) |
 | 后端开发 | [本地开发命令](./dev-commands-reference.md)、[PostgreSQL 升级运行手册](./delivery/pg-upgrade-runbook.md)、[后端 CI](../.github/workflows/backend-ci.yml) |
 | 前端开发 | [本地开发命令](./dev-commands-reference.md)、[前端 CI](../.github/workflows/frontend-ci.yml) |
@@ -23,6 +23,7 @@
 - [本地开发命令](./dev-commands-reference.md): 本地开发、前后端命令、调试和常见问题。
 - [PostgreSQL 升级运行手册](./delivery/pg-upgrade-runbook.md): 数据库迁移、备份和模型说明。
 - [运维运行手册](./delivery/production-initialization.md): 日志、健康检查、备份、恢复和故障排查。
+- [核心操作路径](./delivery/user-core-operations-guide.md): 面向陌生用户的安装、首次登录、工单/服务目录/SLA 操作与排障速查。
 - [文档状态与事实源](./documentation-governance.md): 当前规范、计划与测试报告的权威层级。
 - [文档命名与维护规范](./documentation-style-guide.md): 目录分层、命名规则和清理标准。
 - [开源产品能力说明](./product/open-source-release-capability.md): 当前业务闭环、成熟度、明确限制和验收路径。

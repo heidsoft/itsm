@@ -1,0 +1,10 @@
+kind: Fixed
+body: 修复首次生产部署的三处阻断缺陷，使陌生用户仅凭公开发行制品即可完成安装。其一，`make prod-init` 未生成 `CONNECTOR_CONFIG_ENCRYPTION_KEY` 与 `AI_SERVICE_TOKEN`，而生产 compose 用强制变量语法要求它们，用户按文档执行 `make prod-init` 后直接部署会在 compose 解析阶段失败；现由 prod-init 自动生成全部可随机化的核心密钥，并新增 `make prod-init-check` 预检。其二，`ITSM_BACKEND_TOKEN` 必须是签名 service JWT，此前只能用本地 Go 工具链签发，与"无需安装 Go"的安装承诺矛盾；现将签发工具打入发行镜像，新增 `make prod-service-token` 直接签发（并绕开 compose 解析的先有鸡后有蛋死锁）。其三，生产 compose 硬编码的 Docker 子网与宿主机既有网络池重叠时报网络创建失败，且外部数据卷未预创建时首次部署无法启动；现将子网改为可配置并预创建数据卷。
+time: 2027-01-01T18:40:00+08:00
+custom:
+    Breaking: "false"
+    Domain: platform
+    ID: cl-20270101-8e9e504b
+    PR: TBD
+    QA: QA-0500
+    Upgrade: ""
