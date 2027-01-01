@@ -9,4 +9,6 @@ type SLADeadlineResult struct {
 	ResponseDeadline   *time.Time
 	ResolutionDeadline *time.Time
 	BusinessHoursOnly  bool
+	// 仅有效继承策略置位，兜底时限不构成绑定。
+	InheritedPolicyApplied bool `json:"-"`
 }

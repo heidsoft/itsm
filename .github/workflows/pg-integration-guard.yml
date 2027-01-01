@@ -54,6 +54,7 @@ on:
       - 'itsm-backend/repository/ticket/**'
       - 'itsm-backend/handlers/incident/**'
       - 'itsm-backend/handlers/learning/**'
+      - 'itsm-backend/router/service_request_sla_route_test.go'
       - 'itsm-backend/handlers/service_request/**'
       - 'itsm-backend/handlers/service_catalog/**'
       - 'itsm-backend/handlers/skill/**'
@@ -72,6 +73,7 @@ on:
       - 'itsm-backend/repository/ticket/**'
       - 'itsm-backend/handlers/incident/**'
       - 'itsm-backend/handlers/learning/**'
+      - 'itsm-backend/router/service_request_sla_route_test.go'
       - 'itsm-backend/handlers/service_request/**'
       - 'itsm-backend/handlers/service_catalog/**'
       - 'itsm-backend/handlers/skill/**'
@@ -174,6 +176,7 @@ jobs:
             itsm_init_test_on_call_ack \
             itsm_init_test_config_inherit \
             itsm_init_test_tenant_lifecycle \
+            itsm_init_test_v202_sr_sla \
             itsm_init_test_v19_catalog_approval; do
             docker exec pg-integration-guard-pg psql -U postgres -d postgres \
               -c "CREATE DATABASE ${db};" >/dev/null
@@ -263,6 +266,21 @@ jobs:
           catalog_skips=$(grep -c '^--- SKIP:' "$catalog_result" || true)
           if [ "$catalog_skips" -ne 0 ] || ! grep -q '^--- PASS: TestPostgres_CatalogApprovalChainBinding ' "$catalog_result"; then
             echo "::error::目录级审批策略 PostgreSQL 守卫未执行或跳过（SKIP=${catalog_skips}）"
+            exit 1
+          fi
+
+      - name: Verify service request SLA inheritance via HTTP on PostgreSQL
+        working-directory: itsm-backend
+        env:
+          ITSM_V202_PG: "1"
+          PGPASSWORD: postgres
+        run: |
+          set -euo pipefail
+          result=$(mktemp)
+          go test ./router -count=1 -timeout 10m -v -run '^TestServiceRequestSLARouteContract$' | tee "$result"
+          skips=$(grep -c -- '--- SKIP:' "$result" || true)
+          if [ "$skips" -ne 0 ] || ! grep -Fq 'SLA route database=postgres' "$result" || ! grep -Fq -- '--- PASS: TestServiceRequestSLARouteContract/继承策略无定义时持久化时限且不影响其他租户 ' "$result"; then
+            echo "::error::SLA PostgreSQL route missing or skipped (SKIP=$skips)"
             exit 1
           fi
 
