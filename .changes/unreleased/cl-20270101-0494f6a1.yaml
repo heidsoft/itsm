@@ -1,0 +1,10 @@
+kind: Fixed
+body: 服务请求审批计划在后端重启时被启动自愈器覆盖：PendingApprovalRepairer 对全部 pending 审批行按当前角色重算 approver_ids，忽略提交时已冻结的目录专属审批链、默认三级计划与会签进度，导致审批配置变化或重启后已提交申请被静默改派（P1-B / QA-0488）。新增冻结计划标记判定（quorum_type、quorum_threshold、step_label、approved_ids、required、approval_unstaffed），仅对缺少这些标记的旧版退化数据执行自愈；冻结计划与历史一律不动。
+time: 2027-01-01T05:55:00+08:00
+custom:
+    Breaking: "false"
+    Domain: service_catalog
+    ID: cl-20270101-0494f6a1
+    PR: "#526"
+    QA: QA-0494
+    Upgrade: ""
