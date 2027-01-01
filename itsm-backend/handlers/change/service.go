@@ -794,9 +794,14 @@ func (s *Service) resolveChangeChainPlan(ctx context.Context, tenantID, changeID
 			"审批链存在阻塞层级（必需层缺少审批人），请先配置审批人", "")
 	}
 	out := make([]ApprovalLevelPlan, 0, len(plan.Levels))
-	for _, lv := range plan.Levels {
+	// 公共契约（dto.ApprovalChainEvaluation.ActionableLevels）：只有 Status=pending
+	// 的层需要生成审批动作。satisfied 层（条件跳过 / 非必需层无审批人 /
+	// 显式 fallback=auto_approve）不得投影为待审批层级；与 service_request 共用
+	// 同一判据，不得再用「ApproverIDs 是否为空」自行推断。
+	for _, lv := range plan.ActionableLevels() {
 		if len(lv.ApproverIDs) == 0 {
-			// 非必需层且无审批人：引擎已视其 satisfied，提交阶段无审批人可插，跳过。
+			// pending 层理论上必有审批人（引擎仅在有候选人时产出 pending）；
+			// 防御异常求值结果，不生成无人可审的层级。
 			continue
 		}
 		at := lv.ApprovalType
