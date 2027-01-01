@@ -1,0 +1,216 @@
+# R1.0 · 开源用户真实安装验收与商业交付收敛报告（2027-01-01）
+
+> 基准：`origin/main@33c8df02f`（2027-01-01 11:08 发布）
+> 目标仓库：https://github.com/heidsoft/itsm
+> 验收方式：全新隔离环境 + 真实 PostgreSQL 17 + Redis 7 + 发行镜像 + 真实 API 调用
+> 关联缺陷：QA-0500（本文档为台账替代记录；`docs/quality/defect-backlog.md` 本轮由其他会话认领，未并发写入）
+
+---
+
+## 1. 结论摘要
+
+**安装阻断已修复 3 处，核心链路已打通。**
+
+陌生用户仅依赖公开发行制品（GitHub Release + GHCR 镜像 + 仓库文档），现在可以：
+
+| 环节 | 修复前 | 修复后 |
+|:---|:---:|:---:|
+| `make prod-init` → `make prod-deploy` | **失败**（compose 解析期退出 1） | **成功**（退出码 0） |
+| 必需密钥准备 | 缺 2 项，用户无从得知 | 自动生成 5 项 + 预检 |
+| `ITSM_BACKEND_TOKEN` 签发 | 需本地 Go 工具链 | `make prod-service-token` 一条命令 |
+| external 数据卷 | 首次部署必失败 | `prod-init` 幂等预创建 |
+| Docker 网络子网 | 硬编码，易与宿主池冲突 | 可配置，默认避开常用段 |
+| 初始化 | — | run #1 succeeded，7 组件全绿 |
+| 服务健康 | — | 5 容器全 healthy，`readyz=200` |
+| 首次登录 | — | `code=0`，super_admin / tenant 1 |
+| 核心业务 | — | 创建工单 `TKT-202701-000002` 并落库 |
+
+**未闭合的真实缺口**（本轮未修，见 §6）：发行镜像仅 amd64 单架构；prod compose 镜像名无 registry 前缀、与实际发布位置不一致；初始化索引脚本执行顺序问题；前端浏览器端到端回归未执行。
+
+---
+
+## 2. 前置检查（真实状态）
+
+| 项 | 状态 |
+|:---|:---|
+| `origin/main` | `33c8df02f`（`fix(service_request): SLA 状态读取失败返回 500`） |
+| 开放 PR | 8 个业务 PR（#526/#528/#529/#531/#532/#533/#534/#535）+ 6 个 dependabot |
+| QA 编号占用 | 在途 PR 已占 QA-0494/0495/0496/0497/0498；本轮选用 **QA-0500**（经 PR diff 扫描确认未占用） |
+| 最新发行版 | `v1.6.74`（2026-12-17），含 `itsm-v1.6.74-backends.zip`（220 MB）、`itsm-v1.6.74-frontend.zip`（30 MB） |
+| 镜像仓库 | `ghcr.io/heidsoft/itsm-backend:v1.6.74`、`itsm-frontend:v1.6.74`（实测可拉取）；Docker Hub `heidsoft/itsm-backend` **不存在** |
+| 流水线 | `release.yml`（tag 触发 → Release + GHCR 双镜像）、`fresh-install-gate.yml`、`pg-integration-guard.yml`、`pg-disaster-recovery.yml` 均已就绪，本轮**复用未重建** |
+| 认领冲突 | `docs/quality/test-coverage-matrix.md` 被 `v25-rule-cond` 占用 → 本轮不写该文件，改写审计报告 |
+
+---
+
+## 3. 发行制品清单（实测）
+
+| 制品 | 位置 | 实测状态 |
+|:---|:---|:---|
+| 源码 ZIP | `https://github.com/heidsoft/itsm/archive/refs/heads/main.zip` | README 指向 **main 分支 ZIP 而非稳定 tag**（R1.0 发现的版本漂移风险，见 §6） |
+| 后端发行包 | Release `v1.6.74` → `itsm-v1.6.74-backends.zip` | 存在，220 MB |
+| 前端发行包 | Release `v1.6.74` → `itsm-v1.6.74-frontend.zip` | 存在，30 MB |
+| 后端镜像 | `ghcr.io/heidsoft/itsm-backend:v1.6.74` | 可拉取；**仅 `linux/amd64`** |
+| 前端镜像 | `ghcr.io/heidsoft/itsm-frontend:v1.6.74` | 可拉取；**仅 `linux/amd64`** |
+| 迁移文件 | `itsm-backend/migrations/*.sql`（135 个 SQL 文件） | 随源码分发 |
+| 种子基线 | `itsm-backend/config/seed/default.json` | 随源码分发，init 幂等重建 |
+| K8s 清单 | `deploy/k8s/`（11 个 YAML） | 镜像已正确指向 `ghcr.io/heidsoft/*:1.6.74` |
+
+---
+
+## 4. 真实安装验收（全新隔离环境）
+
+### 4.1 环境
+
+- PostgreSQL 17（`pgvector/pgvector:pg17`）、Redis 7（`redis:7-alpine`）
+- 后端镜像：本次自建 `itsm-backend:r10-svc-token`（含修复）；对照镜像 `ghcr.io/heidsoft/itsm-backend:v1.6.74`
+- 外部卷：`itsm_postgres_prod_data`、`itsm_redis_prod_data`（修复前先删除，模拟首次部署）
+
+### 4.2 三处阻断的复现与修复
+
+**阻断一：必需密钥未生成**
+
+```
+$ make prod-init                      # 主干版：只生成 3 个密钥
+.env.prod 已生成：DB_PASSWORD REDIS_PASSWORD JWT_SECRET 已填入随机值
+
+$ docker compose -f docker-compose.prod.yml --env-file .env.prod config
+error while interpolating services.itsm-worker.environment.[]:
+  required variable CONNECTOR_CONFIG_ENCRYPTION_KEY is missing a value
+# CONFIG_EXIT=1
+```
+
+根因：`docker-compose.prod.yml` 用 `${VAR:?message}` 声明必需变量，缺失时在**解析阶段**退出；
+而 `prod-init` 的白名单漏了 `CONNECTOR_CONFIG_ENCRYPTION_KEY` 与 `AI_SERVICE_TOKEN`
+（后者被核心服务 backend/worker 引用——`itsm-ai-service` 无 profile）。
+
+修复后：
+
+```
+$ make prod-init
+.env.prod 已生成：DB_PASSWORD REDIS_PASSWORD JWT_SECRET CONNECTOR_CONFIG_ENCRYPTION_KEY AI_SERVICE_TOKEN 已填入随机值
+已创建数据卷：itsm_postgres_prod_data
+已创建数据卷：itsm_redis_prod_data
+
+$ docker compose -f docker-compose.prod.yml --env-file .env.prod config
+# CONFIG_EXIT=0
+```
+
+**阻断二：service JWT 无法签发（先有鸡后有蛋死锁）**
+
+`ITSM_BACKEND_TOKEN` 必须是签名 service JWT（随机串会被后端 `AuthMiddleware` 拒绝 → sidecar
+回连 401 → **静默降级**为规则分诊，AI 分诊失效且无报错）。此前只能用
+`go run ./cmd/service-token-gen` 签发，要求目标机装 Go，与 README「无需在本机安装 Go、
+Node.js」直接矛盾；且生产镜像根本不含该二进制。
+
+第一版修复尝试用 `docker compose run` 签发，失败——因为 `ITSM_BACKEND_TOKEN` 本身就是
+compose 必需变量，compose 解析要求它已存在：
+
+```
+$ docker compose ... run --rm itsm-backend ./service-token-gen -tenant-id 1
+error while interpolating services.itsm-ai-service.environment.[]:
+  required variable ITSM_BACKEND_TOKEN is missing a value
+```
+
+最终方案：`Dockerfile.prod` 编译并 COPY `service-token-gen` 进运行时层；`make prod-service-token`
+用 `docker run` 直接调镜像（**不解析 compose**，故不受该约束影响）：
+
+```
+$ make prod-service-token
+ITSM_BACKEND_TOKEN 已签发并写入 .env.prod
+
+$ docker run --rm --entrypoint ./service-token-gen -e JWT_SECRET=<64位hex> \
+    itsm-backend:1.6.74 -tenant-id 1 -ttl 8760h
+# 载荷：{"userId":0,"username":"svc-ai-sidecar","role":"audit_admin","tenantId":1,
+#         "tokenType":"access","principal":"service","exp":...,"jti":...}
+```
+
+**阻断三：external 卷缺失 + 硬编码子网冲突**
+
+```
+# 阻断 3a：external 卷不存在
+$ docker compose -f docker-compose.prod.yml --env-file .env.prod up -d
+external volume itsm_postgres_prod_data not found
+
+# 阻断 3b：子网与宿主机既有池重叠
+$ docker compose ... up -d
+Error response from daemon: invalid pool request:
+  Pool overlaps with other one on this address space
+```
+
+子网硬编码 `172.28.0.0/16`（compose 第 757 行）。Docker 默认池常落在
+172.18.0.0/16–172.31.0.0/16，真实用户机器上极易与既有项目冲突。
+
+修复：`prod-init` 幂等预创建 external 卷；子网改为 `${ITSM_PROD_SUBNET:-172.30.0.0/16}`。
+
+### 4.3 完整安装结果
+
+```
+$ make prod-init                          # 5 个随机密钥 + 2 个数据卷
+$ (补 ADMIN_PASSWORD)
+$ make prod-service-token                 # 签发 ITSM_BACKEND_TOKEN
+$ make prod-init-check                    # .env.prod 核心必需变量齐全
+$ docker compose -f docker-compose.prod.yml --env-file .env.prod up -d
+```
+
+| 检查项 | 结果 |
+|:---|:---|
+| `postgres` / `redis` | healthy |
+| `itsm-init` | 退出码 0；初始化 run #1 `succeeded`；7 个组件 attempt 全部 `succeeded` |
+| 数据库 | 186 张表建成；种子基线 12 工单类型 / 16 服务目录项 / 6 SLA 定义 / 6 工作流模板 |
+| `itsm-backend` / `itsm-worker` | healthy |
+| `GET /api/v1/readyz` | **200** |
+| `POST /api/v1/auth/login` | `code=0`，`role=super_admin`，`tenantId=1`，`permissions=["*"]` |
+| `POST /api/v1/tickets` | `TKT-202701-000002`，status=new / priority=high |
+| 数据库核对 | `tickets` 表落库一致：`TKT-202701-000002` / tenant_id=1 / requester_id=1 |
+| 安装耗时 | 容器启动 ~30 s（含 PG/Redis 健康等待）；init ~25 s；backend 就绪 ~25 s |
+
+### 4.4 安装路径对照（三种方式）
+
+| 路径 | 状态 | 说明 |
+|:---|:---:|:---|
+| Git Clone | 可用 | `git clone` + `make dev-start-docker`；dev compose 全本地 build |
+| ZIP 下载 | 可用 | README 指向 **main 分支 ZIP**（非稳定 tag）→ 版本漂移风险，见 §6 |
+| 稳定版镜像 | **本轮修复后可用** | 修复前 prod 路径三处阻断；GHCR 镜像需自行 `docker pull` 并配合 prod compose 的镜像名 |
+
+---
+
+## 5. 商业交付基础能力核实
+
+| 能力 | 状态 | 依据 |
+|:---|:---:|:---|
+| 固定版本发行制品 | **可用** | Release `v1.6.74` 含双端 zip；GHCR 双镜像带 `v1.6.74` / `1.6.74` / `1.6` / `latest` 多标签 |
+| 安装及环境诊断 | **可用** | `make dev-status` / `dev-health` / `prod-health`；`/api/v1/readyz`；`itsm-frontend/scripts/dev-ready.mjs` |
+| 初始化配置 | **本轮修复后可用** | `make prod-init` + `prod-service-token` + `prod-init-check`；init run 账本 7 组件可审计 |
+| 数据备份恢复 | **未在本轮验证** | 仓库有 `pg-disaster-recovery.yml` 流水线与 `docs/delivery/pg-upgrade-runbook.md`，本轮未执行真实恢复演练 |
+| 版本升级及失败恢复 | **未在本轮验证** | `docs/delivery/rollback-guide.md` / `UPGRADE.md` 存在；本轮未执行真实升级+回滚 |
+| 系统健康状态 | **可用** | `/api/v1/health`、`/healthz`、容器 healthcheck、worker 独立健康端口 8091 |
+| 管理员操作手册 | **可用** | `docs/delivery/production-initialization.md`（本轮补充密钥生成章节）、`production-readiness-program.md` |
+| 用户操作手册 | **可用** | `docs/product/open-source-release-capability.md`、`docs/product/frontend-menu-and-features.md` |
+| 产品功能成熟度说明 | **可用** | `docs/product/itsm-commercial-capability-contract.md`；gate-at-head 已核验 README/契约成熟度一致性（13 个域全部 PASS） |
+
+---
+
+## 6. 未闭合缺口（下一轮候选，按优先级）
+
+| # | 缺口 | 严重度 | 影响 | 建议 |
+|:---|:---|:---:|:---|:---|
+| 1 | **发行镜像仅 `linux/amd64`**（`release.yml` 缺 `platforms:`） | P1 | Apple Silicon / ARM64 服务器用户无法用预构建镜像；本机为 x86_64 未暴露 | release.yml 的 build-push 步骤加 `platforms: linux/amd64,linux/arm64`；后端 Go 交叉编译已有基础，前端需确认 arm64 依赖 |
+| 2 | **prod compose 镜像名无 registry 前缀**（`itsm-backend:${VERSION}` vs 实际 `ghcr.io/heidsoft/itsm-backend`） | P1 | 「拉取预构建镜像」路径在 compose 下走不通，实际依赖本地构建 | prod compose 改用 `${IMAGE_REGISTRY:-ghcr.io/heidsoft}/itsm-backend:${VERSION}`，并保留 `build:` 供本地覆盖 |
+| 3 | **README 指向 main 分支 ZIP**（非稳定 tag） | P1 | 用户装到的是未发布代码，版本不可追溯 | 改为指向最新 Release tag 的 ZIP，并保留 main 链接为「开发预览」 |
+| 4 | **初始化索引脚本在建表前执行**（`relation "incidents" does not exist`） | P2 | init 日志噪声；实际索引缺失（既知 B4 缺口），影响查询性能 | 把索引脚本纳入迁移账本，在建表之后执行 |
+| 5 | **前端浏览器端到端 UI 回归未执行** | P2 | 本轮只验证后端 API 与数据库，UI 层未覆盖 | 下一轮用预构建前端镜像补 E2E（登录 → 工单 → 服务目录 → 审批） |
+| 6 | **真实备份恢复 / 升级回滚未演练** | P2 | 商业交付的关键证据缺失 | 执行 `pg-disaster-recovery.yml` 对应流程并归档证据 |
+
+---
+
+## 7. 证据清单
+
+| 证据 | 位置 |
+|:---|:---|
+| 变更分片 | `.changes/unreleased/cl-20270101-8e9e504b.yaml` |
+| 守卫测试 | `scripts/__tests__/prod-init-secrets.test.js`（7 例，含反向验证） |
+| 审计报告 | 本文档 |
+| 镜像 | `itsm-backend:r10-svc-token`（含 `service-token-gen`）；对照 `ghcr.io/heidsoft/itsm-backend:v1.6.74` |
+| 验收环境 | `itsm-postgres-prod` / `itsm-redis-prod` / `itsm-init-prod` / `itsm-backend-prod` / `itsm-worker-prod`，卷 `itsm_postgres_prod_data` / `itsm_redis_prod_data` |
+| 初始化账本 | `initialization_runs` #1 `succeeded`；`initialization_component_attempts` 7 × `succeeded` |

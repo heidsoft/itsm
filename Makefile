@@ -166,18 +166,83 @@ fresh-install-gate: ## 空卷首装门禁：postgres+redis+itsm-init 全新安�
 # 生产语义化入口（README 引用的稳定目标名）
 # ========================
 
+# 生产必需的随机密钥变量。docker-compose.prod.yml 用 ${VAR:?...} 语法强制要求它们，
+# 缺失时 compose 在**解析阶段**就报错退出（"required variable ... is missing"），
+# 用户拿到的却是刚刚由 prod-init 生成的 .env.prod —— 即交付链路自相矛盾。
+# 这里的清单必须与 docker-compose.prod.yml 的核心路径（不含 profile 可选服务）
+# 必需变量保持同步，由 scripts/__tests__/prod-init-secrets.test.js 守卫。
+PROD_INIT_SECRET_VARS = DB_PASSWORD REDIS_PASSWORD JWT_SECRET CONNECTOR_CONFIG_ENCRYPTION_KEY AI_SERVICE_TOKEN
+
 prod-init: ## 生成 .env.prod（不覆盖已有文件），空密钥字段填充随机值
 	@if [ -f .env.prod ]; then \
 		echo "$(RED).env.prod 已存在，跳过生成以避免覆盖真实凭据$(NC)"; \
 	else \
 		cp .env.prod.example .env.prod; \
-		for k in DB_PASSWORD REDIS_PASSWORD JWT_SECRET; do \
+		for k in $(PROD_INIT_SECRET_VARS); do \
 			val=$$(openssl rand -hex 32); \
 			perl -pi -e "s{^$${k}=.*}{$${k}=$${val}}" .env.prod; \
 		done; \
-		echo "$(GREEN).env.prod 已生成：DB_PASSWORD/REDIS_PASSWORD/JWT_SECRET 已填入随机值$(NC)"; \
-		echo "$(RED)仍必须手动设置：ADMIN_PASSWORD、固定 VERSION、域名与入口 TLS 等全部 [REQUIRED] 项$(NC)"; \
+		echo "$(GREEN).env.prod 已生成：$(PROD_INIT_SECRET_VARS) 已填入随机值$(NC)"; \
+		echo "$(RED)仍必须手动设置：ADMIN_PASSWORD、VERSION、域名与入口 TLS 等全部 [REQUIRED] 项$(NC)"; \
+		echo "$(RED)ITSM_BACKEND_TOKEN 需签发签名 JWT：运行 'make prod-service-token'$(NC)"; \
 	fi
+	@$(MAKE) --no-print-directory prod-volumes
+
+# 预创建生产 compose 声明为 external 的数据卷。
+# docker-compose.prod.yml 把 postgres/redis 数据卷锁定为 external + 固定卷名，
+# 以免拆分项目名后 Postgres 挂到空卷导致"数据消失"。但 external 卷必须**预先存在**，
+# 否则首次部署的 `docker compose up` 直接报
+#   "external volume itsm_postgres_prod_data not found"。
+# 已有卷不动（docker volume create 对已存在卷是幂等的）。
+prod-volumes: ## 预创建生产 compose 所需的 external 数据卷（幂等）
+	@for v in itsm_postgres_prod_data itsm_redis_prod_data; do \
+		if docker volume inspect "$$v" >/dev/null 2>&1; then \
+			echo "$(GREEN)数据卷已存在：$$v$(NC)"; \
+		else \
+			docker volume create "$$v" >/dev/null && echo "$(GREEN)已创建数据卷：$$v$(NC)"; \
+		fi; \
+	done
+
+# 签发 ai-service 回连后端用的 service JWT，写入 .env.prod 的 ITSM_BACKEND_TOKEN。
+# 密钥只从 JWT_SECRET 环境变量读（与后端同一密钥），token 落在 .env.prod 而非日志。
+#
+# 这里用 docker run 直接跑镜像，**不能**用 docker compose run：
+# ITSM_BACKEND_TOKEN 是 docker-compose.prod.yml 的必需变量（:? 语法），compose 在
+# 解析阶段就要求它非空 —— 而它正是本命令要生成的东西。用 compose run 会形成
+# 鸡生蛋死锁，用户永远签不出第一个 token（2027-01-01 R1.0 安装验收实测）。
+# docker run 只读取镜像，不解析 compose 文件，因此不受该约束影响。
+prod-service-token: ## 用发行镜像内的生成器签发 ITSM_BACKEND_TOKEN 并写入 .env.prod
+	@if [ ! -f .env.prod ]; then \
+		echo "$(RED).env.prod 不存在，请先运行 make prod-init$(NC)"; exit 1; \
+	fi; \
+	version=$$(grep -E '^VERSION=' .env.prod | head -1 | cut -d= -f2- | xargs); \
+	if [ -z "$$version" ]; then echo "$(RED).env.prod 缺少 VERSION$(NC)"; exit 1; fi; \
+	if ! grep -qE '^JWT_SECRET=.+' .env.prod; then \
+		echo "$(RED).env.prod 缺少 JWT_SECRET$(NC)"; exit 1; \
+	fi; \
+	token=$$(docker run --rm --entrypoint ./service-token-gen \
+		--env-file .env.prod "itsm-backend:$${version}" \
+		-tenant-id 1 -ttl 8760h 2>/dev/null | tail -1); \
+	if [ -z "$$token" ]; then \
+		echo "$(RED)签发失败：请确认镜像已构建并包含 service-token-gen（make build-images）$(NC)"; \
+		echo "$(RED)当前会尝试：docker run --rm itsm-backend:$${version} ./service-token-gen$(NC)"; \
+		exit 1; \
+	fi; \
+	perl -pi -e "s{^ITSM_BACKEND_TOKEN=.*}{ITSM_BACKEND_TOKEN=$$token}" .env.prod; \
+	echo "$(GREEN)ITSM_BACKEND_TOKEN 已签发并写入 .env.prod$(NC)"
+
+prod-init-check: ## 校验 .env.prod 是否满足生产 compose 的全部核心必需变量（不修改文件）
+	@missing=""; \
+	for k in $(PROD_INIT_SECRET_VARS) ADMIN_PASSWORD VERSION ITSM_BACKEND_TOKEN; do \
+		val=$$(grep -E "^$${k}=" .env.prod 2>/dev/null | head -1 | cut -d= -f2- | sed 's/[[:space:]]*#.*$$//' | xargs); \
+		if [ -z "$$val" ]; then missing="$$missing $$k"; fi; \
+	done; \
+	if [ -n "$$missing" ]; then \
+		echo "$(RED).env.prod 缺少必需值：$$missing$(NC)"; \
+		echo "$(RED)请手动补齐后重试（ADMIN_PASSWORD 等需自行设定的项不会被自动生成）$(NC)"; \
+		exit 1; \
+	fi; \
+	echo "$(GREEN).env.prod 核心必需变量齐全$(NC)"
 
 prod-deploy: deploy ## 部署到生产环境（deploy 别名）
 prod-health: health ## 生产健康检查（health 别名）

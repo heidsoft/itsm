@@ -160,6 +160,10 @@ covers/
 # by src/agent/commands/auth.ts; while swallowed by *secret* above, the agent
 # layer compiled locally but could never build from a fresh clone.
 !itsm-cli/src/lib/secrets.ts
+# Exception: prod-init 密钥守卫测试 (scripts/__tests__/prod-init-secrets.test.js)
+# —— 校验生产必需密钥生成链路的门禁脚本，文件名含 "secret" 会被上面的
+# *secret* 通配规则吞掉，导致守卫永不进版本库（"守卫存在 ≠ 守卫生效"）。
+!scripts/__tests__/prod-init-secrets.test.js
 !itsm-backend/ent/passwordresettoken/
 !itsm-backend/ent/passwordresettoken/**
 !itsm-backend/ent/passwordresettoken*.go
