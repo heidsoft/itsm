@@ -38,6 +38,11 @@ type approvalPolicy struct {
 // resolveApprovalPolicy 按「目录绑定 > 租户激活链 > 系统默认策略」的优先级解析
 // 服务请求的审批策略。
 //
+// priority 是审批求值上下文的可信业务数据：审批链步骤的 ConditionPriorities
+// 是跨聚合通用语义，服务请求不传 priority 时，带优先级条件的必需层会被
+// 按「不匹配」跳过（等于绕过该层审批）。因此这里必须把请求自身的优先级
+// 原样送进求值上下文，不得留空、不得用固定默认值顶替。
+//
 // 严格失败关闭：只有「上一级确实未配置」才允许进入下一级。以下情况一律拒绝，
 // 不得静默降级：
 //   - 目录显式绑定了链，但链不存在 / 已停用 / 属于他租户 / 实体类型不符；
@@ -46,11 +51,12 @@ type approvalPolicy struct {
 //
 // 静默降级等于绕过管理员配置：管理员在目录上绑定了「财务链」，运行时却回退到
 // 默认三级，看起来审批还在走，实际绕开了配置的层级与指定审批人。
-func (s *Service) resolveApprovalPolicy(ctx context.Context, tenantID, requesterID int, catalogApprovalChainID int) (*approvalPolicy, error) {
+func (s *Service) resolveApprovalPolicy(ctx context.Context, tenantID, requesterID int, catalogApprovalChainID int, priority string) (*approvalPolicy, error) {
 	evalCtx := dto.ApprovalEvalContext{
 		TenantID:    tenantID,
 		EntityType:  "service_request",
 		RequesterID: requesterID,
+		Priority:    priority,
 	}
 
 	// 第一级：目录专属审批链绑定。

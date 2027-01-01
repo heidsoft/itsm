@@ -22,23 +22,26 @@ type ServiceRequest struct {
 	FormData           map[string]interface{}
 	CostCenter         string
 	DataClassification string
-	NeedsPublicIP      bool
-	NeedsPublicIPSet   bool
-	SourceIPWhitelist  []string
-	ExpireAt           *time.Time
-	ComplianceAck      bool
-	ComplianceAckSet   bool
-	CurrentLevel       int
-	TotalLevels        int
-	Version            int
-	ProcessorID        *int
-	ApprovedAt         *time.Time
-	StartedAt          *time.Time
-	CompletedAt        *time.Time
-	CompletionNote     string
-	LastError          string
-	CreatedAt          time.Time
-	UpdatedAt          time.Time
+	// Priority 审批求值上下文用的可信优先级。取值口径与工单 domain 一致：
+	// low | medium | high | critical | urgent；缺省为 medium。
+	Priority          string
+	NeedsPublicIP     bool
+	NeedsPublicIPSet  bool
+	SourceIPWhitelist []string
+	ExpireAt          *time.Time
+	ComplianceAck     bool
+	ComplianceAckSet  bool
+	CurrentLevel      int
+	TotalLevels       int
+	Version           int
+	ProcessorID       *int
+	ApprovedAt        *time.Time
+	StartedAt         *time.Time
+	CompletedAt       *time.Time
+	CompletionNote    string
+	LastError         string
+	CreatedAt         time.Time
+	UpdatedAt         time.Time
 }
 
 // ServiceRequestApproval represents an approval step for a request
