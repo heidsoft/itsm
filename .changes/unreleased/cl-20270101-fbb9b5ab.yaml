@@ -1,0 +1,10 @@
+kind: Fixed
+body: 服务请求申请表单补齐优先级选择并透传到后端审批求值上下文：此前表单无优先级输入项、API 层不透传 priority，所有申请一律按缺省 medium 求值，带 conditionPriorities 的必需审批层（如「紧急件加审」）在真实用户路径上永不触发。优先级取值词表与后端 oneof=low medium high critical urgent 对齐（此前前端缺 critical），表单提供五档选择、提交走顶层 priority 字段。
+time: 2027-01-01T22:50:45.102572+08:00
+custom:
+    Breaking: "false"
+    Domain: platform
+    ID: cl-20270101-fbb9b5ab
+    PR: TBD
+    QA: QA-0501
+    Upgrade: ""
