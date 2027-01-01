@@ -248,7 +248,21 @@ macOS 自带 `unzip` 遇到这些条目会报 `write error` / `Bad file descript
 
 ---
 
-## 7. 证据清单
+## 7. 下一轮研发任务（按证据优先级排序）
+
+| 优先级 | 任务 | 依据 | 完成判据 |
+|:---:|:---|:---|:---|
+| **P0** | **发行镜像多架构发布** —— `release.yml` 的 `build-push-action` 加 `platforms: linux/amd64,linux/arm64` | 实测 GHCR `v1.6.74` 仅有 `linux/amd64`；本机 x86_64 未暴露，Apple Silicon / ARM64 服务器用户无法用预构建镜像 | `docker manifest inspect ghcr.io/heidsoft/itsm-backend:<新tag>` 返回 amd64 + arm64 两条 manifest；ARM64 机器上 `docker pull` 后 `readyz=200` |
+| **P0** | **prod compose 镜像名加 registry 前缀** —— 改 `${IMAGE_REGISTRY:-ghcr.io/heidsoft}/itsm-backend:${VERSION}` | 实测 Docker Hub `heidsoft/itsm-backend` 返回 `object not found`；实际发布位置是 GHCR，compose 路径依赖本地构建而非拉取预构建镜像 | 新 tag 下 `docker compose --env-file .env.prod pull` 全部命中 GHCR，无需 `--build` 即可起栈 |
+| **P1** | **README 安装路径指向稳定 tag 而非 main ZIP** | 实测 README 指向 `archive/refs/heads/main.zip`，用户装到未发布代码，版本不可追溯 | README 快速开始改为最新 Release tag 的 ZIP，main 链接标注「开发预览」 |
+| **P1** | **浏览器层写操作交互流 E2E** | 本轮已验证 8 页面渲染 + 工单真实数据 + 零未捕获 JS 异常，但**写操作**（审批链推进、服务目录申请与人工交付、CMDB 关系写入、SLA 暂停恢复、事件/问题/变更联动）未在浏览器层验证 | 四角色（员工/服务台/审批人/租户管理员）各跑一条完整写路径，断言 API 返回 + DB 落库 + 页面最终状态三者一致 |
+| **P1** | **初始化索引执行顺序修正** —— 索引脚本纳入迁移账本，在建表之后执行 | init 日志实测 `relation "incidents" does not exist` / `relation "audit_logs" does not exist` 等多行报错（init 退出码仍为 0，属既知 B4 缺口） | init 日志零 `relation ... does not exist`；`pg_indexes` 中目标索引全部存在 |
+| **P2** | **真实备份恢复与升级回滚演练** | 仓库有 `pg-disaster-recovery.yml` 与 `docs/delivery/pg-upgrade-runbook.md`，但本轮未执行真实演练；商业交付的关键证据仍缺 | 隔离环境完成 备份 → 破坏 → 恢复 → 数据一致性核对，以及 v1.6.74 → 最新 升级 → 回滚 两轮，均归档证据 |
+| **P2** | **文档截图改 ASCII 文件名** | main ZIP 中 9 个中文名 `docs/images/*.png` 导致 macOS `unzip` 报 `write error` 并非零退出 | `unzip` 全量解压无错误；文档引用同步更新 |
+
+---
+
+## 8. 证据清单
 
 | 证据 | 位置 |
 |:---|:---|
