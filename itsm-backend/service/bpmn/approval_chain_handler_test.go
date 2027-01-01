@@ -212,3 +212,51 @@ func TestApprovalChainHandler_SetViaRegistry(t *testing.T) {
 	ah := h.(*ApprovalChainServiceTaskHandler)
 	assert.NotNil(t, ah.resolver, "resolver must be injected via registry setter")
 }
+
+// QA-0497：blocked 层不得因求值返回 Success=true 而进入自动通过流程。
+func TestApprovalChainHandler_BlockedFailsClosed(t *testing.T) {
+	mock := &mockApprovalChainResolver{
+		chainID: 42, levelsJSON: []byte(`[{"level":1,"status":"blocked"}]`),
+		passed: false, pendingLevel: 1, blocked: true,
+	}
+	h := NewApprovalChainServiceTaskHandler(nil, zaptest.NewLogger(t).Sugar())
+	h.SetApprovalChainResolver(mock)
+
+	vars := map[string]interface{}{
+		"tenant_id":    5,
+		"entity_type":  "change",
+		"requester_id": 20,
+		"priority":     "high",
+		"action":       "resolve_plan",
+	}
+	ctx := context.WithValue(context.Background(), BPMNTenantIDContextKey, 5)
+	result, err := h.Execute(ctx, nil, vars)
+	require.Error(t, err, "blocked=true 必须阻塞流程，不得返回成功继续流转")
+	assert.Nil(t, result)
+}
+
+// 控制组：全部 satisfied（blocked=false, passed=true）仍按既有 JSON 契约放行。
+func TestApprovalChainHandler_AllSatisfiedStillSucceeds(t *testing.T) {
+	mock := &mockApprovalChainResolver{
+		chainID: 42, levelsJSON: []byte(`[{"level":1,"status":"satisfied"}]`),
+		passed: true, pendingLevel: 0, blocked: false,
+	}
+	h := NewApprovalChainServiceTaskHandler(nil, zaptest.NewLogger(t).Sugar())
+	h.SetApprovalChainResolver(mock)
+
+	vars := map[string]interface{}{
+		"tenant_id":    5,
+		"entity_type":  "change",
+		"requester_id": 20,
+		"priority":     "low",
+		"action":       "resolve_plan",
+	}
+	ctx := context.WithValue(context.Background(), BPMNTenantIDContextKey, 5)
+	result, err := h.Execute(ctx, nil, vars)
+	require.NoError(t, err)
+	require.NotNil(t, result)
+	assert.True(t, result.Success)
+	assert.Equal(t, true, result.OutputVars["passed"])
+	assert.Equal(t, false, result.OutputVars["blocked"])
+	assert.Equal(t, `[{"level":1,"status":"satisfied"}]`, result.OutputVars["levels"])
+}

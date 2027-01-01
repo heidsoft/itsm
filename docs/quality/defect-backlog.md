@@ -3406,3 +3406,17 @@ fix(incident): keep business recovery confirmation retryable)
 - **修复**：手工交付分支改为调用 `finalizeDeliveryFollowups`；失败时 `enqueueDeliveryFinalize` 入队幂等键 `sr-delivery-finalize:<requestID>` 的持久化补偿命令，由 Command Bus worker 按既有退避/dead_letter/运营重放机制收敛，交付业务结论不回滚。
 - **回归用例**：`TestManualDeliveryFinalizeEnqueuesCompensationAndRecovers`（红前置：0 条补偿命令 FAIL；绿后置：入队 1 条 pending、真实 worker 恢复后 `StatusSucceeded` 且 bridge 实际调用 2 次）+ 正控制 `TestManualDeliveryFinalizeSuccessNoCompensation`（收口成功零补偿噪声）。
 - **未完成边界**：补偿命令恢复依赖运行中的 Command Bus worker（bootstrap 已注册）；本轮未执行真实浏览器/最新主干镜像 VPN+VM 黄金路径复验。
+
+## QA-0497 — BPMN approval_chain_task 在 blocked 时仍返回成功，阻塞层进入自动通过流程（P0 BPMN 投影一致性 / Kernel K1.1 P0-C · 基准 `origin/main@33c8df02f`）
+
+- **状态**：FIXED（PR 待创建；隔离树 `/private/tmp/itsm-k11-p0c`）。
+- **严重程度**：P0（「blocked 层不得进入自动通过流程」不变量被破坏）。`service/bpmn/approval_chain_handler.go::resolvePlan` 在 `blocked=true` 时仍返回 `Success=true, err=nil`，仅把 `blocked` 放入输出变量；而流程引擎 `internal/services/bpmn_service_task_command_handler.go` 只在 `handler.Execute` 返回 `err != nil` 时阻塞/重试 ServiceTask，`result.Success` 不参与推进判定。因此必需层缺少审批人而触发 `block`/`auto_reject` 时，流程会继续向下流转，等价于自动通过。
+- **生产/消费链路核查（P0-C 证据）**：
+  - 生产端：`service/bpmn/approval_chain_handler.go::resolvePlan` → `dto.ServiceTaskResult.OutputVars{chain_id, levels, passed, pending_level, blocked}`（`levels` 为完整求值结果 JSON 字符串，来自 `internal/services/approval_chain_resolver_adapter.go` 的 `json.Marshal(plan.Levels)`）。
+  - 消费端：全仓检索 `"levels"` / `"pending_level"` / `approval_chain_task` 后确认，生产代码中**没有**按 `levels` 生成人工审批任务的消费者；唯一额外读取 `ResolveApprovalPlanRaw` 的是 `internal/services/approval_chain_shadow.go` 影子对比及测试。因此当前不存在「satisfied 层产生人工待办」或「按 levels 重复生成任务」的实缺陷，完整 `levels` 保留供审计与诊断。
+  - 重复任务防护：`bpmn_service_task_command_handler.go` 以 `_serviceTaskExecutedOccurrences` 完成凭据与 `_serviceTaskCompletedOccurrences` 事务内 CAS 判定跳过重复副作用（非本轮改动）。
+- **影响范围**：`service/bpmn/approval_chain_handler.go`（blocked 分支）；`service/bpmn/approval_chain_handler_test.go`（新增阻塞与控制组用例）。
+- **复现步骤**：mock resolver 返回 `blocked=true, passed=false, pending_level=1`，调用 `approval_chain_task / resolve_plan`；修复前 `err=nil`、`result.Success=true`，流程引擎据此推进（`TestApprovalChainHandler_BlockedFailsClosed` 修复前 `An error is expected but got nil`）。
+- **修复**（零 schema / 迁移 / 路由 / 权限码 / 输出 JSON 字段变更；历史流程契约兼容）：`blocked=true` 时记录 Error 日志并返回 error 阻塞流程；`levels` / `blocked` / `pending_level` 等输出字段在非阻塞路径完全不变，全层 `satisfied` 仍按既有语义放行。
+- **回归用例**：`TestApprovalChainHandler_BlockedFailsClosed`（修复前 RED、反向验证 RED、修复后 GREEN）、`TestApprovalChainHandler_AllSatisfiedStillSucceeds`（控制组，防「一律拒绝」假修复）；`go test ./service/bpmn/ -count=1` 全包 PASS。
+- **未闭合**：`dto.ApprovalChainEvaluation.ActionableLevels()` 公共契约尚未进入主干（PR #529 未合并），因此本轮未向 BPMN 输出新增 `actionable_levels` 字段；合并后如需由 BPMN 生成人工任务，必须复用该契约而非重复遍历 `levels`。
