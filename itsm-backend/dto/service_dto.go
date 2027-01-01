@@ -26,10 +26,17 @@ type CreateServiceRequestRequest struct {
 
 	CostCenter         string     `json:"costCenter" binding:"omitempty,max=100"`
 	DataClassification string     `json:"dataClassification" binding:"omitempty,oneof=public internal confidential restricted"`
-	NeedsPublicIP      bool       `json:"needsPublicIp"`
-	SourceIPWhitelist  []string   `json:"sourceIpWhitelist" binding:"omitempty"`
-	ExpireAt           *time.Time `json:"expireAt" binding:"omitempty"`
-	ComplianceAck      bool       `json:"complianceAck"`
+	// Priority 审批求值上下文用的可信优先级。取值口径与工单一致：
+	// low | medium | high | critical | urgent；缺省为 medium。
+	//
+	// 为什么必须有它：审批链步骤的 conditionPriorities 是跨聚合通用语义，
+	// 服务请求若不带优先级，带优先级条件的必需层会被永久按「不匹配」跳过
+	// （等于绕过该层审批）。词表与工单共用，不另立一套。
+	Priority        string     `json:"priority" binding:"omitempty,oneof=low medium high critical urgent"`
+	NeedsPublicIP   bool       `json:"needsPublicIp"`
+	SourceIPWhitelist []string `json:"sourceIpWhitelist" binding:"omitempty"`
+	ExpireAt        *time.Time `json:"expireAt" binding:"omitempty"`
+	ComplianceAck   bool       `json:"complianceAck"`
 	// RequestID 提交幂等键：客户端在提交时生成并复用，同一 (租户,申请人,requestId) 只落一条申请。
 	// 兼容期可选；空串按未提交处理。最长 128 与 ent schema request_key 字段一致。
 	RequestID string `json:"requestId" binding:"omitempty,max=128"`
@@ -174,7 +181,9 @@ type ServiceRequestResponse struct {
 
 	CostCenter         string     `json:"costCenter,omitempty"`
 	DataClassification string     `json:"dataClassification,omitempty"`
-	NeedsPublicIP      bool       `json:"needsPublicIp"`
+	// Priority 审批求值上下文用的可信优先级；后端恒定返回（缺省为 medium）。
+	Priority         string     `json:"priority"`
+	NeedsPublicIP    bool       `json:"needsPublicIp"`
 	SourceIPWhitelist  []string   `json:"sourceIpWhitelist,omitempty"`
 	ExpireAt           *time.Time `json:"expireAt,omitempty"`
 	ComplianceAck      bool       `json:"complianceAck"`
@@ -309,6 +318,7 @@ func ToServiceRequestResponse(request *ent.ServiceRequest) *ServiceRequestRespon
 		FormFields:         request.FormData,
 		CostCenter:         request.CostCenter,
 		DataClassification: request.DataClassification,
+		Priority:           request.Priority,
 		NeedsPublicIP:      request.NeedsPublicIP,
 		SourceIPWhitelist:  request.SourceIPWhitelist,
 		ExpireAt:           expireAt,

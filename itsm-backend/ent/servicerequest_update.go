@@ -239,6 +239,20 @@ func (_u *ServiceRequestUpdate) SetNillableDataClassification(v *string) *Servic
 	return _u
 }
 
+// SetPriority sets the "priority" field.
+func (_u *ServiceRequestUpdate) SetPriority(v string) *ServiceRequestUpdate {
+	_u.mutation.SetPriority(v)
+	return _u
+}
+
+// SetNillablePriority sets the "priority" field if the given value is not nil.
+func (_u *ServiceRequestUpdate) SetNillablePriority(v *string) *ServiceRequestUpdate {
+	if v != nil {
+		_u.SetPriority(*v)
+	}
+	return _u
+}
+
 // SetNeedsPublicIP sets the "needs_public_ip" field.
 func (_u *ServiceRequestUpdate) SetNeedsPublicIP(v bool) *ServiceRequestUpdate {
 	_u.mutation.SetNeedsPublicIP(v)
@@ -739,6 +753,9 @@ func (_u *ServiceRequestUpdate) sqlSave(ctx context.Context) (_node int, err err
 	if value, ok := _u.mutation.DataClassification(); ok {
 		_spec.SetField(servicerequest.FieldDataClassification, field.TypeString, value)
 	}
+	if value, ok := _u.mutation.Priority(); ok {
+		_spec.SetField(servicerequest.FieldPriority, field.TypeString, value)
+	}
 	if value, ok := _u.mutation.NeedsPublicIP(); ok {
 		_spec.SetField(servicerequest.FieldNeedsPublicIP, field.TypeBool, value)
 	}
@@ -1080,6 +1097,20 @@ func (_u *ServiceRequestUpdateOne) SetDataClassification(v string) *ServiceReque
 func (_u *ServiceRequestUpdateOne) SetNillableDataClassification(v *string) *ServiceRequestUpdateOne {
 	if v != nil {
 		_u.SetDataClassification(*v)
+	}
+	return _u
+}
+
+// SetPriority sets the "priority" field.
+func (_u *ServiceRequestUpdateOne) SetPriority(v string) *ServiceRequestUpdateOne {
+	_u.mutation.SetPriority(v)
+	return _u
+}
+
+// SetNillablePriority sets the "priority" field if the given value is not nil.
+func (_u *ServiceRequestUpdateOne) SetNillablePriority(v *string) *ServiceRequestUpdateOne {
+	if v != nil {
+		_u.SetPriority(*v)
 	}
 	return _u
 }
@@ -1613,6 +1644,9 @@ func (_u *ServiceRequestUpdateOne) sqlSave(ctx context.Context) (_node *ServiceR
 	}
 	if value, ok := _u.mutation.DataClassification(); ok {
 		_spec.SetField(servicerequest.FieldDataClassification, field.TypeString, value)
+	}
+	if value, ok := _u.mutation.Priority(); ok {
+		_spec.SetField(servicerequest.FieldPriority, field.TypeString, value)
 	}
 	if value, ok := _u.mutation.NeedsPublicIP(); ok {
 		_spec.SetField(servicerequest.FieldNeedsPublicIP, field.TypeBool, value)

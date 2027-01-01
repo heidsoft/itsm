@@ -4756,6 +4756,7 @@ var (
 		{Name: "form_data", Type: field.TypeJSON, Nullable: true},
 		{Name: "cost_center", Type: field.TypeString, Nullable: true},
 		{Name: "data_classification", Type: field.TypeString, Default: "internal"},
+		{Name: "priority", Type: field.TypeString, Default: "medium"},
 		{Name: "needs_public_ip", Type: field.TypeBool, Default: false},
 		{Name: "source_ip_whitelist", Type: field.TypeJSON, Nullable: true},
 		{Name: "expire_at", Type: field.TypeTime, Nullable: true},
@@ -4785,7 +4786,7 @@ var (
 			{
 				Name:    "servicerequest_tenant_id_created_at",
 				Unique:  false,
-				Columns: []*schema.Column{ServiceRequestsColumns[1], ServiceRequestsColumns[28]},
+				Columns: []*schema.Column{ServiceRequestsColumns[1], ServiceRequestsColumns[29]},
 			},
 			{
 				Name:    "servicerequest_tenant_id_requester_id_request_key",
@@ -4795,12 +4796,12 @@ var (
 			{
 				Name:    "servicerequest_tenant_id_requester_id_created_at",
 				Unique:  false,
-				Columns: []*schema.Column{ServiceRequestsColumns[1], ServiceRequestsColumns[4], ServiceRequestsColumns[28]},
+				Columns: []*schema.Column{ServiceRequestsColumns[1], ServiceRequestsColumns[4], ServiceRequestsColumns[29]},
 			},
 			{
 				Name:    "servicerequest_tenant_id_status_created_at",
 				Unique:  false,
-				Columns: []*schema.Column{ServiceRequestsColumns[1], ServiceRequestsColumns[6], ServiceRequestsColumns[28]},
+				Columns: []*schema.Column{ServiceRequestsColumns[1], ServiceRequestsColumns[6], ServiceRequestsColumns[29]},
 			},
 			{
 				Name:    "servicerequest_tenant_id_ci_id",
@@ -4810,7 +4811,7 @@ var (
 			{
 				Name:    "servicerequest_tenant_id_current_level",
 				Unique:  false,
-				Columns: []*schema.Column{ServiceRequestsColumns[1], ServiceRequestsColumns[16]},
+				Columns: []*schema.Column{ServiceRequestsColumns[1], ServiceRequestsColumns[17]},
 			},
 		},
 	}
