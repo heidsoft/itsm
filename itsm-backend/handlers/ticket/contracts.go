@@ -48,6 +48,14 @@ type TicketSLAResolutionRecorder interface {
 	RecordResolutionTx(ctx context.Context, tx *ent.Tx, tenantID, ticketID int, at time.Time) error
 }
 
+// TicketSLATerminalRecorder 在工单进入无计时终态（cancelled / rejected / closed）
+// 的事务内收口 sla_states：写 resolved_at 并判定 met/breached，同时清掉内联暂停标记。
+// 与 TicketSLAResolutionRecorder 分开：解决路径的既有替身不必被迫实现新方法。
+// 收 *ent.Client 是为了同时服务只拿得到 tx.Client() 的关闭钩子；调用方必须传事务绑定 client。
+type TicketSLATerminalRecorder interface {
+	SettleTerminalTx(ctx context.Context, txc *ent.Client, tenantID, ticketID int, at time.Time) error
+}
+
 // TxTicketResolver 把工单写成 resolved 并在同一事务内执行 hook。
 // 与 TxTicketCloser 对称：SLA 收口失败必须回滚状态写入，不能留下
 // 「工单已解决但 SLA 仍 active」的半截事实。

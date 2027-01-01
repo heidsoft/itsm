@@ -417,10 +417,13 @@ var ticketResolvedStatuses = map[string]bool{
 }
 
 // ticketFinishedStatuses 表示工单已无需继续响应/解决，用于风险判定。
+// rejected 与 cancelled 同属「不再计时」终态：进入时 SLA 已收口（resolved_at 非空），
+// 若仍计入 atRisk 会把已终结工单长期算作逾期。
 var ticketFinishedStatuses = map[string]bool{
 	common.TicketStatusResolved:  true,
 	common.TicketStatusClosed:    true,
 	common.TicketStatusCancelled: true,
+	common.TicketStatusRejected:  true,
 }
 
 // slaCohortTicket 是聚合所需的最小工单列集合。

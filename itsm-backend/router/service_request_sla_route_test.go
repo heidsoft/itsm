@@ -213,6 +213,38 @@ func TestServiceRequestSLARouteContract(t *testing.T) {
 		require.Zero(t, e.Code)
 		assert.Contains(t, string(e.Data), `"bound":false`)
 	})
+	t.Run("状态读取失败返回500且恢复后仍可查询绑定", func(t *testing.T) {
+		slaSvc.SetConfigResolver(service.NewConfigInheritanceService(client, logger))
+		id := createRequest(t, userB, catB.ID)
+		path := fmt.Sprintf("/api/v1/service-requests/%d/sla", id)
+		state, err := slaSvc.SLAStore().GetState(ctx, tenantB.ID, "service_request", id)
+		require.NoError(t, err)
+		require.Positive(t, state.SLADefinitionID)
+		// 仅中断本次 SLA 查询，保留请求鉴权、数据库记录和下一次真实读取。
+		injected := false
+		client.SLAState.Intercept(ent.InterceptFunc(func(next ent.Querier) ent.Querier {
+			return ent.QuerierFunc(func(ctx context.Context, q ent.Query) (ent.Value, error) {
+				if !injected {
+					injected = true
+					return nil, fmt.Errorf("private-sla-storage-error")
+				}
+				return next.Query(ctx, q)
+			})
+		}))
+		status, body := do(t, http.MethodGet, path, "", userB)
+		require.True(t, injected)
+		assert.Equal(t, http.StatusInternalServerError, status)
+		assert.Equal(t, common.InternalErrorCode, body.Code)
+		assert.NotContains(t, body.Message, "private-sla-storage-error")
+		assert.Empty(t, string(body.Data))
+		status, body = do(t, http.MethodGet, path, "", userB)
+		require.Equal(t, http.StatusOK, status)
+		require.Zero(t, body.Code)
+		var recovered dto.ServiceRequestSLAResponse
+		require.NoError(t, json.Unmarshal(body.Data, &recovered))
+		require.True(t, recovered.Bound)
+		assert.Equal(t, state.SLADefinitionID, recovered.SLADefinitionID)
+	})
 }
 
 // srSLAEnvelope 是 { code, message, data } 的解析目标。

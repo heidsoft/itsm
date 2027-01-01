@@ -1353,8 +1353,9 @@ Authorization: Bearer <accessToken>
 
 `200` 返回 `dto.ServiceRequestSLAResponse`：`{requestId, title, status, bound, slaDefinitionId, slaStatus, responseDeadline, resolutionDeadline, firstResponseAt, resolvedAt, pausedDurationSeconds}`。
 
-- **绑定路径**（2026-10-21 起）：服务请求创建即按 `service_type="service_request"` 匹配 SLA 定义并写入 `sla_states`（与工单/事件/问题同一引擎同一多态表）。服务请求无 priority 字段，定义匹配不带优先级；无匹配定义即不绑定——`bound=false` + `slaStatus="unbound"` 是「没配 SLA」的如实回答，调用方不得与「SLA 正常」混淆。SLA monitor 周期扫描自动覆盖 service_request。
-- **not-found 契约**（与该域 Get 一致）：跨租户/不存在返回 **HTTP 200 + 业务码 `404`**、无 `data`——不暴露资源存在性；非数字 ID `HTTP 400` + 业务码 `1001`；未认证 401。
+- 有效继承策略或匹配定义在创建时写入 `sla_states`。继承策略没有独立定义时，`bound=true`，响应省略 `slaDefinitionId`。没有状态行时返回 `200`、`bound=false` 和 `slaStatus="unbound"`。
+- 状态查询失败返回 **HTTP 500 / 业务码 5001**，不返回 SLA 数据或底层错误。调用方应提示读取失败，保留已知状态，允许重试。
+- 请求不存在或属于其他租户时返回 HTTP 404 / 业务码 4004，无 `data`。非数字 ID 返回 HTTP 400 / 业务码 1001，未认证返回 HTTP 401。
 - 事件域对照：事件 SLA 自 2026-12-08 起也有独立读端点 `GET /incidents/{id}/sla`（与工单/问题同口径，见「事件 SLA」一节）；`GET /incidents/{id}` 详情响应里的 `slaState` 字段仍保留，两处同源同一 `sla_states` 存储，四域统一。
 
 ### 事件 SLA
@@ -2645,6 +2646,12 @@ PUT  /api/v1/bpmn/process-instances/{id}/suspend
 PUT  /api/v1/bpmn/process-instances/{id}/resume
 PUT  /api/v1/bpmn/process-instances/{id}/terminate
 ```
+
+启动、列表及详情响应的 `processDefinitionName` 与 `processDefinitionVersion`（字符串，例如 `1.0.0`）
+按当前租户内的 `processDefinitionId` 回填，含已停用的原始定义。绑定缺失、Key 不符或读取异常时省略，
+实例仍可查看。整数 `version` 为实例修订号。流程进度使用
+`GET /api/v1/bpmn/process-definitions/{key}?version={processDefinitionVersion}`，
+缺版本时不得改用最新定义。
 
 `{id}` 全家族统一使用 BPMN 业务键 `processInstanceId`（`PI-*` 字符串，schema 全局唯一），即
 响应中的 `instanceId` 字段；数字 Ent 主键只出现在响应 `id` 字段，**不再是任何端点的寻址键**，

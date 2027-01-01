@@ -753,6 +753,13 @@ volumes:
 networks:
   itsm-prod-network:
     driver: bridge
+    # 子网可配置。此前硬编码 172.28.0.0/16，与宿主机上任何占用该网段的 Docker
+    # 网络池重叠时，`docker compose up` 直接失败：
+    #   "invalid pool request: Pool overlaps with other one on this address space"
+    # Docker 默认池常落在 172.18.0.0/16–172.31.0.0/16，硬编码子网在真实用户机器上
+    # 极易与既有项目冲突 —— 陌生用户最常见的首装失败原因之一。
+    # 留空则交给 Docker 自动分配，避免这类环境相关阻断；确有固定 IP 规划要求时
+    # 通过 .env.prod 的 ITSM_PROD_SUBNET 显式指定。
     ipam:
       config:
-        - subnet: 172.28.0.0/16
+        - subnet: ${ITSM_PROD_SUBNET:-172.30.0.0/16}

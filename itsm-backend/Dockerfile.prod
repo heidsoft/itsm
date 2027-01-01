@@ -78,6 +78,20 @@ RUN --mount=type=cache,target=/go/pkg/mod \
     -o /out/migrate-tool \
     ./cmd/migrate/main.go
 
+# Build service token generator.
+# 生产部署的 .env.prod 需要 ITSM_BACKEND_TOKEN（ai-service 回连 Go 后端的签名
+# service JWT）。此前它只能用 `go run ./cmd/service-token-gen` 签发，要求目标机器
+# 装 Go 工具链 —— 而 README 明确承诺"无需在本机安装 Go、Node.js"。发行镜像
+# 里带上这个二进制，用户就能用 `docker compose run --rm itsm-backend
+# ./service-token-gen` 直接签发，不依赖本地工具链。
+RUN --mount=type=cache,target=/go/pkg/mod \
+    --mount=type=cache,target=/root/.cache/go-build \
+    go build \
+    -trimpath \
+    -ldflags="-s -w" \
+    -o /out/service-token-gen \
+    ./cmd/service-token-gen
+
 # ============================================================
 # Stage 2: Runtime (alpine — minimal, non-root)
 # ============================================================
@@ -101,6 +115,7 @@ RUN sed -i "s|https://dl-cdn.alpinelinux.org/alpine|${APK_MIRROR}|g" /etc/apk/re
 # Copy binaries and config files
 COPY --from=builder --chown=app:app /out/main ./main
 COPY --from=builder --chown=app:app /out/migrate-tool ./migrate-tool
+COPY --from=builder --chown=app:app /out/service-token-gen ./service-token-gen
 COPY --chown=app:app config.yaml ./
 COPY --chown=app:app migrations ./migrations
 # 生产运行只需要 default.json；demo.json 是 make dev-seed-demo 的开发载体，
