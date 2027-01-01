@@ -117,7 +117,7 @@ func ToBPMNProcessDefinitionListResponse(definitions []*ent.ProcessDefinition) [
 //   - SuspendedTime: 挂起时间（暂停时填充）
 //   - SuspendedReason: 挂起原因
 //   - TenantID: 租户ID（多租户隔离）
-//   - Version: 流程版本号
+//   - Version: 实例修订号，流程定义版本见 ProcessDefinitionVersion
 //   - Initiator: 发起人用户名
 //   - ParentProcessInstanceID: 父流程实例ID（用于子流程）
 //   - RootProcessInstanceID: 根流程实例ID（用于嵌套子流程追溯）
@@ -126,25 +126,25 @@ type BPMNProcessInstanceResponse struct {
 	InstanceID           string `json:"instanceId"`
 	BusinessKey          string `json:"businessKey"`
 	ProcessDefinitionKey string `json:"processDefinitionKey"`
-	// ProcessDefinitionName 流程定义显示名（如「通用工单流程」），由 handler 按定义
-	// 批量回填；定义缺失时留空，前端回退显示 Key，不得用 Key 冒充名称。
-	ProcessDefinitionName   string                 `json:"processDefinitionName,omitempty"`
-	ProcessDefinitionID     int                    `json:"processDefinitionId"`
-	Status                  string                 `json:"status"`
-	CurrentActivityID       string                 `json:"currentActivityId"`
-	CurrentActivityName     string                 `json:"currentActivityName"`
-	Variables               map[string]interface{} `json:"variables"`
-	StartTime               time.Time              `json:"startTime"`
-	EndTime                 *time.Time             `json:"endTime,omitempty"`
-	SuspendedTime           *time.Time             `json:"suspendedTime,omitempty"`
-	SuspendedReason         string                 `json:"suspendedReason"`
-	TenantID                int                    `json:"tenantId"`
-	Version                 int                    `json:"version"`
-	Initiator               string                 `json:"initiator"`
-	ParentProcessInstanceID string                 `json:"parentProcessInstanceId"`
-	RootProcessInstanceID   string                 `json:"rootProcessInstanceId"`
-	CreatedAt               time.Time              `json:"createdAt"`
-	UpdatedAt               time.Time              `json:"updatedAt"`
+	// 定义版本和名称按实例绑定 ID 批量回填，缺失时留空。
+	ProcessDefinitionVersion string                 `json:"processDefinitionVersion,omitempty"`
+	ProcessDefinitionName    string                 `json:"processDefinitionName,omitempty"`
+	ProcessDefinitionID      int                    `json:"processDefinitionId"`
+	Status                   string                 `json:"status"`
+	CurrentActivityID        string                 `json:"currentActivityId"`
+	CurrentActivityName      string                 `json:"currentActivityName"`
+	Variables                map[string]interface{} `json:"variables"`
+	StartTime                time.Time              `json:"startTime"`
+	EndTime                  *time.Time             `json:"endTime,omitempty"`
+	SuspendedTime            *time.Time             `json:"suspendedTime,omitempty"`
+	SuspendedReason          string                 `json:"suspendedReason"`
+	TenantID                 int                    `json:"tenantId"`
+	Version                  int                    `json:"version"`
+	Initiator                string                 `json:"initiator"`
+	ParentProcessInstanceID  string                 `json:"parentProcessInstanceId"`
+	RootProcessInstanceID    string                 `json:"rootProcessInstanceId"`
+	CreatedAt                time.Time              `json:"createdAt"`
+	UpdatedAt                time.Time              `json:"updatedAt"`
 }
 
 // BPMNProcessInstanceListResponse 流程实例列表响应
