@@ -334,13 +334,17 @@ func (s *TicketAssignmentRuleService) matchRule(
 	return true, "所有条件匹配"
 }
 
-// compareValue 比较值
+// compareValue 比较值。
+// conditions 经 JSON 解码，数字为 float64，而工单字段是 int / string；
+// 直接 interface == 会因动态类型不同（int 3 != float64 3）恒为 false，
+// 导致 category_id / department_id 的 equals 永不命中、not_equals 反向误判（QA-0499）。
+// 数值先按数值比较（与 greater_than/less_than 共用 toFloat64 口径），其余按文本比较。
 func (s *TicketAssignmentRuleService) compareValue(actual interface{}, operator string, expected interface{}) bool {
 	switch operator {
 	case "equals":
-		return actual == expected
+		return ruleConditionValuesEqual(actual, expected)
 	case "not_equals":
-		return actual != expected
+		return !ruleConditionValuesEqual(actual, expected)
 	case "contains":
 		actualStr := fmt.Sprintf("%v", actual)
 		expectedStr := fmt.Sprintf("%v", expected)
@@ -352,6 +356,18 @@ func (s *TicketAssignmentRuleService) compareValue(actual interface{}, operator 
 	default:
 		return false
 	}
+}
+
+func ruleConditionValuesEqual(actual, expected interface{}) bool {
+	if actual == nil || expected == nil {
+		return actual == nil && expected == nil
+	}
+	if af, ok := toFloat64(actual); ok {
+		if bf, ok2 := toFloat64(expected); ok2 {
+			return af == bf
+		}
+	}
+	return fmt.Sprintf("%v", actual) == fmt.Sprintf("%v", expected)
 }
 
 // ExecuteRuleAction 执行规则动作（公开方法）

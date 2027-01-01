@@ -274,3 +274,103 @@ func TestAssignmentRuleLifecycle(t *testing.T) {
 		require.Equal(t, 2003, decodeEnvelope(t, w).Code)
 	})
 }
+
+// QA-0499（P1）：分派规则的数字型条件（category_id / department_id）永远匹配不上。
+// case 里 conditions 来自 JSON（数字解码为 float64），而 compareValue 用 interface ==
+// 比较：int(3) == float64(3) 恒为 false，导致「分类/部门 equals」规则保存成功、试运行
+// 回「条件不匹配」、绑定到工单类型的自动分派也永不命中。
+// 走真实 HTTP 写入 + 试运行端点 + 绑定规则自动分派落库三条路径判别。
+func TestAssignmentRuleNumericConditionMatchHttp(t *testing.T) {
+	fx := newFixture(t)
+	ctx := context.Background()
+	base := "/api/v1/tickets/assignment-rules"
+
+	category := fx.client.TicketCategory.Create().
+		SetName("网络故障").SetCode("network").
+		SetTenantID(fx.tenantA.ID).SaveX(ctx)
+	department := fx.client.Department.Create().
+		SetName("网络运维部").SetCode("netops").
+		SetTenantID(fx.tenantA.ID).SaveX(ctx)
+	ticket := fx.client.Ticket.Create().
+		SetTicketNumber("TK-A-CAT-001").SetTitle("分类条件工单").
+		SetStatus("open").SetPriority("high").
+		SetRequesterID(fx.userA.ID).
+		SetCategoryID(category.ID).SetDepartmentID(department.ID).
+		SetTenantID(fx.tenantA.ID).SaveX(ctx)
+
+	createRule := func(name, conditions string) int {
+		t.Helper()
+		payload := `{"name":"` + name + `","priority":5,"conditions":` + conditions +
+			`,"actions":{"type":"user","value":` + fmt.Sprint(fx.userA.ID) + `},"isActive":true}`
+		w := fx.do(t, http.MethodPost, base, fx.userA, payload)
+		require.Equal(t, http.StatusOK, w.Code, "body=%s", w.Body.String())
+		require.Equal(t, 0, decodeEnvelope(t, w).Code, "body=%s", w.Body.String())
+		var created struct {
+			Data struct {
+				ID int `json:"id"`
+			} `json:"data"`
+		}
+		require.NoError(t, json.Unmarshal(w.Body.Bytes(), &created), "body=%s", w.Body.String())
+		require.NotZero(t, created.Data.ID)
+		return created.Data.ID
+	}
+	testRule := func(ruleID int) (bool, string) {
+		t.Helper()
+		w := fx.do(t, http.MethodPost, base+"/test", fx.userA,
+			fmt.Sprintf(`{"ruleId":%d,"ticketId":%d}`, ruleID, ticket.ID))
+		require.Equal(t, http.StatusOK, w.Code, "body=%s", w.Body.String())
+		var outcome struct {
+			Data struct {
+				Matched bool   `json:"matched"`
+				Reason  string `json:"reason"`
+			} `json:"data"`
+		}
+		require.NoError(t, json.Unmarshal(w.Body.Bytes(), &outcome), "body=%s", w.Body.String())
+		return outcome.Data.Matched, outcome.Data.Reason
+	}
+
+	t.Run("分类ID等值条件应命中", func(t *testing.T) {
+		ruleID := createRule("分类等值规则",
+			fmt.Sprintf(`[{"field":"category_id","operator":"equals","value":%d}]`, category.ID))
+		matched, reason := testRule(ruleID)
+		require.True(t, matched, "category_id equals %d 应命中，实际 reason=%s", category.ID, reason)
+	})
+
+	t.Run("部门ID等值条件应命中", func(t *testing.T) {
+		ruleID := createRule("部门等值规则",
+			fmt.Sprintf(`[{"field":"department_id","operator":"equals","value":%d}]`, department.ID))
+		matched, reason := testRule(ruleID)
+		require.True(t, matched, "department_id equals %d 应命中，实际 reason=%s", department.ID, reason)
+	})
+
+	t.Run("分类ID不等值条件不应命中", func(t *testing.T) {
+		ruleID := createRule("分类不等值规则",
+			fmt.Sprintf(`[{"field":"category_id","operator":"not_equals","value":%d}]`, category.ID))
+		matched, reason := testRule(ruleID)
+		require.False(t, matched, "category_id not_equals %d 不应命中，实际 reason=%s", category.ID, reason)
+	})
+
+	t.Run("优先级等值条件正控制", func(t *testing.T) {
+		ruleID := createRule("优先级等值规则", `[{"field":"priority","operator":"equals","value":"high"}]`)
+		matched, reason := testRule(ruleID)
+		require.True(t, matched, "priority equals high 应命中，实际 reason=%s", reason)
+	})
+
+	t.Run("绑定规则自动分派真实落库", func(t *testing.T) {
+		ruleID := createRule("自动分派分类规则",
+			fmt.Sprintf(`[{"field":"category_id","operator":"equals","value":%d}]`, category.ID))
+		logger := zaptest.NewLogger(t).Sugar()
+		ruleSvc := service.NewTicketAssignmentRuleService(fx.client, logger)
+		smartSvc := service.NewTicketAssignmentSmartService(fx.client, logger,
+			service.NewTicketAssignmentService(fx.client, logger), ruleSvc)
+		resp, err := smartSvc.AutoAssignWithRule(ctx, ticket.ID, fx.tenantA.ID, ruleID)
+		require.NoError(t, err)
+		require.NotNil(t, resp)
+		require.NotNil(t, resp.AssignedTo)
+		require.Equal(t, fx.userA.ID, *resp.AssignedTo)
+		updated, err := fx.client.Ticket.Get(ctx, ticket.ID)
+		require.NoError(t, err)
+		require.NotZero(t, updated.AssigneeID, "自动分派必须真正写入 assignee_id")
+		require.Equal(t, fx.userA.ID, updated.AssigneeID)
+	})
+}

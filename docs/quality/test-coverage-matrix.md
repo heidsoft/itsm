@@ -486,3 +486,16 @@
 | 生产镜像级 / 浏览器 E2E / pg-integration-guard 接线 | — | NOT_RUN / NOT_RUN / NOT_RUN（建议后续把 `ITSM_SSO_ATOMIC_PG_DSN` 加入 pg-integration-guard 常驻 CI） |
 
 判定：**PASS → CLOSED_VERIFIED（PG 并发面）**。证据：`docs/audits/2026-12-27-v14-sso-atomic-pg-reverify.md`。
+
+## V25 · QA-0499 分派规则数字型条件等值判断（2027-01-01，基准 `origin/main@8a9eeb7d7`）
+
+| 判据 | 结果 | 证据 |
+|:---|:---:|:---|
+| 分类/部门 `equals` 命中、`not_equals` 不命中（真实 Router/Handler + 真实规则写面） | PASS | `TestAssignmentRuleNumericConditionMatchHttp`（5 子例）；修复前 4 红 1 绿 → 修复后 5 绿 |
+| 绑定规则自动分派真实落库 `assignee_id` | PASS | 同上子例 `绑定规则自动分派真实落库`；主干镜像对照：等值规则 `assignee_id=NULL` vs `greater_than` 规则 `assignee_id=1` |
+| 修复镜像 API 复验 | PASS | `itsm-backend:v25-qa0495-wip`：`/assignment-rules/test` 等值 `matched=true`、不等值 `matched=false`；新工单自动分派 `assignee_id=1` |
+| 真实浏览器验证（管理员 → 分配规则页 → 测试弹窗） | PASS | 修复前「未匹配。条件不匹配: category_id equals 9」→ 修复后「匹配成功，会分配给用户 ID 1…」（`output/v25-qa0495-rule-conditions/evidence/browser-*.png`） |
+| 整包/相关回归 | PASS | `handlers/assignment_smart` ok；`internal/services` 相关用例 ok |
+| 真实 PG 并发 / K8s / 生产部署 | NOT_RUN | 纯比较逻辑，不涉及事务写面；生产部署未授权 |
+
+完整记录：`docs/audits/2027-01-01-v25-qa0495-assignment-rule-conditions.md`。
