@@ -276,3 +276,39 @@ func TestPostgres_CatalogApprovalChainBinding_PriorityContext(t *testing.T) {
 	_, _, err = svc.Get(ctx, created.ID, otherTenant.ID)
 	require.Error(t, err, "跨租户读取必须被拒绝")
 }
+
+// TestServiceRequest_Create_ReplayKeepsOriginalPriority 锁定「重复提交」契约：
+// 同一 (租户, 申请人, requestId) 重放时必须返回既有申请，不得用新载荷的
+// priority 覆盖已落库的值——否则一次重放就能把已按 urgent 审批的申请
+// 降级为 medium，审批层级随之变化。
+func TestServiceRequest_Create_ReplayKeepsOriginalPriority(t *testing.T) {
+	svc, client, tenantID, catalogID := setupApprovalChainTest(t)
+	ctx := context.Background()
+
+	requester := mkChainUser(t, client, tenantID, "end_user", "IT")
+
+	first := chainReqData("Replay SR")
+	first.Priority = "urgent"
+	key := "replay-key-" + srUID()
+	first.RequestKey = &key
+	created, err := svc.Create(ctx, tenantID, requester, catalogID, first)
+	require.NoError(t, err)
+	require.NotNil(t, created)
+
+	stored, err := client.ServiceRequest.Get(ctx, created.ID)
+	require.NoError(t, err)
+	require.Equal(t, "urgent", stored.Priority)
+
+	// 重放：同一幂等键，载荷优先级改为 low
+	replay := chainReqData("Replay SR again")
+	replay.Priority = "low"
+	replay.RequestKey = &key
+	replayed, err := svc.Create(ctx, tenantID, requester, catalogID, replay)
+	require.NoError(t, err)
+	require.NotNil(t, replayed)
+	require.Equal(t, created.ID, replayed.ID, "同一幂等键必须命中同一条申请")
+
+	after, err := client.ServiceRequest.Get(ctx, created.ID)
+	require.NoError(t, err)
+	require.Equal(t, "urgent", after.Priority, "重放不得覆盖已落库的优先级")
+}

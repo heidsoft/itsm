@@ -3515,6 +3515,7 @@ fix(incident): keep business recovery confirmation retryable)
   - `TestServiceRequest_Create_PriorityConditionEvaluatesAgainstRequestPriority`（urgent 命中 → 两级待办，审批人分别为链内 manager/agent；修复前精确红）
   - `TestServiceRequest_Create_PriorityConditionSkipsOnNonMatch`（low 不命中 → L1 按条件跳过，只剩 L2，合法条件策略不被破坏）
   - `TestServiceRequest_Create_PriorityPersistedAndDefaulted`（缺省落 medium、非法值拒绝）
+  - `TestServiceRequest_Create_ReplayKeepsOriginalPriority`（重复提交：同一幂等键重放返回既有申请，不得用新载荷的 priority 覆盖已落库值——否则一次重放就能把已按 urgent 审批的申请降级为 medium）
   - 真实 PostgreSQL 17：`TestPostgres_CatalogApprovalChainBinding_PriorityContext`（列建成与落库、urgent 命中/ low 跳过的求值闭环、缺省落库、跨租户读取拒绝），与既有 `TestPostgres_CatalogApprovalChainBinding`、`..._ActionableLevels` 同库同轮 PASS；用例名沿用既有 `-run` 前缀，自动纳入 `pg-integration-guard.yml` 批处理零 SKIP 哨兵。
   - 反向验证：中和「上下文携带 priority」后精确转红，`cp` + `cmp` 逐字还原修复版后全绿。
 - **未闭合**：
