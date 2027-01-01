@@ -1,0 +1,10 @@
+kind: Fixed
+body: 修复流程设计器误报合法连线缺少端点、阻止保存并部署的问题，断开的连线仍会被拦截。
+time: 2027-01-02T06:48:07.524714+08:00
+custom:
+    Breaking: "false"
+    Domain: workflow
+    ID: cl-20270102-e783d511
+    PR: TBD
+    QA: QA-0506
+    Upgrade: ""
