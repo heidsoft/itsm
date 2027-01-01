@@ -165,6 +165,30 @@ $ docker compose -f docker-compose.prod.yml --env-file .env.prod up -d
 | 数据库核对 | `tickets` 表落库一致：`TKT-202701-000002` / tenant_id=1 / requester_id=1 |
 | 安装耗时 | 容器启动 ~30 s（含 PG/Redis 健康等待）；init ~25 s；backend 就绪 ~25 s |
 
+### 4.3.1 真实浏览器验收（Chromium / Playwright）
+
+前端用现成发行镜像 `itsm-frontend:v1.6.75-main-33c8df02f`（对应 `origin/main@33c8df02f`），
+接入生产网络并以 `itsm-backend` 别名对接后端。
+
+| 页面 | 结果 |
+|:---|:---|
+| `/login` | 登录页渲染正常，`#username` / `#password` 可填 |
+| 登录 | 跳转离开 `/login`，进入主界面 |
+| `/dashboard` | 渲染正常，侧边菜单 20+ 模块完整列出 |
+| `/tickets` | **真实数据**：`TKT-202701-000002` / `R1.0 安装验收工单` / 新建 / 高 / 未分配，分页显示「第 1-1 条，共 1 条」 |
+| `/tickets/1` | 工单详情页渲染正常 |
+| `/service-catalog` | 渲染正常（内容区 1126 字符） |
+| `/cmdb` | 渲染正常 |
+| `/admin/users` | 渲染正常 |
+| `/notifications` | 渲染正常 |
+
+**前端无白屏、无崩溃、无未捕获 JS 异常**（`pageerror` 计数 0）。
+
+WebSocket 通知通道握手失败（`Unexpected resp`），已定位为**验收编排问题，非产品缺陷**：
+后端 `getAllowedOrigins()` 默认仅允许同源，而本次前端直连 `127.0.0.1:28080`（未走 nginx 同源
+代理），故被 origin 校验拒绝。前端重连策略正常（指数退避 1s→2s→4s→8s→16s，上限 5 次，
+`maxReconnectAttempts=5`），非无限重连风暴。生产栈经 nginx 同源访问时不受影响。
+
 ### 4.4 安装路径对照（三种方式）
 
 | 路径 | 状态 | 说明 |
@@ -199,7 +223,7 @@ $ docker compose -f docker-compose.prod.yml --env-file .env.prod up -d
 | 2 | **prod compose 镜像名无 registry 前缀**（`itsm-backend:${VERSION}` vs 实际 `ghcr.io/heidsoft/itsm-backend`） | P1 | 「拉取预构建镜像」路径在 compose 下走不通，实际依赖本地构建 | prod compose 改用 `${IMAGE_REGISTRY:-ghcr.io/heidsoft}/itsm-backend:${VERSION}`，并保留 `build:` 供本地覆盖 |
 | 3 | **README 指向 main 分支 ZIP**（非稳定 tag） | P1 | 用户装到的是未发布代码，版本不可追溯 | 改为指向最新 Release tag 的 ZIP，并保留 main 链接为「开发预览」 |
 | 4 | **初始化索引脚本在建表前执行**（`relation "incidents" does not exist`） | P2 | init 日志噪声；实际索引缺失（既知 B4 缺口），影响查询性能 | 把索引脚本纳入迁移账本，在建表之后执行 |
-| 5 | **前端浏览器端到端 UI 回归未执行** | P2 | 本轮只验证后端 API 与数据库，UI 层未覆盖 | 下一轮用预构建前端镜像补 E2E（登录 → 工单 → 服务目录 → 审批） |
+| 5 | **前端浏览器回归仅覆盖核心页面，未覆盖审批/服务目录申请/CMDB 关系写入等交互流** | P2 | 本轮已用真实 Chromium 验证 8 个核心页面渲染 + 工单列表真实数据 + 零未捕获 JS 异常，但**写操作交互流**（审批链、服务目录申请、人工交付、CMDB 关系、SLA 暂停恢复）尚未在浏览器层验证 | 下一轮按「员工 → 服务台 → 审批人 → 租户管理员」四角色补写操作 E2E |
 | 6 | **真实备份恢复 / 升级回滚未演练** | P2 | 商业交付的关键证据缺失 | 执行 `pg-disaster-recovery.yml` 对应流程并归档证据 |
 
 ---
@@ -214,3 +238,4 @@ $ docker compose -f docker-compose.prod.yml --env-file .env.prod up -d
 | 镜像 | `itsm-backend:r10-svc-token`（含 `service-token-gen`）；对照 `ghcr.io/heidsoft/itsm-backend:v1.6.74` |
 | 验收环境 | `itsm-postgres-prod` / `itsm-redis-prod` / `itsm-init-prod` / `itsm-backend-prod` / `itsm-worker-prod`，卷 `itsm_postgres_prod_data` / `itsm_redis_prod_data` |
 | 初始化账本 | `initialization_runs` #1 `succeeded`；`initialization_component_attempts` 7 × `succeeded` |
+| 浏览器验收 | Chromium（Playwright）8 页面渲染 + 工单真实数据核对；截图 `tickets.png` / `catalog.png` / `cmdb.png` / `ticket-detail.png` |
