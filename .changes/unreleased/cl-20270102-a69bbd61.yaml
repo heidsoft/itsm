@@ -1,0 +1,10 @@
+kind: Fixed
+body: SLA 达标率统计（工单分析页）按 (tenant_id, ticket_type, ticket_id) 三元组判定违约，事件/问题同 ID 违约不再串号到工单；违约查询失败显式报错而不再静默按 100% 达标计算
+time: 2027-01-02T12:56:52.557408+08:00
+custom:
+    Breaking: "false"
+    Domain: ticket
+    ID: cl-20270102-a69bbd61
+    PR: TBD
+    QA: QA-0519
+    Upgrade: ""

@@ -19,6 +19,18 @@
 > §r130 与 PR #344 的 §r131，以及 main 的 r126 节。三个 PR 的共有节逐字相同
 > （交叉验证：共有节内容差异为 0），恢复内容不引入任何新结论。
 
+## QA-0519 — SLA 统计合规率按二元组匹配违约：跨域同 ID 串号 + 查询错误被吞成 100% 达标（P1，V2.6）
+
+- **状态**：FIXED（PR #552 待合并；隔离树 `/private/tmp/itsm-qa0517-sla-metrics-identity`）。
+- **编号治理**：本缺陷原占 QA-0517，与已合并 PR #547（事件取消终态与 SLA 生命周期同事务收口，QA-0517）撞号；保留 QA-0517 归 #547，经 `qa-id-allocator.py allocate` 改号 **QA-0519**（原 QA-0517 → QA-0519，PR #552 分支名 `fix/qa0517-sla-metrics-resource-identity` 为历史名）。另：main 上 `pg-integration-guard.yml` 中 #547 的 step 名仍写 `(QA-0506)`，属 #547 合并时未随改号清理的历史残留，登记待后续治理。
+- **严重程度**：P1（统计读数失真：同租户内同数字 ID 的事件/问题违约被计为工单违约；数据库/上下文查询失败时静默按「无违约」计算 → 假 100% 合规率，违反 INV-01/INV-05/INV-08）。
+- **影响范围**：`itsm-backend/internal/services/sla_monitor_service.go` `CalculateSLAMetrics`；生产链路 `tickets/analytics` 页 SLA 达标率卡片 → `GET /api/v1/tickets/stats` → `handlers/ticket GetStats → attachSLACompliance`。
+- **根因**：`sla_violations` 为多态表（`ticket_type ∈ ticket/incident/problem`），违约判定只按 `(tenant_id, ticket_id)` 匹配、缺 `ticket_type='ticket'`；且 `hasViolation, _ := ...Exist(ctx)` 丢弃查询错误。
+- **修复**：补 `slaviolation.TicketTypeEQ("ticket")` 使身份为 `(tenant_id, ticket_type, ticket_id)` 三元组；查询错误上抛（handler 对 nil 渲染为不可用而非数字）。
+- **回归用例**：`itsm-backend/internal/services/sla_metrics_resource_identity_postgres_test.go`（真实 PG 3 例：跨域同 ID 串号/租户隔离/查询错误上抛；DSN `ITSM_SLA_METRICS_IDENTITY_DSN`，已接 `pg-integration-guard.yml` 零 SKIP 哨兵 PASS=3）。RED 2 FAIL + 1 PASS（租户隔离基线）→ 修复后 3/3 PASS 0 SKIP；反向中和 A（去 TicketTypeEQ）与 B（吞 err）均精确转红，逐字还原后全绿。
+- **验收证据**：见 [V2.6 审计](../audits/2027-01-02-qa0519-sla-metrics-resource-identity.md)（查询矩阵、T 矩阵、三套统计口径对照、Golden Dataset 设计、V2.7 候选）。浏览器验收 NOT_RUN（本机运行中容器属并行会话）。
+- **未闭合**：同族缺 `ticket_type` 残留（`GetSLAComplianceData` 生产路由 `/api/v1/dashboard/sla-data`、`calculateSummary`、`GetDashboardMetrics` 三处、`GetSLAComplianceByDefinition`）；三套统计口径分歧需产品决策；N+1 查询优化；INV-11 时区口径。
+
 ## QA-0518 — 审批中心误报待指派、实例详情丢失业务键（P1）
 
 - 复现与影响：直接指派的审批任务仍显示“待指派”，从实例详情无法核对业务键。见 [QA-0513 遗留证据](../audits/2027-01-02-c11-history.md)。

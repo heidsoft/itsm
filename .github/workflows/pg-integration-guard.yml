@@ -116,6 +116,10 @@ jobs:
       ITSM_BPMN_ACTOR_USERNAME_DSN: 'postgres://postgres:postgres@127.0.0.1:5432/itsm_init_test_actor_username?sslmode=disable'
       ITSM_BPMN_TASK_AUTH_DSN: 'postgres://postgres:postgres@127.0.0.1:5432/itsm_init_test_bpmn_task_auth?sslmode=disable'
       ITSM_ON_CALL_ACK_DSN: 'postgres://postgres:postgres@127.0.0.1:5432/itsm_init_test_on_call_ack?sslmode=disable'
+      # QA-0519：SLA 统计资源身份守卫（CalculateSLAMetrics 三元组过滤 + 错误上抛）。
+      # 编号治理：本守卫原占 QA-0517，与已合并 PR #547（事件取消终态，QA-0517）撞号；
+      # #547 已进主干，保留 QA-0517 归 #547，本守卫改号 QA-0519（原 QA-0517 → QA-0519）。
+      ITSM_SLA_METRICS_IDENTITY_DSN: 'postgres://postgres:postgres@127.0.0.1:5432/itsm_init_test_sla_metrics_identity?sslmode=disable'
       # QA-0386：域配置字段级来源解释 + 审批策略消费闭环（真实 PG）。
       ITSM_QA0386_CONFIG_DSN: 'postgres://postgres:postgres@127.0.0.1:5432/itsm_init_test_config_inherit?sslmode=disable'
       # P0-B2（V13.3）：租户删除/恢复与开户的行锁并发一致性守卫（真实 PG）。
@@ -190,7 +194,8 @@ jobs:
             itsm_init_test_v19_catalog_approval \
             itsm_init_test_sla_violation \
             itsm_init_test_incident_cancel \
-            itsm_init_test_sla_violation_notify; do
+            itsm_init_test_sla_violation_notify \
+            itsm_init_test_sla_metrics_identity; do
             docker exec pg-integration-guard-pg psql -U postgres -d postgres \
               -c "CREATE DATABASE ${db};" >/dev/null
             docker exec pg-integration-guard-pg psql -U postgres -d "${db}" -Atc "SELECT 1;" >/dev/null
@@ -279,6 +284,23 @@ jobs:
           skips=$(grep -c '^--- SKIP:' "$result" || true)
           if [ "$skips" -ne 0 ] || ! grep -q '^--- PASS: TestPostgresStatusRowScope ' "$result"; then
             echo "::error::服务请求行级权限 PostgreSQL 回归未执行或跳过（SKIP=${skips}）"
+            exit 1
+          fi
+
+      - name: Verify SLA metrics resource identity (QA-0519)
+        working-directory: itsm-backend
+        # CalculateSLAMetrics 的违约判定必须是 (tenant_id, ticket_type, ticket_id)
+        # 三元组：sla_violations 是多态表，缺 ticket_type 会把同 ID 的事件/问题
+        # 违约串号到工单（INV-01/INV-08）；查询错误必须上抛而非静默按「无违约」
+        # 计算（否则数据库故障=100% 达标，INV-05）。
+        run: |
+          set -euo pipefail
+          log=$(mktemp)
+          go test -count=1 -v -timeout 15m ./internal/services -run 'TestSLAMetricsIdentity_Postgres' | tee "$log"
+          skips=$(grep -c -- '--- SKIP:' "$log" || true)
+          passed=$(grep -c -- '^--- PASS: TestSLAMetricsIdentity_Postgres' "$log" || true)
+          if [ "$skips" -ne 0 ] || [ "$passed" -ne 3 ]; then
+            echo "::error::SLA 统计资源身份 PostgreSQL 守卫未完整执行（SKIP=${skips} PASS=${passed}，期望 PASS=3）"
             exit 1
           fi
 
@@ -428,7 +450,7 @@ jobs:
             "./handlers/learning/ ./internal/services/ ./service/bpmn/" \
             "./handlers/on_call/ ./integration/"; do
             go test $batch -count=1 -timeout 20m -v \
-              -run 'TestDuplicateIndexPairs|TestEnsureIndexConvergence|TestApplyMigration_EmbeddedTxControl|TestInitializationTestDatabaseGuard|TestPostgresSQLStore|TestPostgresEngine|TestUpsertDefinition_PostgreSQLDialect|TestPostgres_Pool1_IncidentCreateBindsSLAWithoutDeadlock|TestPostgres_PoolSaturation_ConcurrentIncidentCreatesDoNotExhaustPool|TestPostgres_IdempotencyUniqueConstraint|TestPGIntegration|TestTwoTenantWorkerActions_Postgres|TestTwoTenantApprovalActions_Postgres|TestTwoTenantReadsAndLists_Postgres|TestCITicketLinkTenantPostgres|TestTicketWorkflowResolve|TestTicketSuspensionPostgres|TestTicketSuspensionRestPostgres|TestTicketSuspensionRestPostgresConcurrent|TestPostgresBPMNSRCreateReplayIdempotent|TestTaskActorUsernameCollision_Postgres|TestTaskObjectAuth_TenantScope_Postgres|TestAckStatusMachine|TestAckRepository_Postgres|TestAckService_Postgres|TestAckConcurrentDecide_Postgres|TestAckAuditSink_Postgres|TestAckDispatcher_Postgres|TestQA0386_|TestPostgres_CatalogApprovalChainBinding|TestPostgresApprovalEvalInfraFailClosed|TestPostgresResolveApprovalPlanErrorContract' \
+              -run 'TestDuplicateIndexPairs|TestEnsureIndexConvergence|TestApplyMigration_EmbeddedTxControl|TestInitializationTestDatabaseGuard|TestPostgresSQLStore|TestPostgresEngine|TestUpsertDefinition_PostgreSQLDialect|TestPostgres_Pool1_IncidentCreateBindsSLAWithoutDeadlock|TestPostgres_PoolSaturation_ConcurrentIncidentCreatesDoNotExhaustPool|TestPostgres_IdempotencyUniqueConstraint|TestPGIntegration|TestTwoTenantWorkerActions_Postgres|TestTwoTenantApprovalActions_Postgres|TestTwoTenantReadsAndLists_Postgres|TestCITicketLinkTenantPostgres|TestTicketWorkflowResolve|TestTicketSuspensionPostgres|TestTicketSuspensionRestPostgres|TestTicketSuspensionRestPostgresConcurrent|TestPostgresBPMNSRCreateReplayIdempotent|TestTaskActorUsernameCollision_Postgres|TestTaskObjectAuth_TenantScope_Postgres|TestAckStatusMachine|TestAckRepository_Postgres|TestAckService_Postgres|TestAckConcurrentDecide_Postgres|TestAckAuditSink_Postgres|TestAckDispatcher_Postgres|TestQA0386_|TestPostgres_CatalogApprovalChainBinding|TestPostgresApprovalEvalInfraFailClosed|TestPostgresResolveApprovalPlanErrorContract|TestSLAMetricsIdentity_Postgres' \
               2>&1 | tee -a "$output_file" || true
           done
           grep -E '^(--- (PASS|FAIL|SKIP)|ok|FAIL|PASS)' "$output_file" | head -80
