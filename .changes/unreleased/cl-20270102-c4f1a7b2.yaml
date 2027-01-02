@@ -1,0 +1,10 @@
+kind: Internal
+body: 新增 K1.7 QA-0523 独立证据复验：在真实主干 7d9af64a7 的隔离栈上确认规范改派入口 `PUT /api/v1/bpmn/tasks/:id/reassign` 由 NoRoute 兜底返回 4004（同 id 的 assign/claim 返回业务级 404，据此区分路由缺失与对象缺失），兼容入口在真实 PostgreSQL 上产生完整 reassigned 审计事实与 Timeline 条目；同时登记三处新缺陷：ReassignTask 缺幂等短路与同任务并发乐观守卫（QA-0525）、生产镜像 OCI revision 为 unknown（QA-0526）、QA-0522 真实 PostgreSQL 守卫未接入 CI 门禁（QA-0527）。本轮按并行避让约定不改动 c13-reassign 已认领的修复文件。
+time: 2027-01-02T21:15:30.000000+08:00
+custom:
+    Breaking: "false"
+    Domain: platform
+    ID: cl-20270102-c4f1a7b2
+    PR: TBD
+    QA: QA-0523
+    Upgrade: ""
