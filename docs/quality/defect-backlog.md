@@ -19,6 +19,18 @@
 > §r130 与 PR #344 的 §r131，以及 main 的 r126 节。三个 PR 的共有节逐字相同
 > （交叉验证：共有节内容差异为 0），恢复内容不引入任何新结论。
 
+## QA-0528 — 任务历史操作人 `assigned_by` 被当作写权限凭据：任一任派发人永久可改写他人名下任务（P0，K1.8 P0-B）
+
+- **状态**：FIXED（PR #558 待评审合并；隔离树 `/private/tmp/itsm-k18-authz`，分支 `fix/k18-task-authz-lifecycle`，基线 `7d9af64a7`）。
+- **严重程度**：P0（对象级授权越权：同租户内非当前处理人、非候选人可推翻他人名下的任务归属）。
+- **影响范围**：`itsm-backend/internal/services/bpmn_task_service.go` `authorizeTaskAccessWithClient`；受影响的写入口：`ReassignTask`（改派）、`CancelTask`（取消）、`SetTaskVariables`（改变量）、`AssignTask`（指派）、会签相关写路径；生产链路 `PUT /api/v1/workflow/tasks/:taskId/reassign` → Handler → `TaskService.ReassignTask` → 授权函数。
+- **复现**：甲是任务处理人 → 甲改派给乙（此时 `task_variables.assigned_by` 被覆写为甲）→ 甲既非处理人也非候选人，再发起改派给丙 → **成功**并写第 2 条 `reassigned` 事实。SQLite 与真实 PG 均复现。
+- **根因**：授权函数把 `task_variables.assigned_by` 当「任务相关人」凭据，且该短路位于 `requireActor` 判断之外，读写不分；`assigned_by` 在 `AssignTask`(:566)/`ReassignTask`(:639) 每次被覆写为当时操作人，是**历史**派发事实，不能作为当前写权限依据。同一函数对 `delegated_from` 已只给只读，两字段口径不一致。
+- **修复**：把 `assigned_by` 短路并入 `!requireActor` 分支，与 `delegated_from` 同口径（历史关系仅只读）；保留当前处理人、候选人、`task:admin` 三条写路径，未放宽任何权限、未新增字段与 schema 变更。
+- **回归用例**：`itsm-backend/internal/services/bpmn_task_assigned_by_authz_postgres_test.go`（SQLite + 真实 PG 同一契约体，PG 复用 `ITSM_BPMN_TASK_AUTH_DSN`）5 例：越权改派必须 403 且零副作用、历史操作人仍可读、当前处理人仍可改派、管理员仍可改派、跨租户任务拒绝且零审计。RED 1 FAIL（越权返回 nil）→ GREEN 5/5；真实 PG 5/5 0 SKIP，相邻 `TestTaskObjectAuth_TenantScope_Postgres` 7/7 未退化。
+- **验收证据**：[K1.8 审计](../audits/2027-01-02-k18-task-authz-lifecycle.md)。浏览器验收 NOT_RUN（主干前端无改派入口，见 P1-B）。CI 接线未完成：新守卫尚未被 `pg-integration-guard.yml` 的 `-run` 正则包含（该文件被并行会话 `2027-01-02-k21-bpmn-expr` 认领，按避让规则本轮不改）。
+- **未闭合**：QA-0525（重复改派非幂等、同任务并发无乐观守卫）；未认领任务的指派/改派跳过对象级授权（QA-0524 范围）；越权写入口的状态冲突仍返回 `5001` 而非 409。
+
 ## QA-0519 — SLA 统计合规率按二元组匹配违约：跨域同 ID 串号 + 查询错误被吞成 100% 达标（P1，V2.6）
 
 - **状态**：FIXED（PR #552 待合并；隔离树 `/private/tmp/itsm-qa0517-sla-metrics-identity`）。

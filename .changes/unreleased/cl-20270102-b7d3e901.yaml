@@ -1,0 +1,10 @@
+kind: Fixed
+body: 修复任务历史操作人可永久改写他人名下任务的问题。派发人与委托人关系只保留查看权限，改派、取消、改变量仍限当前处理人、候选人或授权管理员。
+time: 2027-01-02T22:41:12.184522+08:00
+custom:
+    Breaking: "false"
+    Domain: workflow
+    ID: cl-20270102-b7d3e901
+    PR: '#558'
+    QA: QA-0528
+    Upgrade: ""
