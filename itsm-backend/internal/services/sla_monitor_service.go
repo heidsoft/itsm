@@ -1263,13 +1263,21 @@ func (s *SLAMonitorService) CalculateSLAMetrics(ctx context.Context, tenantID in
 			totalResolutionHours += resolutionHours
 			resolutionCount++
 
-			// 检查是否违反SLA（工单已解决，但只要有违规记录即算违规，不要求违规记录未解决）
-			hasViolation, _ := s.client.SLAViolation.Query().
+			// 检查是否违反SLA（工单已解决，但只要有违规记录即算违规，不要求违规记录未解决）。
+			// 资源身份必须由 (tenant_id, ticket_type, ticket_id) 三元组确定：
+			// sla_violations 是多态表，缺 ticket_type 会把同 ID 的事件/问题违约
+			// 串号到工单上（INV-01/INV-08）；查询错误必须上抛，不得静默按「无违约」
+			// 计算，否则数据库故障会被读成 100% 达标（INV-05）。
+			hasViolation, err := s.client.SLAViolation.Query().
 				Where(
 					slaviolation.TicketID(t.ID),
+					slaviolation.TicketTypeEQ("ticket"),
 					slaviolation.TenantIDEQ(tenantID),
 				).
 				Exist(ctx)
+			if err != nil {
+				return nil, fmt.Errorf("failed to query SLA violations for ticket %d: %w", t.ID, err)
+			}
 			if hasViolation {
 				violatedCount++
 			}
