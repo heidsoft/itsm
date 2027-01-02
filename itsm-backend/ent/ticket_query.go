@@ -11,7 +11,6 @@ import (
 	"itsm-backend/ent/predicate"
 	"itsm-backend/ent/rootcauseanalysis"
 	"itsm-backend/ent/slaalerthistory"
-	"itsm-backend/ent/slaviolation"
 	"itsm-backend/ent/ticket"
 	"itsm-backend/ent/ticketapproval"
 	"itsm-backend/ent/ticketattachment"
@@ -47,7 +46,6 @@ type TicketQuery struct {
 	withWorkflowRecords   *TicketWorkflowRecordQuery
 	withNotifications     *TicketNotificationQuery
 	withCcUsers           *TicketCCQuery
-	withSLAViolations     *SLAViolationQuery
 	withSLAAlertHistory   *SLAAlertHistoryQuery
 	withRootCauseAnalyses *RootCauseAnalysisQuery
 	withFeishuSyncs       *FeishuTicketSyncQuery
@@ -283,28 +281,6 @@ func (_q *TicketQuery) QueryCcUsers() *TicketCCQuery {
 			sqlgraph.From(ticket.Table, ticket.FieldID, selector),
 			sqlgraph.To(ticketcc.Table, ticketcc.FieldID),
 			sqlgraph.Edge(sqlgraph.O2M, false, ticket.CcUsersTable, ticket.CcUsersColumn),
-		)
-		fromU = sqlgraph.SetNeighbors(_q.driver.Dialect(), step)
-		return fromU, nil
-	}
-	return query
-}
-
-// QuerySLAViolations chains the current query on the "sla_violations" edge.
-func (_q *TicketQuery) QuerySLAViolations() *SLAViolationQuery {
-	query := (&SLAViolationClient{config: _q.config}).Query()
-	query.path = func(ctx context.Context) (fromU *sql.Selector, err error) {
-		if err := _q.prepareQuery(ctx); err != nil {
-			return nil, err
-		}
-		selector := _q.sqlQuery(ctx)
-		if err := selector.Err(); err != nil {
-			return nil, err
-		}
-		step := sqlgraph.NewStep(
-			sqlgraph.From(ticket.Table, ticket.FieldID, selector),
-			sqlgraph.To(slaviolation.Table, slaviolation.FieldID),
-			sqlgraph.Edge(sqlgraph.O2M, false, ticket.SLAViolationsTable, ticket.SLAViolationsColumn),
 		)
 		fromU = sqlgraph.SetNeighbors(_q.driver.Dialect(), step)
 		return fromU, nil
@@ -667,7 +643,6 @@ func (_q *TicketQuery) Clone() *TicketQuery {
 		withWorkflowRecords:   _q.withWorkflowRecords.Clone(),
 		withNotifications:     _q.withNotifications.Clone(),
 		withCcUsers:           _q.withCcUsers.Clone(),
-		withSLAViolations:     _q.withSLAViolations.Clone(),
 		withSLAAlertHistory:   _q.withSLAAlertHistory.Clone(),
 		withRootCauseAnalyses: _q.withRootCauseAnalyses.Clone(),
 		withFeishuSyncs:       _q.withFeishuSyncs.Clone(),
@@ -777,17 +752,6 @@ func (_q *TicketQuery) WithCcUsers(opts ...func(*TicketCCQuery)) *TicketQuery {
 		opt(query)
 	}
 	_q.withCcUsers = query
-	return _q
-}
-
-// WithSLAViolations tells the query-builder to eager-load the nodes that are connected to
-// the "sla_violations" edge. The optional arguments are used to configure the query builder of the edge.
-func (_q *TicketQuery) WithSLAViolations(opts ...func(*SLAViolationQuery)) *TicketQuery {
-	query := (&SLAViolationClient{config: _q.config}).Query()
-	for _, opt := range opts {
-		opt(query)
-	}
-	_q.withSLAViolations = query
 	return _q
 }
 
@@ -947,7 +911,7 @@ func (_q *TicketQuery) sqlAll(ctx context.Context, hooks ...queryHook) ([]*Ticke
 		nodes       = []*Ticket{}
 		withFKs     = _q.withFKs
 		_spec       = _q.querySpec()
-		loadedTypes = [17]bool{
+		loadedTypes = [16]bool{
 			_q.withComments != nil,
 			_q.withAttachments != nil,
 			_q.withTags != nil,
@@ -957,7 +921,6 @@ func (_q *TicketQuery) sqlAll(ctx context.Context, hooks ...queryHook) ([]*Ticke
 			_q.withWorkflowRecords != nil,
 			_q.withNotifications != nil,
 			_q.withCcUsers != nil,
-			_q.withSLAViolations != nil,
 			_q.withSLAAlertHistory != nil,
 			_q.withRootCauseAnalyses != nil,
 			_q.withFeishuSyncs != nil,
@@ -1048,13 +1011,6 @@ func (_q *TicketQuery) sqlAll(ctx context.Context, hooks ...queryHook) ([]*Ticke
 		if err := _q.loadCcUsers(ctx, query, nodes,
 			func(n *Ticket) { n.Edges.CcUsers = []*TicketCC{} },
 			func(n *Ticket, e *TicketCC) { n.Edges.CcUsers = append(n.Edges.CcUsers, e) }); err != nil {
-			return nil, err
-		}
-	}
-	if query := _q.withSLAViolations; query != nil {
-		if err := _q.loadSLAViolations(ctx, query, nodes,
-			func(n *Ticket) { n.Edges.SLAViolations = []*SLAViolation{} },
-			func(n *Ticket, e *SLAViolation) { n.Edges.SLAViolations = append(n.Edges.SLAViolations, e) }); err != nil {
 			return nil, err
 		}
 	}
@@ -1396,37 +1352,6 @@ func (_q *TicketQuery) loadCcUsers(ctx context.Context, query *TicketCCQuery, no
 	}
 	query.Where(predicate.TicketCC(func(s *sql.Selector) {
 		s.Where(sql.InValues(s.C(ticket.CcUsersColumn), fks...))
-	}))
-	neighbors, err := query.All(ctx)
-	if err != nil {
-		return err
-	}
-	for _, n := range neighbors {
-		fk := n.TicketID
-		node, ok := nodeids[fk]
-		if !ok {
-			return fmt.Errorf(`unexpected referenced foreign-key "ticket_id" returned %v for node %v`, fk, n.ID)
-		}
-		assign(node, n)
-	}
-	return nil
-}
-func (_q *TicketQuery) loadSLAViolations(ctx context.Context, query *SLAViolationQuery, nodes []*Ticket, init func(*Ticket), assign func(*Ticket, *SLAViolation)) error {
-	fks := make([]driver.Value, 0, len(nodes))
-	nodeids := make(map[int]*Ticket)
-	for i := range nodes {
-		fks = append(fks, nodes[i].ID)
-		nodeids[nodes[i].ID] = nodes[i]
-		if init != nil {
-			init(nodes[i])
-		}
-	}
-	query.withFKs = true
-	if len(query.ctx.Fields) > 0 {
-		query.ctx.AppendFieldOnce(slaviolation.FieldTicketID)
-	}
-	query.Where(predicate.SLAViolation(func(s *sql.Selector) {
-		s.Where(sql.InValues(s.C(ticket.SLAViolationsColumn), fks...))
 	}))
 	neighbors, err := query.All(ctx)
 	if err != nil {

@@ -44,6 +44,10 @@ var ReservedFormDataKeys = map[string]bool{
 	"expireAt": true, "expire_at": true,
 	"requesterName": true, "requester_name": true,
 	"requesterEmail": true, "requester_email": true,
+	// priority 是审批求值上下文的内置字段（QA-0499 / QA-0507）：申请表单内置
+	// 「优先级」选择器，自定义表单复用同名 key 会让两个 Form.Item 注册同一个
+	// 表单值 —— 目录自定义值覆盖用户选择的优先级，审批条件按错误优先级求值。
+	"priority": true,
 }
 
 type FormField struct {

@@ -9,7 +9,6 @@ import (
 	"itsm-backend/ent/predicate"
 	"itsm-backend/ent/sladefinition"
 	"itsm-backend/ent/slaviolation"
-	"itsm-backend/ent/ticket"
 	"time"
 
 	"entgo.io/ent/dialect/sql"
@@ -95,6 +94,7 @@ func (_u *SLAViolationUpdate) SetNillableSLAName(v *string) *SLAViolationUpdate 
 
 // SetTicketID sets the "ticket_id" field.
 func (_u *SLAViolationUpdate) SetTicketID(v int) *SLAViolationUpdate {
+	_u.mutation.ResetTicketID()
 	_u.mutation.SetTicketID(v)
 	return _u
 }
@@ -104,6 +104,12 @@ func (_u *SLAViolationUpdate) SetNillableTicketID(v *int) *SLAViolationUpdate {
 	if v != nil {
 		_u.SetTicketID(*v)
 	}
+	return _u
+}
+
+// AddTicketID adds value to the "ticket_id" field.
+func (_u *SLAViolationUpdate) AddTicketID(v int) *SLAViolationUpdate {
+	_u.mutation.AddTicketID(v)
 	return _u
 }
 
@@ -372,11 +378,6 @@ func (_u *SLAViolationUpdate) SetSLADefinition(v *SLADefinition) *SLAViolationUp
 	return _u.SetSLADefinitionID(v.ID)
 }
 
-// SetTicket sets the "ticket" edge to the Ticket entity.
-func (_u *SLAViolationUpdate) SetTicket(v *Ticket) *SLAViolationUpdate {
-	return _u.SetTicketID(v.ID)
-}
-
 // Mutation returns the SLAViolationMutation object of the builder.
 func (_u *SLAViolationUpdate) Mutation() *SLAViolationMutation {
 	return _u.mutation
@@ -385,12 +386,6 @@ func (_u *SLAViolationUpdate) Mutation() *SLAViolationMutation {
 // ClearSLADefinition clears the "sla_definition" edge to the SLADefinition entity.
 func (_u *SLAViolationUpdate) ClearSLADefinition() *SLAViolationUpdate {
 	_u.mutation.ClearSLADefinition()
-	return _u
-}
-
-// ClearTicket clears the "ticket" edge to the Ticket entity.
-func (_u *SLAViolationUpdate) ClearTicket() *SLAViolationUpdate {
-	_u.mutation.ClearTicket()
 	return _u
 }
 
@@ -455,9 +450,6 @@ func (_u *SLAViolationUpdate) check() error {
 	if _u.mutation.SLADefinitionCleared() && len(_u.mutation.SLADefinitionIDs()) > 0 {
 		return errors.New(`ent: clearing a required unique edge "SLAViolation.sla_definition"`)
 	}
-	if _u.mutation.TicketCleared() && len(_u.mutation.TicketIDs()) > 0 {
-		return errors.New(`ent: clearing a required unique edge "SLAViolation.ticket"`)
-	}
 	return nil
 }
 
@@ -484,6 +476,12 @@ func (_u *SLAViolationUpdate) sqlSave(ctx context.Context) (_node int, err error
 	}
 	if value, ok := _u.mutation.SLAName(); ok {
 		_spec.SetField(slaviolation.FieldSLAName, field.TypeString, value)
+	}
+	if value, ok := _u.mutation.TicketID(); ok {
+		_spec.SetField(slaviolation.FieldTicketID, field.TypeInt, value)
+	}
+	if value, ok := _u.mutation.AddedTicketID(); ok {
+		_spec.AddField(slaviolation.FieldTicketID, field.TypeInt, value)
 	}
 	if value, ok := _u.mutation.ViolationType(); ok {
 		_spec.SetField(slaviolation.FieldViolationType, field.TypeString, value)
@@ -586,35 +584,6 @@ func (_u *SLAViolationUpdate) sqlSave(ctx context.Context) (_node int, err error
 		}
 		_spec.Edges.Add = append(_spec.Edges.Add, edge)
 	}
-	if _u.mutation.TicketCleared() {
-		edge := &sqlgraph.EdgeSpec{
-			Rel:     sqlgraph.M2O,
-			Inverse: true,
-			Table:   slaviolation.TicketTable,
-			Columns: []string{slaviolation.TicketColumn},
-			Bidi:    false,
-			Target: &sqlgraph.EdgeTarget{
-				IDSpec: sqlgraph.NewFieldSpec(ticket.FieldID, field.TypeInt),
-			},
-		}
-		_spec.Edges.Clear = append(_spec.Edges.Clear, edge)
-	}
-	if nodes := _u.mutation.TicketIDs(); len(nodes) > 0 {
-		edge := &sqlgraph.EdgeSpec{
-			Rel:     sqlgraph.M2O,
-			Inverse: true,
-			Table:   slaviolation.TicketTable,
-			Columns: []string{slaviolation.TicketColumn},
-			Bidi:    false,
-			Target: &sqlgraph.EdgeTarget{
-				IDSpec: sqlgraph.NewFieldSpec(ticket.FieldID, field.TypeInt),
-			},
-		}
-		for _, k := range nodes {
-			edge.Target.Nodes = append(edge.Target.Nodes, k)
-		}
-		_spec.Edges.Add = append(_spec.Edges.Add, edge)
-	}
 	if _node, err = sqlgraph.UpdateNodes(ctx, _u.driver, _spec); err != nil {
 		if _, ok := err.(*sqlgraph.NotFoundError); ok {
 			err = &NotFoundError{slaviolation.Label}
@@ -700,6 +669,7 @@ func (_u *SLAViolationUpdateOne) SetNillableSLAName(v *string) *SLAViolationUpda
 
 // SetTicketID sets the "ticket_id" field.
 func (_u *SLAViolationUpdateOne) SetTicketID(v int) *SLAViolationUpdateOne {
+	_u.mutation.ResetTicketID()
 	_u.mutation.SetTicketID(v)
 	return _u
 }
@@ -709,6 +679,12 @@ func (_u *SLAViolationUpdateOne) SetNillableTicketID(v *int) *SLAViolationUpdate
 	if v != nil {
 		_u.SetTicketID(*v)
 	}
+	return _u
+}
+
+// AddTicketID adds value to the "ticket_id" field.
+func (_u *SLAViolationUpdateOne) AddTicketID(v int) *SLAViolationUpdateOne {
+	_u.mutation.AddTicketID(v)
 	return _u
 }
 
@@ -977,11 +953,6 @@ func (_u *SLAViolationUpdateOne) SetSLADefinition(v *SLADefinition) *SLAViolatio
 	return _u.SetSLADefinitionID(v.ID)
 }
 
-// SetTicket sets the "ticket" edge to the Ticket entity.
-func (_u *SLAViolationUpdateOne) SetTicket(v *Ticket) *SLAViolationUpdateOne {
-	return _u.SetTicketID(v.ID)
-}
-
 // Mutation returns the SLAViolationMutation object of the builder.
 func (_u *SLAViolationUpdateOne) Mutation() *SLAViolationMutation {
 	return _u.mutation
@@ -990,12 +961,6 @@ func (_u *SLAViolationUpdateOne) Mutation() *SLAViolationMutation {
 // ClearSLADefinition clears the "sla_definition" edge to the SLADefinition entity.
 func (_u *SLAViolationUpdateOne) ClearSLADefinition() *SLAViolationUpdateOne {
 	_u.mutation.ClearSLADefinition()
-	return _u
-}
-
-// ClearTicket clears the "ticket" edge to the Ticket entity.
-func (_u *SLAViolationUpdateOne) ClearTicket() *SLAViolationUpdateOne {
-	_u.mutation.ClearTicket()
 	return _u
 }
 
@@ -1073,9 +1038,6 @@ func (_u *SLAViolationUpdateOne) check() error {
 	if _u.mutation.SLADefinitionCleared() && len(_u.mutation.SLADefinitionIDs()) > 0 {
 		return errors.New(`ent: clearing a required unique edge "SLAViolation.sla_definition"`)
 	}
-	if _u.mutation.TicketCleared() && len(_u.mutation.TicketIDs()) > 0 {
-		return errors.New(`ent: clearing a required unique edge "SLAViolation.ticket"`)
-	}
 	return nil
 }
 
@@ -1119,6 +1081,12 @@ func (_u *SLAViolationUpdateOne) sqlSave(ctx context.Context) (_node *SLAViolati
 	}
 	if value, ok := _u.mutation.SLAName(); ok {
 		_spec.SetField(slaviolation.FieldSLAName, field.TypeString, value)
+	}
+	if value, ok := _u.mutation.TicketID(); ok {
+		_spec.SetField(slaviolation.FieldTicketID, field.TypeInt, value)
+	}
+	if value, ok := _u.mutation.AddedTicketID(); ok {
+		_spec.AddField(slaviolation.FieldTicketID, field.TypeInt, value)
 	}
 	if value, ok := _u.mutation.ViolationType(); ok {
 		_spec.SetField(slaviolation.FieldViolationType, field.TypeString, value)
@@ -1214,35 +1182,6 @@ func (_u *SLAViolationUpdateOne) sqlSave(ctx context.Context) (_node *SLAViolati
 			Bidi:    false,
 			Target: &sqlgraph.EdgeTarget{
 				IDSpec: sqlgraph.NewFieldSpec(sladefinition.FieldID, field.TypeInt),
-			},
-		}
-		for _, k := range nodes {
-			edge.Target.Nodes = append(edge.Target.Nodes, k)
-		}
-		_spec.Edges.Add = append(_spec.Edges.Add, edge)
-	}
-	if _u.mutation.TicketCleared() {
-		edge := &sqlgraph.EdgeSpec{
-			Rel:     sqlgraph.M2O,
-			Inverse: true,
-			Table:   slaviolation.TicketTable,
-			Columns: []string{slaviolation.TicketColumn},
-			Bidi:    false,
-			Target: &sqlgraph.EdgeTarget{
-				IDSpec: sqlgraph.NewFieldSpec(ticket.FieldID, field.TypeInt),
-			},
-		}
-		_spec.Edges.Clear = append(_spec.Edges.Clear, edge)
-	}
-	if nodes := _u.mutation.TicketIDs(); len(nodes) > 0 {
-		edge := &sqlgraph.EdgeSpec{
-			Rel:     sqlgraph.M2O,
-			Inverse: true,
-			Table:   slaviolation.TicketTable,
-			Columns: []string{slaviolation.TicketColumn},
-			Bidi:    false,
-			Target: &sqlgraph.EdgeTarget{
-				IDSpec: sqlgraph.NewFieldSpec(ticket.FieldID, field.TypeInt),
 			},
 		}
 		for _, k := range nodes {
