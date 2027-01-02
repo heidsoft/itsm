@@ -35,6 +35,17 @@ func (SLAViolation) Fields() []ent.Field {
 	}
 }
 
+// SLAViolation 是 ticket / incident / problem 三域共用的多态违约事实表：
+// ticket_type + ticket_id 定位聚合根（ticket_type 缺省 "ticket"）。
+//
+// ticket_id 故意不声明指向 tickets(id) 的 edge/外键：它是多态聚合根 ID，
+// 事件与问题违约写入的是 incidents(id) / problems(id)，挂在 tickets(id) 上的
+// 必填外键会让事件/问题违约写入在 PostgreSQL 上直接违反外键约束（旧实现又把
+// 约束错误当重复跳过吞掉，违约记录永不落库）。引用完整性由写入侧
+// （SLAMonitorService 只写已存在且同租户的聚合根）+ ticket_type 词表保证，
+// 数据库侧只保留 (tenant_id, ticket_type, ticket_id, violation_type) 未解决
+// 部分唯一索引作为跨实例竞态防线（见 database.EnsureOperationalIndexes 与
+// migrations/20270101_sla_violations_polymorphic_identity.sql）。
 func (SLAViolation) Edges() []ent.Edge {
 	return []ent.Edge{
 		edge.From("sla_definition", SLADefinition.Type).
@@ -43,11 +54,5 @@ func (SLAViolation) Edges() []ent.Edge {
 			Unique().
 			Required().
 			Comment("SLA定义"),
-		edge.From("ticket", Ticket.Type).
-			Ref("sla_violations").
-			Field("ticket_id").
-			Unique().
-			Required().
-			Comment("工单"),
 	}
 }

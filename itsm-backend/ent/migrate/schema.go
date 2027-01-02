@@ -4488,6 +4488,7 @@ var (
 		{Name: "created_by", Type: field.TypeInt, Default: 0},
 		{Name: "ticket_type", Type: field.TypeString, Default: "ticket"},
 		{Name: "sla_name", Type: field.TypeString, Default: "Default SLA"},
+		{Name: "ticket_id", Type: field.TypeInt},
 		{Name: "violation_type", Type: field.TypeString},
 		{Name: "violation_time", Type: field.TypeTime},
 		{Name: "violation_occurred_at", Type: field.TypeTime},
@@ -4505,7 +4506,6 @@ var (
 		{Name: "updated_at", Type: field.TypeTime},
 		{Name: "incident_sla_violations", Type: field.TypeInt, Nullable: true},
 		{Name: "sla_definition_id", Type: field.TypeInt},
-		{Name: "ticket_id", Type: field.TypeInt},
 	}
 	// SLAViolationsTable holds the schema information for the "sla_violations" table.
 	SLAViolationsTable = &schema.Table{
@@ -4515,20 +4515,14 @@ var (
 		ForeignKeys: []*schema.ForeignKey{
 			{
 				Symbol:     "sla_violations_incidents_sla_violations",
-				Columns:    []*schema.Column{SLAViolationsColumns[19]},
+				Columns:    []*schema.Column{SLAViolationsColumns[20]},
 				RefColumns: []*schema.Column{IncidentsColumns[0]},
 				OnDelete:   schema.SetNull,
 			},
 			{
 				Symbol:     "sla_violations_sla_definitions_violations",
-				Columns:    []*schema.Column{SLAViolationsColumns[20]},
-				RefColumns: []*schema.Column{SLADefinitionsColumns[0]},
-				OnDelete:   schema.NoAction,
-			},
-			{
-				Symbol:     "sla_violations_tickets_sla_violations",
 				Columns:    []*schema.Column{SLAViolationsColumns[21]},
-				RefColumns: []*schema.Column{TicketsColumns[0]},
+				RefColumns: []*schema.Column{SLADefinitionsColumns[0]},
 				OnDelete:   schema.NoAction,
 			},
 		},
@@ -6794,7 +6788,6 @@ func init() {
 	SLAStatesTable.ForeignKeys[0].RefTable = SLADefinitionsTable
 	SLAViolationsTable.ForeignKeys[0].RefTable = IncidentsTable
 	SLAViolationsTable.ForeignKeys[1].RefTable = SLADefinitionsTable
-	SLAViolationsTable.ForeignKeys[2].RefTable = TicketsTable
 	ServiceCatalogItemsTable.ForeignKeys[0].RefTable = ServiceCatalogsTable
 	SupportContractsTable.ForeignKeys[0].RefTable = CustomerBranchesTable
 	SupportContractsTable.ForeignKeys[1].RefTable = ServiceCustomersTable
