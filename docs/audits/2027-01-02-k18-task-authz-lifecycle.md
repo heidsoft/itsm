@@ -11,7 +11,7 @@
 | 项 | 事实 |
 | --- | --- |
 | 真实主干 | `origin/main = 7d9af64a7084366d51512abb1ac8b9f2da407107`（`fix(sla): 统计资源身份三元组与错误上抛（QA-0519） (#552)`），2027-01-02 22:19 +08:00 fetch，与 K1.7 基线同 SHA（本轮期间主干无推进） |
-| 本会话 worktree | `/private/tmp/itsm-k18-authz`，分支 `fix/k18-task-authz-lifecycle`，基线 `origin/main` |
+| 本会话 worktree | `/private/tmp/itsm-k18-authz`，分支 `fix/k18-task-authz-lifecycle`，基线 `origin/main`；交付 **PR #558** |
 | 认领 | 账本 `k18-task-authz`：`bpmn_task_service.go`、新守卫文件、本审计文档、`defect-backlog.md`、changelog 分片（与在途会话零重叠） |
 | 在途 PR | **#557**（`fix/c13-runtime-history`，QA-0523 修复，head `c1cc8e755`，MERGEABLE/CLEAN，**未合并**）、**#556**（K1.7 复验文档）、**#555**（QA-0522 领取审计事实）；另有 9 个 dependabot 依赖 PR |
 | 并行会话 | `c13-reassign`（20:47:59 进入，认领 9 文件，1 提交，并发执行隔离栈 HTTP/浏览器复验，未释放）、`2027-01-02-k21-bpmn-expr`（21:47:54 进入，15 文件，占用 `.github/workflows/pg-integration-guard.yml` 与 `test-coverage-matrix.md`） |

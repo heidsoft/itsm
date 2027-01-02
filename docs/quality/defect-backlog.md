@@ -21,7 +21,7 @@
 
 ## QA-0528 — 任务历史操作人 `assigned_by` 被当作写权限凭据：任一任派发人永久可改写他人名下任务（P0，K1.8 P0-B）
 
-- **状态**：FIXED（PR 待提；隔离树 `/private/tmp/itsm-k18-authz`，分支 `fix/k18-task-authz-lifecycle`，基线 `7d9af64a7`）。
+- **状态**：FIXED（PR #558 待评审合并；隔离树 `/private/tmp/itsm-k18-authz`，分支 `fix/k18-task-authz-lifecycle`，基线 `7d9af64a7`）。
 - **严重程度**：P0（对象级授权越权：同租户内非当前处理人、非候选人可推翻他人名下的任务归属）。
 - **影响范围**：`itsm-backend/internal/services/bpmn_task_service.go` `authorizeTaskAccessWithClient`；受影响的写入口：`ReassignTask`（改派）、`CancelTask`（取消）、`SetTaskVariables`（改变量）、`AssignTask`（指派）、会签相关写路径；生产链路 `PUT /api/v1/workflow/tasks/:taskId/reassign` → Handler → `TaskService.ReassignTask` → 授权函数。
 - **复现**：甲是任务处理人 → 甲改派给乙（此时 `task_variables.assigned_by` 被覆写为甲）→ 甲既非处理人也非候选人，再发起改派给丙 → **成功**并写第 2 条 `reassigned` 事实。SQLite 与真实 PG 均复现。
