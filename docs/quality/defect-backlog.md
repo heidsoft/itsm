@@ -3422,7 +3422,7 @@ fix(incident): keep business recovery confirmation retryable)
   - **回归**：`go build ./...` PASS；`go test ./handlers/cmdb/ ./internal/layering/ -count=1` 两包 PASS；`go test ./internal/services/ -run 'CIRelationship|Relationship' -count=1` PASS。
   - **门禁**：`docs-gate --strict` 10/10 PASS；`static-gates` 8/8 PASS；`gate-at-head.sh` C.6 判定行一致、0 FAIL/0 WARN；`node scripts/changelog/validate.js --base origin/main` PASS；`git diff --check` 干净；C.6.4 表面棘轮五项均等于基线（新增测试在既有 handlers/cmdb 域内，未扩张域包或共享服务文件数）。
 
-## QA-0506 — 已连接流程被设计器误判为悬空，阻断部署（P0）
+## QA-0513 — 已连接流程被设计器误判为悬空，阻断部署（P0）
 
 - 状态：已复现并本地修复，待合并后复验。影响流程设计器的保存校验、部署校验及节点可达性。
 - 不变量：合法顺序流的图形端点在画布转换后必须保留，真正缺少端点的连线继续阻断部署。
