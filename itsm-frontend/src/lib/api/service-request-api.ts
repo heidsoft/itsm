@@ -2,6 +2,7 @@ import { API_BASE_URL } from '@/lib/api/api-config';
 import { getTenantCode } from '@/lib/auth/token-storage';
 import { httpClient } from '@/lib/api/http-client';
 import { ServiceRequestStatus } from '@/constants/service-request';
+import type { ServiceRequestPriority } from '@/types/service-catalog';
 
 export interface ServiceRequest {
   id: number;
@@ -11,6 +12,11 @@ export interface ServiceRequest {
   status: ServiceRequestStatus;
   title?: string;
   reason?: string;
+  /**
+   * 审批求值上下文用的可信优先级（后端 QA-0499 / PR #538）。
+   * 后端恒定返回；缺省时后端归一为 medium。
+   */
+  priority?: ServiceRequestPriority;
   formData?: Record<string, unknown>;
   costCenter?: string;
   dataClassification?: 'public' | 'internal' | 'confidential' | 'restricted';

@@ -5,7 +5,7 @@
  *
  * 防假绿目标：
  *   1. 分级清单必须与磁盘文件集双向一致（新增 spec 忘登记 → 红）；
- *   2. 三层调度数钉死 13 / 48 / 76，层级链 l1 ⊆ l2 ⊆ l3；
+ *   2. 三层调度数钉死 13 / 48 / 77，层级链 l1 ⊆ l2 ⊆ l3；
  *   3. 「预期未执行」必须 BLOCKED（退出码 2），绝不 PASS；
  *   4. skip/fixme 不计 PASS；flaky（retries>0 的产物）按失败处理；
  *   5. 脚本自身契约：require.main 判定（CommonJS 假绿坑）、禁 `|| true`、
@@ -63,16 +63,16 @@ function makeReport(tests) {
 const L1 = ['a.spec.ts', 'b.spec.ts'];
 const L2 = ['a.spec.ts', 'b.spec.ts', 'c.spec.ts'];
 
-test('分级清单与磁盘双向一致且计数 9/29/28/10', () => {
+test('分级清单与磁盘双向一致且计数 9/29/29/10', () => {
   const v = runner.loadValidatedSpecs();
-  assert.equal(v.total, 76);
+  assert.equal(v.total, 77);
   assert.equal(v.byLevel.Smoke.length, 9);
   assert.equal(v.byLevel.Critical.length, 29);
   assert.equal(v.byLevel.Security.length, 10);
-  assert.equal(v.byLevel.Regression.length, 28);
+  assert.equal(v.byLevel.Regression.length, 29);
 });
 
-test('三层调度数 13/48/76 且 l1 ⊆ l2 ⊆ l3', () => {
+test('三层调度数 13/48/77 且 l1 ⊆ l2 ⊆ l3', () => {
   const v = runner.loadValidatedSpecs();
   const l1 = runner.computeLayerSets(v, 'l1').scheduled;
   const l2 = runner.computeLayerSets(v, 'l2').scheduled;
@@ -80,7 +80,7 @@ test('三层调度数 13/48/76 且 l1 ⊆ l2 ⊆ l3', () => {
   assert.equal(l1.length, 13, 'L1 = Smoke 9 + 高风险安全 4');
   assert.ok(l2.includes('change-assessment.spec.ts'));
   assert.equal(l2.length, 48, 'L2 = Smoke+Critical+Security');
-  assert.equal(l3.length, 76, 'L3 = 全量');
+  assert.equal(l3.length, 77, 'L3 = 全量');
   const s1 = new Set(l1);
   const s2 = new Set(l2);
   const s3 = new Set(l3);
@@ -172,18 +172,18 @@ test('skip/fixme 计 skipped 不计 PASS；flaky 按失败', () => {
   assert.equal(res2.counts.failed, 1);
 });
 
-test('报告五元组：未调度数 = 76 - 调度数', () => {
+test('报告五元组：未调度数 = 77 - 调度数', () => {
   const rep = makeReport(L1.map((f) => ({ file: `tests/e2e/${f}`, status: 'expected' })));
   const res = runner.validateReport(rep, L1);
-  assert.equal(res.counts.inventoryTotal, 76);
+  assert.equal(res.counts.inventoryTotal, 77);
   assert.equal(res.counts.scheduled, 2);
-  assert.equal(res.counts.notScheduled, 74);
+  assert.equal(res.counts.notScheduled, 75);
 });
 
 test('CLI 契约：--list 正常退出；未知 layer 退出码 3', () => {
   const list = spawnSync('node', [RUNNER, '--layer=l1', '--list'], { encoding: 'utf8' });
   assert.equal(list.status, 0, list.stderr);
-  assert.match(list.stdout, /l1: 13\/76/);
+  assert.match(list.stdout, /l1: 13\/77/);
 
   const bad = spawnSync('node', [RUNNER, '--layer=l9'], { encoding: 'utf8' });
   assert.equal(bad.status, 3, '未知 layer 必须 fail-closed 退出 3');

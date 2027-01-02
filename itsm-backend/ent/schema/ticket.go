@@ -151,7 +151,9 @@ func (Ticket) Edges() []ent.Edge {
 		edge.To("workflow_records", TicketWorkflowRecord.Type),
 		edge.To("notifications", TicketNotification.Type),
 		edge.To("cc_users", TicketCC.Type),
-		edge.To("sla_violations", SLAViolation.Type),
+		// 注意：不再声明 sla_violations 反向 edge。sla_violations 是
+		// ticket/incident/problem 共用的多态表（ticket_type + ticket_id），
+		// ticket_id 不是指向 tickets(id) 的外键，详见 slaviolation.go 注释。
 		edge.To("sla_alert_history", SLAAlertHistory.Type),
 		edge.To("root_cause_analyses", RootCauseAnalysis.Type),
 		edge.To("feishu_syncs", FeishuTicketSync.Type),

@@ -3,6 +3,10 @@
  */
 
 import type { BaseEntity } from './common';
+import {
+  PRIORITY_LABELS as SHARED_PRIORITY_LABELS,
+  PRIORITY_VALUES,
+} from '@/constants/priority';
 
 export interface ApprovalChain extends BaseEntity {
   name: string;
@@ -78,16 +82,20 @@ export const FALLBACK_ACTION_LABELS: Record<FallbackAction, string> = {
   auto_reject: '自动拒绝',
 };
 
-/** 与 ITSM 实体 priority 实际取值一致（后端按不区分大小写比较） */
-export const APPROVAL_CONDITION_PRIORITIES = ['low', 'medium', 'high', 'critical'] as const;
+/**
+ * 条件审批层的优先级可选值 —— 复用共享词表（`src/constants/priority.ts`），
+ * 与后端 `oneof=low medium high critical urgent` 严格一致。
+ *
+ * 此前本文件自持一份 4 档副本（缺 urgent），管理员在审批链配置界面无法
+ * 选择 urgent —— 条件层对 urgent 永远不生效。
+ */
+export const APPROVAL_CONDITION_PRIORITIES = PRIORITY_VALUES;
 
-/** 优先级展示文案；配置值与后端比较仍使用英文枚举 */
-export const PRIORITY_LABELS: Record<string, string> = {
-  low: '低',
-  medium: '中',
-  high: '高',
-  critical: '紧急',
-};
+/**
+ * 优先级展示文案；配置值与后端比较仍使用英文枚举。
+ * 复用共享词表，保证审批链配置界面与服务请求优先级选择器标签一致。
+ */
+export const PRIORITY_LABELS = SHARED_PRIORITY_LABELS;
 
 export interface ApprovalChainStats {
   total: number;

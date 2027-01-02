@@ -379,6 +379,51 @@ describe('ServiceCatalogApi', () => {
         expect.objectContaining({ catalogId: 8, requestId: undefined }),
       );
     });
+
+    /**
+     * P1-A 缺陷：priority 必须透传到请求体顶层。
+     *
+     * 后端 QA-0499（PR #538）把 priority 接入审批求值上下文，带
+     * condition_priorities 的必需审批层按申请自身优先级求值。前端表单已提供
+     * 优先级选择，但若 API 层不透传，用户选的值到不了后端——条件加审层在
+     * 真实用户路径上依然永不触发（表单层测试捕捉不到这一段）。
+     *
+     * 断言点：post 的 payload.priority 必须是调用方传入的值，且落在顶层
+     * （后端 CreateServiceRequestRequest 优先读顶层 priority）。
+     */
+    it('把 priority 透传到请求体顶层', async () => {
+      mockPost.mockResolvedValue({ id: 4 });
+      await ServiceCatalogApi.createServiceRequest({
+        serviceId: '9',
+        formData: { reason: 'Urgent need' },
+        priority: 'urgent',
+      });
+      expect(mockPost).toHaveBeenCalledWith(
+        '/api/v1/service-requests',
+        expect.objectContaining({ catalogId: 9, priority: 'urgent' }),
+      );
+    });
+
+    it('未指定 priority 时不透传该字段，由后端归一为 medium', async () => {
+      mockPost.mockResolvedValue({ id: 5 });
+      await ServiceCatalogApi.createServiceRequest({
+        serviceId: '10',
+        formData: { reason: 'Normal need' },
+      });
+      const [, payload] = mockPost.mock.calls[0];
+      expect(payload.priority).toBeUndefined();
+    });
+
+    it('critical 档位可透传（前端词表含后端全部五档）', async () => {
+      mockPost.mockResolvedValue({ id: 6 });
+      await ServiceCatalogApi.createServiceRequest({
+        serviceId: '11',
+        formData: { reason: 'Critical need' },
+        priority: 'critical',
+      });
+      const [, payload] = mockPost.mock.calls[0];
+      expect(payload.priority).toBe('critical');
+    });
   });
 
   describe('cancelServiceRequest', () => {

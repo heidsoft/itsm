@@ -391,35 +391,38 @@ func setMinutesFromMidnight(base time.Time, minutes int) time.Time {
 
 // GetSLAComplianceRate 获取SLA合规率
 func (s *SLAPolicyService) GetSLAComplianceRate(ctx context.Context, tenantID int, startDate, endDate time.Time) (float64, error) {
-	var violatedTickets []struct {
-		TicketID int `json:"ticket_id"` // json tag matches SQL column for ent GroupBy().Scan()
-	}
-	if err := s.client.SLAViolation.Query().
-		Where(
-			slaviolation.TenantID(tenantID),
-			slaviolation.CreatedAtGTE(startDate),
-			slaviolation.CreatedAtLTE(endDate),
-			slaviolation.HasTicketWith(
-				ticket.TenantID(tenantID),
-				ticket.CreatedAtGTE(startDate),
-				ticket.CreatedAtLTE(endDate),
-			),
-		).
-		GroupBy(slaviolation.FieldTicketID).
-		Scan(ctx, &violatedTickets); err != nil {
-		return 0, err
-	}
-
-	totalTickets, err := s.client.Ticket.Query().
+	// 窗口内同租户工单 ID 集合：ticket_id 是多态聚合根 ID，没有指向 tickets 的
+	// 外键 edge 可联表；先取集合再限定 ticket_type='ticket' 统计违约工单，
+	// 避免事件/问题同号违约被算成工单违约。
+	cohortIDs, err := s.client.Ticket.Query().
 		Where(
 			ticket.TenantID(tenantID),
 			ticket.CreatedAtGTE(startDate),
 			ticket.CreatedAtLTE(endDate),
 		).
-		Count(ctx)
+		IDs(ctx)
 	if err != nil {
 		return 0, err
 	}
+	var violatedTickets []struct {
+		TicketID int `json:"ticket_id"` // json tag matches SQL column for ent GroupBy().Scan()
+	}
+	if len(cohortIDs) > 0 {
+		if err := s.client.SLAViolation.Query().
+			Where(
+				slaviolation.TenantID(tenantID),
+				slaviolation.TicketTypeEQ("ticket"),
+				slaviolation.TicketIDIn(cohortIDs...),
+				slaviolation.CreatedAtGTE(startDate),
+				slaviolation.CreatedAtLTE(endDate),
+			).
+			GroupBy(slaviolation.FieldTicketID).
+			Scan(ctx, &violatedTickets); err != nil {
+			return 0, err
+		}
+	}
+
+	totalTickets := len(cohortIDs)
 
 	if totalTickets == 0 {
 		return 100.0, nil

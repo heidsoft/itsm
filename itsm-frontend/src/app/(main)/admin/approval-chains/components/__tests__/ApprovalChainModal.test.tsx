@@ -9,6 +9,7 @@ import React from 'react';
 import { App } from 'antd';
 import { render, screen, fireEvent, waitFor } from '@testing-library/react';
 import { ApprovalChainModal } from '../ApprovalChainModal';
+import { APPROVAL_CONDITION_PRIORITIES, PRIORITY_LABELS } from '@/types/approval-chain';
 
 jest.mock('@/lib/api/user-api', () => ({
   UserApi: { getUsers: jest.fn().mockResolvedValue({ items: [], total: 0 }) },
@@ -93,5 +94,30 @@ describe('ApprovalChainModal 分步校验（D52 回归）', () => {
       );
     });
     expect(getBasicStepContainer().style.display).toBe('none');
+  });
+  /**
+   * K1.3 P1-A：条件审批层的优先级可选值必须覆盖后端全部五档
+   * （low | medium | high | critical | urgent）。
+   *
+   * 此前 APPROVAL_CONDITION_PRIORITIES 只有 4 档（缺 urgent），管理员在审批链
+   * 配置界面无法选择 urgent —— 而 urgent 正是服务请求优先级选择器里
+   * 「加急 (urgent)」的值，也是带条件审批层最常用的触发词之一。
+   * 词表缺失 = 该条件在配置界面不可达，等于条件审批层对 urgent 永远不生效。
+   */
+  it('条件优先级的可选值覆盖后端全部五档（含 urgent）', () => {
+    // 词表是配置界面的唯一数据源：缺档 = 该条件在界面上不可达。
+    // 后端口径：dto 的 oneof=low medium high critical urgent（工单/服务请求共用）。
+    expect([...APPROVAL_CONDITION_PRIORITIES].sort()).toEqual([
+      'critical',
+      'high',
+      'low',
+      'medium',
+      'urgent',
+    ]);
+    // 每档都要有唯一且可区分的中文标签（critical 与 urgent 语义相近，
+    // 标签必须让管理员能分清，否则会配错条件层）。
+    const labels = APPROVAL_CONDITION_PRIORITIES.map((v) => PRIORITY_LABELS[v]);
+    expect(new Set(labels).size).toBe(labels.length);
+    expect(PRIORITY_LABELS.urgent).not.toBe(PRIORITY_LABELS.critical);
   });
 });

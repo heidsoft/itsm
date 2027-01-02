@@ -112,8 +112,6 @@ const (
 	EdgeNotifications = "notifications"
 	// EdgeCcUsers holds the string denoting the cc_users edge name in mutations.
 	EdgeCcUsers = "cc_users"
-	// EdgeSLAViolations holds the string denoting the sla_violations edge name in mutations.
-	EdgeSLAViolations = "sla_violations"
 	// EdgeSLAAlertHistory holds the string denoting the sla_alert_history edge name in mutations.
 	EdgeSLAAlertHistory = "sla_alert_history"
 	// EdgeRootCauseAnalyses holds the string denoting the root_cause_analyses edge name in mutations.
@@ -188,13 +186,6 @@ const (
 	CcUsersInverseTable = "ticket_ccs"
 	// CcUsersColumn is the table column denoting the cc_users relation/edge.
 	CcUsersColumn = "ticket_id"
-	// SLAViolationsTable is the table that holds the sla_violations relation/edge.
-	SLAViolationsTable = "sla_violations"
-	// SLAViolationsInverseTable is the table name for the SLAViolation entity.
-	// It exists in this package in order to avoid circular dependency with the "slaviolation" package.
-	SLAViolationsInverseTable = "sla_violations"
-	// SLAViolationsColumn is the table column denoting the sla_violations relation/edge.
-	SLAViolationsColumn = "ticket_id"
 	// SLAAlertHistoryTable is the table that holds the sla_alert_history relation/edge.
 	SLAAlertHistoryTable = "sla_alert_histories"
 	// SLAAlertHistoryInverseTable is the table name for the SLAAlertHistory entity.
@@ -693,20 +684,6 @@ func ByCcUsers(term sql.OrderTerm, terms ...sql.OrderTerm) OrderOption {
 	}
 }
 
-// BySLAViolationsCount orders the results by sla_violations count.
-func BySLAViolationsCount(opts ...sql.OrderTermOption) OrderOption {
-	return func(s *sql.Selector) {
-		sqlgraph.OrderByNeighborsCount(s, newSLAViolationsStep(), opts...)
-	}
-}
-
-// BySLAViolations orders the results by sla_violations terms.
-func BySLAViolations(term sql.OrderTerm, terms ...sql.OrderTerm) OrderOption {
-	return func(s *sql.Selector) {
-		sqlgraph.OrderByNeighborTerms(s, newSLAViolationsStep(), append([]sql.OrderTerm{term}, terms...)...)
-	}
-}
-
 // BySLAAlertHistoryCount orders the results by sla_alert_history count.
 func BySLAAlertHistoryCount(opts ...sql.OrderTermOption) OrderOption {
 	return func(s *sql.Selector) {
@@ -844,13 +821,6 @@ func newCcUsersStep() *sqlgraph.Step {
 		sqlgraph.From(Table, FieldID),
 		sqlgraph.To(CcUsersInverseTable, FieldID),
 		sqlgraph.Edge(sqlgraph.O2M, false, CcUsersTable, CcUsersColumn),
-	)
-}
-func newSLAViolationsStep() *sqlgraph.Step {
-	return sqlgraph.NewStep(
-		sqlgraph.From(Table, FieldID),
-		sqlgraph.To(SLAViolationsInverseTable, FieldID),
-		sqlgraph.Edge(sqlgraph.O2M, false, SLAViolationsTable, SLAViolationsColumn),
 	)
 }
 func newSLAAlertHistoryStep() *sqlgraph.Step {

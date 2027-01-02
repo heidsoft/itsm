@@ -1,0 +1,10 @@
+kind: Fixed
+body: 目录专属审批链绑定时校验服务请求的执行层级能力：服务请求状态机只支持三级，超限的审批链此前可在绑定时配置成功，却在员工提交阶段才被拒（管理员配置成功、员工申请失败的业务断点）。新增绑定状态 too_many_levels，在绑定阶段即拒绝并给出可行动文案；层级上限提取为 domain/servicerequest.MaxApprovalChainLevels 单一事实源，供提交阶段与绑定阶段共用。该约束仅作用于服务请求域，变更域不受影响。
+time: 2027-01-02T08:57:39.018542+08:00
+custom:
+    Breaking: "false"
+    Domain: service_catalog
+    ID: cl-20270102-bb8ac72c
+    PR: TBD
+    QA: QA-0511
+    Upgrade: ""

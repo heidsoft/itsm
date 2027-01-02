@@ -10,7 +10,6 @@ import (
 	"itsm-backend/ent/feishuticketsync"
 	"itsm-backend/ent/rootcauseanalysis"
 	"itsm-backend/ent/slaalerthistory"
-	"itsm-backend/ent/slaviolation"
 	"itsm-backend/ent/ticket"
 	"itsm-backend/ent/ticketapproval"
 	"itsm-backend/ent/ticketattachment"
@@ -690,21 +689,6 @@ func (_c *TicketCreate) AddCcUsers(v ...*TicketCC) *TicketCreate {
 	return _c.AddCcUserIDs(ids...)
 }
 
-// AddSLAViolationIDs adds the "sla_violations" edge to the SLAViolation entity by IDs.
-func (_c *TicketCreate) AddSLAViolationIDs(ids ...int) *TicketCreate {
-	_c.mutation.AddSLAViolationIDs(ids...)
-	return _c
-}
-
-// AddSLAViolations adds the "sla_violations" edges to the SLAViolation entity.
-func (_c *TicketCreate) AddSLAViolations(v ...*SLAViolation) *TicketCreate {
-	ids := make([]int, len(v))
-	for i := range v {
-		ids[i] = v[i].ID
-	}
-	return _c.AddSLAViolationIDs(ids...)
-}
-
 // AddSLAAlertHistoryIDs adds the "sla_alert_history" edge to the SLAAlertHistory entity by IDs.
 func (_c *TicketCreate) AddSLAAlertHistoryIDs(ids ...int) *TicketCreate {
 	_c.mutation.AddSLAAlertHistoryIDs(ids...)
@@ -1262,22 +1246,6 @@ func (_c *TicketCreate) createSpec() (*Ticket, *sqlgraph.CreateSpec) {
 			Bidi:    false,
 			Target: &sqlgraph.EdgeTarget{
 				IDSpec: sqlgraph.NewFieldSpec(ticketcc.FieldID, field.TypeInt),
-			},
-		}
-		for _, k := range nodes {
-			edge.Target.Nodes = append(edge.Target.Nodes, k)
-		}
-		_spec.Edges = append(_spec.Edges, edge)
-	}
-	if nodes := _c.mutation.SLAViolationsIDs(); len(nodes) > 0 {
-		edge := &sqlgraph.EdgeSpec{
-			Rel:     sqlgraph.O2M,
-			Inverse: false,
-			Table:   ticket.SLAViolationsTable,
-			Columns: []string{ticket.SLAViolationsColumn},
-			Bidi:    false,
-			Target: &sqlgraph.EdgeTarget{
-				IDSpec: sqlgraph.NewFieldSpec(slaviolation.FieldID, field.TypeInt),
 			},
 		}
 		for _, k := range nodes {

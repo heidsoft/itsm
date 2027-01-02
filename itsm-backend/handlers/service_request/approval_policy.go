@@ -2,6 +2,7 @@ package service_request
 
 import (
 	"context"
+	"errors"
 
 	"itsm-backend/dto"
 )
@@ -37,6 +38,11 @@ type approvalPolicy struct {
 // resolveApprovalPolicy 按「目录绑定 > 租户激活链 > 系统默认策略」的优先级解析
 // 服务请求的审批策略。
 //
+// priority 是审批求值上下文的可信业务数据：审批链步骤的 ConditionPriorities
+// 是跨聚合通用语义，服务请求不传 priority 时，带优先级条件的必需层会被
+// 按「不匹配」跳过（等于绕过该层审批）。因此这里必须把请求自身的优先级
+// 原样送进求值上下文，不得留空、不得用固定默认值顶替。
+//
 // 严格失败关闭：只有「上一级确实未配置」才允许进入下一级。以下情况一律拒绝，
 // 不得静默降级：
 //   - 目录显式绑定了链，但链不存在 / 已停用 / 属于他租户 / 实体类型不符；
@@ -45,11 +51,12 @@ type approvalPolicy struct {
 //
 // 静默降级等于绕过管理员配置：管理员在目录上绑定了「财务链」，运行时却回退到
 // 默认三级，看起来审批还在走，实际绕开了配置的层级与指定审批人。
-func (s *Service) resolveApprovalPolicy(ctx context.Context, tenantID, requesterID int, catalogApprovalChainID int) (*approvalPolicy, error) {
+func (s *Service) resolveApprovalPolicy(ctx context.Context, tenantID, requesterID int, catalogApprovalChainID int, priority string) (*approvalPolicy, error) {
 	evalCtx := dto.ApprovalEvalContext{
 		TenantID:    tenantID,
 		EntityType:  "service_request",
 		RequesterID: requesterID,
+		Priority:    priority,
 	}
 
 	// 第一级：目录专属审批链绑定。
@@ -78,28 +85,24 @@ func (s *Service) resolveApprovalPolicy(ctx context.Context, tenantID, requester
 	}
 
 	// 第二级：租户针对 service_request 的激活审批链。
-	// 区分「租户无激活链」与「解析基础设施异常」：前者可继续回退系统默认，
-	// 后者必须失败关闭（数据库抖动不得静默绕过已配置审批）。
-	chain, err := s.approvalChain.FindActiveChainByEntityType(ctx, tenantID, "service_request")
-	if err != nil {
-		return nil, errApprovalChainUnavailable
-	}
-	if chain == nil {
-		// 租户无激活链：进入第三级系统默认策略。
-		return &approvalPolicy{Source: ApprovalPolicySourceSystemDefault}, nil
-	}
-
+	// 单次调用即通过 dto.ErrNoActiveApprovalChain 哨兵区分「租户无激活链」
+	// （合法空策略 → 系统默认）与「数据库/求值异常」（失败关闭），
+	// 消除此前两段式查询间的并发竞态与重复查询。
 	plan, err := s.approvalChain.ResolveApprovalPlan(ctx, tenantID, "service_request", evalCtx, nil)
 
 	// 影子双轨：新路径（BPMN Service Task）影子执行并对比，差异写日志。
 	s.approvalChain.ShadowCompare(ctx, tenantID, "service_request", evalCtx, nil, plan, err)
 
+	if errors.Is(err, dto.ErrNoActiveApprovalChain) {
+		// 租户无激活链：进入第三级系统默认策略。
+		return &approvalPolicy{Source: ApprovalPolicySourceSystemDefault}, nil
+	}
 	if err != nil {
-		// 求值异常（含两次查询间链被并发删除）：失败关闭，不降级默认链。
+		// 求值/数据库异常：失败关闭，不降级默认链。
 		return nil, errApprovalChainUnavailable
 	}
 	if plan.Blocked {
 		return nil, errApprovalChainBlocked
 	}
-	return &approvalPolicy{Source: ApprovalPolicySourceTenantDefault, ChainID: chain.ID, Plan: plan}, nil
+	return &approvalPolicy{Source: ApprovalPolicySourceTenantDefault, ChainID: plan.ChainID, Plan: plan}, nil
 }

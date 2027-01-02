@@ -1,0 +1,10 @@
+kind: Fixed
+body: 事件与问题的 SLA 违约记录在 PostgreSQL 真实落库：移除 ticket_id 单表外键，未解决唯一索引按租户与聚合根类型隔离，重复扫描保持幂等
+time: 2027-01-01T21:40:00+08:00
+custom:
+    Breaking: "false"
+    Domain: ticket
+    ID: cl-20270101-7c4a1e92
+    PR: TBD
+    QA: QA-0504
+    Upgrade: ""
