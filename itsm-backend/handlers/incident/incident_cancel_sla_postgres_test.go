@@ -32,7 +32,7 @@ import (
 	"itsm-backend/service/sla"
 )
 
-// 事件取消终态与 SLA 生命周期同事务收口守卫（真实 PostgreSQL，QA-0506）。
+// 事件取消终态与 SLA 生命周期同事务收口守卫（真实 PostgreSQL，QA-0517）。
 //
 // 缺陷形态：事件状态机允许 new/acknowledged/assigned/in_progress/triaged/
 // escalated/on_hold/resolved → cancelled（common/constants.go），但
@@ -255,7 +255,7 @@ func TestIncidentCancel_Postgres_SLAStateSettledInSameTx(t *testing.T) {
 	cancelledInc := client.Incident.GetX(ctx, incMet.ID)
 	require.Equal(t, "cancelled", cancelledInc.Status)
 	metState := client.SLAState.GetX(ctx, incidentSLAStateID(t, ctx, client, tnA.ID, incMet.ID))
-	require.False(t, metState.ResolvedAt.IsZero(), "事件已取消而 sla_states 仍无 resolved_at：SLA 生命周期未同事务收口（QA-0506 本体）")
+	require.False(t, metState.ResolvedAt.IsZero(), "事件已取消而 sla_states 仍无 resolved_at：SLA 生命周期未同事务收口（QA-0517 本体）")
 	require.Equal(t, "met", metState.Status, "截止时间在未来，取消应判定 met，实际 %q", metState.Status)
 
 	// breached 分支：截止时间已过的取消按实际逾期判定 breached。
@@ -359,7 +359,7 @@ func TestIncidentCancel_Postgres_RuleEnginePathSettlesSLA(t *testing.T) {
 	ruleInc := client.Incident.GetX(ctx, inc.ID)
 	require.Equal(t, "cancelled", ruleInc.Status)
 	ruleState := client.SLAState.GetX(ctx, incidentSLAStateID(t, ctx, client, tn.ID, inc.ID))
-	require.False(t, ruleState.ResolvedAt.IsZero(), "规则引擎入口取消后 sla_states 仍未收口（QA-0506 第二入口）")
+	require.False(t, ruleState.ResolvedAt.IsZero(), "规则引擎入口取消后 sla_states 仍未收口（QA-0517 第二入口）")
 	require.Equal(t, "breached", ruleState.Status)
 }
 
