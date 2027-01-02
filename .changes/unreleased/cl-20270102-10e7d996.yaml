@@ -1,0 +1,10 @@
+kind: Fixed
+body: 服务目录自定义表单字段禁止使用 priority 键：服务请求申请表单内置「优先级」选择器（审批求值上下文），自定义表单若复用同名 key，两个表单控件会注册同一个值 —— 目录自定义值覆盖用户选择的优先级，审批条件按错误优先级求值。前后端保留键集合同步新增 priority。
+time: 2027-01-02T08:42:28.170393+08:00
+custom:
+    Breaking: "false"
+    Domain: service_catalog
+    ID: cl-20270102-10e7d996
+    PR: TBD
+    QA: QA-0507
+    Upgrade: ""

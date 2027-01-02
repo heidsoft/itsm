@@ -2,6 +2,8 @@
  * 服务目录和自助门户类型定义
  */
 
+import { PRIORITY_VALUES, type Priority } from '@/constants/priority';
+
 // ==================== 服务目录 ====================
 
 /**
@@ -433,9 +435,9 @@ export type UpdateServiceItemRequest = Partial<CreateServiceItemRequest>;
  * 与后端 5 档口径不一致：前端无法选择 critical，带 critical 条件的审批层
  * 在真实用户路径上永不命中。改由单一来源导出，避免再次分叉。
  */
-export const SERVICE_REQUEST_PRIORITIES = ['low', 'medium', 'high', 'critical', 'urgent'] as const;
+export const SERVICE_REQUEST_PRIORITIES = PRIORITY_VALUES;
 
-export type ServiceRequestPriority = (typeof SERVICE_REQUEST_PRIORITIES)[number];
+export type ServiceRequestPriority = Priority;
 
 /**
  * 创建服务请求
