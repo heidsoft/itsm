@@ -1,0 +1,10 @@
+kind: Fixed
+body: 修复服务请求进入驳回或取消终态后 SLA 权威态仍停留在 active、resolved_at 为空的一致性缺口：驳回与取消路径在收口审批与流程实例的同时幂等补记首次响应和解决时间，按权威截止时间判定 met/breached，避免业务单据与流程已结束而 SLA 面板继续计时或误报超时。已交付路径的履约收口与补偿语义不变。
+time: 2027-01-02T09:00:00+08:00
+custom:
+    Breaking: "false"
+    Domain: service_catalog
+    ID: cl-20270102-0508a1b2
+    PR: "#550"
+    QA: QA-0508
+    Upgrade: ""
