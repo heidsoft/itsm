@@ -169,6 +169,7 @@ jobs:
             itsm_init_test_industrial \
             itsm_init_test_skill \
             itsm_init_test_sla \
+            itsm_init_test_command_error \
             itsm_init_test_sr_idem \
             itsm_ci_link_test_link \
             itsm_init_test_ticket_wf_sla \
@@ -186,6 +187,20 @@ jobs:
             docker exec pg-integration-guard-pg psql -U postgres -d "${db}" -Atc "SELECT 1;" >/dev/null
             echo "database ${db} ready"
           done
+
+      - name: Verify command failure persistence on PostgreSQL
+        working-directory: itsm-backend
+        run: |
+          set -euo pipefail
+          export ITSM_COMMAND_ERROR_PG_DSN="${ITSM_SR_IDEM_DSN/itsm_init_test_sr_idem/itsm_init_test_command_error}"
+          log=$(mktemp)
+          test_name=TestPostgresWorkerErrorStorageRetryToDeadLetter
+          go test -count=1 -v -timeout 5m ./internal/commandbus -run "^${test_name}$" | tee "$log"
+          skips=$(grep -c -- '--- SKIP:' "$log" || true)
+          if [[ "$skips" != 0 ]] || ! grep -q "^--- PASS: $test_name " "$log"; then
+            echo "::error::PostgreSQL command failure guard skipped or missing"
+            exit 1
+          fi
 
       - name: Run migration convergence guards
         working-directory: itsm-backend

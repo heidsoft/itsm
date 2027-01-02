@@ -72,6 +72,7 @@ type ProcessDefinitionCatalog interface {
 	CreateProcessDefinition(ctx context.Context, req *CreateProcessDefinitionRequest) (*ent.ProcessDefinition, error)
 	GetProcessDefinition(ctx context.Context, key string, version string) (*ent.ProcessDefinition, error)
 	GetProcessDefinitionByID(ctx context.Context, id int) (*ent.ProcessDefinition, error)
+	GetDefinitionSummaries(ctx context.Context, ids []int) ([]*ent.ProcessDefinition, error)
 	GetLatestProcessDefinition(ctx context.Context, key string) (*ent.ProcessDefinition, error)
 	UpdateProcessDefinition(ctx context.Context, key string, version string, req *UpdateProcessDefinitionRequest) (*ent.ProcessDefinition, error)
 	PublishProcessDefinition(ctx context.Context, key string, version string, req *UpdateProcessDefinitionRequest) (*ent.ProcessDefinition, error)

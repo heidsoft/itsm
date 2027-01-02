@@ -1858,9 +1858,11 @@ func (s *Service) GetServiceRequestSLA(ctx context.Context, id, tenantID, actorI
 		return info, nil
 	}
 	state, err := store.GetState(ctx, tenantID, "service_request", id)
-	if err != nil || state == nil {
-		// 无 sla_state 行 = 未绑定（租户没配 service_request 类型定义）。
+	if ent.IsNotFound(err) {
 		return info, nil
+	}
+	if err != nil || state == nil {
+		return nil, common.NewInternalError("读取服务请求 SLA 状态失败", err)
 	}
 
 	info.Bound = true

@@ -3406,3 +3406,18 @@ fix(incident): keep business recovery confirmation retryable)
 - **修复**：手工交付分支改为调用 `finalizeDeliveryFollowups`；失败时 `enqueueDeliveryFinalize` 入队幂等键 `sr-delivery-finalize:<requestID>` 的持久化补偿命令，由 Command Bus worker 按既有退避/dead_letter/运营重放机制收敛，交付业务结论不回滚。
 - **回归用例**：`TestManualDeliveryFinalizeEnqueuesCompensationAndRecovers`（红前置：0 条补偿命令 FAIL；绿后置：入队 1 条 pending、真实 worker 恢复后 `StatusSucceeded` 且 bridge 实际调用 2 次）+ 正控制 `TestManualDeliveryFinalizeSuccessNoCompensation`（收口成功零补偿噪声）。
 - **未完成边界**：补偿命令恢复依赖运行中的 Command Bus worker（bootstrap 已注册）；本轮未执行真实浏览器/最新主干镜像 VPN+VM 黄金路径复验。
+
+## QA-0502 — CMDB 更新 CI 关系时 relationshipType 被静默忽略，PUT 返回成功但数据库类型不变（P1，API 成功但状态错误）
+
+- **状态**：FIXED（本 PR 待合并；未部署）。
+- **来源**：CMDB 关系更新写路径核对：`dto.UpdateCIRelationshipRequest` 提供 `relationshipType` 字段，前端 `UpdateRelationshipRequest` 也声明了该字段，但服务层校验后未写入更新 builder。
+- **影响范围**：`PUT /api/v1/cmdb/relationships/{id}`（路由 `router/cmdb_routes.go`）→ `ProductionService.UpdateCIRelationship` → `CIRelationshipService.UpdateCIRelationship`（`itsm-backend/internal/services/ci_relationship_service.go`）。
+- **复现步骤**：创建 `depends_on` 关系后调用 `PUT /api/v1/cmdb/relationships/{id}`，请求体 `{"relationshipType":"hosts"}`。修复前：HTTP 200、`code=0`、响应 `data.relationshipType=depends_on`，数据库 `ci_relationships.relationship_type` 仍为 `depends_on`；调用方看到成功却拿不到任何变更。
+- **根因**：`UpdateCIRelationship` 对 `req.RelationshipType` 调用了 `validateRelationshipType`，但随后构造的 `UpdateOneID(...).Where(TenantIDEQ(...))` 只写入 `strength` / `impact_level` / `description` / `metadata` / `is_active`，漏掉 `SetRelationshipType`，校验后的关系类型被静默丢弃。同文件的创建路径 `CreateCIRelationship` 正常写入该字段，因此创建、更新两条路径语义不一致。
+- **修复**：`UpdateCIRelationship` 在更新 builder 中按请求写入 `SetRelationshipType(string(*req.RelationshipType))`。既有词表校验（非法类型 400，不落库）与 `(tenant_id, source_ci_id, target_ci_id, relationship_type)` 唯一约束（变更为已存在类型时 409 冲突，不改写原值）保持不变；仅更新类型时不覆盖其他字段（如 strength）。零 schema / 迁移 / 路由 / 权限码 / DTO / 前端变更。
+- **验收证据**：
+  - **红绿测试**（新增 `itsm-backend/handlers/cmdb/relationship_update_type_test.go`，经 Gin + 真实 `ProductionService`/`CIRelationshipService` 入口）：修复前 `TestUpdateCIRelationship_PersistsRelationshipType` 精确失败（期望 `hosts`，HTTP 响应与数据库均为 `depends_on`），`TestUpdateCIRelationship_TypeChangeToDuplicateIsConflict` 精确失败（期望 409，实际 200 返回旧值）；`TestUpdateCIRelationship_InvalidTypeRejected` 作为既有校验守卫保持 PASS。修复后 3/3 PASS。
+  - **反向验证**：仅摘除 `SetRelationshipType` 新增块（保持可编译）→ 上述 2 例精确变红、守卫例仍绿；`cp` 备份 + `cmp` 校验逐字节还原一致，还原后 3/3 PASS。
+  - **真实 PostgreSQL**：本机隔离 PostgreSQL 14.18（库名 `itsm_init_test_qa0502_cmdb_reltype`，仅监听 127.0.0.1:55432）走同一 HTTP 入口验证：合法 `depends_on → hosts` 持久化且 `strength=critical` 未被覆盖；非法类型 400 且不改库；变更为已存在类型返回 409（PG `23505` 唯一约束 `cirelationship_tenant_source_target_type`）且不改库，`TestPostgresQA0502CIRelationshipTypeUpdate` PASS（1.13s）；`psql` 回查落库行 `id=1 hosts/critical`、`id=2 connects_to/critical`。该临时 PG 用例未入库（未配置 CI 守卫的 PG 用例会静默 skip，不制造假绿）。
+  - **回归**：`go build ./...` PASS；`go test ./handlers/cmdb/ ./internal/layering/ -count=1` 两包 PASS；`go test ./internal/services/ -run 'CIRelationship|Relationship' -count=1` PASS。
+  - **门禁**：`docs-gate --strict` 10/10 PASS；`static-gates` 8/8 PASS；`gate-at-head.sh` C.6 判定行一致、0 FAIL/0 WARN；`node scripts/changelog/validate.js --base origin/main` PASS；`git diff --check` 干净；C.6.4 表面棘轮五项均等于基线（新增测试在既有 handlers/cmdb 域内，未扩张域包或共享服务文件数）。

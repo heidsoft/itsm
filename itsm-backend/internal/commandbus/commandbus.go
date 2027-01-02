@@ -7,8 +7,10 @@ import (
 	"errors"
 	"fmt"
 	"math"
+	"strings"
 	"sync"
 	"time"
+	"unicode/utf8"
 
 	"itsm-backend/common"
 	"itsm-backend/common/tenantctx"
@@ -448,11 +450,22 @@ func truncateError(err error) string {
 	if err == nil {
 		return ""
 	}
+	// PostgreSQL text rejects NUL and invalid UTF-8. Keep the Ent byte
+	// limit without splitting a rune or allocating for an unbounded error.
+	const limit = 2000
 	message := err.Error()
-	if len(message) > 2000 {
-		return message[:2000]
+	var out strings.Builder
+	out.Grow(min(len(message), limit))
+	for _, r := range message {
+		if r == 0 {
+			r = utf8.RuneError
+		}
+		if out.Len()+utf8.RuneLen(r) > limit {
+			break
+		}
+		out.WriteRune(r)
 	}
-	return message
+	return out.String()
 }
 
 // isAggregateGone 判断命令失败是否因为目标聚合已不存在（被删除）。
