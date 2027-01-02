@@ -67,7 +67,7 @@ func (r *AmountResolver) Resolve(ctx context.Context, client *ent.Client, appCtx
 		).
 		All(ctx)
 	if err != nil {
-		return nil, fmt.Errorf("failed to query users with role %s: %w", matchedThreshold.Role, err)
+		return nil, fmt.Errorf("failed to query users with role %s: %w", matchedThreshold.Role, &QueryError{Err: err})
 	}
 
 	if len(users) == 0 {

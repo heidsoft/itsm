@@ -58,7 +58,7 @@ func (r *DeptManagerResolver) resolveWithVisited(ctx context.Context, client *en
 		if ent.IsNotFound(err) {
 			return nil, fmt.Errorf("department not found: %d", appCtx.DepartmentID)
 		}
-		return nil, fmt.Errorf("failed to query department: %w", err)
+		return nil, fmt.Errorf("failed to query department: %w", &QueryError{Err: err})
 	}
 
 	// If no manager, try parent department (fallback)
@@ -93,7 +93,7 @@ func (r *DeptManagerResolver) resolveWithVisited(ctx context.Context, client *en
 			}
 			return nil, fmt.Errorf("no active manager found for department %d or its ancestors", appCtx.DepartmentID)
 		}
-		return nil, fmt.Errorf("failed to query manager: %w", err)
+		return nil, fmt.Errorf("failed to query manager: %w", &QueryError{Err: err})
 	}
 
 	return []*ApproverInfo{

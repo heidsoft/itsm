@@ -2647,6 +2647,12 @@ PUT  /api/v1/bpmn/process-instances/{id}/resume
 PUT  /api/v1/bpmn/process-instances/{id}/terminate
 ```
 
+启动、列表及详情响应的 `processDefinitionName` 与 `processDefinitionVersion`（字符串，例如 `1.0.0`）
+按当前租户内的 `processDefinitionId` 回填，含已停用的原始定义。绑定缺失、Key 不符或读取异常时省略，
+实例仍可查看。整数 `version` 为实例修订号。流程进度使用
+`GET /api/v1/bpmn/process-definitions/{key}?version={processDefinitionVersion}`，
+缺版本时不得改用最新定义。
+
 `{id}` 全家族统一使用 BPMN 业务键 `processInstanceId`（`PI-*` 字符串，schema 全局唯一），即
 响应中的 `instanceId` 字段；数字 Ent 主键只出现在响应 `id` 字段，**不再是任何端点的寻址键**，
 传数字返回 404。查询与变更均收敛在认证租户范围内（跨租户 PI 同样 404）。详见

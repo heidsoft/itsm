@@ -22,6 +22,7 @@ type InstanceRow = {
   processDefinitionKey: string;
   /** 流程定义显示名（后端回填中文名）；缺失时展示层回退 Key */
   processDefinitionName?: string;
+  processDefinitionVersion?: string;
   status: string;
   startTime?: string;
   endTime?: string;
@@ -147,6 +148,7 @@ function WorkflowInstancesContent() {
         businessKey: instance.businessKey || '-',
         processDefinitionKey: instance.workflowId || '-',
         processDefinitionName: instance.workflowName || undefined,
+        processDefinitionVersion: instance.processDefinitionVersion,
         status: String(instance.status),
         startTime: instance.startTime?.toISOString(),
         endTime: instance.endTime?.toISOString(),
@@ -483,6 +485,7 @@ function WorkflowInstancesContent() {
               id: selectedInstanceSummary.id,
               processDefinitionKey: selectedInstanceSummary.processDefinitionKey,
               processDefinitionName: selectedInstanceSummary.processDefinitionName,
+              processDefinitionVersion: selectedInstanceSummary.processDefinitionVersion,
               businessKey: selectedInstanceSummary.businessKey,
               status: selectedInstanceSummary.status,
               startTime: selectedInstanceSummary.startTime,

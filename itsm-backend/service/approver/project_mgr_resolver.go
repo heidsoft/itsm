@@ -39,7 +39,7 @@ func (r *ProjectMgrResolver) Resolve(ctx context.Context, client *ent.Client, ap
 		if ent.IsNotFound(err) {
 			return nil, fmt.Errorf("project not found: %d", appCtx.ProjectID)
 		}
-		return nil, fmt.Errorf("failed to query project: %w", err)
+		return nil, fmt.Errorf("failed to query project: %w", &QueryError{Err: err})
 	}
 
 	// Check if project is active
@@ -63,7 +63,7 @@ func (r *ProjectMgrResolver) Resolve(ctx context.Context, client *ent.Client, ap
 		if ent.IsNotFound(err) {
 			return nil, fmt.Errorf("project manager user not found or inactive: %d", proj.ManagerID)
 		}
-		return nil, fmt.Errorf("failed to query project manager: %w", err)
+		return nil, fmt.Errorf("failed to query project manager: %w", &QueryError{Err: err})
 	}
 
 	return []*ApproverInfo{

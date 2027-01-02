@@ -366,6 +366,7 @@ export enum WorkflowInstanceStatus {
  * 工作流实例
  */
 export interface WorkflowInstance {
+  processDefinitionVersion?: string;
   id: string;
   workflowId: string;
   workflowName: string;

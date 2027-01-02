@@ -421,19 +421,19 @@ func TestCatalogPolicy_PolicySourceDistinguishable(t *testing.T) {
 	// 系统默认需要「租户既无激活链也无目录绑定」。
 	// f.tenantID 预建了 chainA/chainB 两条 service_request 激活链（那是 T01/T02 的夹具），
 	// 所以这里用另一个没有任何审批链的租户来验证第三级。
-	policy, err := svc.resolveApprovalPolicy(ctx, f.otherTID, f.requester, 0)
+	policy, err := svc.resolveApprovalPolicy(ctx, f.otherTID, f.requester, 0, "medium")
 	require.NoError(t, err)
 	require.Equal(t, ApprovalPolicySourceSystemDefault, policy.Source)
 
 	// 目录绑定 → catalog。
 	require.NoError(t, f.bindCatalogChain(t, f.catA, f.chainA))
-	policy, err = svc.resolveApprovalPolicy(ctx, f.tenantID, f.requester, f.chainA)
+	policy, err = svc.resolveApprovalPolicy(ctx, f.tenantID, f.requester, f.chainA, "medium")
 	require.NoError(t, err)
 	require.Equal(t, ApprovalPolicySourceCatalog, policy.Source)
 	require.Equal(t, f.chainA, policy.ChainID)
 
 	// 租户激活链 → tenant_default。
-	policy, err = svc.resolveApprovalPolicy(ctx, f.tenantID, f.requester, 0)
+	policy, err = svc.resolveApprovalPolicy(ctx, f.tenantID, f.requester, 0, "medium")
 	require.NoError(t, err)
 	require.Equal(t, ApprovalPolicySourceTenantDefault, policy.Source)
 }
@@ -447,7 +447,7 @@ func TestCatalogPolicy_BoundChainResolverErrorFailsClosed(t *testing.T) {
 	cmdbRepo := cmdb.NewEntRepository(f.client)
 	svc := newTestService(repo, scRepo, cmdbRepo, f.client, logger, &failingCatalogChainResolver{})
 
-	_, err := svc.resolveApprovalPolicy(t.Context(), f.tenantID, f.requester, 4242)
+	_, err := svc.resolveApprovalPolicy(t.Context(), f.tenantID, f.requester, 4242, "medium")
 	require.Error(t, err)
 	require.True(t, errors.Is(err, errApprovalChainUnavailable), "读取异常必须失败关闭，不得降级")
 }

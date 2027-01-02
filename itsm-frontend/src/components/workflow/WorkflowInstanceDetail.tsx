@@ -167,6 +167,7 @@ interface InstanceSummary {
   processDefinitionKey: string;
   /** 流程定义显示名（后端回填中文名）；缺失时展示层回退 Key */
   processDefinitionName?: string;
+  processDefinitionVersion?: string;
   businessKey: string;
   status: string;
   startTime?: string;
@@ -203,6 +204,7 @@ const toSummary = (instance: WorkflowInstance): InstanceSummary => ({
   id: instance.id,
   processDefinitionKey: instance.workflowId || '-',
   processDefinitionName: instance.workflowName || undefined,
+  processDefinitionVersion: instance.processDefinitionVersion,
   businessKey: (instance as unknown as { businessKey?: string }).businessKey || '-',
   status: String(instance.status),
   startTime: instance.startTime ? new Date(instance.startTime).toISOString() : undefined,
@@ -230,12 +232,11 @@ export const WorkflowInstanceDetail: React.FC<WorkflowInstanceDetailProps> = ({
   const [auditLogs, setAuditLogs] = useState<ProcessTimelineEntry[]>([]);
   // 流程定义 XML 只在「流程进度」Tab 首次打开时拉取：定义体量大（prod 实测
   // ticket_general_flow 11.2KB），进详情页就加载会拖慢基本信息与任务表的首屏。
-  const [definitionXml, setDefinitionXml] = useState<string | undefined>(undefined);
+  const [openedProgress, setOpenedProgress] = useState(false);
+  const [diagram, setDiagram] = useState<{ key: string; version: string; xml: string }>();
   const [definitionLoading, setDefinitionLoading] = useState(false);
   const [definitionError, setDefinitionError] = useState<string | undefined>(undefined);
-  // 缓存的是「已加载的定义 Key」而不是布尔量：深链从 /instances/1 跳到 /instances/2
-  // 时组件不卸载，布尔量会让第二个实例一直显示第一个实例的流程图。
-  const loadedDefinitionKeyRef = useRef<string | undefined>(undefined);
+  const [definitionRetry, setDefinitionRetry] = useState(0);
 
   /**
    * 首次加载是否可以复用列表行传来的摘要，以及响应乱序守卫。
@@ -315,15 +316,13 @@ export const WorkflowInstanceDetail: React.FC<WorkflowInstanceDetailProps> = ({
     // instanceId 变化（深链 /instances/1 → /instances/2）：先把上一个实例的
     // 摘要/任务/历史/流程图全部清掉，否则在新数据回来前会看到 A 的摘要配 B 的图，
     // 甚至因为定义 Key 未变而一直停在 A 的画布上。
+    setOpenedProgress(activeTab === 'progress');
     setSummary(initialInstance);
     setTasks([]);
     setInstanceFailed(false);
     setTasksFailed(false);
     setAuditLogs([]);
     setTimelineFailed(false);
-    setDefinitionXml(undefined);
-    setDefinitionError(undefined);
-    loadedDefinitionKeyRef.current = undefined;
     initialSummaryConsumedRef.current = false;
     if (autoRefresh) {
       void loadDetail();
@@ -331,43 +330,49 @@ export const WorkflowInstanceDetail: React.FC<WorkflowInstanceDetailProps> = ({
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [instanceId]);
 
-  /**
-   * 懒加载流程定义 XML（供「流程进度」Tab 渲染 BPMN 图）。
-   *
-   * 用 getWorkflow(key) 而不是 getInstance 里的字段：实例接口不下发 XML。
-   * 注意取的是「当前最新版本」的定义 —— 与实例实际运行时用的版本可能不同
-   * （prod 实测实例 version=18 是实例自增序号，定义版本是 1.1.0，两套口径）。
-   * 因此高亮靠节点 ID 匹配而非版本对齐：节点 ID 在定义里不变，改版后旧实例
-   * 若引用了已删除的节点，BPMNDiagramPreview 会判掉不画高亮而不是崩图。
-   */
-  const loadDefinition = useCallback(async () => {
-    const key = summary?.processDefinitionKey;
-    if (!key || key === '-') {
+  // 实例修订号与定义版本无关。换实例或重试时废弃旧响应，禁止回退到最新定义。
+  const definitionKey = summary?.processDefinitionKey;
+  const definitionVersion = summary?.processDefinitionVersion;
+  const definitionXml =
+    diagram && diagram.key === definitionKey && diagram.version === definitionVersion
+      ? diagram.xml
+      : undefined;
+  useEffect(() => {
+    setDiagram(undefined);
+    setDefinitionError(undefined);
+    setDefinitionLoading(false);
+    if (!openedProgress) return;
+    if (!definitionKey || definitionKey === '-') {
       setDefinitionError('缺少流程定义 Key，无法渲染流程图');
       return;
     }
-    // 同一定义只加载一次；定义 Key 变化（换了实例/换了流程）必须重新拉取。
-    if (loadedDefinitionKeyRef.current === key) return;
-    loadedDefinitionKeyRef.current = key;
-    setDefinitionLoading(true);
-    setDefinitionError(undefined);
-    try {
-      const definition = await WorkflowApi.getWorkflow(key);
-      const xml = definition.bpmnXml;
-      if (!xml || !xml.trim()) {
-        setDefinitionError('该流程定义没有可渲染的 BPMN 图形');
-        return;
-      }
-      setDefinitionXml(xml);
-    } catch (error) {
-      console.error('Failed to load process definition:', error);
-      // 失败必须可重试：把缓存复位，否则用户点了重试也不会再发请求。
-      loadedDefinitionKeyRef.current = undefined;
-      setDefinitionError('加载流程定义失败');
-    } finally {
-      setDefinitionLoading(false);
+    if (!definitionVersion?.trim()) {
+      setDefinitionError('缺少流程定义版本，无法展示原始流程图，请刷新实例信息');
+      return;
     }
-  }, [summary?.processDefinitionKey]);
+    let cancelled = false;
+    setDefinitionLoading(true);
+    void WorkflowApi.getWorkflow(definitionKey, definitionVersion)
+      .then(definition => {
+        if (cancelled) return;
+        if (definition.version !== definitionVersion) {
+          setDefinitionError('返回的流程定义版本与实例不一致');
+        } else if (!definition.bpmnXml?.trim()) {
+          setDefinitionError('该流程定义没有可渲染的 BPMN 图形');
+        } else {
+          setDiagram({ key: definitionKey, version: definitionVersion, xml: definition.bpmnXml });
+        }
+      })
+      .catch(() => {
+        if (!cancelled) setDefinitionError('加载流程定义失败');
+      })
+      .finally(() => {
+        if (!cancelled) setDefinitionLoading(false);
+      });
+    return () => {
+      cancelled = true;
+    };
+  }, [openedProgress, definitionKey, definitionVersion, definitionRetry]);
 
   // taskColumns 只引用模块级常量（taskStatusColorMap / formatDateTime 等），
   // 这些值在组件生命周期内稳定。刻意省略依赖列表以避免每次 loading 切换时
@@ -479,6 +484,7 @@ export const WorkflowInstanceDetail: React.FC<WorkflowInstanceDetailProps> = ({
               {/* 中文名优先、Key 兜底：直接展示工程标识用户看不懂 */}
               <span title={summary.processDefinitionKey}>
                 {summary.processDefinitionName || summary.processDefinitionKey}
+                {summary.processDefinitionVersion && <Tag>{summary.processDefinitionVersion}</Tag>}
               </span>
             </Descriptions.Item>
             <Descriptions.Item label="业务键">
@@ -590,8 +596,7 @@ export const WorkflowInstanceDetail: React.FC<WorkflowInstanceDetailProps> = ({
                 description: definitionError || '未知错误',
                 actionText: '重新加载',
                 onAction: () => {
-                  loadedDefinitionKeyRef.current = undefined;
-                  void loadDefinition();
+                  setDefinitionRetry(value => value + 1);
                 },
               }}
             >
@@ -742,7 +747,6 @@ export const WorkflowInstanceDetail: React.FC<WorkflowInstanceDetailProps> = ({
       definitionXml,
       definitionLoading,
       definitionError,
-      loadDefinition,
     ]
   );
 
@@ -774,7 +778,7 @@ export const WorkflowInstanceDetail: React.FC<WorkflowInstanceDetailProps> = ({
         activeKey={activeTab}
         onChange={next => {
           setActiveTab(next);
-          if (next === 'progress') void loadDefinition();
+          if (next === 'progress') setOpenedProgress(true);
         }}
         items={tabItems}
       />
