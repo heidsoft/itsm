@@ -1,11 +1,11 @@
-# QA-0517 — SLA 统计资源身份与错误语义守卫（V2.6）
+# QA-0519 — SLA 统计资源身份与错误语义守卫（V2.6）
 
 - 日期：2027-01-02
 - 基线：`origin/main` @ `50959e7ab`（Merge PR #548）
 - 分支：`fix/qa0517-sla-metrics-resource-identity`
 - 变更：`internal/services/sla_monitor_service.go`（+11/−2）、
   `internal/services/sla_metrics_resource_identity_postgres_test.go`（新增守卫）、
-  `.github/workflows/pg-integration-guard.yml`（QA-0517 步骤 + PASS=3 零 SKIP 哨兵）
+  `.github/workflows/pg-integration-guard.yml`（QA-0519 步骤 + PASS=3 零 SKIP 哨兵）
 
 ## 1. 已确认缺陷（真实生产路径）
 
@@ -108,7 +108,7 @@ GetSLAComplianceByDefinition、GetDashboardMetrics）全部缺 ticket_type 过�
 - `git diff --check`：OK。
 - CI 守卫接线：`pg-integration-guard.yml` 新增 `ITSM_SLA_METRICS_IDENTITY_DSN`、
   建库 `itsm_init_test_sla_metrics_identity`、步骤 "Verify SLA metrics resource identity
-  (QA-0517)"（SKIP=0 且 PASS=3 否则 `::error::`），并把 `TestSLAMetricsIdentity_Postgres`
+  (QA-0519)"（SKIP=0 且 PASS=3 否则 `::error::`），并把 `TestSLAMetricsIdentity_Postgres`
   加入汇总批次的零 SKIP `-run` 模式。
 
 ## 6. 三套统计口径对照矩阵（P1-D 只读设计，未改）
@@ -165,3 +165,24 @@ GetSLAComplianceByDefinition、GetDashboardMetrics）全部缺 ticket_type 过�
 - MERGED：❌ 未合并
 - VERIFIED：❌ CI 未跑（PR 创建后）
 - DEPLOYED：❌ 未部署
+
+## 10. QA 编号治理（V2.6.1，2027-01-02）
+
+- **撞号事实**：PR #547 标题「fix(incident): 事件取消终态与 SLA 生命周期同事务收口 (QA-0517)」与
+  本 PR 标题「fix(sla): 统计资源身份三元组与错误上抛（QA-0517）」同用 QA-0517。
+  核查：`qa-id-registry.json` 中 QA-0517 登记 owner 为 `qa0506-incident-cancel-sla`（#547），
+  本会话 `qa0517-sla-metrics-identity` 从未在分配器登记；#547 已合并且其审计文档
+  `docs/audits/2027-01-02-qa0517-incident-cancel-sla.md` 已进 main。
+- **处置**：保留 QA-0517 归 #547（已合并、不可回改），本缺陷经
+  `qa-id-allocator.py allocate` 重新分配唯一编号 **QA-0519**（原 QA-0517 → QA-0519）。
+  追溯关系：本缺陷的历史提交 `65a913321`、PR #552 原描述与分支名
+  `fix/qa0517-sla-metrics-resource-identity` 仍含旧号 QA-0517，以本节为改号锚点。
+- **同批改号位置**：`.github/workflows/pg-integration-guard.yml`（注释 + step 名
+  `Verify SLA metrics resource identity (QA-0519)`）、
+  `internal/services/sla_metrics_resource_identity_postgres_test.go` 文件头注释、
+  `.changes/unreleased/cl-20270102-a69bbd61.yaml` 的 `QA` 字段、
+  `scripts/docs-gate/product-surface-baseline.txt` 的 393 行理由、本审计文档标题与正文、
+  审计文件 `git mv` 为 `2027-01-02-qa0519-sla-metrics-resource-identity.md`。
+- **未改**：main 上 #547 的 `pg-integration-guard.yml` 中 QA-0506 注释/step 名
+  （"Run incident cancel SLA settle guards (QA-0506)"）属已合并 PR 的历史残留，
+  不在本 PR 范围内擅改，仅登记于缺陷台账待后续治理。

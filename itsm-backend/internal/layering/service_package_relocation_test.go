@@ -272,7 +272,17 @@ func TestSPRGatesStayStrongAfterRelocation(t *testing.T) {
 	// 事件无同 ID 工单违约必须落库/三域同 ID 并存且重复扫描幂等/非唯一约束错误
 	// 不得被吞/唯一索引按 tenant_id+ticket_type 隔离；DSN=ITSM_SLA_VIOLATION_DSN），
 	// 零新增生产文件，实测 390→391，基线与钉值同 commit 同步。
-	for _, needle := range []string{"service_go_files=0", "shared_services_go_files=392"} {
+	// 2027-01-02 QA-0516 三域 SLA 违约通知守卫新增
+	// internal/services/sla_violation_notify_postgres_test.go（真实 PG：违约落库同一
+	// 事务入事务性 outbox、通知执行器 incident/problem 资源投递、重复执行幂等、跨租户
+	// 身份隔离；DSN=ITSM_SLA_VIOLATION_NOTIFY_DSN），零新增生产文件，实测 391→392，
+	// 基线与钉值同 commit 同步（PR #549 合并时已入基线，本钉值当时漏同步致 main
+	// TestSPRGatesStayStrongAfterRelocation 红，本次补钉）。
+	// 2027-01-02 QA-0519 SLA 统计资源身份守卫新增
+	// internal/services/sla_metrics_resource_identity_postgres_test.go（真实 PG 3 例：
+	// 跨域同 ID 串号/租户隔离/查询错误上抛；DSN=ITSM_SLA_METRICS_IDENTITY_DSN），
+	// 零新增生产文件，实测 392→393，基线与钉值同 commit 同步。
+	for _, needle := range []string{"service_go_files=0", "shared_services_go_files=393"} {
 		if !strings.Contains(pb, needle) {
 			t.Errorf("C.6.4 基线缺少 %q（不得留旧上界或漏登记新目录）", needle)
 		}

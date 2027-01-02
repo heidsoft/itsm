@@ -19,7 +19,7 @@ import (
 	"itsm-backend/ent/enttest"
 )
 
-// SLA 统计资源身份守卫（真实 PostgreSQL，QA-0517）。
+// SLA 统计资源身份守卫（真实 PostgreSQL，QA-0519；原占 QA-0517，撞号后改号）。
 //
 // 缺陷形态（CalculateSLAMetrics，internal/services/sla_monitor_service.go）：
 // 违约查询只按 (tenant_id, ticket_id) 二元组过滤且丢弃错误返回值。
