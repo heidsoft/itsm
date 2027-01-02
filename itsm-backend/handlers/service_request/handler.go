@@ -159,6 +159,7 @@ func (h *Handler) toDTO(req *ServiceRequest, approvals []*ServiceRequestApproval
 		FormFields:         req.FormData,
 		CostCenter:         req.CostCenter,
 		DataClassification: req.DataClassification,
+		Priority:           req.Priority,
 		NeedsPublicIP:      req.NeedsPublicIP,
 		SourceIPWhitelist:  req.SourceIPWhitelist,
 		ComplianceAck:      req.ComplianceAck,
@@ -370,6 +371,7 @@ func (h *Handler) Create(c *gin.Context) {
 		ComplianceAck:      req.ComplianceAck,
 		NeedsPublicIP:      req.NeedsPublicIP,
 		DataClassification: req.DataClassification,
+		Priority:           req.Priority,
 		Title:              req.Title,
 		Reason:             req.Reason,
 		FormData:           req.FormData,
@@ -1041,6 +1043,21 @@ func normalizeCreateServiceRequest(req *dto.CreateServiceRequestRequest) {
 	}
 	if ack, ok := req.FormData["compliance_ack"].(bool); ok {
 		req.ComplianceAck = ack
+	}
+	// Priority 归一：顶层字段优先，兼容表单字段（前端动态表单把 priority 放在
+	// formData 里提交）。缺省归一到 medium —— 服务请求必须始终携带一个合法
+	// 优先级进审批求值上下文，否则带 conditionPriorities 的必需层会被按
+	// 「不匹配」跳过（等于绕过该层审批）。
+	//
+	// 非法值不在此处静默修正：binding 的 oneof 约束已在 HTTP 入口拒绝，
+	// service 层的再次校验（Create）为失败关闭，双层都不放行非法词表值。
+	if strings.TrimSpace(req.Priority) == "" {
+		if p, ok := req.FormData["priority"].(string); ok {
+			req.Priority = strings.TrimSpace(p)
+		}
+	}
+	if strings.TrimSpace(req.Priority) == "" {
+		req.Priority = ServiceRequestPriorityMedium
 	}
 }
 

@@ -115,4 +115,39 @@ describe('ServiceRequestDetail', () => {
     expect(await screen.findByText('测试服务请求')).toBeInTheDocument();
     expect(screen.queryByRole('button', { name: /取消请求/ })).not.toBeInTheDocument();
   });
+  /**
+   * K1.3 P1-B：详情页必须回显申请时选择的优先级。
+   *
+   * priority 是审批求值上下文（QA-0499）：管理员配置的「紧急件加审」层按
+   * 申请自身的 priority 决定是否适用。详情页看不到 priority，申请人无法
+   * 确认自己提交的是哪一档，审批人也无法在审批界面判断该单为何命中加审层。
+   *
+   * 关键判别：critical 与 urgent 必须显示为不同标签 —— 两者在词表里相邻，
+   * 若映射错位则「严重」被显示成「紧急」，审批解释直接失真。
+   */
+  it('回显申请时选择的优先级，critical 与 urgent 标签不混淆', async () => {
+    mockId = '7';
+    mockGetServiceRequest.mockResolvedValue({
+      id: 7,
+      requestNumber: 'SR-7',
+      status: 'submitted',
+      title: '紧急环境申请',
+      priority: 'critical',
+      totalLevels: 2,
+      currentLevel: 1,
+      version: 1,
+      createdAt: '2027-01-01T00:00:00Z',
+      updatedAt: '2027-01-01T00:00:00Z',
+    });
+
+    renderDetail();
+
+    await waitFor(() => {
+      expect(screen.getByText('紧急环境申请')).toBeInTheDocument();
+    });
+    expect(screen.getByText('优先级')).toBeInTheDocument();
+    // critical → 「严重」，不得显示成 urgent 的「紧急」
+    expect(screen.getByText('严重')).toBeInTheDocument();
+    expect(screen.queryByText('紧急')).not.toBeInTheDocument();
+  });
 });

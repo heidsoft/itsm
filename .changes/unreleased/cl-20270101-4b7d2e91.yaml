@@ -1,0 +1,10 @@
+kind: Fixed
+body: 修复审批链求值结果的行动层级契约：服务请求域不再把 satisfied 层（条件跳过 / 非必需层无人 / fallback=auto_approve）投影为待审批记录，全层满足时直接进入履约门禁而非落入默认三级兜底；新增 dto.ApprovalChainEvaluation.ActionableLevels 公共契约并由 change 与 service_request 两个真实调用方共用。
+time: 2027-01-01T10:25:00+08:00
+custom:
+    Breaking: "false"
+    Domain: platform
+    ID: cl-20270101-4b7d2e91
+    PR: "TBD"
+    QA: QA-0512
+    Upgrade: ""

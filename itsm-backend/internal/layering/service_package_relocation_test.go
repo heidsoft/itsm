@@ -267,7 +267,12 @@ func TestSPRGatesStayStrongAfterRelocation(t *testing.T) {
 	// 空租户删除控制组/删除vs并发开户 TOCTOU/删除vs并发恢复/重复删除控制组/
 	// 开户角色边失败整体回滚/非 active 租户拒开户；DSN=ITSM_TENANT_LIFECYCLE_PG_DSN），
 	// 零新增生产文件，实测 389→390，基线与钉值同 commit 同步。
-	for _, needle := range []string{"service_go_files=0", "shared_services_go_files=390"} {
+	// 2027-01-01 QA-0504 SLA 违约多态持久化守卫新增
+	// internal/services/sla_violation_persistence_postgres_test.go（真实 PG 4 例：
+	// 事件无同 ID 工单违约必须落库/三域同 ID 并存且重复扫描幂等/非唯一约束错误
+	// 不得被吞/唯一索引按 tenant_id+ticket_type 隔离；DSN=ITSM_SLA_VIOLATION_DSN），
+	// 零新增生产文件，实测 390→391，基线与钉值同 commit 同步。
+	for _, needle := range []string{"service_go_files=0", "shared_services_go_files=391"} {
 		if !strings.Contains(pb, needle) {
 			t.Errorf("C.6.4 基线缺少 %q（不得留旧上界或漏登记新目录）", needle)
 		}

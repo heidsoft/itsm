@@ -365,6 +365,26 @@ func TicketIDNotIn(vs ...int) predicate.SLAViolation {
 	return predicate.SLAViolation(sql.FieldNotIn(FieldTicketID, vs...))
 }
 
+// TicketIDGT applies the GT predicate on the "ticket_id" field.
+func TicketIDGT(v int) predicate.SLAViolation {
+	return predicate.SLAViolation(sql.FieldGT(FieldTicketID, v))
+}
+
+// TicketIDGTE applies the GTE predicate on the "ticket_id" field.
+func TicketIDGTE(v int) predicate.SLAViolation {
+	return predicate.SLAViolation(sql.FieldGTE(FieldTicketID, v))
+}
+
+// TicketIDLT applies the LT predicate on the "ticket_id" field.
+func TicketIDLT(v int) predicate.SLAViolation {
+	return predicate.SLAViolation(sql.FieldLT(FieldTicketID, v))
+}
+
+// TicketIDLTE applies the LTE predicate on the "ticket_id" field.
+func TicketIDLTE(v int) predicate.SLAViolation {
+	return predicate.SLAViolation(sql.FieldLTE(FieldTicketID, v))
+}
+
 // ViolationTypeEQ applies the EQ predicate on the "violation_type" field.
 func ViolationTypeEQ(v string) predicate.SLAViolation {
 	return predicate.SLAViolation(sql.FieldEQ(FieldViolationType, v))
@@ -1125,29 +1145,6 @@ func HasSLADefinition() predicate.SLAViolation {
 func HasSLADefinitionWith(preds ...predicate.SLADefinition) predicate.SLAViolation {
 	return predicate.SLAViolation(func(s *sql.Selector) {
 		step := newSLADefinitionStep()
-		sqlgraph.HasNeighborsWith(s, step, func(s *sql.Selector) {
-			for _, p := range preds {
-				p(s)
-			}
-		})
-	})
-}
-
-// HasTicket applies the HasEdge predicate on the "ticket" edge.
-func HasTicket() predicate.SLAViolation {
-	return predicate.SLAViolation(func(s *sql.Selector) {
-		step := sqlgraph.NewStep(
-			sqlgraph.From(Table, FieldID),
-			sqlgraph.Edge(sqlgraph.M2O, true, TicketTable, TicketColumn),
-		)
-		sqlgraph.HasNeighbors(s, step)
-	})
-}
-
-// HasTicketWith applies the HasEdge predicate on the "ticket" edge with a given conditions (other predicates).
-func HasTicketWith(preds ...predicate.Ticket) predicate.SLAViolation {
-	return predicate.SLAViolation(func(s *sql.Selector) {
-		step := newTicketStep()
 		sqlgraph.HasNeighborsWith(s, step, func(s *sql.Selector) {
 			for _, p := range preds {
 				p(s)

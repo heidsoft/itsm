@@ -10,7 +10,9 @@ import (
 
 	"itsm-backend/common"
 	"itsm-backend/ent"
+	"itsm-backend/ent/incident"
 	"itsm-backend/ent/predicate"
+	"itsm-backend/ent/problem"
 	"itsm-backend/ent/slaalerthistory"
 	"itsm-backend/ent/slaalertrule"
 	"itsm-backend/ent/sladefinition"
@@ -176,6 +178,7 @@ func (r *EntRepository) CreateViolation(ctx context.Context, v *SLAViolation) (*
 	creator := r.client.SLAViolation.Create().
 		SetCreatedBy(v.CreatedBy).
 		SetTicketID(v.TicketID).
+		SetTicketType("ticket").
 		SetSLADefinitionID(v.SLADefinitionID).
 		SetViolationType(v.ViolationType).
 		SetViolationTime(v.ViolationTime).
@@ -217,22 +220,83 @@ func (r *EntRepository) ListViolations(ctx context.Context, tenantID int, page, 
 	}
 
 	es, err := q.Limit(size).Offset((page - 1) * size).Order(ent.Desc(slaviolation.FieldViolationTime)).
-		WithTicket(func(tq *ent.TicketQuery) {
-			tq.Select(ticket.FieldTitle).Select(ticket.FieldTicketNumber).Select(ticket.FieldPriority)
-		}).
 		All(ctx)
 	if err != nil {
 		return nil, 0, err
 	}
-	var res []*SLAViolation
+	// 聚合根标题/编号/优先级按 ticket_type 分别批量补齐（监控大屏列表展示需要）。
+	// ticket_id 是多态聚合根 ID，不再是指向 tickets 的外键 edge，必须按类型
+	// 分表查询且限定同租户，否则跨租户/跨类型同 ID 会挂错对象。
+	var ticketIDs, incidentIDs, problemIDs []int
+	for _, e := range es {
+		switch e.TicketType {
+		case "incident":
+			incidentIDs = append(incidentIDs, e.TicketID)
+		case "problem":
+			problemIDs = append(problemIDs, e.TicketID)
+		default:
+			ticketIDs = append(ticketIDs, e.TicketID)
+		}
+	}
+	type ticketBrief struct {
+		title  string
+		number string
+		prio   string
+	}
+	ticketMap := make(map[int]ticketBrief, len(ticketIDs))
+	if len(ticketIDs) > 0 {
+		rows, qErr := r.client.Ticket.Query().
+			Where(ticket.TenantID(tenantID), ticket.IDIn(ticketIDs...)).
+			Select(ticket.FieldID, ticket.FieldTitle, ticket.FieldTicketNumber, ticket.FieldPriority).
+			All(ctx)
+		if qErr != nil {
+			return nil, 0, fmt.Errorf("load tickets for SLA violations: %w", qErr)
+		}
+		for _, t := range rows {
+			ticketMap[t.ID] = ticketBrief{title: t.Title, number: t.TicketNumber, prio: t.Priority}
+		}
+	}
+	incidentMap := make(map[int]ticketBrief, len(incidentIDs))
+	if len(incidentIDs) > 0 {
+		rows, qErr := r.client.Incident.Query().
+			Where(incident.TenantID(tenantID), incident.IDIn(incidentIDs...)).
+			Select(incident.FieldID, incident.FieldTitle, incident.FieldIncidentNumber, incident.FieldPriority).
+			All(ctx)
+		if qErr != nil {
+			return nil, 0, fmt.Errorf("load incidents for SLA violations: %w", qErr)
+		}
+		for _, i := range rows {
+			incidentMap[i.ID] = ticketBrief{title: i.Title, number: i.IncidentNumber, prio: i.Priority}
+		}
+	}
+	problemMap := make(map[int]ticketBrief, len(problemIDs))
+	if len(problemIDs) > 0 {
+		rows, qErr := r.client.Problem.Query().
+			Where(problem.TenantID(tenantID), problem.IDIn(problemIDs...)).
+			Select(problem.FieldID, problem.FieldTitle, problem.FieldProblemNumber, problem.FieldPriority).
+			All(ctx)
+		if qErr != nil {
+			return nil, 0, fmt.Errorf("load problems for SLA violations: %w", qErr)
+		}
+		for _, p := range rows {
+			problemMap[p.ID] = ticketBrief{title: p.Title, number: p.ProblemNumber, prio: p.Priority}
+		}
+	}
+	res := make([]*SLAViolation, 0, len(es))
 	for _, e := range es {
 		d := toSLAViolationDomain(e)
-		// 工单标题/编号/优先级来自 ticket edge（监控大屏列表展示需要）
-		if t := e.Edges.Ticket; t != nil {
-			d.TicketTitle = t.Title
-			d.TicketNumber = t.TicketNumber
-			d.TicketPriority = t.Priority
+		var brief ticketBrief
+		switch e.TicketType {
+		case "incident":
+			brief = incidentMap[e.TicketID]
+		case "problem":
+			brief = problemMap[e.TicketID]
+		default:
+			brief = ticketMap[e.TicketID]
 		}
+		d.TicketTitle = brief.title
+		d.TicketNumber = brief.number
+		d.TicketPriority = brief.prio
 		res = append(res, d)
 	}
 	return res, total, nil
@@ -611,6 +675,9 @@ func (r *EntRepository) loadSLACohort(
 		Where(
 			slaviolation.TenantID(tenantID),
 			slaviolation.IsResolved(false),
+			// ticket_id 为多态聚合根 ID：工单队列只认 ticket_type='ticket'，
+			// 事件/问题同号违约不得把工单计成违约。
+			slaviolation.TicketTypeEQ("ticket"),
 			slaviolation.TicketIDIn(ids...),
 		).
 		GroupBy(slaviolation.FieldTicketID).
@@ -993,6 +1060,8 @@ func (r *EntRepository) GetComplianceReportData(ctx context.Context, tenantID in
 		Where(
 			slaviolation.TenantID(tenantID),
 			slaviolation.IsResolved(false),
+			// 仅统计工单域违约：多态 ticket_id 与事件/问题同号时不得串域。
+			slaviolation.TicketTypeEQ("ticket"),
 			slaviolation.TicketIDIn(cohortIDs...),
 			slaviolation.ViolationTimeGTE(startDate),
 			slaviolation.ViolationTimeLTE(endDate),
@@ -1056,9 +1125,12 @@ func (r *EntRepository) GetTicketStats(ctx context.Context, tenantID int) (total
 		return 0, 0, err
 	}
 
-	// 获取有SLA违规的工单数（被视为未达标）
+	// 获取有SLA违规的工单数（被视为未达标）；只认工单域违约记录。
 	violatedTickets, err := r.client.SLAViolation.Query().
-		Where(slaviolation.TenantID(tenantID)).
+		Where(
+			slaviolation.TenantID(tenantID),
+			slaviolation.TicketTypeEQ("ticket"),
+		).
 		Select(slaviolation.FieldTicketID).
 		All(ctx)
 	if err != nil {
@@ -1161,6 +1233,7 @@ func (r *EntRepository) PersistComplianceViolations(
 		}
 		exists, existsErr := r.client.SLAViolation.Query().Where(
 			slaviolation.TenantID(tenantID),
+			slaviolation.TicketTypeEQ("ticket"),
 			slaviolation.TicketID(ticketID),
 			slaviolation.ViolationType(b.violationType),
 			slaviolation.IsResolved(false),

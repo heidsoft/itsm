@@ -45,6 +45,7 @@ func (r *EntRepository) toDomain(req *ent.ServiceRequest) *ServiceRequest {
 		FormData:           req.FormData,
 		CostCenter:         req.CostCenter,
 		DataClassification: req.DataClassification,
+		Priority:           req.Priority,
 		NeedsPublicIP:      req.NeedsPublicIP,
 		SourceIPWhitelist:  req.SourceIPWhitelist,
 		ExpireAt:           itemOrNil(req.ExpireAt),
@@ -153,8 +154,8 @@ func (r *EntRepository) Create(ctx context.Context, req *ServiceRequest, approva
 		SetTotalLevels(req.TotalLevels).
 		SetComplianceAck(req.ComplianceAck).
 		SetNeedsPublicIP(req.NeedsPublicIP).
-		SetComplianceAck(req.ComplianceAck).
-		SetDataClassification(req.DataClassification)
+		SetDataClassification(req.DataClassification).
+		SetPriority(req.Priority)
 
 	if req.Title != "" {
 		create.SetTitle(req.Title)
@@ -253,7 +254,8 @@ func (r *EntRepository) CreateWithWorkflowCommand(ctx context.Context, req *Serv
 		SetTotalLevels(req.TotalLevels).
 		SetComplianceAck(req.ComplianceAck).
 		SetNeedsPublicIP(req.NeedsPublicIP).
-		SetDataClassification(req.DataClassification)
+		SetDataClassification(req.DataClassification).
+		SetPriority(req.Priority)
 
 	if req.Title != "" {
 		create.SetTitle(req.Title)
@@ -599,6 +601,7 @@ func (r *EntRepository) Update(ctx context.Context, req *ServiceRequest) error {
 		SetFormData(req.FormData).
 		SetCostCenter(req.CostCenter).
 		SetDataClassification(req.DataClassification).
+		SetPriority(req.Priority).
 		SetNeedsPublicIP(req.NeedsPublicIP).
 		SetSourceIPWhitelist(req.SourceIPWhitelist).
 		AddVersion(1)
