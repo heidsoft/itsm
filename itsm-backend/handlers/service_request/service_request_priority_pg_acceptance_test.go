@@ -15,9 +15,9 @@ import (
 )
 
 // TestPostgres_ApprovalKernelCombinationAcceptance 是 K1.2 P0-B 的组合验收：
-// 把 K1.1 各轮独立 PR（QA-0494 公共契约 / QA-0495 失败关闭 / QA-0496 BPMN
+// 把 K1.1 各轮独立 PR（QA-0512 公共契约 / QA-0495 失败关闭 / QA-0496 BPMN
 // priority / QA-0497 BPMN blocked / QA-0498 无链哨兵 / QA-0499 priority 上下文）
-// 与 QA-0506 冻结计划保护组合后，在**真实 PostgreSQL** 上验证端到端不变量。
+// 与 QA-0494 冻结计划保护组合后，在**真实 PostgreSQL** 上验证端到端不变量。
 //
 // 组合后最容易出问题的不是单个 PR，而是 PR 之间的语义叠加：
 //   - #529 的 ActionableLevels 过滤掉 satisfied 层后，#538 的 Step 按原层级
@@ -92,7 +92,7 @@ func TestPostgres_ApprovalKernelCombinationAcceptance(t *testing.T) {
 	requester := mkUser(tenant.ID, "end_user")
 
 	// 链：L1 仅 urgent 适用（条件层）；L2 无条件恒适用。
-	// 叠加 QA-0494 后：priority=low 时 L1 为 satisfied，必须被 ActionableLevels
+	// 叠加 QA-0512 后：priority=low 时 L1 为 satisfied，必须被 ActionableLevels
 	// 过滤掉，不得成为人工待办；剩余 L2 的 Step 必须按**原层级**（L2→it）
 	// 分配，审批人是链内 agent，而不是被错配成 manager。
 	_, err = client.ApprovalChain.Create().
@@ -122,19 +122,19 @@ func TestPostgres_ApprovalKernelCombinationAcceptance(t *testing.T) {
 
 	_, lowApprovals, err := svc.Get(ctx, lowCreated.ID, tenant.ID)
 	require.NoError(t, err)
-	require.Len(t, lowApprovals, 1, "satisfied 的条件层不得产生人工待办（QA-0494）")
+	require.Len(t, lowApprovals, 1, "satisfied 的条件层不得产生人工待办（QA-0512）")
 	require.Equal(t, ApprovalStepIT, lowApprovals[0].Step,
 		"剩余层必须按链原层级 L2 拿到 it 标签（QA-0499）")
 	require.Equal(t, []int{agent}, nodeApproverIDs(lowApprovals[0].Node),
 		"审批人必须来自链内角色 agent，不得被标签错配改派")
 
-	// 冻结计划完整性（QA-0506）：待批行的 node 必须带齐冻结标记，
+	// 冻结计划完整性（QA-0494）：待批行的 node 必须带齐冻结标记，
 	// 否则启动自愈会按当前角色重算并改派已提交申请的审批人。
 	node := lowApprovals[0].Node
 	require.NotNil(t, node)
 	for _, marker := range []string{"quorum_type", "quorum_threshold", "step_label", "approved_ids", "required"} {
 		require.Contains(t, node, marker,
-			"待批行必须带冻结标记 %q，否则启动自愈会覆盖已冻结计划（QA-0506）", marker)
+			"待批行必须带冻结标记 %q，否则启动自愈会覆盖已冻结计划（QA-0494）", marker)
 	}
 	require.Equal(t, ApprovalStepIT, node["step_label"])
 

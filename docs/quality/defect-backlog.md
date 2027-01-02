@@ -3407,7 +3407,7 @@ fix(incident): keep business recovery confirmation retryable)
 - **回归用例**：`TestManualDeliveryFinalizeEnqueuesCompensationAndRecovers`（红前置：0 条补偿命令 FAIL；绿后置：入队 1 条 pending、真实 worker 恢复后 `StatusSucceeded` 且 bridge 实际调用 2 次）+ 正控制 `TestManualDeliveryFinalizeSuccessNoCompensation`（收口成功零补偿噪声）。
 - **未完成边界**：补偿命令恢复依赖运行中的 Command Bus worker（bootstrap 已注册）；本轮未执行真实浏览器/最新主干镜像 VPN+VM 黄金路径复验。
 
-## QA-0494 — 审批链 satisfied 层被服务请求投影为待审批行，条件跳过/auto_approve 反转为人工卡点（P0 审批语义一致性 / 内核公共契约，V21 · 基准 `origin/main@22a4172f5`）
+## QA-0512 — 审批链 satisfied 层被服务请求投影为待审批行，条件跳过/auto_approve 反转为人工卡点（P0 审批语义一致性 / 内核公共契约，V21 · 基准 `origin/main@22a4172f5`）
 
 - **严重程度**：P0（审批语义一致性）。服务请求域在审批链路径直接遍历 `plan.Levels` 生成审批行，忽视求值引擎的 `Status` / `Skipped` / `FallbackTriggered` 语义：条件跳过层与 `fallback=auto_approve` 层被建成 pending 审批行，并经 `enrichApprovalsWithApprovers` 补上默认角色审批人；全层 satisfied 时还会因 `approvals` 为空落回默认三级兜底。结果是管理员配置的「该层自动通过 / 仅高优先级适用」被反向执行为额外人工审批，且 `TotalLevels` 与层级编号失真。变更域则靠「ApproverIDs 是否为空」自行跳过，两域口径分叉，公共能力被重复实现。
 - **影响范围**：`handlers/service_request/service.go::Create`（审批链路径投影）、`ensureChainQuorumFeasible`；内核 `dto/approval_chain_eval_dto.go`（状态词汇表与行动层级契约）、`internal/services/approval_chain_evaluation.go`（状态常量收口）；`handlers/change/service.go::resolveChangeChainPlan`（同类投影复用）。
@@ -3514,7 +3514,7 @@ fix(incident): keep business recovery confirmation retryable)
   - 真实 PostgreSQL 17：`TestPostgres_CatalogApprovalChainBinding_PriorityContext`（列建成与落库、urgent 命中/ low 跳过的求值闭环、缺省落库、跨租户读取拒绝），与既有 `TestPostgres_CatalogApprovalChainBinding`、`..._ActionableLevels` 同库同轮 PASS；用例名沿用既有 `-run` 前缀，自动纳入 `pg-integration-guard.yml` 批处理零 SKIP 哨兵。
   - 反向验证：中和「上下文携带 priority」后精确转红，`cp` + `cmp` 逐字还原修复版后全绿。
 - **未闭合**：
-  - 本 PR 以 PR #529（QA-0494）为基线，#529 合并后本 PR 可直接合并；两者在 `handlers/service_request/service.go` 有文件重叠（改动位置不同），合并顺序为 #529 → 本 PR。
+  - 本 PR 以 PR #529（QA-0512）为基线，#529 合并后本 PR 可直接合并；两者在 `handlers/service_request/service.go` 有文件重叠（改动位置不同），合并顺序为 #529 → 本 PR。
   - 步骤标签与链层级的语义错配本身（标签是服务请求三级语义 `manager/it/security`，链的角色是 `manager/agent` 等）仍需产品确认口径：当前按链层级位置分配标签，链若使用第 4 种角色仍落到 `security` 标签，属既有设计的延伸风险。
   - 服务请求的 priority 尚无独立更新接口（仅创建时写入）；后续如需调整优先级需另行设计并同步审批链重算语义。
 ## QA-0507 — 服务请求申请表单无优先级输入项，条件审批层在真实用户路径上永不触发（P1 前端功能闭环 / Kernel K1.2 P1-A）

@@ -701,6 +701,7 @@ func TestResolveApprovalPlan_NoChainSentinel(t *testing.T) {
 	require.Error(t, err)
 	assert.ErrorIs(t, err, dto.ErrNoActiveApprovalChain, "无激活链必须返回可区分哨兵错误")
 }
+
 func TestResolveApprovalPlan_DBErrorIsNotNoChain(t *testing.T) {
 	client, svc, ctx := newEvalClient(t)
 	defer client.Close()
@@ -713,6 +714,7 @@ func TestResolveApprovalPlan_DBErrorIsNotNoChain(t *testing.T) {
 	require.Error(t, err)
 	assert.NotErrorIs(t, err, dto.ErrNoActiveApprovalChain, "数据库/上下文异常不得被误认为无激活链")
 }
+
 func TestResolveApprovalPlan_InvalidContextFailsClosed(t *testing.T) {
 	client, svc, ctx := newEvalClient(t)
 	defer client.Close()
