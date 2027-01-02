@@ -3548,7 +3548,7 @@ fix(incident): keep business recovery confirmation retryable)
   - **真实 PostgreSQL**：本机隔离 PostgreSQL 14.18（库名 `itsm_init_test_qa0502_cmdb_reltype`，仅监听 127.0.0.1:55432）走同一 HTTP 入口验证：合法 `depends_on → hosts` 持久化且 `strength=critical` 未被覆盖；非法类型 400 且不改库；变更为已存在类型返回 409（PG `23505` 唯一约束 `cirelationship_tenant_source_target_type`）且不改库，`TestPostgresQA0502CIRelationshipTypeUpdate` PASS（1.13s）；`psql` 回查落库行 `id=1 hosts/critical`、`id=2 connects_to/critical`。该临时 PG 用例未入库（未配置 CI 守卫的 PG 用例会静默 skip，不制造假绿）。
   - **回归**：`go build ./...` PASS；`go test ./handlers/cmdb/ ./internal/layering/ -count=1` 两包 PASS；`go test ./internal/services/ -run 'CIRelationship|Relationship' -count=1` PASS。
   - **门禁**：`docs-gate --strict` 10/10 PASS；`static-gates` 8/8 PASS；`gate-at-head.sh` C.6 判定行一致、0 FAIL/0 WARN；`node scripts/changelog/validate.js --base origin/main` PASS；`git diff --check` 干净；C.6.4 表面棘轮五项均等于基线（新增测试在既有 handlers/cmdb 域内，未扩张域包或共享服务文件数）。
-## QA-0508 — 目录自定义表单可占用 priority 键，覆盖用户选择的审批优先级（P1 审批上下文一致性 / Kernel K1.3 P1-A）
+## QA-0515 — 目录自定义表单可占用 priority 键，覆盖用户选择的审批优先级（P1 审批上下文一致性 / Kernel K1.3 P1-A）
 
 - **状态**：FIXED（PR 待创建；隔离树 `/private/tmp/itsm-k13`；基线 `origin/main@c7bc8777c` + 审批内核交付分支）。
 - **严重程度**：P1（审批上下文被静默改写）。服务请求申请表单内置「优先级」选择器（QA-0507），而目录自定义表单的保留键集合（前端 `RESERVED_FORM_DATA_KEYS` / 后端 `ReservedFormDataKeys`）**不含 `priority`** → 管理员可配置一个 key 为 `priority` 的自定义字段。该字段与内置选择器在 Ant Design 中注册同一个表单值，后者（自定义字段，渲染在后面）覆盖前者 → 用户在选择器里选的优先级被目录自定义值顶掉，审批条件按错误优先级求值。Codex 对 PR #543 的独立审核正是此发现（`has_any_findings: true`）。
