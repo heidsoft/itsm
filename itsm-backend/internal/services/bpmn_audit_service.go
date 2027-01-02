@@ -3,6 +3,7 @@ package service
 import (
 	"context"
 	"fmt"
+	"strconv"
 	"time"
 
 	"itsm-backend/common"
@@ -284,9 +285,19 @@ func (s *BPMNAuditService) RecordTaskAssigned(ctx context.Context, task *ent.Pro
 
 // RecordTaskClaimed 记录任务签收
 func (s *BPMNAuditService) RecordTaskClaimed(ctx context.Context, task *ent.ProcessTask, userID int, userName string) error {
-	processInstanceKey, processDefinitionID := taskAuditInstanceEnrichment(ctx, s.client, task)
+	return s.RecordTaskClaimedWithClient(ctx, s.client, task, userID, userName, "")
+}
 
-	return s.RecordAudit(ctx, &AuditContext{
+// RecordTaskClaimedWithClient 在调用方提供的事务客户端内写入「任务领取」审计。
+//
+// 领取是最高频的归属变更路径，必须与归属写入同事务提交：审计写不进去时整笔领取
+// 回滚，避免出现「任务已归属某人但无领取事实」的状态（与 RecordTaskCompletedWithClient
+// 同一约定）。previousAssignee 是变更前的责任人（未指派时为空串），事实形状与
+// reassign 对齐，运行历史可直接读出「从谁 → 到谁」。
+func (s *BPMNAuditService) RecordTaskClaimedWithClient(ctx context.Context, client *ent.Client, task *ent.ProcessTask, userID int, userName, previousAssignee string) error {
+	processInstanceKey, processDefinitionID := taskAuditInstanceEnrichment(ctx, client, task)
+
+	return s.RecordAuditWithClient(ctx, client, &AuditContext{
 		ProcessInstanceID:    task.ProcessInstanceID,
 		ProcessInstanceKey:   processInstanceKey,
 		ProcessDefinitionKey: task.ProcessDefinitionKey,
@@ -299,6 +310,9 @@ func (s *BPMNAuditService) RecordTaskClaimed(ctx context.Context, task *ent.Proc
 		UserName:             userName,
 		AssigneeID:           userID,
 		AssigneeName:         userName,
+		VariablesBefore:      map[string]interface{}{"assignee": previousAssignee},
+		VariablesAfter:       map[string]interface{}{"assignee": strconv.Itoa(userID)},
+		Metadata:             map[string]interface{}{"taskId": task.TaskID, "ownershipAction": "claim"},
 		TenantID:             task.TenantID,
 	})
 }

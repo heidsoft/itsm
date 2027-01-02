@@ -31,6 +31,30 @@
 - **验收证据**：见 [V2.6 审计](../audits/2027-01-02-qa0519-sla-metrics-resource-identity.md)（查询矩阵、T 矩阵、三套统计口径对照、Golden Dataset 设计、V2.7 候选）。浏览器验收 NOT_RUN（本机运行中容器属并行会话）。
 - **未闭合**：同族缺 `ticket_type` 残留（`GetSLAComplianceData` 生产路由 `/api/v1/dashboard/sla-data`、`calculateSummary`、`GetDashboardMetrics` 三处、`GetSLAComplianceByDefinition`）；三套统计口径分歧需产品决策；N+1 查询优化；INV-11 时区口径。
 
+## QA-0522 — 任务领取（claim）无审计事实，实例「执行历史」不可追溯（P1，P0-A 设计态/运行态一致性 + P0-B 归属变更事务一致性）
+
+- **影响范围**：`PUT /api/v1/bpmn/tasks/:id/claim`（及兼容入口 `POST /api/v1/workflow/tasks/:id/claim`）。领取成功后 `process_tasks.assignee/status/assigned_time` 全部落库，但 `process_audit_logs` 没有任何 `claimed` 行；实例详情「执行历史」（`GET /bpmn/monitoring/instances/:id/timeline`，数据源就是 `process_audit_logs`）看不到「谁在何时领取」。归属变更四条写路径审计口径不一致：reassign→audit、delegate→决策行、complete→audit、claim→无。
+- **复现**：真实主干 `fe3aea5ce` 隔离栈，`PUT /api/v1/bpmn/tasks/13/claim` → `200 {"code":0,"message":"任务认领成功"}`；`process_tasks: 13|assigned|1|2027-01-02 08:48:08`；`select count(*) from process_audit_logs where action='claimed'` → `0`；该实例审计流仅 `started x1`。
+- **根因**：`claimTask`（`internal/services/bpmn_task_service.go`）只实现状态机与归属写入，未写审计；`BPMNAuditService.RecordTaskClaimed` 与 `AuditActionTaskClaimed` 仅被 `bpmn_process_executor_audit_test.go` 以 helper 直调引用，从未接线生产路径（守卫存在但假绿）。
+- **涉及代码**：`internal/services/bpmn_task_service.go`（claimTask 事务内补审计）、`internal/services/bpmn_audit_service.go`（新增 `RecordTaskClaimedWithClient`）、新增 `handlers/bpmn/task_claim_audit_test.go`（3 例，走真实路由 + 真实引擎 + 真实 ent）。零 schema / 迁移 / 路由 / 权限码 / 前端变更。
+- **修复**：审计与领取同事务提交（审计失败整笔回滚）；事实形状与 reassign 对齐（`VariablesBefore/After={assignee}`、`Metadata={taskId,ownershipAction}`、TenantID 取任务租户）；幂等分支在审计前返回，不产生第二条事实。
+- **回归**：`TestClaimRouteRecordsClaimAuditFact`、`TestClaimRouteRepeatClaimIsIdempotentWithoutDuplicateAudit`、`TestClaimRouteRejectedClaimWritesNoAudit`。
+- **验收证据**：独立隔离栈（`pgvector/pg17` + 本补丁镜像 + 真实 PostgreSQL）真实起流后领取 → `claimed` 恰好 1 条、幂等重复领取仍 1 条、他人抢领 409 且不落事实、timeline 返回 `claimed` 条目；反向验证（把审计写入中和后重建镜像重放）→ 归属照旧变更而事实不新增。CI 全绿（`itsm-backend/handlers/bpmn ok 2.938s`）。详见 [审计记录](../audits/2027-01-02-k16-claim-audit.md)。待主干集成复验。
+
+## QA-0523 — `PUT /api/v1/bpmn/tasks/:id/reassign` 规范入口未注册，唯一带审计的改派/恢复路径不可达（P0）
+
+- **影响范围**：审批人休假 / 离职 / 误派时的任务改派恢复路径。规范前缀只注册了 claim/assign/complete/cancel/variables（`handlers/bpmn/workflow.go` 的 `RegisterRoutes`），`reassign` 仅存在于兼容前缀 `PUT /api/v1/workflow/tasks/:id/reassign`（`handlers/bpmn/handler.go`），`middleware/rbac_precheck_gen.go` 也只收录兼容前缀；而 `internal/services/bpmn_pending_inventory.go` 的运维提示写着「可经 PUT /bpmn/tasks/:id/reassign 改派」。
+- **复现**：真实主干 `fe3aea5ce` 隔离栈 `PUT /api/v1/bpmn/tasks/12/reassign {"newAssigneeId":3,"reason":"..."}` → `404 {"code":4004,"message":"接口不存在"}`。
+- **根因**：路由注册与运维文档 / RBAC 词表三处各写各的，没有「同一业务动作必须在规范入口可达」的守卫。
+- **修复建议（未在本轮实施）**：在规范前缀注册该路由，同步 `go run ./cmd/authz-gen` 重新生成预检表并过 `TestPrecheckMapIsFresh`，补路由级回归（含权限码与审计事实断言）。
+
+## QA-0524 — `PUT /api/v1/bpmn/tasks/:id/assign` 寻址/契约不一致且无审计事实（P1）
+
+- **影响范围**：任务「指派」入口（前端 `BpmnAssignTaskRequest`、CLI `assignTask`）与后端契约；以及指派后的可追溯性。
+- **复现**（真实主干隔离栈，tenant-1 目标用户 id=4）：数字主键 + `{"assignee":"4"}` → `404 资源不存在或已被删除`；BPMN `task_id` + `{"assignee":"4"}` → `200 任务分配成功`（`process_tasks: 10|assigned|4`）；`task_id` + `{"assignee":4}`（前端 TS 类型就是 number）→ `400 请求参数错误`。成功后 `process_audit_logs` 无任何 `assigned` 行。
+- **根因**：`AssignTask` 走 `GetTask` 只按 `task_id` 字符串寻址（claim/complete 在 handler 层做了数字主键 + `task_id` 双口径）；body 字段是 `string assignee`，前端/CLI 发 number 或 `assigneeId`；`RecordTaskAssigned` 同样只被 helper 测试引用，未接线。
+- **修复建议（未在本轮实施）**：对齐寻址口径与 body 契约（择一并同步前端/CLI/OpenAPI），把 `RecordTaskAssigned` 接进 `AssignTask` 事务，补路由级回归。
+
 ## QA-0518 — 审批中心误报待指派、实例详情丢失业务键（P1）
 
 - 复现与影响：直接指派的审批任务仍显示“待指派”，从实例详情无法核对业务键。见 [QA-0513 遗留证据](../audits/2027-01-02-c11-history.md)。

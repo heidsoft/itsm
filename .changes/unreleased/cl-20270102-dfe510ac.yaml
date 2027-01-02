@@ -1,0 +1,10 @@
+kind: Fixed
+body: 修复审批中心「领取」任务后实例执行历史里查不到领取事实的问题：任务归属变更现在与审计写入同事务提交，审计失败即回滚，不再出现「已领取但无领取记录」。
+time: 2027-01-02T17:30:00.000000+08:00
+custom:
+    Breaking: "false"
+    Domain: workflow
+    ID: cl-20270102-dfe510ac
+    PR: TBD
+    QA: QA-0522
+    Upgrade: ""

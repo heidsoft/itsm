@@ -838,6 +838,23 @@ func (s *bpmnTaskService) claimTask(
 		return common.NewStateConflictError("任务已被他人认领，请刷新后重试",
 			fmt.Sprintf("task_id=%s", task.TaskID))
 	}
+	// 归属变更必须留下审计事实，且与领取同事务：此前认领只写 process_tasks，
+	// 实例「执行历史」（数据源 process_audit_logs）里既看不到「谁在何时领取」，
+	// 也让 claim 成为唯一无审计的归属变更路径（reassign 有、delegate 有决策行、
+	// complete 有）。审计失败即回滚，不得出现「已领取但无事实」。
+	actorName := ""
+	if actor, aerr := tx.User.Query().
+		Where(user.ID(currentUserID), user.TenantID(tenantID)).
+		Only(ctx); aerr == nil {
+		actorName = actor.Name
+	} else if !ent.IsNotFound(aerr) {
+		return fmt.Errorf("查询领取人失败: %w", aerr)
+	}
+	if err = NewBPMNAuditService(s.client, s.logger).RecordTaskClaimedWithClient(
+		ctx, tx.Client(), task, currentUserID, actorName, strings.TrimSpace(task.Assignee),
+	); err != nil {
+		return fmt.Errorf("记录任务领取审计失败: %w", err)
+	}
 	if err = tx.Commit(); err != nil {
 		return fmt.Errorf("commit claim task transaction: %w", err)
 	}
