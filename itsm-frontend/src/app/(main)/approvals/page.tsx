@@ -70,6 +70,9 @@ const { TextArea } = Input;
 
 // ==================== BPMN 待办 ====================
 
+// 与后端认领逻辑一致，历史值 "0" 表示未分配。姓名只用于展示。
+const hasAssignee = (task: BpmnMyTask) => Boolean(task.assignee && task.assignee !== '0');
+
 // 待处理任务状态（后端 status：created/assigned/started 均视为待办）
 const PENDING_TASK_STATUSES = new Set(['created', 'assigned', 'started', 'pending']);
 
@@ -382,8 +385,11 @@ export default function ApprovalsCenterPage() {
   );
 
   const statusTag = useCallback(
-    (status: string) => {
-      const key = (status || '').toLowerCase();
+    (task: BpmnMyTask) => {
+      const { status } = task;
+      const state = (status || '').toLowerCase();
+      // 引擎创建时可以直接指定负责人，原始状态仍是 created。
+      const key = state === 'created' && hasAssignee(task) ? 'assigned' : state;
       const labelKey = taskStatusKeyMap[key];
       return (
         <Tag color={taskStatusColorMap[key] || 'default'}>
@@ -665,7 +671,7 @@ export default function ApprovalsCenterPage() {
       dataIndex: 'status',
       key: 'status',
       width: 100,
-      render: (status: string) => statusTag(status),
+      render: (_: string, record: BpmnMyTask) => statusTag(record),
     },
     {
       title: t('approvalCenter.colOwner'),
@@ -675,9 +681,12 @@ export default function ApprovalsCenterPage() {
       width: 130,
       ellipsis: true,
       responsive: ['md'],
-      render: (assignee: string, record: BpmnMyTask) =>
-        record.assigneeName ||
-        (assignee ? t('approvalCenter.ownerUnknown') : <Text type="secondary">{t('approvalCenter.ownerUnclaimed')}</Text>),
+      render: (_: string, record: BpmnMyTask) =>
+        hasAssignee(record) ? (
+          record.assigneeName || t('approvalCenter.ownerUnknown')
+        ) : (
+          <Text type="secondary">{t('approvalCenter.ownerUnclaimed')}</Text>
+        ),
     },
     {
       title: t('approvalCenter.colCreated'),
@@ -702,7 +711,7 @@ export default function ApprovalsCenterPage() {
         const approval = isApprovalTask(record);
         return (
           <Space size="small">
-            {!record.assignee && (
+            {!hasAssignee(record) && (
               <Button
                 size="small"
                 icon={<Hand className="w-3 h-3" />}
@@ -910,7 +919,7 @@ export default function ApprovalsCenterPage() {
               <div>
                 <div className="text-xs md:text-sm text-gray-500">{t('approvalCenter.statClaimable')}</div>
                 <div className="text-2xl md:text-3xl font-bold text-amber-500">
-                  {taskLoading || taskFailed ? '—' : tasks.filter((t) => !t.assignee).length}
+                  {taskLoading || taskFailed ? '—' : tasks.filter(task => !hasAssignee(task)).length}
                 </div>
               </div>
               <div className="w-10 h-10 md:w-12 md:h-12 rounded-lg bg-amber-50 flex items-center justify-center">

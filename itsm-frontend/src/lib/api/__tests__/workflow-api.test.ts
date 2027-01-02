@@ -355,6 +355,7 @@ describe('WorkflowApi', () => {
 
       const result = await WorkflowApi.getInstances({});
 
+      expect(result.instances[0].businessKey).toBe('ticket:1');
       expect(result.instances[0].currentActivityId).toBe('Activity_Assign');
       expect(result.instances[0].currentActivityName).toBe('任务分配');
     });
@@ -403,6 +404,7 @@ describe('WorkflowApi', () => {
 
       const result = await WorkflowApi.getInstance('PI-ticket_general_flow-1');
 
+      expect(result.businessKey).toBe('ticket:1');
       expect(result.currentActivityId).toBe('Activity_Assign');
       expect(result.currentActivityName).toBe('任务分配');
     });
@@ -428,6 +430,7 @@ describe('WorkflowApi', () => {
         variables: { ticketId: 123 },
       });
 
+      expect(result.businessKey).toBe('BIZ-123');
       expect(httpClient.post).toHaveBeenCalledWith(
         expect.stringContaining('/api/v1/bpmn/process-instances'),
         expect.objectContaining({
@@ -736,6 +739,7 @@ describe('WorkflowApi', () => {
       (httpClient.get as jest.Mock).mockResolvedValueOnce({ id: 'inst1', instanceId: 'inst1', processDefinitionKey: 'wf1', status: 'running', startTime: '2024-01-01' });
       const result = await WorkflowApi.getInstance('inst1');
       expect(result.id).toBe('inst1');
+      expect(result.businessKey).toBeUndefined();
       expect(result.status).toBe('running');
     });
   });

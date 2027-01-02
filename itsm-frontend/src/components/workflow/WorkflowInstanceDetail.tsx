@@ -205,7 +205,7 @@ const toSummary = (instance: WorkflowInstance): InstanceSummary => ({
   processDefinitionKey: instance.workflowId || '-',
   processDefinitionName: instance.workflowName || undefined,
   processDefinitionVersion: instance.processDefinitionVersion,
-  businessKey: (instance as unknown as { businessKey?: string }).businessKey || '-',
+  businessKey: instance.businessKey || '-',
   status: String(instance.status),
   startTime: instance.startTime ? new Date(instance.startTime).toISOString() : undefined,
   endTime: instance.endTime ? new Date(instance.endTime).toISOString() : undefined,
@@ -488,8 +488,7 @@ export const WorkflowInstanceDetail: React.FC<WorkflowInstanceDetailProps> = ({
               </span>
             </Descriptions.Item>
             <Descriptions.Item label="业务键">
-              {/* 业务键是实例与业务单据之间唯一的关联锚点（后端写死 `type:id` 格式）。
-                  只渲染文本的话，用户看完流程还得回列表页自己翻那张单，这里直接给一跳。 */}
+              {/* 仅已知类型且 ID 有效的业务键可跳转，自定义键保留原文。 */}
               {businessKeyParsed.href ? (
                 <a
                   href={businessKeyParsed.href}
