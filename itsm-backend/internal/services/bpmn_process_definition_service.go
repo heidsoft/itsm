@@ -205,6 +205,22 @@ func (s *bpmnProcessDefinitionService) GetProcessDefinitionByID(ctx context.Cont
 	return definition, nil
 }
 
+// GetDefinitionSummaries 仅投影实例展示字段，包含已停用的历史版本。
+func (s *bpmnProcessDefinitionService) GetDefinitionSummaries(ctx context.Context, ids []int) ([]*ent.ProcessDefinition, error) {
+	tenantID, err := requireBPMNTenantContext(ctx)
+	if err != nil {
+		return nil, err
+	}
+	defs, err := s.client.ProcessDefinition.Query().
+		Where(processdefinition.TenantID(tenantID), processdefinition.IDIn(ids...)).
+		Select(processdefinition.FieldID, processdefinition.FieldKey, processdefinition.FieldName, processdefinition.FieldVersion).
+		All(ctx)
+	if err != nil && s.logger != nil {
+		s.logger.Warnw("failed to read bound process definitions", "tenantID", tenantID, "error", err)
+	}
+	return defs, err
+}
+
 func (s *bpmnProcessDefinitionService) GetLatestProcessDefinition(ctx context.Context, key string) (*ent.ProcessDefinition, error) {
 	tenantID, err := requireBPMNTenantContext(ctx)
 	if err != nil {

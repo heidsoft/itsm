@@ -1,0 +1,10 @@
+kind: Fixed
+body: 服务请求补齐 priority 审批求值上下文：新增 priority 持久化列（ent schema + 手写迁移 + 落库/读回/响应全链路），求值上下文按请求自身优先级构造，带 conditionPriorities 的必需审批层不再因上下文缺优先级被永久跳过；非法优先级一律拒绝，缺省归一到 medium。同步修正审批行步骤标签与层级编号按链原层级分配，避免条件跳过后标签错位导致该层审批人被判无资格。
+time: 2027-01-01T18:30:00+08:00
+custom:
+    Breaking: "false"
+    Domain: platform
+    ID: cl-20270101-f3a7c584
+    PR: "#538"
+    QA: QA-0499
+    Upgrade: ""

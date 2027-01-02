@@ -1056,6 +1056,8 @@ export class WorkflowApi {
       instanceId: string;
       processDefinitionKey: string;
       processDefinitionName?: string;
+      processDefinitionVersion?: string;
+      version?: number;
       businessKey: string;
       status: string;
       startTime: string;
@@ -1066,7 +1068,8 @@ export class WorkflowApi {
       workflowId: item.processDefinitionKey || '',
       // 后端回填流程定义中文名；缺失时留空由展示层回退 Key，不用 Key 冒充名称。
       workflowName: item.processDefinitionName || '',
-      version: 1,
+      processDefinitionVersion: item.processDefinitionVersion,
+      version: item.version ?? 1,
       status: (item.status as WorkflowInstanceStatus) || WorkflowInstanceStatus.RUNNING,
       variables: {},
       startTime: item.startTime ? new Date(item.startTime) : new Date(),
@@ -1114,6 +1117,8 @@ export class WorkflowApi {
         instanceId: string;
         processDefinitionKey: string;
         processDefinitionName?: string;
+        processDefinitionVersion?: string;
+        version?: number;
         businessKey: string;
         status: string;
         startTime: string;
@@ -1128,7 +1133,8 @@ export class WorkflowApi {
       id: item.instanceId,
       workflowId: item.processDefinitionKey || '',
       workflowName: item.processDefinitionName || '',
-      version: 1,
+      processDefinitionVersion: item.processDefinitionVersion,
+      version: item.version ?? 1,
       status: (item.status as WorkflowInstanceStatus) || WorkflowInstanceStatus.RUNNING,
       businessKey: item.businessKey || undefined,
       // 列表页要直接回答「这条单子卡在哪个节点」，此前这两个字段在映射里被丢掉，
@@ -1156,6 +1162,8 @@ export class WorkflowApi {
       instanceId: string;
       processDefinitionKey: string;
       processDefinitionName?: string;
+      processDefinitionVersion?: string;
+      version?: number;
       businessKey: string;
       status: string;
       startTime: string;
@@ -1167,7 +1175,8 @@ export class WorkflowApi {
       id: item.instanceId,
       workflowId: item.processDefinitionKey || '',
       workflowName: item.processDefinitionName || '',
-      version: 1,
+      processDefinitionVersion: item.processDefinitionVersion,
+      version: item.version ?? 1,
       status: (item.status as WorkflowInstanceStatus) || WorkflowInstanceStatus.RUNNING,
       currentActivityId: item.currentActivityId || undefined,
       currentActivityName: item.currentActivityName || undefined,

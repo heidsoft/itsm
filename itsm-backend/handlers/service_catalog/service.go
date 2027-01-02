@@ -3,12 +3,14 @@ package service_catalog
 import (
 	"context"
 	"errors"
+	"fmt"
 	"net/http"
 	"strings"
 
 	"go.uber.org/zap"
 	"itsm-backend/common"
 	"itsm-backend/domain/provisioning"
+	domainServiceRequest "itsm-backend/domain/servicerequest"
 )
 
 // Service defines the business logic
@@ -131,6 +133,14 @@ func (s *Service) validateApprovalChainBinding(ctx context.Context, tenantID, ch
 	case ApprovalChainBindingCrossTenant:
 		// 跨租户是安全事件：文案不暴露「该链属于哪个租户」，只说不可用。
 		return common.NewBadRequestError("绑定的审批链不属于当前租户，无法使用", nil)
+	case ApprovalChainBindingTooManyLevels:
+		// 配置能力不得超出对应业务域的执行能力（K1.3 INV-09）：超限的链即使
+		// 状态可用，服务请求的状态机也执行不了（只建模到三级）。在绑定时
+		// 拒绝，配置者当场拿到可行动的错误；否则会退化成「管理员配置成功、
+		// 普通员工申请失败」的断点。
+		return common.NewBadRequestError(
+			fmt.Sprintf("绑定的审批链层级超出服务请求支持范围（最多 %d 级），请改用不超过该层级的审批链",
+				domainServiceRequest.MaxApprovalChainLevels), nil)
 	default:
 		return common.NewInternalError("审批链绑定校验失败：未知绑定状态", nil)
 	}

@@ -36,6 +36,11 @@ describe('catalog form schema utilities', () => {
     expect(parseCatalogFormSchema({ version: 99, fields: [] }).errors.join()).toContain('不支持的表单 schema 版本');
     expect(parseCatalogFormSchema({ fields: [{ key: 'title', label: '标题', type: 'text' }] }).errors.join())
       .toContain('通用合规字段保留');
+    // priority 是审批求值上下文的内置字段（QA-0499 / QA-0507）：申请表单内置
+    // 「优先级」选择器，自定义表单复用同名 key 会让两个 Form.Item 注册同一个
+    // 表单值 —— 目录自定义值覆盖用户选择的优先级，审批条件按错误优先级求值。
+    expect(parseCatalogFormSchema({ fields: [{ key: 'priority', label: '紧急程度', type: 'text' }] }).errors.join())
+      .toContain('通用合规字段保留');
     expect(parseCatalogFormSchema({
       fields: [
         { key: 'dup', label: '一', type: 'text' },

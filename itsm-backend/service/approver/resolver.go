@@ -9,6 +9,14 @@ import (
 	"go.uber.org/zap"
 )
 
+// QueryError 表示审批人查询失败。查询成功但未找到有效人选时，仍按审批链配置处理。
+type QueryError struct {
+	Err error
+}
+
+func (e *QueryError) Error() string { return e.Err.Error() }
+func (e *QueryError) Unwrap() error { return e.Err }
+
 // ApproverInfo contains resolved approver information
 type ApproverInfo struct {
 	UserID    int    `json:"userId"`
