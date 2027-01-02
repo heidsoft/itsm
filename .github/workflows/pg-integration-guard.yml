@@ -172,6 +172,7 @@ jobs:
         run: |
           for db in \
             itsm_init_test_regressions \
+            itsm_init_test_heartbeat \
             itsm_init_test_learning \
             itsm_init_test_industrial \
             itsm_init_test_skill \
@@ -254,6 +255,23 @@ jobs:
             -run 'TestDuplicateIndexPairs|TestEnsureIndexConvergence'
           go test ./internal/initialization/ -count=1 -timeout 10m -v \
             -run 'TestInitializationTestDatabaseGuard|TestPostgresSQLStore|TestPostgresEngine'
+
+      - name: Verify heartbeat completion race on PostgreSQL
+        working-directory: itsm-backend
+        run: |
+          set -euo pipefail
+          export ITSM_HEARTBEAT_TEST_DSN="${ITSM_SR_IDEM_DSN/itsm_init_test_sr_idem/itsm_init_test_heartbeat}"
+          log=$(mktemp)
+          test_name=TestPostgresWorkerHeartbeatCompletionRace
+          go test -count=1 -v -timeout 5m ./internal/commandbus -run "^${test_name}$" | tee "$log"
+          skips=$(grep -c -- '--- SKIP:' "$log" || true)
+          if [[ "$skips" != 0 ]] || ! grep -q "^--- PASS: $test_name " "$log"; then
+            echo "::error::PostgreSQL heartbeat race guard missing or skipped"
+            exit 1
+          fi
+          for scenario in success failure; do
+            grep -q -- "--- PASS: $test_name/$scenario " "$log" || { echo "::error::missing $scenario"; exit 1; }
+          done
 
       - name: Verify service request status row scope
         working-directory: itsm-backend
