@@ -122,16 +122,19 @@ func (s *bpmnTaskService) authorizeTaskAccessWithClient(ctx context.Context, cli
 	if actorErr != nil {
 		return common.NewBusinessError(common.ForbiddenCode, "当前用户不属于任务所在租户", "")
 	}
-	if identityMatchesTaskUser(task.TaskVariables["assigned_by"], actor) {
-		return nil
-	}
 	if err := s.completeTaskEngine().authorizeTaskActorWithClient(ctx, client, task); err == nil {
 		return nil
 	}
 	// 委托后原处理人仍应能读取自己处理过的任务；写操作仍只允许当前
 	// assignee/candidate 或 task:admin，避免原处理人继续改写任务。
+	//
+	// assigned_by 与 delegated_from 同口径：它是**历史**派发事实，AssignTask /
+	// ReassignTask 每次都把它覆写成当时的操作人，它回答「谁把任务派出去了」，
+	// 不回答「谁现在可以改它」。把它当写权限凭据会让任一任操作人在任务转交
+	// 他人后永久保留改写权（QA-0528 实测：甲改派给乙后仍可再把任务改派给丙）。
 	if !requireActor {
-		if identityMatchesTaskUser(task.TaskVariables["delegated_from"], actor) {
+		if identityMatchesTaskUser(task.TaskVariables["delegated_from"], actor) ||
+			identityMatchesTaskUser(task.TaskVariables["assigned_by"], actor) {
 			return nil
 		}
 	}
