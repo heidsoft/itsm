@@ -2,8 +2,11 @@ package service
 
 import (
 	"context"
+	"errors"
 	"testing"
 
+	"github.com/lib/pq"
+	"github.com/lib/pq/pqerror"
 	_ "github.com/mattn/go-sqlite3"
 
 	"itsm-backend/dto"
@@ -476,4 +479,295 @@ func TestResolveReviewMembers_TenantScopedAndActive(t *testing.T) {
 	require.NoError(t, err)
 	assert.ElementsMatch(t, []int{local.ID}, ids)
 	assert.ElementsMatch(t, []string{local.Name}, names)
+}
+
+// ---- 16. 内核公共契约：ActionableLevels 只返回待审批（pending）层 ----
+// 求值引擎是审批计划的唯一事实源；各业务领域（change / service_request）
+// 生成审批行时必须共用同一判据。条件跳过、非必需层无人、显式 auto_approve
+// 均产出 satisfied，blocked 由调用方失败关闭——三者都不得成为人工审批动作。
+// 若消费方直接遍历 Levels 或自行用 ApproverIDs 是否为空推断，口径会分叉：
+// service_request 曾在 satisfied 层上生成待审批行，把已放行层级变成人工卡点。
+func TestApprovalChainEvaluation_ActionableLevels(t *testing.T) {
+	client, svc, ctx := newEvalClient(t)
+	defer client.Close()
+	tn := mkEvalTenant(t, ctx, client, "act")
+	mgr := mkEvalUser(t, ctx, client, tn.ID, "manager", "act-m")
+
+	chain := mkChainEntity(t, ctx, client, tn.ID, "service_request", []schema.ApprovalChainStep{
+		// L1 条件不匹配 → 跳过（satisfied + Skipped）
+		{Level: 1, Role: "manager", Name: "条件跳过层", IsRequired: true, ConditionPriorities: []string{"critical"}},
+		// L2 必需但无审批人 + auto_approve → satisfied（FallbackTriggered）
+		{Level: 2, Role: "no_such_role_actionable", Name: "自动通过层", IsRequired: true, FallbackAction: FallbackAutoApprove},
+		// L3 必需且解析到审批人 → 唯一待审批层
+		{Level: 3, Role: "manager", Name: "待审批层", IsRequired: true},
+	})
+	res, err := svc.Evaluate(ctx, chain,
+		ApprovalEvalContext{TenantID: tn.ID, EntityType: "service_request", Priority: "low"}, nil)
+	require.NoError(t, err)
+	require.Len(t, res.Levels, 3)
+
+	assert.True(t, res.Levels[0].Skipped)
+	assert.Equal(t, dto.ApprovalLevelStatusSatisfied, res.Levels[0].Status)
+	assert.False(t, res.Levels[0].Actionable(), "条件跳过的 satisfied 层不可动作化")
+
+	assert.True(t, res.Levels[1].FallbackTriggered)
+	assert.Equal(t, dto.ApprovalLevelStatusSatisfied, res.Levels[1].Status)
+	assert.False(t, res.Levels[1].Actionable(), "fallback=auto_approve 的 satisfied 层不可动作化")
+
+	assert.Equal(t, dto.ApprovalLevelStatusPending, res.Levels[2].Status)
+	assert.True(t, res.Levels[2].Actionable())
+
+	actionable := res.ActionableLevels()
+	require.Len(t, actionable, 1, "只有 pending 层需要生成人工审批动作")
+	assert.Equal(t, 3, actionable[0].Level, "保留原层级号")
+	assert.Equal(t, []int{mgr.ID}, actionable[0].ApproverIDs)
+
+	// blocked 不是可执行审批动作：调用方必须先失败关闭，不得把它当普通待办。
+	blocked := &dto.ApprovalChainEvaluation{Blocked: true, Levels: []dto.ApprovalLevelEval{
+		{Level: 1, Status: dto.ApprovalLevelStatusBlocked},
+	}}
+	assert.False(t, blocked.Levels[0].Actionable())
+	assert.Empty(t, blocked.ActionableLevels())
+
+	// nil 接收者防御：返回空而不是 panic。
+	var nilEval *dto.ApprovalChainEvaluation
+	assert.Nil(t, nilEval.ActionableLevels())
+}
+
+func TestEvaluateApprovalChain_InfraErrorDoesNotAutoApprove(t *testing.T) {
+	client, svc, ctx := newEvalClient(t)
+	defer client.Close()
+	tn := mkEvalTenant(t, ctx, client, "infra-auto")
+	chain := mkChainEntity(t, ctx, client, tn.ID, "change", []schema.ApprovalChainStep{
+		{Level: 1, Role: "group:managers", Name: "L1", IsRequired: true, ApprovalType: "serial", FallbackAction: FallbackAutoApprove},
+	})
+	evalCtx := ApprovalEvalContext{TenantID: tn.ID, EntityType: "change", RequesterID: 1}
+
+	canceled, cancel := context.WithCancel(ctx)
+	cancel()
+	plan, err := svc.Evaluate(canceled, chain, evalCtx, nil)
+	require.Error(t, err, "审批人解析发生基础设施异常时必须失败关闭，不得自动审批")
+	require.Nil(t, plan)
+}
+
+// 角色解析路径同样不得忽略调用方 ctx（usersByRole 曾使用 context.Background()）。
+func TestEvaluateApprovalChain_UsersByRoleRespectsContext(t *testing.T) {
+	client, svc, ctx := newEvalClient(t)
+	defer client.Close()
+	tn := mkEvalTenant(t, ctx, client, "infra-role")
+	mkEvalUser(t, ctx, client, tn.ID, "manager", "infra-role-mgr")
+	chain := mkChainEntity(t, ctx, client, tn.ID, "change", []schema.ApprovalChainStep{
+		{Level: 1, Role: "manager", Name: "L1", IsRequired: true, ApprovalType: "serial", FallbackAction: FallbackAutoApprove},
+	})
+	evalCtx := ApprovalEvalContext{TenantID: tn.ID, EntityType: "change", RequesterID: 1}
+
+	canceled, cancel := context.WithCancel(ctx)
+	cancel()
+	plan, err := svc.Evaluate(canceled, chain, evalCtx, nil)
+	require.Error(t, err, "ctx 已取消时角色解析必须失败关闭，不得继续求值")
+	require.Nil(t, plan)
+}
+
+// 合法配置语义不变：无匹配审批人（非基础设施异常）仍按显式 auto_approve 通过。
+func TestEvaluateApprovalChain_ConfigUnavailableStillAutoApproves(t *testing.T) {
+	client, svc, ctx := newEvalClient(t)
+	defer client.Close()
+	tn := mkEvalTenant(t, ctx, client, "cfg-auto")
+	chain := mkChainEntity(t, ctx, client, tn.ID, "change", []schema.ApprovalChainStep{
+		{Level: 1, Role: "group:no_such_group", Name: "L1", IsRequired: true, ApprovalType: "serial", FallbackAction: FallbackAutoApprove},
+	})
+	evalCtx := ApprovalEvalContext{TenantID: tn.ID, EntityType: "change", RequesterID: 1}
+
+	plan, err := svc.Evaluate(ctx, chain, evalCtx, nil)
+	require.NoError(t, err)
+	require.NotNil(t, plan)
+	assert.True(t, plan.Passed)
+	assert.False(t, plan.Blocked)
+	require.Len(t, plan.Levels, 1)
+	assert.Equal(t, "satisfied", plan.Levels[0].Status)
+	assert.True(t, plan.Levels[0].FallbackTriggered)
+}
+
+// 真实 PostgreSQL 验证：审批人解析基础设施异常必须失败关闭，不得静默 auto_approve。
+// 复用同包既有的隔离 schema 夹具（ITSM_CI_LINK_TEST_DSN），零新增基础设施。
+func TestPostgresApprovalEvalInfraFailClosed(t *testing.T) {
+	ctx, client := newCILinkPostgresSchema(t)
+	svc := NewApprovalChainService(client, zaptest.NewLogger(t).Sugar())
+	tn := mkEvalTenant(t, ctx, client, "pg-infra")
+	chain := mkChainEntity(t, ctx, client, tn.ID, "change", []schema.ApprovalChainStep{
+		{Level: 1, Role: "group:managers", Name: "L1", IsRequired: true, ApprovalType: "serial", FallbackAction: FallbackAutoApprove},
+	})
+	evalCtx := ApprovalEvalContext{TenantID: tn.ID, EntityType: "change", RequesterID: 1}
+
+	canceled, cancel := context.WithCancel(ctx)
+	cancel()
+	plan, err := svc.Evaluate(canceled, chain, evalCtx, nil)
+	require.Error(t, err, "真实 PG 上查询上下文取消必须失败关闭，不得自动审批")
+	require.Nil(t, plan)
+
+	// 控制组：正常上下文下组不存在仍按显式 auto_approve 放行（不破坏合法配置语义）。
+	plan, err = svc.Evaluate(ctx, chain, evalCtx, nil)
+	require.NoError(t, err)
+	require.NotNil(t, plan)
+	assert.True(t, plan.Passed)
+	assert.False(t, plan.Blocked)
+	require.Len(t, plan.Levels, 1)
+	assert.Equal(t, "satisfied", plan.Levels[0].Status)
+
+	// 真实事务进入失败态，ctx 仍有效。普通查询错误也必须阻断自动审批。
+	tx, err := client.Tx(ctx)
+	require.NoError(t, err)
+	defer func() { _ = tx.Rollback() }()
+	_, err = tx.Tenant.Create().SetName(tn.Name).SetCode(tn.Code).SetDomain(tn.Domain).SetStatus("active").Save(ctx)
+	require.True(t, ent.IsConstraintError(err), "期望重复租户触发约束错误，实际 %v", err)
+	broken := NewApprovalChainService(tx.Client(), zaptest.NewLogger(t).Sugar())
+	evalCtx.Amount = 50
+	for _, role := range []string{"dept_manager:1", "team_leader:1", "temp_team_leader:1", "project_manager:1", "amount_based:0-100:manager"} {
+		t.Run(role, func(t *testing.T) {
+			chain.Chain[0].Role = role
+			// 同一配置在正常连接上确实无人可审，允许显式 fallback。
+			normal, err := svc.Evaluate(ctx, chain, evalCtx, nil)
+			require.NoError(t, err)
+			require.True(t, normal.Passed)
+			require.True(t, normal.Levels[0].FallbackTriggered)
+			failed, err := broken.Evaluate(ctx, chain, evalCtx, nil)
+			require.NoError(t, ctx.Err())
+			require.Error(t, err, "查询异常不得触发 auto_approve，实际计划 %+v", failed)
+			require.Nil(t, failed)
+			var pgErr *pq.Error
+			require.ErrorAs(t, err, &pgErr)
+			require.Equal(t, pqerror.InFailedSQLTransaction, pgErr.Code)
+		})
+	}
+	t.Run("escalate_by_id", func(t *testing.T) {
+		chain.Chain[0] = schema.ApprovalChainStep{Level: 1, IsRequired: true, FallbackAction: FallbackEscalate, FallbackApproverID: 1}
+		normal, err := svc.Evaluate(ctx, chain, evalCtx, nil)
+		require.NoError(t, err)
+		require.True(t, normal.Blocked)
+		failed, err := broken.Evaluate(ctx, chain, evalCtx, nil)
+		require.Error(t, err)
+		require.Nil(t, failed)
+		var pgErr *pq.Error
+		require.ErrorAs(t, err, &pgErr)
+		require.Equal(t, pqerror.InFailedSQLTransaction, pgErr.Code)
+	})
+}
+
+// 强制验收矩阵：全部 blocked、pending 与 blocked 混合时求值结果不得被当作通过。
+func TestEvaluateApprovalChain_BlockedMatrix(t *testing.T) {
+	client, svc, ctx := newEvalClient(t)
+	defer client.Close()
+	tn := mkEvalTenant(t, ctx, client, "blocked-matrix")
+	mkEvalUser(t, ctx, client, tn.ID, "manager", "blocked-mgr")
+
+	// 全部 blocked：两层必需且均无审批人，默认 fallback=block
+	allBlocked := mkChainEntity(t, ctx, client, tn.ID, "change", []schema.ApprovalChainStep{
+		{Level: 1, Role: "group:no_group_1", Name: "L1", IsRequired: true, FallbackAction: FallbackBlock},
+		{Level: 2, Role: "group:no_group_2", Name: "L2", IsRequired: true, FallbackAction: FallbackBlock},
+	})
+	plan, err := svc.Evaluate(ctx, allBlocked, ApprovalEvalContext{TenantID: tn.ID, EntityType: "change"}, nil)
+	require.NoError(t, err)
+	require.NotNil(t, plan)
+	assert.True(t, plan.Blocked, "全部 blocked 必须置 Blocked=true")
+	assert.False(t, plan.Passed, "全部 blocked 不得被视为通过")
+	assert.Equal(t, 1, plan.PendingLevel)
+	require.Len(t, plan.Levels, 2)
+	for _, lv := range plan.Levels {
+		assert.Equal(t, "blocked", lv.Status)
+	}
+
+	// pending + blocked 混合：L1 有审批人（pending），L2 必需层无审批人（blocked）
+	mixed := mkChainEntity(t, ctx, client, tn.ID, "change", []schema.ApprovalChainStep{
+		{Level: 1, Role: "manager", Name: "L1", IsRequired: true, FallbackAction: FallbackBlock},
+		{Level: 2, Role: "group:no_group_2", Name: "L2", IsRequired: true, FallbackAction: FallbackBlock},
+	})
+	plan, err = svc.Evaluate(ctx, mixed, ApprovalEvalContext{TenantID: tn.ID, EntityType: "change"}, nil)
+	require.NoError(t, err)
+	require.NotNil(t, plan)
+	assert.True(t, plan.Blocked, "混合 blocked 必须置 Blocked=true")
+	assert.False(t, plan.Passed, "混合 blocked 不得被视为通过")
+	require.Len(t, plan.Levels, 2)
+	assert.Equal(t, "pending", plan.Levels[0].Status)
+	assert.Equal(t, "blocked", plan.Levels[1].Status)
+}
+
+func TestResolveApprovalPlan_NoChainSentinel(t *testing.T) {
+	client, svc, ctx := newEvalClient(t)
+	defer client.Close()
+	tn := mkEvalTenant(t, ctx, client, "sentinel-none")
+	_, err := svc.ResolveApprovalPlan(ctx, tn.ID, "change", ApprovalEvalContext{
+		TenantID: tn.ID, EntityType: "change",
+	}, nil)
+	require.Error(t, err)
+	assert.ErrorIs(t, err, dto.ErrNoActiveApprovalChain, "无激活链必须返回可区分哨兵错误")
+}
+
+func TestResolveApprovalPlan_DBErrorIsNotNoChain(t *testing.T) {
+	client, svc, ctx := newEvalClient(t)
+	defer client.Close()
+	tn := mkEvalTenant(t, ctx, client, "sentinel-db")
+	canceled, cancel := context.WithCancel(ctx)
+	cancel()
+	_, err := svc.ResolveApprovalPlan(canceled, tn.ID, "change", ApprovalEvalContext{
+		TenantID: tn.ID, EntityType: "change",
+	}, nil)
+	require.Error(t, err)
+	assert.NotErrorIs(t, err, dto.ErrNoActiveApprovalChain, "数据库/上下文异常不得被误认为无激活链")
+}
+
+func TestResolveApprovalPlan_InvalidContextFailsClosed(t *testing.T) {
+	client, svc, ctx := newEvalClient(t)
+	defer client.Close()
+	tn := mkEvalTenant(t, ctx, client, "sentinel-ctx")
+	for _, tc := range []struct {
+		tenantID   int
+		entityType string
+	}{
+		{0, "change"},
+		{-1, "change"},
+		{tn.ID, ""},
+		{tn.ID, "   "},
+	} {
+		_, err := svc.ResolveApprovalPlan(ctx, tc.tenantID, tc.entityType, ApprovalEvalContext{}, nil)
+		require.Error(t, err, "租户或实体类型上下文不合法必须失败关闭")
+		assert.NotErrorIs(t, err, dto.ErrNoActiveApprovalChain, "非法上下文不得退化为无链信号")
+	}
+}
+
+// 真实 PostgreSQL 验证 ResolveApprovalPlan 的错误契约：
+// 无激活链/停用链/跨租户 → 哨兵；DB 异常 → 非哨兵失败关闭。
+func TestPostgresResolveApprovalPlanErrorContract(t *testing.T) {
+	ctx, client := newCILinkPostgresSchema(t)
+	svc := NewApprovalChainService(client, zaptest.NewLogger(t).Sugar())
+	tnA := mkEvalTenant(t, ctx, client, "pg-contract-a")
+	tnB := mkEvalTenant(t, ctx, client, "pg-contract-b")
+	chain := mkChainEntity(t, ctx, client, tnA.ID, "change", []schema.ApprovalChainStep{
+		{Level: 1, Role: "manager", Name: "L1", IsRequired: true, ApprovalType: "serial"},
+	})
+	evalCtx := ApprovalEvalContext{TenantID: tnA.ID, EntityType: "change"}
+
+	// 租户 A 有激活链 → 正常求值
+	plan, err := svc.ResolveApprovalPlan(ctx, tnA.ID, "change", evalCtx, nil)
+	require.NoError(t, err)
+	require.NotNil(t, plan)
+	assert.Equal(t, chain.ID, plan.ChainID)
+
+	// 租户 B 无激活链（跨租户隔离）→ 哨兵
+	_, err = svc.ResolveApprovalPlan(ctx, tnB.ID, "change", ApprovalEvalContext{TenantID: tnB.ID, EntityType: "change"}, nil)
+	require.Error(t, err)
+	assert.True(t, errors.Is(err, dto.ErrNoActiveApprovalChain))
+
+	// 链停用 → 视为无激活链哨兵
+	_, err = client.ApprovalChain.UpdateOneID(chain.ID).SetStatus("inactive").Save(ctx)
+	require.NoError(t, err)
+	_, err = svc.ResolveApprovalPlan(ctx, tnA.ID, "change", evalCtx, nil)
+	require.Error(t, err)
+	assert.True(t, errors.Is(err, dto.ErrNoActiveApprovalChain))
+
+	// 数据库上下文取消 → 非哨兵错误，调用方必须失败关闭
+	canceled, cancel := context.WithCancel(ctx)
+	cancel()
+	_, err = svc.ResolveApprovalPlan(canceled, tnA.ID, "change", evalCtx, nil)
+	require.Error(t, err)
+	assert.False(t, errors.Is(err, dto.ErrNoActiveApprovalChain))
 }

@@ -40,7 +40,7 @@ func (r *TeamLeaderResolver) Resolve(ctx context.Context, client *ent.Client, ap
 		if ent.IsNotFound(err) {
 			return nil, fmt.Errorf("team not found: %d", appCtx.TeamID)
 		}
-		return nil, fmt.Errorf("failed to query team: %w", err)
+		return nil, fmt.Errorf("failed to query team: %w", &QueryError{Err: err})
 	}
 
 	if teamEntity.ManagerID == 0 {
@@ -59,7 +59,7 @@ func (r *TeamLeaderResolver) Resolve(ctx context.Context, client *ent.Client, ap
 		if ent.IsNotFound(err) {
 			return nil, fmt.Errorf("team leader user not found or inactive: %d", teamEntity.ManagerID)
 		}
-		return nil, fmt.Errorf("failed to query team leader: %w", err)
+		return nil, fmt.Errorf("failed to query team leader: %w", &QueryError{Err: err})
 	}
 
 	return []*ApproverInfo{

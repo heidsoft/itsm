@@ -1,0 +1,10 @@
+kind: Fixed
+body: BPMN 审批链任务在求值出现 blocked 层时返回错误阻塞流程，不再返回成功导致阻塞层被当作自动通过。
+time: 2027-01-01T15:00:00+08:00
+custom:
+    Breaking: "false"
+    Domain: workflow
+    ID: cl-20270101-d5f4b892
+    PR: "TBD"
+    QA: "QA-0497"
+    Upgrade: ""

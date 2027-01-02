@@ -64,6 +64,17 @@ func TestParseFormSchema_RejectsReservedKeysAndInvalidDefinitions(t *testing.T) 
 			want: "通用合规字段保留",
 		},
 		{
+			// priority 是审批求值上下文的内置字段（QA-0499 / QA-0507）：
+			// 服务请求申请表单内置「优先级」选择器，自定义表单若复用同名 key，
+			// 两个 Ant Design Form.Item 会注册同一个表单值 —— 目录自定义值会
+			// 覆盖用户选择的优先级，导致审批条件按错误优先级求值。
+			name: "reserved priority key",
+			raw: map[string]interface{}{"fields": []interface{}{
+				map[string]interface{}{"key": "priority", "label": "紧急程度", "type": "text"},
+			}},
+			want: "通用合规字段保留",
+		},
+		{
 			name: "duplicate key",
 			raw: map[string]interface{}{"fields": []interface{}{
 				map[string]interface{}{"key": "fieldA", "label": "A", "type": "text"},

@@ -35,6 +35,8 @@ const (
 	FieldCostCenter = "cost_center"
 	// FieldDataClassification holds the string denoting the data_classification field in the database.
 	FieldDataClassification = "data_classification"
+	// FieldPriority holds the string denoting the priority field in the database.
+	FieldPriority = "priority"
 	// FieldNeedsPublicIP holds the string denoting the needs_public_ip field in the database.
 	FieldNeedsPublicIP = "needs_public_ip"
 	// FieldSourceIPWhitelist holds the string denoting the source_ip_whitelist field in the database.
@@ -91,6 +93,7 @@ var Columns = []string{
 	FieldFormData,
 	FieldCostCenter,
 	FieldDataClassification,
+	FieldPriority,
 	FieldNeedsPublicIP,
 	FieldSourceIPWhitelist,
 	FieldExpireAt,
@@ -135,6 +138,8 @@ var (
 	DefaultStatus string
 	// DefaultDataClassification holds the default value on creation for the "data_classification" field.
 	DefaultDataClassification string
+	// DefaultPriority holds the default value on creation for the "priority" field.
+	DefaultPriority string
 	// DefaultNeedsPublicIP holds the default value on creation for the "needs_public_ip" field.
 	DefaultNeedsPublicIP bool
 	// DefaultComplianceAck holds the default value on creation for the "compliance_ack" field.
@@ -211,6 +216,11 @@ func ByCostCenter(opts ...sql.OrderTermOption) OrderOption {
 // ByDataClassification orders the results by the data_classification field.
 func ByDataClassification(opts ...sql.OrderTermOption) OrderOption {
 	return sql.OrderByField(FieldDataClassification, opts...).ToFunc()
+}
+
+// ByPriority orders the results by the priority field.
+func ByPriority(opts ...sql.OrderTermOption) OrderOption {
+	return sql.OrderByField(FieldPriority, opts...).ToFunc()
 }
 
 // ByNeedsPublicIP orders the results by the needs_public_ip field.

@@ -29,6 +29,14 @@ func (ServiceRequest) Fields() []ent.Field {
 		field.JSON("form_data", map[string]any{}).Comment("表单数据").Optional(),
 		field.String("cost_center").Comment("成本中心").Optional(),
 		field.String("data_classification").Comment("数据分级：public|internal|confidential").Default("internal"),
+		// 审批求值上下文用的可信优先级。取值口径与工单一致：
+		// low | medium | high | critical | urgent。审批链步骤的 ConditionPriorities
+		// 是跨聚合通用语义，服务请求若不持久化优先级，带优先级条件的必需层
+		// 会被永久按「不匹配」跳过（等于绕过该层审批）。
+		// 取 NOT NULL + 默认值：存量行由迁移回填为 medium，无需 nullable 语义。
+		field.String("priority").
+			Comment("优先级：low|medium|high|critical|urgent").
+			Default("medium"),
 		field.Bool("needs_public_ip").Comment("是否需要公网访问").Default(false),
 		field.JSON("source_ip_whitelist", []string{}).Comment("源IP白名单").Optional(),
 		field.Time("expire_at").Comment("到期时间").Optional(),

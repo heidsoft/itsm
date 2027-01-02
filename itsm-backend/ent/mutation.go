@@ -151132,6 +151132,7 @@ type ServiceRequestMutation struct {
 	form_data                 *map[string]interface{}
 	cost_center               *string
 	data_classification       *string
+	priority                  *string
 	needs_public_ip           *bool
 	source_ip_whitelist       *[]string
 	appendsource_ip_whitelist []string
@@ -151814,6 +151815,42 @@ func (m *ServiceRequestMutation) OldDataClassification(ctx context.Context) (v s
 // ResetDataClassification resets all changes to the "data_classification" field.
 func (m *ServiceRequestMutation) ResetDataClassification() {
 	m.data_classification = nil
+}
+
+// SetPriority sets the "priority" field.
+func (m *ServiceRequestMutation) SetPriority(s string) {
+	m.priority = &s
+}
+
+// Priority returns the value of the "priority" field in the mutation.
+func (m *ServiceRequestMutation) Priority() (r string, exists bool) {
+	v := m.priority
+	if v == nil {
+		return
+	}
+	return *v, true
+}
+
+// OldPriority returns the old "priority" field's value of the ServiceRequest entity.
+// If the ServiceRequest object wasn't provided to the builder, the object is fetched from the database.
+// An error is returned if the mutation operation is not UpdateOne, or the database query fails.
+func (m *ServiceRequestMutation) OldPriority(ctx context.Context) (v string, err error) {
+	if !m.op.Is(OpUpdateOne) {
+		return v, errors.New("OldPriority is only allowed on UpdateOne operations")
+	}
+	if m.id == nil || m.oldValue == nil {
+		return v, errors.New("OldPriority requires an ID field in the mutation")
+	}
+	oldValue, err := m.oldValue(ctx)
+	if err != nil {
+		return v, fmt.Errorf("querying old value for OldPriority: %w", err)
+	}
+	return oldValue.Priority, nil
+}
+
+// ResetPriority resets all changes to the "priority" field.
+func (m *ServiceRequestMutation) ResetPriority() {
+	m.priority = nil
 }
 
 // SetNeedsPublicIP sets the "needs_public_ip" field.
@@ -152803,7 +152840,7 @@ func (m *ServiceRequestMutation) Type() string {
 // order to get all numeric fields that were incremented/decremented, call
 // AddedFields().
 func (m *ServiceRequestMutation) Fields() []string {
-	fields := make([]string, 0, 30)
+	fields := make([]string, 0, 31)
 	if m.tenant_id != nil {
 		fields = append(fields, servicerequest.FieldTenantID)
 	}
@@ -152836,6 +152873,9 @@ func (m *ServiceRequestMutation) Fields() []string {
 	}
 	if m.data_classification != nil {
 		fields = append(fields, servicerequest.FieldDataClassification)
+	}
+	if m.priority != nil {
+		fields = append(fields, servicerequest.FieldPriority)
 	}
 	if m.needs_public_ip != nil {
 		fields = append(fields, servicerequest.FieldNeedsPublicIP)
@@ -152924,6 +152964,8 @@ func (m *ServiceRequestMutation) Field(name string) (ent.Value, bool) {
 		return m.CostCenter()
 	case servicerequest.FieldDataClassification:
 		return m.DataClassification()
+	case servicerequest.FieldPriority:
+		return m.Priority()
 	case servicerequest.FieldNeedsPublicIP:
 		return m.NeedsPublicIP()
 	case servicerequest.FieldSourceIPWhitelist:
@@ -152993,6 +153035,8 @@ func (m *ServiceRequestMutation) OldField(ctx context.Context, name string) (ent
 		return m.OldCostCenter(ctx)
 	case servicerequest.FieldDataClassification:
 		return m.OldDataClassification(ctx)
+	case servicerequest.FieldPriority:
+		return m.OldPriority(ctx)
 	case servicerequest.FieldNeedsPublicIP:
 		return m.OldNeedsPublicIP(ctx)
 	case servicerequest.FieldSourceIPWhitelist:
@@ -153116,6 +153160,13 @@ func (m *ServiceRequestMutation) SetField(name string, value ent.Value) error {
 			return fmt.Errorf("unexpected type %T for field %s", value, name)
 		}
 		m.SetDataClassification(v)
+		return nil
+	case servicerequest.FieldPriority:
+		v, ok := value.(string)
+		if !ok {
+			return fmt.Errorf("unexpected type %T for field %s", value, name)
+		}
+		m.SetPriority(v)
 		return nil
 	case servicerequest.FieldNeedsPublicIP:
 		v, ok := value.(bool)
@@ -153541,6 +153592,9 @@ func (m *ServiceRequestMutation) ResetField(name string) error {
 		return nil
 	case servicerequest.FieldDataClassification:
 		m.ResetDataClassification()
+		return nil
+	case servicerequest.FieldPriority:
+		m.ResetPriority()
 		return nil
 	case servicerequest.FieldNeedsPublicIP:
 		m.ResetNeedsPublicIP()

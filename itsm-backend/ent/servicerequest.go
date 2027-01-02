@@ -40,6 +40,8 @@ type ServiceRequest struct {
 	CostCenter string `json:"cost_center,omitempty"`
 	// 数据分级：public|internal|confidential
 	DataClassification string `json:"data_classification,omitempty"`
+	// 优先级：low|medium|high|critical|urgent
+	Priority string `json:"priority,omitempty"`
 	// 是否需要公网访问
 	NeedsPublicIP bool `json:"needs_public_ip,omitempty"`
 	// 源IP白名单
@@ -92,7 +94,7 @@ func (*ServiceRequest) scanValues(columns []string) ([]any, error) {
 			values[i] = new(sql.NullBool)
 		case servicerequest.FieldID, servicerequest.FieldTenantID, servicerequest.FieldCatalogID, servicerequest.FieldCiID, servicerequest.FieldRequesterID, servicerequest.FieldCurrentLevel, servicerequest.FieldTotalLevels, servicerequest.FieldProcessorID, servicerequest.FieldVersion:
 			values[i] = new(sql.NullInt64)
-		case servicerequest.FieldRequestKey, servicerequest.FieldStatus, servicerequest.FieldTitle, servicerequest.FieldReason, servicerequest.FieldCostCenter, servicerequest.FieldDataClassification, servicerequest.FieldCurrentApprover, servicerequest.FieldApproverComment, servicerequest.FieldCompletionNote, servicerequest.FieldLastError:
+		case servicerequest.FieldRequestKey, servicerequest.FieldStatus, servicerequest.FieldTitle, servicerequest.FieldReason, servicerequest.FieldCostCenter, servicerequest.FieldDataClassification, servicerequest.FieldPriority, servicerequest.FieldCurrentApprover, servicerequest.FieldApproverComment, servicerequest.FieldCompletionNote, servicerequest.FieldLastError:
 			values[i] = new(sql.NullString)
 		case servicerequest.FieldExpireAt, servicerequest.FieldApprovedAt, servicerequest.FieldStartedAt, servicerequest.FieldCompletedAt, servicerequest.FieldCreatedAt, servicerequest.FieldUpdatedAt, servicerequest.FieldDeletedAt:
 			values[i] = new(sql.NullTime)
@@ -185,6 +187,12 @@ func (_m *ServiceRequest) assignValues(columns []string, values []any) error {
 				return fmt.Errorf("unexpected type %T for field data_classification", values[i])
 			} else if value.Valid {
 				_m.DataClassification = value.String
+			}
+		case servicerequest.FieldPriority:
+			if value, ok := values[i].(*sql.NullString); !ok {
+				return fmt.Errorf("unexpected type %T for field priority", values[i])
+			} else if value.Valid {
+				_m.Priority = value.String
 			}
 		case servicerequest.FieldNeedsPublicIP:
 			if value, ok := values[i].(*sql.NullBool); !ok {
@@ -375,6 +383,9 @@ func (_m *ServiceRequest) String() string {
 	builder.WriteString(", ")
 	builder.WriteString("data_classification=")
 	builder.WriteString(_m.DataClassification)
+	builder.WriteString(", ")
+	builder.WriteString("priority=")
+	builder.WriteString(_m.Priority)
 	builder.WriteString(", ")
 	builder.WriteString("needs_public_ip=")
 	builder.WriteString(fmt.Sprintf("%v", _m.NeedsPublicIP))
