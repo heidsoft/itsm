@@ -1,0 +1,10 @@
+kind: Fixed
+body: 审批中心正确区分创建时已指派与未领取的任务，流程实例详情保留服务端返回的业务键。
+time: 2027-01-02T13:13:48.277257+08:00
+custom:
+    Breaking: "false"
+    Domain: workflow
+    ID: cl-20270102-4ac12f08
+    PR: TBD
+    QA: QA-0518
+    Upgrade: ""
