@@ -272,7 +272,7 @@ func TestSPRGatesStayStrongAfterRelocation(t *testing.T) {
 	// 事件无同 ID 工单违约必须落库/三域同 ID 并存且重复扫描幂等/非唯一约束错误
 	// 不得被吞/唯一索引按 tenant_id+ticket_type 隔离；DSN=ITSM_SLA_VIOLATION_DSN），
 	// 零新增生产文件，实测 390→391，基线与钉值同 commit 同步。
-	for _, needle := range []string{"service_go_files=0", "shared_services_go_files=391"} {
+	for _, needle := range []string{"service_go_files=0", "shared_services_go_files=392"} {
 		if !strings.Contains(pb, needle) {
 			t.Errorf("C.6.4 基线缺少 %q（不得留旧上界或漏登记新目录）", needle)
 		}

@@ -1,0 +1,10 @@
+kind: Fixed
+body: 事件与问题的 SLA 违约在违约落库同一事务内入站内通知（复用事务性 outbox），通知执行器支持 incident/problem 资源投递；移除零调用方的孤儿 SLA 告警代码
+time: 2027-01-02T09:32:55.82874+08:00
+custom:
+    Breaking: "false"
+    Domain: incident
+    ID: cl-20270102-11950ddd
+    PR: TBD
+    QA: QA-0516
+    Upgrade: ""
