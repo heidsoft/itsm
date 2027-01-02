@@ -19,6 +19,54 @@
 > §r130 与 PR #344 的 §r131，以及 main 的 r126 节。三个 PR 的共有节逐字相同
 > （交叉验证：共有节内容差异为 0），恢复内容不引入任何新结论。
 
+## QA-0523 — 规范改派入口 `PUT /api/v1/bpmn/tasks/:id/reassign` 不存在真实路由（P1，K1.7）
+
+- **状态**：`OPEN` / `VERIFIED_DEFECT`（独立复验已完成；**代码修复由并行会话 `c13-reassign` 在途，本条目非修复 PR**）。
+- **严重程度**：P1（对外公布的规范入口 404，任务责任归属变更能力在规范面上不可达；运维提示把用户指向该不存在的入口，兼容入口的 `:id` 语义又与规范任务路由冲突）。
+- **影响范围**：`itsm-backend/handlers/bpmn/workflow.go:98-111`（`RegisterRoutes` 缺 reassign）、`handlers/bpmn/handler.go:89`（仅兼容前缀 `/api/v1/workflow` 注册）、`middleware/rbac_precheck_gen.go:964`（生成映射缺规范条目）、`internal/services/bpmn_pending_inventory.go:263`（运维提示）、`docs/api-reference.md`（全文无该接口）、前端 `itsm-frontend/src/lib/api/workflow-api.ts`（无 `reassignTask`，UI 无改派入口）。
+- **复现**：真实主干 `7d9af64a7` 隔离栈（`itsm-backend:k17-reverify` + `pgvector/pgvector:pg17`）已认证请求 `PUT /api/v1/bpmn/tasks/1/reassign` → `404 {"code":4004,"message":"接口不存在"}`；同 id 调 `PUT /api/v1/bpmn/tasks/1/assign` → `404 资源不存在或已被删除`（handler 已进入），证明前者是 NoRoute 兜底而非业务 404。
+- **根因**：`ReassignTask` handler 已实现且被兼容前缀使用，但规范 `RegisterRoutes` 从未登记该行；仓库没有任何 canonical↔compat 一致性守卫，兼容面手写维护导致规范面静默漂移。
+- **修复**：待 `c13-reassign` 落地（注册行 + `go run ./cmd/authz-gen` 重生成 + `TestPrecheckMapIsFresh` + OpenAPI 契约 + 前端仅在确认不一致时补）。
+- **回归用例**：必须覆盖规范入口可达（非 404）、无权限拒绝、终态拒绝、跨租拒绝、幂等不重复、同任务并发语义、审计失败全回滚。
+- **验收证据**：[K1.7 QA-0523 独立复验](../audits/2027-01-02-k17-reassign-reverify.md)（含路由级/业务级 404 对照、真实 PG 审计列核对、Timeline 返回结构）。
+- **未闭合**：浏览器端到端（前端无入口 + 生产口令不可得）、I-ATOMIC 故障注入回滚、同任务双事务并发实测。
+
+## QA-0525 — `ReassignTask` 缺幂等短路与同任务并发乐观守卫（P1，K1.7 复验发现）
+
+- **状态**：`OPEN`（本轮只取证不修复）。
+- **严重程度**：P1（同一目标重复改派会写第二条 `reassigned` 审计事实并重置 `assigned_time`，审计无法用于追责；同一任务并发改派无乐观谓词，最后写入者胜）。
+- **影响范围**：`itsm-backend/internal/services/bpmn_task_service.go:634-650`（无 `previousAssignee == 目标` 短路）、`:641-643`（条件更新只对 `independentTask` 生效）。
+- **复现**：真实 PG 上对同一任务连续两次改派到同一用户 2 → `process_audit_logs` 出现 2 条 `reassigned`（`variables_before/after` 均为 `{"assignee":"2"}`），`process_tasks.assigned_time` 从 `13:12:59` 变为 `13:13:09`。
+- **根因**：缺少「无实际归属变化即无副作用」的短路；非独立任务的条件更新没有 `assignee`/`status` 乐观谓词。
+- **修复**：待定（建议：目标等于当前 assignee 直接返回成功且不写事实；非独立任务补条件更新并在冲突时返回 409）。
+- **回归用例**：现有 `handlers/bpmn/bpmn_reassign_pool_postgres_test.go:147,181` 只覆盖「池=1 不自锁」与「不同任务并发」，需补「同目标重复改派零新增事实」与「同任务双事务并发冲突语义」。
+- **验收证据**：同上复验报告 §5.2 / §6.1。
+- **未闭合**：同任务真并发实测。
+
+## QA-0526 — 生产镜像 OCI revision/version 为 unknown，无法反查源码 SHA（P2，交付可观测性）
+
+- **状态**：`OPEN`。
+- **严重程度**：P2（阻断「当前生产到底跑哪份代码」的可验证性；发布/回滚/事故复盘只能靠 tag 猜）。
+- **影响范围**：`docker-compose.prod.yml` 的 `itsm-backend`/`itsm-frontend` 等镜像构建链路；实测生产配置环境 `itsm-backend:1.6.74-fe3aea5ce` 的标签为 `org.opencontainers.image.revision=unknown`、`version=unknown`。
+- **复现**：`docker image inspect itsm-backend:1.6.74-fe3aea5ce --format '{{json .Config.Labels}}'`。
+- **根因**：构建时未注入 `org.opencontainers.image.revision`（源码 SHA）；`VERSION` 构建参数只进入 tag，未落到 label。
+- **修复**：待定（构建期注入 SHA 到 label，并在发布门禁校验 label 非 `unknown`）。
+- **回归用例**：待补（发布前的 label 断言）。
+- **验收证据**：同上复验报告 §1 / §6.6。
+- **未闭合**：生产环境当前实际源码 SHA 仍未知。
+
+## QA-0527 — QA-0522 的真实 PostgreSQL 守卫未接入 CI 门禁（P2，门禁缺口）
+
+- **状态**：`OPEN`（PR #555 自述"本轮未接入"，目前只有 sqlite 证据）。
+- **严重程度**：P2（领取写审计只在 sqlite 上验证；PG 方言/事务行为回归时门禁不会红）。
+- **影响范围**：`.github/workflows/pg-integration-guard.yml`（无 claim 承接 DSN 与零 SKIP 哨兵）；`itsm-backend/handlers/bpmn/task_claim_audit_test.go`（PR #555 新增用例）。
+- **复现**：全仓检索 workflow 内无 claim 相关 DSN；PR #555 diff 第 246-248 行自述未接入。
+- **根因**：`pg-integration-guard.yml` 在本轮并行期间被他人占用，未同批接入。
+- **修复**：待定（补 DSN + 建库 + 零 SKIP 哨兵三步）。
+- **回归用例**：`task_claim_audit_test.go` 的 PG 版本。
+- **验收证据**：PR #555 diff 自述 + 本报告 §6.5。
+- **未闭合**：未与 #555 合并顺序协调。
+
 ## QA-0519 — SLA 统计合规率按二元组匹配违约：跨域同 ID 串号 + 查询错误被吞成 100% 达标（P1，V2.6）
 
 - **状态**：FIXED（PR #552 待合并；隔离树 `/private/tmp/itsm-qa0517-sla-metrics-identity`）。
