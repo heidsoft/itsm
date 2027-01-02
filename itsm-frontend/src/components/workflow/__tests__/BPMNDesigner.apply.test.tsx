@@ -36,7 +36,7 @@ jest.mock('antd', () => {
     message: { success: jest.fn(), error: jest.fn(), warning: jest.fn(), info: jest.fn() },
     App: Object.assign(
       (props: { children?: React.ReactNode }) => require('react').createElement(actual.App, props),
-      { useApp: () => ({ message: { success: jest.fn(), error: jest.fn() }, modal: { confirm: jest.fn() }, notification: {} }) }
+      { useApp: () => ({ message: { success: jest.fn(), error: jest.fn(), warning: jest.fn() }, modal: { confirm: jest.fn() }, notification: {} }) }
     ),
   };
 });
@@ -45,7 +45,7 @@ const sizeRect = () => ({
   width: 800, height: 600, x: 0, y: 0, top: 0, right: 800, bottom: 600, left: 0, toJSON: () => ({}),
 });
 
-describe('BPMNDesigner 命令式 importXML（AI 应用到画布）', () => {
+describe('BPMNDesigner 画布 API', () => {
   beforeEach(() => {
     jest.clearAllMocks();
     jest.useFakeTimers();
@@ -60,6 +60,31 @@ describe('BPMNDesigner 命令式 importXML（AI 应用到画布）', () => {
     act(() => { jest.advanceTimersByTime(300); });
     return { apiRef, onChange, rerender: view.rerender };
   };
+
+  it('校验画布时保留顺序流端点，同时拦截实际断开的连线', async () => {
+    const { apiRef } = mountReadyDesigner();
+    const modeler = (BpmnModeler.default as unknown as jest.Mock).mock.results[0].value;
+    const getService = modeler.get.getMockImplementation();
+    const flow = {
+      id: 'Flow_1',
+      type: 'bpmn:SequenceFlow',
+      source: { id: 'Start' },
+      target: { id: 'End' } as { id: string } | null,
+    };
+    const elements = [
+      { id: 'Start', type: 'bpmn:StartEvent', outgoing: [flow] },
+      { id: 'End', type: 'bpmn:EndEvent', incoming: [flow] },
+      flow,
+    ];
+    modeler.get.mockImplementation((name: string) =>
+      name === 'elementRegistry' ? { filter: elements.filter.bind(elements) } : getService(name)
+    );
+    await expect(apiRef.current!.validate()).resolves.toEqual([]);
+    flow.target = null;
+    await expect(apiRef.current!.validate()).resolves.toContainEqual(
+      expect.objectContaining({ type: 'error', elementId: 'Flow_1' })
+    );
+  });
 
   it('暴露 importXML，并对已初始化的 modeler 直接换图', async () => {
     const { apiRef, onChange } = mountReadyDesigner();
