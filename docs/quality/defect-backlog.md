@@ -3407,6 +3407,133 @@ fix(incident): keep business recovery confirmation retryable)
 - **回归用例**：`TestManualDeliveryFinalizeEnqueuesCompensationAndRecovers`（红前置：0 条补偿命令 FAIL；绿后置：入队 1 条 pending、真实 worker 恢复后 `StatusSucceeded` 且 bridge 实际调用 2 次）+ 正控制 `TestManualDeliveryFinalizeSuccessNoCompensation`（收口成功零补偿噪声）。
 - **未完成边界**：补偿命令恢复依赖运行中的 Command Bus worker（bootstrap 已注册）；本轮未执行真实浏览器/最新主干镜像 VPN+VM 黄金路径复验。
 
+## QA-0512 — 审批链 satisfied 层被服务请求投影为待审批行，条件跳过/auto_approve 反转为人工卡点（P0 审批语义一致性 / 内核公共契约，V21 · 基准 `origin/main@22a4172f5`）
+
+- **严重程度**：P0（审批语义一致性）。服务请求域在审批链路径直接遍历 `plan.Levels` 生成审批行，忽视求值引擎的 `Status` / `Skipped` / `FallbackTriggered` 语义：条件跳过层与 `fallback=auto_approve` 层被建成 pending 审批行，并经 `enrichApprovalsWithApprovers` 补上默认角色审批人；全层 satisfied 时还会因 `approvals` 为空落回默认三级兜底。结果是管理员配置的「该层自动通过 / 仅高优先级适用」被反向执行为额外人工审批，且 `TotalLevels` 与层级编号失真。变更域则靠「ApproverIDs 是否为空」自行跳过，两域口径分叉，公共能力被重复实现。
+- **影响范围**：`handlers/service_request/service.go::Create`（审批链路径投影）、`ensureChainQuorumFeasible`；内核 `dto/approval_chain_eval_dto.go`（状态词汇表与行动层级契约）、`internal/services/approval_chain_evaluation.go`（状态常量收口）；`handlers/change/service.go::resolveChangeChainPlan`（同类投影复用）。
+- **复现步骤**：① 租户激活 `entity_type=service_request` 审批链：L1 必需角色不存在且 `fallback_action=auto_approve`，L2 `role=agent` 必需；创建需审批目录与 agent/manager/end_user 用户后提交服务请求。修复前：`TotalLevels=2`、`service_request_approvals` 为 2 行 pending，L1 被 enrich 成 manager 的真实待办（`AutoApproveLevelNotProjected` 修复前实测期望 1、实际 2）。② 链 L1 带 `condition_priorities=["critical"]`（服务请求求值上下文无 priority → 跳过）、L2 `role=agent`：修复前同样 2 行待审批、`TotalLevels=2`。③ 链仅 L1 且 `fallback_action=auto_approve`：修复前请求停留 `submitted` 且留 1 行 pending 审批；修复后直接 `security_approved`、0 审批行。
+- **根因**：内核求值结果同时表达 `pending` / `satisfied` / `blocked` 三种层级，但公共契约缺少「哪些层需要人工审批」的统一投影。service_request 直接遍历完整 `Levels` 生成待审批行（`ensureChainQuorumFeasible` 注释声称 satisfied 不产生审批动作却未过滤）；change 用 `len(lv.ApproverIDs)==0` 启发式跳过。两域各自推断同一语义，口径必然分叉。
+- **修复**（零 schema / 迁移 / 路由 / 权限码 / 破坏性 API 契约 / 前端变更；C.6.4 产物面计数不变）：
+  - `dto/approval_chain_eval_dto.go`：新增 `ApprovalLevelStatusPending` / `Satisfied` / `Blocked` 唯一状态词汇表、`ApprovalLevelEval.Actionable()`（仅 pending 为真）、`ApprovalChainEvaluation.ActionableLevels()`（按原层级顺序返回 pending 层，nil 安全）。
+  - `internal/services/approval_chain_evaluation.go`：求值引擎改用状态常量，行为不变。
+  - `handlers/service_request/service.go`：审批链投影改用 `plan.ActionableLevels()`，只对 pending 层生成审批行并连续编号；0 个待审批层时按免审批同一语义直接置 `security_approved` / `TotalLevels=0` / `CurrentLevel=0` / `ApprovedAt=now`，不再落入默认三级兜底；`ensureChainQuorumFeasible` 改按 `Actionable()` 判定。
+  - `handlers/change/service.go`：`resolveChangeChainPlan` 改用 `ActionableLevels()`，移除「ApproverIDs 为空」启发式（保留空名单防御）；行为与原语义等价，change 与 service_request 两个真实调用方共用同一内核契约。
+- **回归用例**：
+  - 内核：`internal/services/approval_chain_evaluation_test.go::TestApprovalChainEvaluation_ActionableLevels`（条件跳过、auto_approve、pending、blocked、nil 接收者）。
+  - 服务请求：`handlers/service_request/service_request_chain_blocked_test.go::TestServiceRequest_Create_AutoApproveLevelNotProjected`、`TestServiceRequest_Create_ConditionSkippedLevelNotProjected`、`TestServiceRequest_Create_AllLevelsSatisfiedAutoApproved`（修复前精确红：`expected 1, actual 2` 与 `expected "security_approved", actual "submitted"`；`cp` + `cmp` 逐字恢复后全绿）。真实 PostgreSQL：`TestPostgres_CatalogApprovalChainBinding_ActionableLevels`（复用 `ITSM_V19_CATALOG_APPROVAL_DSN` 隔离库；函数名沿用既有批处理 `-run` 前缀以纳入 CI 零 SKIP 哨兵，经 JSONB 往返断言只落 1 行 pending 且 `approver_ids` 仅指向 L2 的 agent）。
+  - 变更：`handlers/change/change_approval_chain_test.go::TestChange_SubmitChange_SatisfiedLevelNotProjected`（条件跳过层不投影为审批人）。
+- **验收证据**：本地真实 PostgreSQL 17（临时容器 `127.0.0.1:25432` 库 `itsm_init_test_kernel_r1`）上 `TestPostgres_CatalogApprovalChainBinding` 与 `TestPostgres_CatalogApprovalChainBinding_ActionableLevels` 均 PASS，既有 `TestPostgresChange_ChainResolutionErrorFailsClosed` PASS；SQLite 包级回归 `go test ./handlers/service_request/ ./handlers/change/ ./internal/services/ ./internal/layering/ -count=1` 全绿；`go build ./...` 通过。
+- **未闭合**：服务请求求值上下文仍未传入 `priority`（`handlers/service_request/approval_policy.go` 只填 TenantID/EntityType/RequesterID），带优先级条件的链目前恒跳过；`ResolveApprovalPlan` 对「无激活链」仍返回非哨兵 error 迫使调用方两段查询；BPMN `approval_chain_task` 仍原样输出含 satisfied 层的 levels JSON，若后续流程按该 JSON 生成人工任务需同样按本契约过滤。CI 真实 PG 执行结果待 PR 运行回填。
+## QA-0495 — 审批链审批人解析基础设施异常被静默降级为 auto_approve（P0 审批决策语义安全性 / Kernel K1.1 P0-A · 基准 `origin/main@33c8df02f`）
+
+- **状态**：FIXED（PR 待创建；隔离树 `/private/tmp/itsm-k11-p0a`；基于最新主干 `33c8df02f`，不依赖未合并的 PR #529）。
+- **严重程度**：P0（不变量 3「求值异常不得静默降级为自动审批」被破坏）。`EvaluateApprovalChain` 将 `resolveChainApprovers` 返回的**全部**错误一律当作「该层无审批人」并触发 fallback：当管理员为必需层配置 `fallback_action=auto_approve`（或 `escalate` 兜底解析异常）时，只要数据库查询失败或上下文取消/超时，该层即被判为 `satisfied`，整条链返回 `Passed=true, Blocked=false, err=nil`，必要审批被静默放行。同时 `usersByRole` 使用 `context.Background()` 查询，完全丢弃调用方 ctx 的取消与超时。
+- **影响范围**：`itsm-backend/internal/services/approval_chain_evaluation.go`（`EvaluateApprovalChain`、`resolveChainApprovers`、`resolveReviewMembers`、`usersByRole`）；所有消费审批链求值的业务域（change、service_request、BPMN `approval_chain_task`）共享同一内核引擎。
+- **复现步骤**：① 创建租户与激活审批链，L1 必需 `Role="group:managers"`、`FallbackAction="auto_approve"`；② 以已取消的 ctx 调用 `EvaluateApprovalChain`（真实 PG 上 `ExpandGroupsToUsers` 查询返回 `context.Canceled`）；③ 修复前实测 `err=nil`、`plan.Passed=true`、`plan.Blocked=false`、`plan.Levels[0].Status="satisfied"`（测试 `TestEvaluateApprovalChain_InfraErrorDoesNotAutoApprove` / `TestPostgresApprovalEvalInfraFailClosed` 期望 error 却返回 nil）。角色路径 `Role="manager"` 同样因 `usersByRole` 忽略 ctx 而继续求值（`TestEvaluateApprovalChain_UsersByRoleRespectsContext` 修复前红）。
+- **根因**：内核未区分「配置/业务不可用（审批人停用、角色不存在、部门不存在）」与「基础设施异常（DB 故障、ctx 取消/超时）」；前者才属于 fallback 策略的适用域，后者必须返回 error 失败关闭。
+- **修复**（零 schema / 迁移 / 路由 / 权限码 / 破坏性 API 契约 / 前端变更；未新增 `internal/services/*.go`，C.6.4 产物面计数不变）：
+  - 审批人解析器与求值器共享 `approver.QueryError`，保留底层错误链，由 `isInfraResolverError` 识别查询异常和上下文取消、超时；
+  - `resolveChainApprovers` 对指定审批人查询（仅 `ent.IsNotFound` 归为配置不可用）、`group:`、`role:`/默认角色名、`review:` 成员查询的 DB 错误包装为基础设施异常；部门、团队、临时团队、项目、金额及指定兜底审批人查询失败时返回错误，保留正常查询无人可审时的 fallback 语义；
+  - `EvaluateApprovalChain` 在步骤审批人与 `escalate` 兜底审批人解析遇到基础设施异常时立即返回 error 失败关闭，不再进入 fallback；
+  - `usersByRole` 改为接收并传递调用方 `ctx`，不再使用 `context.Background()`；`resolveReviewMembers` 的成员用户查询仅在 NotFound 时跳过，其余 DB 错误失败关闭。
+- **回归用例**（测试并入既有 `internal/services/approval_chain_evaluation_test.go`）：
+  - `TestEvaluateApprovalChain_InfraErrorDoesNotAutoApprove`（group + auto_approve + cancel ctx）
+  - `TestEvaluateApprovalChain_UsersByRoleRespectsContext`（role + cancel ctx）
+  - `TestEvaluateApprovalChain_ConfigUnavailableStillAutoApproves`（正常配置语义控制组，不制造假修复）
+  - 真实 PostgreSQL 17：`TestPostgresApprovalEvalInfraFailClosed`（复用同包 `newCILinkPostgresSchema` 隔离 schema 夹具；取消 ctx 失败关闭 + 正常 ctx 下 auto_approve 兼容），已加入 `pg-integration-guard.yml` 批处理 `-run` 选择器，由零 SKIP 哨兵保证执行。
+  - 修复前 RED：恢复旧 `approval_chain_evaluation.go` 后前两例精确 FAIL（`An error is expected but got nil`），控制组 PASS；`cp` + `cmp` 逐字恢复修复版后全绿。
+  - K1.2 复验（PR #532，基于 `ba12517b0`）在隔离 PostgreSQL 17 事务中触发唯一约束冲突，保持调用上下文有效。原实现的五种解析路径将查询失败判作 `satisfied`，指定兜底审批人路径丢失错误。修复后 `TestPostgresApprovalEvalInfraFailClosed` 六个子用例均返回空计划并保留 SQLSTATE 25P02，零跳过。正常连接下同一配置继续按显式策略自动通过或阻塞。
+- **未闭合**：`ResolveApprovalPlan` 对「无激活链」仍返回非哨兵 error（P1-A）；BPMN `approval_chain_task` 输出完整 `levels` 与 `blocked`/`pending_level` 的消费者契约另案审查（P0-C）。
+## QA-0496 — BPMN 审批链任务 priority 非字符串被静默转空串，条件审批层遭跳过（P0 求值上下文完整性 / Kernel K1.1 P0-B · 基准 `origin/main@33c8df02f`）
+
+- **状态**：FIXED（PR 待创建；隔离树 `/private/tmp/itsm-k11-p0b`）。
+- **严重程度**：P0（求值上下文完整性）。`service/bpmn/approval_chain_handler.go::resolvePlan` 用 `GetStringFromVars(variables, "priority")` 读取优先级，非 string 类型一路静默返回 `""`；求值引擎 `stepAppliesToContext` 把空串判为 `priority_not_match`，带 `ConditionPriorities` 的必需层被当作条件跳过（`satisfied`）。类型错误因此变成静默绕过必要审批。
+- **priority 来源/类型/默认值/匹配规则核查（P0-B 证据）**：
+  - `change`：`ent/schema/change.go` 定义 `priority` 为 string、`Default("medium")`；`handlers/change/service.go::SubmitChange` 传数据库实体 `c.Priority` 给 `resolveChangeChainPlan`，属可信业务数据。
+  - `service_request`：`ent/schema/service_request.go` 无 `priority` 字段，`handlers/service_request/approval_policy.go` 构造 `ApprovalEvalContext` 仅填 TenantID/EntityType/RequesterID；带 `ConditionPriorities` 的 `service_request` 链会命中 `priority_not_match`。是否给服务请求引入优先级字段属产品决策，本轮不新增未经确认的审批策略，登记为未闭合边界。
+  - `BPMN approval_chain_task`：变量约定 `priority (string, 可选)`；`GetStringFromVars` 仅接受 string，其余静默空串。
+  - `stepAppliesToContext`：大小写不敏感、白名单语义（`strings.EqualFold(strings.TrimSpace(...))`），非空优先级仅在白名单内匹配；金额条件为闭区间且 0 表示无限制。
+- **影响范围**：`service/bpmn/approval_chain_handler.go`（BPMN Service Task 求值入口）；`internal/services/approval_chain_dynamic_level_test.go`（优先级匹配/不匹配/缺失/非法值验收矩阵）。
+- **复现步骤**：调用 `approval_chain_task / resolve_plan`，`variables["priority"] = 3`（数字）；修复前 `err=nil`、resolver 被调用且收到 `priority=""`，链上带 `ConditionPriorities` 的必需层被跳过（`TestApprovalChainHandler_InvalidPriorityTypeFailsClosed` 修复前 `An error is expected but got nil`）。
+- **修复**（零 schema / 迁移 / 路由 / 权限码 / API 契约 / 前端变更；不新增优先级词表，保持合法条件策略兼容）：`resolvePlan` 在 `priority` 变量存在且非 nil 时严格校验其必须为 string，否则返回 error 阻塞流程并拒绝调用 resolver；缺失或 nil 仍按可选语义为空串。
+- **回归用例**：`TestApprovalChainHandler_InvalidPriorityTypeFailsClosed`（修复前 RED、修复后 GREEN、`cp` + `cmp` 逐字还原）；`TestStepAppliesToContext_TableDriven` 补齐 `priority missing` 与 `priority invalid value` 两例，连同既有匹配/不匹配/大小写不敏感构成完整矩阵；`go test ./service/bpmn/ ./internal/services/` 相关用例全绿。
+- **未闭合**：`service_request` 无 priority 字段（见上）；`ResolveApprovalPlan` 无激活链的非哨兵错误（P1-A）；BPMN `blocked=true` 仍返回 Success 另案处理（P0-C）。
+## QA-0497 — BPMN approval_chain_task 在 blocked 时仍返回成功，阻塞层进入自动通过流程（P0 BPMN 投影一致性 / Kernel K1.1 P0-C · 基准 `origin/main@33c8df02f`）
+
+- **状态**：FIXED（PR 待创建；隔离树 `/private/tmp/itsm-k11-p0c`）。
+- **严重程度**：P0（「blocked 层不得进入自动通过流程」不变量被破坏）。`service/bpmn/approval_chain_handler.go::resolvePlan` 在 `blocked=true` 时仍返回 `Success=true, err=nil`，仅把 `blocked` 放入输出变量；而流程引擎 `internal/services/bpmn_service_task_command_handler.go` 只在 `handler.Execute` 返回 `err != nil` 时阻塞/重试 ServiceTask，`result.Success` 不参与推进判定。因此必需层缺少审批人而触发 `block`/`auto_reject` 时，流程会继续向下流转，等价于自动通过。
+- **生产/消费链路核查（P0-C 证据）**：
+  - 生产端：`service/bpmn/approval_chain_handler.go::resolvePlan` → `dto.ServiceTaskResult.OutputVars{chain_id, levels, passed, pending_level, blocked}`（`levels` 为完整求值结果 JSON 字符串，来自 `internal/services/approval_chain_resolver_adapter.go` 的 `json.Marshal(plan.Levels)`）。
+  - 消费端：全仓检索 `"levels"` / `"pending_level"` / `approval_chain_task` 后确认，生产代码中**没有**按 `levels` 生成人工审批任务的消费者；唯一额外读取 `ResolveApprovalPlanRaw` 的是 `internal/services/approval_chain_shadow.go` 影子对比及测试。因此当前不存在「satisfied 层产生人工待办」或「按 levels 重复生成任务」的实缺陷，完整 `levels` 保留供审计与诊断。
+  - 重复任务防护：`bpmn_service_task_command_handler.go` 以 `_serviceTaskExecutedOccurrences` 完成凭据与 `_serviceTaskCompletedOccurrences` 事务内 CAS 判定跳过重复副作用（非本轮改动）。
+- **影响范围**：`service/bpmn/approval_chain_handler.go`（blocked 分支）；`service/bpmn/approval_chain_handler_test.go`（新增阻塞与控制组用例）。
+- **复现步骤**：mock resolver 返回 `blocked=true, passed=false, pending_level=1`，调用 `approval_chain_task / resolve_plan`；修复前 `err=nil`、`result.Success=true`，流程引擎据此推进（`TestApprovalChainHandler_BlockedFailsClosed` 修复前 `An error is expected but got nil`）。
+- **修复**（零 schema / 迁移 / 路由 / 权限码 / 输出 JSON 字段变更；历史流程契约兼容）：`blocked=true` 时记录 Error 日志并返回 error 阻塞流程；`levels` / `blocked` / `pending_level` 等输出字段在非阻塞路径完全不变，全层 `satisfied` 仍按既有语义放行。
+- **回归用例**：`TestApprovalChainHandler_BlockedFailsClosed`（修复前 RED、反向验证 RED、修复后 GREEN）、`TestApprovalChainHandler_AllSatisfiedStillSucceeds`（控制组，防「一律拒绝」假修复）；`go test ./service/bpmn/ -count=1` 全包 PASS。
+- **未闭合**：`dto.ApprovalChainEvaluation.ActionableLevels()` 公共契约尚未进入主干（PR #529 未合并），因此本轮未向 BPMN 输出新增 `actionable_levels` 字段；合并后如需由 BPMN 生成人工任务，必须复用该契约而非重复遍历 `levels`。
+## QA-0498 — ResolveApprovalPlan 无激活链与基础设施异常不可区分，调用方重复两段式查询（P1 解析错误契约 / Kernel K1.1 P1-A · 基准 `origin/main@33c8df02f`）
+
+- **状态**：FIXED（PR 待创建；隔离树 `/private/tmp/itsm-k11-p1a`）。
+- **严重程度**：P1（审批策略来源判定歧义 + 重复查询竞态）。`ResolveApprovalPlan` 对「租户未配置/不存在/已停用激活审批链」返回普通 `fmt.Errorf`，与数据库查询失败、策略求值失败、上下文不合法完全无法区分；`change` 与 `service_request` 为避免把数据库抖动误认为「无审批策略」，各自先调 `FindActiveChainByEntityType` 再调 `ResolveApprovalPlan`，造成重复查询及两次查询间链被并发删除/停用的竞态。
+- **六场景审查结论（P1-A 证据）**：
+  - 未配置 / 链不存在 / 已停用：`FindActiveChainByEntityType` 返回 `(nil, nil)`，旧 `ResolveApprovalPlan` 返回普通 error（与本应失败关闭的异常同形）；
+  - 数据库查询失败：返回原始 Ent error；
+  - 策略求值失败：返回 `EvaluateApprovalChain` 的 error（含 QA-0495 修复的基础设施异常失败关闭）；
+  - 租户或资源上下文不合法：旧实现无入口校验，`tenantID<=0` / `entityType` 空白会直接落库查询。
+- **影响范围**：`dto/approval_chain_eval_dto.go`（公共哨兵）、`internal/services/approval_chain_evaluation.go`（`ResolveApprovalPlan`）、`handlers/service_request/approval_policy.go`（第二级租户默认链）、`handlers/change/service.go::resolveChangeChainPlan`；`handlers/change/change_approval_chain_test.go` 中 `noChainResolverStub` 随新契约更新。
+- **修复**（零 schema / 迁移 / 路由 / 权限码 / HTTP API 契约 / 前端变更；不新增跨层依赖）：
+  - `dto.ErrNoActiveApprovalChain` 作为「合法空策略」公共哨兵，语义明确区别于基础设施异常；
+  - `ResolveApprovalPlan` 入口校验 `tenantID>0` 且 `entityType` 非空，无激活链时返回 `fmt.Errorf("%w: ...", dto.ErrNoActiveApprovalChain)`；
+  - `service_request/approval_policy.go` 与 `change/service.go` 均改为单次调用 `ResolveApprovalPlan` + `errors.Is(err, dto.ErrNoActiveApprovalChain)`：无链进入系统默认/旧逻辑，其余 error 一律失败关闭；`FindActiveChainByEntityType` 接口方法保留仅为兼容既有 stub 与分层契约。
+- **回归用例**：
+  - 内核：`TestResolveApprovalPlan_NoChainSentinel`（修复前 RED：`Target error should be in err chain`）、`TestResolveApprovalPlan_DBErrorIsNotNoChain`、`TestResolveApprovalPlan_InvalidContextFailsClosed`；反向验证恢复旧实现后精确 RED、`cp` + `cmp` 逐字还原后 GREEN。
+  - 真实 PostgreSQL 17：`TestPostgresResolveApprovalPlanErrorContract`（激活链命中、跨租户无链哨兵、停用链哨兵、取消 ctx 非哨兵），已加入 `pg-integration-guard.yml` 批处理 `-run` 选择器纳入零 SKIP 哨兵；既有 `TestPostgres_CatalogApprovalChainBinding` 与 `TestPostgresChange_ChainResolutionErrorFailsClosed` 均 PASS。
+  - 包级回归：`go build ./...`、`go test ./handlers/change/ ./handlers/service_request/ ./internal/services/ ./internal/layering/ -count=1` 全绿；`noChainResolverStub` 改为返回公共哨兵后 `TestChange_SubmitChange_NoChainStillFallsBack` 与 `TestChange_SubmitChange_ChainResolutionErrorFailsClosed` 均通过。
+- **未闭合**：BPMN `ApprovalChainResolverAdapter.ResolveApprovalPlanRaw` 仍将无激活链作为 error 阻塞流程，是否改为无审批策略需产品确认；`FindActiveChainByEntityType` 接口方法尚未从两域契约中移除（受分层白名单约束，留待后续收敛）。
+## QA-0499 — 服务请求缺少 priority，带 conditionPriorities 的必需审批层被永久跳过（P0 求值上下文完整性 / 内核 K1.1 P0-B 续）
+
+- **状态**：FIXED（PR 待创建；隔离树 `/private/tmp/itsm-k12-srprio`；基线 `origin/fix/kernel-approval-levels`@`c6cc422a8`（PR #529），依赖 #529 先合并）。
+- **严重程度**：P0（审批绕过）。`service_requests` 表既无 `priority` 列，`dto.CreateServiceRequestRequest` 也不接收 priority，`handlers/service_request/approval_policy.go::resolveApprovalPolicy` 构造的 `dto.ApprovalEvalContext` 只填 TenantID/EntityType/RequesterID。求值引擎 `stepAppliesToContext` 对「带 ConditionPriorities 但上下文 priority 为空」的层判定 `priority_not_match` 并整层跳过（`satisfied`）。后果：管理员在服务请求审批链上配置的「紧急件加审」层**永不生效**，紧急件与普通件走同一条审批路径——必要审批被静默绕过，且读面无任何异常可查。
+- **影响范围**：`ent/schema/servicerequest.go`、`dto/service_dto.go`、`handlers/service_request/{entity,handler,service,approval_policy,repository_impl}.go`、`itsm-backend/migrations/20270101_add_service_request_priority.sql`（+_down.sql）、`handlers/service_request/service_request_priority_test.go`。
+- **复现步骤**：① 创建 entity_type=service_request 的激活审批链，L1 必需 `ConditionPriorities=["urgent"]`、L2 无条件；② 以 priority=urgent 提交服务请求；③ 修复前实测该申请只生成 L2 一层待办（L1 因上下文缺 priority 被跳过），紧急件加审被静默丢弃。修复后 L1 正常产生待办。反向验证：中和「上下文携带 priority」这一处后，`TestServiceRequest_Create_PriorityConditionEvaluatesAgainstRequestPriority` 精确由 PASS 转 FAIL（期望 2 层实际 1 层）。
+- **根因**：求值上下文的完整性责任落在调用方，但服务请求侧从未提供 priority 数据源——既无持久化列，也无 DTO 字段与写入口校验，属于「引擎支持了条件语义，但业务域没有喂数据」的类型错误。叠加一处既有缺陷：服务请求投影按过滤后的下标分配步骤标签与层级编号（`stepLabels[i]`），条件跳过后链上后续层会拿到靠前的标签（如链上 L2 拿到 manager），而审批资格判定 `checkEligibility` 按标签匹配角色，导致该层实际配置的审批人（如 agent）被判无资格，形成「无人可批」死锁。
+- **修复**（零路由 / 权限码 / 破坏性 API 契约变更；ent schema 变更已按规范重新生成 `ent/`（8 个文件）并配套手写 SQL 迁移）：
+  - `ent/schema/servicerequest.go`：新增 `priority` 字段（NOT NULL、默认 `medium`），取值口径与工单一致（low|medium|high|critical|urgent），不另立词表；
+  - `itsm-backend/migrations/20270101_add_service_request_priority.sql`（+_down.sql）：手写迁移，`ADD COLUMN IF NOT EXISTS` 幂等，附非法值兜底归一与 `(tenant_id, priority)` 索引；不参与唯一约束，无存量重复检测负担；
+  - `dto/service_dto.go`：请求 DTO 新增 `priority`（`oneof=low medium high critical urgent`），响应 DTO 与 `ToServiceRequestResponse` 补 `priority`（后端恒定返回，满足前端 `ServiceRequestRaw.priority` 契约）；
+  - `handlers/service_request/entity.go` / `repository_impl.go`：领域实体与读写全链路映射 priority（创建、幂等创建、更新三处写入口 + 读回）；
+  - `handlers/service_request/handler.go`：`normalizeCreateServiceRequest` 归一优先级（顶层字段优先，兼容 `formData.priority`，缺省归一 `medium`）；
+  - `handlers/service_request/service.go`：`Create` 校验优先级合法性（非法值失败关闭，不静默修正——把紧急件当普通件求值同样等于绕过该层审批）；
+  - `handlers/service_request/approval_policy.go`：`resolveApprovalPolicy` 接收 priority 并写入 `dto.ApprovalEvalContext.Priority`，条件审批层按请求自身优先级求值；
+  - `handlers/service_request/service.go`：步骤标签与审批行 Level 改按链**原层级**（`lv.Level`）分配，不再用过滤后下标，消除条件跳过后的标签错位死锁。
+- **回归用例**：
+  - `TestServiceRequest_Create_PriorityConditionEvaluatesAgainstRequestPriority`（urgent 命中 → 两级待办，审批人分别为链内 manager/agent；修复前精确红）
+  - `TestServiceRequest_Create_PriorityConditionSkipsOnNonMatch`（low 不命中 → L1 按条件跳过，只剩 L2，合法条件策略不被破坏）
+  - `TestServiceRequest_Create_PriorityPersistedAndDefaulted`（缺省落 medium、非法值拒绝）
+  - `TestServiceRequest_Create_ReplayKeepsOriginalPriority`（重复提交：同一幂等键重放返回既有申请，不得用新载荷的 priority 覆盖已落库值——否则一次重放就能把已按 urgent 审批的申请降级为 medium）
+  - 真实 PostgreSQL 17：`TestPostgres_CatalogApprovalChainBinding_PriorityContext`（列建成与落库、urgent 命中/ low 跳过的求值闭环、缺省落库、跨租户读取拒绝），与既有 `TestPostgres_CatalogApprovalChainBinding`、`..._ActionableLevels` 同库同轮 PASS；用例名沿用既有 `-run` 前缀，自动纳入 `pg-integration-guard.yml` 批处理零 SKIP 哨兵。
+  - 反向验证：中和「上下文携带 priority」后精确转红，`cp` + `cmp` 逐字还原修复版后全绿。
+- **未闭合**：
+  - 本 PR 以 PR #529（QA-0512）为基线，#529 合并后本 PR 可直接合并；两者在 `handlers/service_request/service.go` 有文件重叠（改动位置不同），合并顺序为 #529 → 本 PR。
+  - 步骤标签与链层级的语义错配本身（标签是服务请求三级语义 `manager/it/security`，链的角色是 `manager/agent` 等）仍需产品确认口径：当前按链层级位置分配标签，链若使用第 4 种角色仍落到 `security` 标签，属既有设计的延伸风险。
+  - 服务请求的 priority 尚无独立更新接口（仅创建时写入）；后续如需调整优先级需另行设计并同步审批链重算语义。
+## QA-0507 — 服务请求申请表单无优先级输入项，条件审批层在真实用户路径上永不触发（P1 前端功能闭环 / Kernel K1.2 P1-A）
+
+- **状态**：FIXED（PR #543 已创建，head `9ea68ff10`；真实浏览器 E2E 2/2 PASS，隔离栈 PG 实测 `priority=urgent / total_levels=3 / current_level=1`、审批行三级齐备；基线 `origin/fix/k12-service-request-priority`@`118832959`（PR #538），依赖 #538 先合并）。
+- **严重程度**：P1（产品能力未闭环，非审批绕过）。后端 QA-0499（PR #538）已把 `priority` 接入审批求值上下文，带 `condition_priorities` 的必需审批层按申请自身优先级求值；但前端**申请表单完全没有优先级输入项**，且 API 层 `createServiceRequest` **不透传 `priority`**，导致所有真实用户提交一律落到缺省 `medium`。后果：管理员配置的「紧急件加审」层在生产路径上永不触发——后端能力可用但用户无法触达，K1.1 的审批求值上下文完整性在端到端链路上仍是断的。另有一处词表分叉：前端 `types/service-catalog.ts` 的优先级类型只有 `low|medium|high|urgent`（缺 `critical`），与后端 `oneof=low medium high critical urgent` 不一致；`types/approval-chain.ts` 的条件优先级词表同样只有 4 档（缺 `urgent`），管理员在审批链配置界面无法选择 `urgent`。
+- **影响范围**：`itsm-frontend/src/app/(main)/service-catalog/request/[id]/page.tsx`（申请表单）、`itsm-frontend/src/lib/api/service-catalog-api.ts`（提交载荷）、`itsm-frontend/src/lib/api/service-request-api.ts`（响应类型）、`itsm-frontend/src/types/service-catalog.ts`（词表单一来源）、`itsm-frontend/src/app/(main)/service-catalog/__tests__/request-priority.test.tsx`（新增）。
+- **复现步骤**：① 目录绑定一条带 `condition_priorities=["urgent"]` 必需层的服务请求审批链；② 以普通员工身份在浏览器打开 `/service-catalog/request/<id>` 申请页；③ 修复前表单无「优先级」字段，无法选择任何优先级；④ 即使手工在网络层构造 `priority: "urgent"`，API 层 `createServiceRequest` 的 payload 也不含该字段（payload 白名单里没有 priority），后端仍按缺省 `medium` 求值 → 紧急件加审层被跳过。
+- **根因**：K1.1 的 #538 把 priority 做成了「后端单方面能力」，但没有同步前端契约——`CreateServiceRequestRequest`（前端）虽已有 `priority?` 字段，词表却与后端不一致且缺 `critical`；表单未渲染该字段；API 层构造 payload 时未透传。三个缺口叠加，后端能力在真实用户路径上不可达。
+- **修复**：
+  - `src/types/service-catalog.ts`：新增单一来源 `SERVICE_REQUEST_PRIORITIES`（5 档）与 `ServiceRequestPriority` 类型，替换此前散落的两份 4 档字面量词表，`ServiceRequest.priority` 与 `CreateServiceRequestRequest.priority` 统一引用；
+  - `src/lib/api/service-request-api.ts`：`ServiceRequest` 响应类型补 `priority?: ServiceRequestPriority`（此前该类型无此字段，响应数据到不了消费方）；
+  - `src/app/(main)/service-catalog/request/[id]/page.tsx`：申请表单新增「优先级」选择项（默认 `medium`，与后端缺省归一一致），提交时写入载荷**顶层** `priority` 字段（后端 `CreateServiceRequestRequest` 优先读顶层，缺失才回退 `formData.priority`，放顶层避免被自定义表单字段覆盖）；
+  - `src/lib/api/service-catalog-api.ts`：`createServiceRequest` 的 payload 补 `priority` 透传（此前 payload 白名单不含该字段，表单选的值到不了后端）。
+- **回归用例**：
+  - `src/app/(main)/service-catalog/__tests__/request-priority.test.tsx::申请表单提供优先级选择并随载荷提交`（修复前精确红：`Unable to find a label with the text of: 优先级`）；`::优先级可选项覆盖后端全部五档`（五档齐全，含此前缺失的 `critical` 与 `urgent`）。
+  - `src/lib/api/__tests__/service-catalog-api.test.ts::createServiceRequest` 组内新增 3 例（priority 透传顶层 / 未指定时不透传由后端归一 / critical 档可透传），并入既有测试文件（零新增产物面文件）。
+  - 反向验证：中和 API 层 `priority: request.priority` 一行后，API 层 2 例精确转红（`把 priority 透传到请求体顶层`、`critical 档位可透传`），`cp` + `cmp` 逐字还原后全绿；表单层用例在 API 层中和时仍绿——据此补齐了 API 层用例（先只写表单层用例时反向验证未转红，暴露出 API 层透传未被覆盖的盲区）。
+- **未闭合**：`src/types/approval-chain.ts` 的 `APPROVAL_CONDITION_PRIORITIES`（审批链条件优先级词表）仍是 4 档且缺 `urgent`，管理员在审批链配置界面无法选择 `urgent` 条件——与本条同源但属审批链配置界面，不在本 PR 范围，留作独立条目；服务请求详情页仍未展示 priority 字段（后端响应已带），前端可读性缺口留作后续。
 ## QA-0502 — CMDB 更新 CI 关系时 relationshipType 被静默忽略，PUT 返回成功但数据库类型不变（P1，API 成功但状态错误）
 
 - **状态**：FIXED（本 PR 待合并；未部署）。
@@ -3430,3 +3557,42 @@ fix(incident): keep business recovery confirmation retryable)
 - 根因与修复：BPMNDesigner 的轻量投影遗漏顺序流自身的 source 和 target。补齐两端 ID 并在 ConnectivityElement 声明类型，沿用原连通性和后端语义检查。
 - 回归：BPMNDesigner.apply.test.tsx 从画布 API 调用校验。旧实现对完整连线误报两项，修复后通过，移除终点仍被拦截。反向覆盖旧组件重新失败。
 - 证据：[C11 设计与执行验收](../audits/2027-01-02-c11-history.md)。
+## QA-0515 — 目录自定义表单可占用 priority 键，覆盖用户选择的审批优先级（P1 审批上下文一致性 / Kernel K1.3 P1-A）
+
+- **状态**：FIXED（PR 待创建；隔离树 `/private/tmp/itsm-k13`；基线 `origin/main@c7bc8777c` + 审批内核交付分支）。
+- **严重程度**：P1（审批上下文被静默改写）。服务请求申请表单内置「优先级」选择器（QA-0507），而目录自定义表单的保留键集合（前端 `RESERVED_FORM_DATA_KEYS` / 后端 `ReservedFormDataKeys`）**不含 `priority`** → 管理员可配置一个 key 为 `priority` 的自定义字段。该字段与内置选择器在 Ant Design 中注册同一个表单值，后者（自定义字段，渲染在后面）覆盖前者 → 用户在选择器里选的优先级被目录自定义值顶掉，审批条件按错误优先级求值。Codex 对 PR #543 的独立审核正是此发现（`has_any_findings: true`）。
+- **影响范围**：`itsm-frontend/src/lib/utils/form-schema.ts`、`itsm-backend/handlers/service_catalog/form_schema.go`（前后端保留键集合同步新增 `priority`）。
+- **复现步骤**：① 目录配置自定义字段 `key=priority`（修复前后端均允许）；② 员工打开申请页，选择优先级 `urgent`；③ 自定义字段渲染在优先级选择器之后，同名表单值被覆盖 → 提交时 priority 取自定义字段的值；④ 审批条件按该值求值，紧急件加审层不触发。
+- **根因**：QA-0507 引入内置 priority 控件时，未把 `priority` 纳入目录自定义表单的保留键闭集 —— 「内置字段」与「自定义字段」两套命名空间没有交汇点的校验。
+- **修复**：前后端保留键集合同步新增 `priority`，目录配置阶段直接拒绝该 key（前后端同一套闭集、同一句错误文案）。
+- **回归用例**：`itsm-backend/handlers/service_catalog/form_schema_test.go::TestParseFormSchema_RejectsReservedKeysAndInvalidDefinitions/reserved_priority_key`；`itsm-frontend/src/lib/utils/__tests__/form-schema.test.ts`（同一断言）。RED 证据：修复前两端各自精确红（后端 `An error is expected but got nil`、前端 `Received string: ""`）；反向验证中和保留键后两端各精确转红，`cp` + `cmp` 逐字还原后全绿。
+- **未闭合**：目录自定义字段与内置字段的命名空间冲突仅覆盖 `priority` 一项；其余内置键（`title`/`reason` 等）已在保留闭集内，但闭集本身仍是两份手工同步的列表（前端 TS + 后端 Go），无机制化同源保证。
+
+## QA-0509 — 审批链配置界面的条件优先级词表缺 urgent，条件层对 urgent 永不触发（P1 配置能力与执行能力不一致 / Kernel K1.3 P1-A）
+
+- **状态**：FIXED（PR 待创建；隔离树 `/private/tmp/itsm-k13`）。
+- **严重程度**：P1（配置能力缺口）。`itsm-frontend/src/types/approval-chain.ts` 的 `APPROVAL_CONDITION_PRIORITIES` 只有 4 档（`low|medium|high|critical`），**缺 `urgent`** —— 而后端口径是 5 档（`dto` 的 `oneof=low medium high critical urgent`）。审批链配置界面用该常量渲染条件优先级多选框 → 管理员**无法选择 urgent**，带 `condition_priorities=["urgent"]` 的必需审批层永远配不出来（即使手工改库能配上，界面也无从复现与维护）。这与 QA-0509 的前端词表分叉同源：`types/service-catalog.ts` 的 priority 类型也缺 `critical`。
+- **影响范围**：`itsm-frontend/src/constants/priority.ts`（新增共享词表）、`itsm-frontend/src/types/approval-chain.ts`、`itsm-frontend/src/types/service-catalog.ts`（改为引用共享词表）。
+- **根因**：前端把「实体 priority 词表」在多个模块各存一份副本（`approval-chain.ts` 4 档、`service-catalog.ts` 4 档、若干内联字面量），彼此不同步，也无机制与后端 `oneof` 对齐。
+- **修复**：新增 `src/constants/priority.ts` 作为前端唯一事实源：`PRIORITY_VALUES`（5 档，与后端 `oneof` 一致）、`Priority` 类型、`PRIORITY_LABELS`（`critical` → 「严重」、`urgent` → 「紧急」，两者标签唯一可区分）、`isValidPriority()` / `priorityLabel()`；`approval-chain.ts` 与 `service-catalog.ts` 改为引用共享词表，删除各自副本。
+- **回归用例**：`itsm-frontend/src/app/(main)/admin/approval-chains/components/__tests__/ApprovalChainModal.test.tsx::条件优先级的可选值覆盖后端全部五档（含 urgent）`（断言词表集合等于后端五档，且各档中文标签唯一、critical ≠ urgent）。RED 证据：修复前精确红（4 档 vs 5 档，差 `urgent`）；反向验证把共享词表退回 4 档后精确转红，`cp` + `cmp` 逐字还原后全绿。
+- **未闭合**：后端仍无跨域共享的 priority 词表常量（`dto` 层 5 处 `oneof` 字面量 + 各域各自常量）；前端词表与后端的一致性目前靠人工同步，无契约测试锁定。
+
+## QA-0510 — 服务请求详情页不回显 priority，申请人无法确认审批条件依据（P1 审批可解释性 / Kernel K1.3 P1-B）
+
+- **状态**：FIXED（PR 待创建；隔离树 `/private/tmp/itsm-k13`）。
+- **严重程度**：P1（可解释性缺口，非数据错误）。后端自 QA-0499 起在服务请求响应中恒定返回 `priority`（`dto.ServiceRequestResponse.Priority`），但前端详情页 `ServiceRequestDetail` 无任何 priority 展示 → 申请人刷新后看不到自己提交的是哪一档，审批人也无法在审批界面判断该单为何命中加审层。`critical` 与 `urgent` 语义相邻，若展示层做错映射还会把「严重」显示成「紧急」，审批解释直接失真。
+- **影响范围**：`itsm-frontend/src/components/service-request/ServiceRequestDetail.tsx`（新增「优先级」展示项 + 复用共享 `priorityLabel()`）。
+- **修复**：详情页在「数据分类」旁新增「优先级」项，标签取自共享词表（`critical`→「严重」、`urgent`→「紧急」），缺失时回落为后端缺省语义「中 (medium)」。
+- **回归用例**：`itsm-frontend/src/components/service-request/__tests__/ServiceRequestDetail.test.tsx::回显申请时选择的优先级，critical 与 urgent 标签不混淆`（断言 `critical` 显示为「严重」且页面不出现「紧急」）。RED 证据：修复前精确红（`Unable to find an element with the text: 优先级`）；反向验证移除展示项后精确转红，`cp` + `cmp` 逐字还原后全绿。
+- **未闭合**：审批行未持久化条件命中信息（内核求值结果有 `SkipReason`，但服务请求只把 `step_label` 等写进 `node`），因此「这一层为何被跳过」在审批历史里仍不可见 —— 需后端补持久化，属独立可解释性任务；本轮不扩大开发范围。
+
+## QA-0511 — 目录可绑定超出服务请求执行层级的审批链，形成「配置成功、申请失败」断点（P1 配置能力与执行能力不一致 / Kernel K1.3 P1-C）
+
+- **状态**：FIXED（PR 待创建；隔离树 `/private/tmp/itsm-k13`）。
+- **严重程度**：P1（业务断点）。服务请求状态机只建模到三级（`SRStatusManagerApproved→ITApproved→SecurityApproved`），超限的链在**员工提交**阶段才 409 拒绝（`handlers/service_request/service.go::Create` 的层级上限校验）；但审批链创建 API 不限制层级数，目录绑定校验也只看「存在/租户/实体类型/启用状态」四项 → 管理员可以成功配置并绑定一条 4 层链，随后每个按该目录提交的申请都失败，且错误发生在业务写入前的最后一步。改用 change 域的链不受影响（change 支持任意层级），因此**不能全局禁止四级以上审批链**。
+- **影响范围**：`itsm-backend/handlers/service_catalog/entity.go`（新增绑定状态 `ApprovalChainBindingTooManyLevels`）、`itsm-backend/handlers/service_catalog/repository_impl.go`（`GetApprovalChainBinding` 增加执行能力判定 + `approvalChainMaxLevel` 辅助）、`itsm-backend/handlers/service_catalog/service.go`（`validateApprovalChainBinding` 增加该分支的可行动错误文案）、`itsm-backend/domain/servicerequest/approval.go`（新增 `MaxApprovalChainLevels` 单一事实源）、`itsm-backend/handlers/service_request/service.go`（原 `srMaxApprovalChainLevels` 改为引用共享常量）。
+- **根因**：绑定校验只回答「这条链能不能用」，不回答「这条链能不能**被服务请求**用」；而层级能力约束只存在于提交路径。两处知识没有交汇点。
+- **修复**：① 层级上限提取为 `domain/servicerequest.MaxApprovalChainLevels`（中立层：绑定方向是 `service_request → service_catalog` 单向，共享常量必须落在两域之下）；② 绑定判定按链的**原始层级最大值**（`step.Level` 的最大值，不是步骤个数 —— 审批链允许层级不连续，只配 L1 与 L4 时步骤数 2 但跨度 4 级）与服务请求上限比较，超限即判为不可绑定；③ 绑定阶段给出可行动文案（说明层级上限并要求改用更浅的链），不在提交阶段才炸。change 域的链不受影响。
+- **回归用例**：`itsm-backend/handlers/service_catalog/approval_chain_binding_level_test.go::TestGetApprovalChainBinding_RejectsChainBeyondServiceRequestCapacity`（三层链绑定有效 + 四层链判为 `too_many_levels`）。RED 证据：修复前编译红（常量未定义）；反向验证把判定改为永假后精确转红（`too_many_levels` → `ok`），`cp` + `cmp` 逐字还原后全绿。
+- **未闭合**：租户激活链（未经目录绑定的那条）仍只能在提交阶段才发现超限 —— 租户级审批链没有「绑定」这个配置时机，需要在审批链**启用/激活**时校验，或在租户级配置面提示，属独立任务；审批链本身仍允许配置任意层级（这是对的：其他业务域支持更多层级）。

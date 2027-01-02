@@ -8,7 +8,6 @@ import (
 	"itsm-backend/ent/predicate"
 	"itsm-backend/ent/sladefinition"
 	"itsm-backend/ent/slaviolation"
-	"itsm-backend/ent/ticket"
 	"math"
 
 	"entgo.io/ent"
@@ -25,7 +24,6 @@ type SLAViolationQuery struct {
 	inters            []Interceptor
 	predicates        []predicate.SLAViolation
 	withSLADefinition *SLADefinitionQuery
-	withTicket        *TicketQuery
 	withFKs           bool
 	// intermediate query (i.e. traversal path).
 	sql  *sql.Selector
@@ -78,28 +76,6 @@ func (_q *SLAViolationQuery) QuerySLADefinition() *SLADefinitionQuery {
 			sqlgraph.From(slaviolation.Table, slaviolation.FieldID, selector),
 			sqlgraph.To(sladefinition.Table, sladefinition.FieldID),
 			sqlgraph.Edge(sqlgraph.M2O, true, slaviolation.SLADefinitionTable, slaviolation.SLADefinitionColumn),
-		)
-		fromU = sqlgraph.SetNeighbors(_q.driver.Dialect(), step)
-		return fromU, nil
-	}
-	return query
-}
-
-// QueryTicket chains the current query on the "ticket" edge.
-func (_q *SLAViolationQuery) QueryTicket() *TicketQuery {
-	query := (&TicketClient{config: _q.config}).Query()
-	query.path = func(ctx context.Context) (fromU *sql.Selector, err error) {
-		if err := _q.prepareQuery(ctx); err != nil {
-			return nil, err
-		}
-		selector := _q.sqlQuery(ctx)
-		if err := selector.Err(); err != nil {
-			return nil, err
-		}
-		step := sqlgraph.NewStep(
-			sqlgraph.From(slaviolation.Table, slaviolation.FieldID, selector),
-			sqlgraph.To(ticket.Table, ticket.FieldID),
-			sqlgraph.Edge(sqlgraph.M2O, true, slaviolation.TicketTable, slaviolation.TicketColumn),
 		)
 		fromU = sqlgraph.SetNeighbors(_q.driver.Dialect(), step)
 		return fromU, nil
@@ -300,7 +276,6 @@ func (_q *SLAViolationQuery) Clone() *SLAViolationQuery {
 		inters:            append([]Interceptor{}, _q.inters...),
 		predicates:        append([]predicate.SLAViolation{}, _q.predicates...),
 		withSLADefinition: _q.withSLADefinition.Clone(),
-		withTicket:        _q.withTicket.Clone(),
 		// clone intermediate query.
 		sql:  _q.sql.Clone(),
 		path: _q.path,
@@ -315,17 +290,6 @@ func (_q *SLAViolationQuery) WithSLADefinition(opts ...func(*SLADefinitionQuery)
 		opt(query)
 	}
 	_q.withSLADefinition = query
-	return _q
-}
-
-// WithTicket tells the query-builder to eager-load the nodes that are connected to
-// the "ticket" edge. The optional arguments are used to configure the query builder of the edge.
-func (_q *SLAViolationQuery) WithTicket(opts ...func(*TicketQuery)) *SLAViolationQuery {
-	query := (&TicketClient{config: _q.config}).Query()
-	for _, opt := range opts {
-		opt(query)
-	}
-	_q.withTicket = query
 	return _q
 }
 
@@ -408,9 +372,8 @@ func (_q *SLAViolationQuery) sqlAll(ctx context.Context, hooks ...queryHook) ([]
 		nodes       = []*SLAViolation{}
 		withFKs     = _q.withFKs
 		_spec       = _q.querySpec()
-		loadedTypes = [2]bool{
+		loadedTypes = [1]bool{
 			_q.withSLADefinition != nil,
-			_q.withTicket != nil,
 		}
 	)
 	if withFKs {
@@ -437,12 +400,6 @@ func (_q *SLAViolationQuery) sqlAll(ctx context.Context, hooks ...queryHook) ([]
 	if query := _q.withSLADefinition; query != nil {
 		if err := _q.loadSLADefinition(ctx, query, nodes, nil,
 			func(n *SLAViolation, e *SLADefinition) { n.Edges.SLADefinition = e }); err != nil {
-			return nil, err
-		}
-	}
-	if query := _q.withTicket; query != nil {
-		if err := _q.loadTicket(ctx, query, nodes, nil,
-			func(n *SLAViolation, e *Ticket) { n.Edges.Ticket = e }); err != nil {
 			return nil, err
 		}
 	}
@@ -478,35 +435,6 @@ func (_q *SLAViolationQuery) loadSLADefinition(ctx context.Context, query *SLADe
 	}
 	return nil
 }
-func (_q *SLAViolationQuery) loadTicket(ctx context.Context, query *TicketQuery, nodes []*SLAViolation, init func(*SLAViolation), assign func(*SLAViolation, *Ticket)) error {
-	ids := make([]int, 0, len(nodes))
-	nodeids := make(map[int][]*SLAViolation)
-	for i := range nodes {
-		fk := nodes[i].TicketID
-		if _, ok := nodeids[fk]; !ok {
-			ids = append(ids, fk)
-		}
-		nodeids[fk] = append(nodeids[fk], nodes[i])
-	}
-	if len(ids) == 0 {
-		return nil
-	}
-	query.Where(ticket.IDIn(ids...))
-	neighbors, err := query.All(ctx)
-	if err != nil {
-		return err
-	}
-	for _, n := range neighbors {
-		nodes, ok := nodeids[n.ID]
-		if !ok {
-			return fmt.Errorf(`unexpected foreign-key "ticket_id" returned %v`, n.ID)
-		}
-		for i := range nodes {
-			assign(nodes[i], n)
-		}
-	}
-	return nil
-}
 
 func (_q *SLAViolationQuery) sqlCount(ctx context.Context) (int, error) {
 	_spec := _q.querySpec()
@@ -535,9 +463,6 @@ func (_q *SLAViolationQuery) querySpec() *sqlgraph.QuerySpec {
 		}
 		if _q.withSLADefinition != nil {
 			_spec.Node.AddColumnOnce(slaviolation.FieldSLADefinitionID)
-		}
-		if _q.withTicket != nil {
-			_spec.Node.AddColumnOnce(slaviolation.FieldTicketID)
 		}
 	}
 	if ps := _q.predicates; len(ps) > 0 {

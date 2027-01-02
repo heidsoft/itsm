@@ -3,6 +3,7 @@ package bpmn
 import (
 	"context"
 	"fmt"
+	"strings"
 
 	"itsm-backend/dto"
 	"itsm-backend/ent"
@@ -99,7 +100,17 @@ func (h *ApprovalChainServiceTaskHandler) resolvePlan(ctx context.Context, varia
 		return nil, fmt.Errorf("审批链求值缺少有效的 requester_id")
 	}
 
-	priority := GetStringFromVars(variables, "priority")
+	// priority 约定为 string（可选）。非字符串类型不得静默转成空串继续求值：
+	// 空 priority 会让带 ConditionPriorities 的必需层按 priority_not_match 被跳过，
+	// 等于把类型错误变成静默绕过必要审批。上下文不合法时失败关闭。
+	var priority string
+	if raw, ok := variables["priority"]; ok && raw != nil {
+		p, isString := raw.(string)
+		if !isString {
+			return nil, fmt.Errorf("审批链求值 priority 变量类型非法（要求 string，实际 %T），失败关闭以避免条件审批层被静默跳过", raw)
+		}
+		priority = strings.TrimSpace(p)
+	}
 	var amount float64
 	if v, ok := variables["amount"]; ok {
 		switch val := v.(type) {
@@ -126,6 +137,17 @@ func (h *ApprovalChainServiceTaskHandler) resolvePlan(ctx context.Context, varia
 		h.logger.Errorw("审批链配置读取/求值失败，阻塞流程",
 			"tenant_id", tenantID, "entity_type", entityType, "requester_id", requesterID, "error", err)
 		return nil, fmt.Errorf("审批链配置读取失败，流程阻塞: %w", err)
+	}
+
+	// blocked 层必须失败关闭：内部 services/bpmn_service_task_command_handler.go
+	// 仅在 handler.Execute 返回 error 时阻塞/重试 ServiceTask，result.Success 不参与
+	// 推进判定。若仍返回 Success=true，阻塞层会被当成自动通过继续流转。
+	// 完整 levels 与 blocked/pending_level 输出契约保留供审计与诊断，不做字段删减。
+	if blocked {
+		h.logger.Errorw("审批链存在阻塞层级，流程阻塞",
+			"tenant_id", tenantID, "entity_type", entityType,
+			"chain_id", chainID, "pending_level", pendingLevel)
+		return nil, fmt.Errorf("审批链 %d 存在阻塞层级（必需层缺少审批人），流程阻塞: pending_level=%d", chainID, pendingLevel)
 	}
 
 	h.logger.Infow("审批链求值完成",

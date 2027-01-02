@@ -30,7 +30,7 @@ import dayjs from 'dayjs';
 import { ServiceCatalogApi } from '@/lib/api/service-catalog-api';
 import type { ServiceItem } from '@/types/service-catalog';
 import { useAuthStore } from '@/lib/store/auth-store';
-import type { CreateServiceRequestRequest } from '@/types/service-catalog';
+import type { CreateServiceRequestRequest, ServiceRequestPriority } from '@/types/service-catalog';
 import {
   buildCatalogFormRules,
   extractCustomFormData,
@@ -43,6 +43,21 @@ const { TextArea } = Input;
 function parseWhitelist(value?: string) {
   return value?.split(/[,，\n]/).map(item => item.trim()).filter(Boolean) ?? [];
 }
+
+/**
+ * 优先级选项 —— 取值与后端 `oneof=low medium high critical urgent` 严格一致。
+ *
+ * 优先级不是装饰性字段：后端审批链步骤可配 `condition_priorities`，按申请
+ * 自身的优先级决定该层是否适用（如「紧急件加审」）。表单不提供优先级选择，
+ * 用户永远只能提交缺省 medium，条件加审层在真实路径上永不触发。
+ */
+const PRIORITY_OPTIONS: Array<{ label: string; value: ServiceRequestPriority }> = [
+  { label: '低 (low)', value: 'low' },
+  { label: '中 (medium)', value: 'medium' },
+  { label: '高 (high)', value: 'high' },
+  { label: '紧急 (critical)', value: 'critical' },
+  { label: '加急 (urgent)', value: 'urgent' },
+];
 
 export default function ServiceCatalogRequestPage() {
   const id = Number(useParams()?.id);
@@ -114,9 +129,14 @@ function RequestForm({ id }: { id: number }) {
     setActionLoading(true);
     try {
       const expireAt: Dayjs | undefined = values.expireAt as Dayjs | undefined;
+      // 优先级走顶层字段：后端 CreateServiceRequestRequest 优先读顶层 priority，
+      // 仅在顶层缺失时才回退读 formData.priority。放在顶层避免与自定义表单
+      // 字段同名时被 formData 覆盖。
+      const priority = (values.priority as ServiceRequestPriority) || 'medium';
       const payload: CreateServiceRequestRequest = {
         serviceId: String(id),
         requestId: requestIdRef.current,
+        priority,
         formData: {
           requesterName: values.requesterName as string,
           requesterEmail: values.requesterEmail as string,
@@ -293,6 +313,15 @@ function RequestForm({ id }: { id: number }) {
               />
             </Form.Item>
           </div>
+
+          <Form.Item
+            name='priority'
+            label='优先级'
+            initialValue='medium'
+            extra='优先级决定审批链中的条件审批层是否适用（如「紧急件加审」）。'
+          >
+            <Select options={PRIORITY_OPTIONS} />
+          </Form.Item>
 
           <Form.Item name='needsPublicIp' valuePropName='checked'>
             <Checkbox>需要公网 IP</Checkbox>

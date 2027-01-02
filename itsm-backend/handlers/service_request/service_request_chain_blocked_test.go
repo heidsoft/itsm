@@ -9,6 +9,10 @@ import (
 
 	"itsm-backend/common"
 	"itsm-backend/dto"
+	"itsm-backend/ent/schema"
+	entuser "itsm-backend/ent/user"
+	"itsm-backend/handlers/cmdb"
+	"itsm-backend/handlers/service_catalog"
 	"itsm-backend/internal/services"
 )
 
@@ -93,4 +97,210 @@ func TestServiceRequest_Create_FallbackAutoApproveNotBlocked(t *testing.T) {
 	created, err := svc.Create(ctx, tenantID, requester, catalogID, chainReqData("Auto approve SR"))
 	require.NoError(t, err, "显式 auto_approve 是配置语义，不应被当作阻塞拒绝")
 	require.NotNil(t, created)
+}
+
+// TestServiceRequest_Create_AutoApproveLevelNotProjected 锁定内核契约
+// dto.ApprovalChainEvaluation.ActionableLevels：只有 Status=pending 的层级
+// 需要生成人工审批工作项。L1 因 fallback=auto_approve 已 satisfied，不得被
+// 投影成待审批行——否则会被默认角色 enrich 成真实待办，把「引擎已放行」反转成
+// 「必须由 manager 人工批准」，并让 TotalLevels 多算一级。
+func TestServiceRequest_Create_AutoApproveLevelNotProjected(t *testing.T) {
+	svc, client, tenantID, catalogID := setupApprovalChainTest(t)
+	ctx := context.Background()
+
+	chainReq := &dto.ApprovalChainRequest{
+		Name:       "Auto Approve Then Agent SR Chain",
+		EntityType: "service_request",
+		Status:     "active",
+		Chain: []dto.ApprovalChainStepDTO{
+			{
+				Level: 1, Role: "no_such_role_xyz", Name: "L1 自动通过", IsRequired: true,
+				ApprovalType: "serial", FallbackAction: "auto_approve",
+			},
+			{Level: 2, Role: "agent", Name: "L2 agent", IsRequired: true, ApprovalType: "serial"},
+		},
+	}
+	acs := service.NewApprovalChainService(client, zaptest.NewLogger(t).Sugar())
+	_, err := acs.CreateApprovalChain(ctx, chainReq, tenantID)
+	require.NoError(t, err)
+
+	// 为默认角色准备真实用户：若 L1 被错误投影为待审批，会被 enrich 成 manager 的真实待办。
+	_ = mkChainUser(t, client, tenantID, "manager", "IT")
+	agent := mkChainUser(t, client, tenantID, "agent", "IT")
+	requester := mkChainUser(t, client, tenantID, "end_user", "IT")
+
+	created, err := svc.Create(ctx, tenantID, requester, catalogID, chainReqData("Auto approve level not projected"))
+	require.NoError(t, err)
+	require.Equal(t, 1, created.TotalLevels, "auto_approve 的 satisfied 层不得计入待审批级数")
+
+	_, approvals, err := svc.Get(ctx, created.ID, tenantID)
+	require.NoError(t, err)
+	require.Len(t, approvals, 1, "satisfied 层不得生成待审批行")
+	require.Equal(t, ApprovalStatusPending, approvals[0].Status)
+	require.Equal(t, []int{agent}, nodeApproverIDs(approvals[0].Node),
+		"唯一待审批应为 L2 的 agent，而不是 L1 兜底默认角色")
+}
+
+// TestServiceRequest_Create_ConditionSkippedLevelNotProjected 锁定条件跳过语义：
+// L1 仅 critical 优先级适用，服务请求求值上下文无该优先级 → 引擎判定 skipped+
+// satisfied。该层不得生成待审批行，也不得把 L2 顶成第 2 级。
+func TestServiceRequest_Create_ConditionSkippedLevelNotProjected(t *testing.T) {
+	svc, client, tenantID, catalogID := setupApprovalChainTest(t)
+	ctx := context.Background()
+
+	chainReq := &dto.ApprovalChainRequest{
+		Name:       "Conditional Skip SR Chain",
+		EntityType: "service_request",
+		Status:     "active",
+		Chain: []dto.ApprovalChainStepDTO{
+			{
+				Level: 1, Role: "manager", Name: "L1 critical only", IsRequired: true,
+				ApprovalType: "serial", ConditionPriorities: []string{"critical"},
+			},
+			{Level: 2, Role: "agent", Name: "L2 agent", IsRequired: true, ApprovalType: "serial"},
+		},
+	}
+	acs := service.NewApprovalChainService(client, zaptest.NewLogger(t).Sugar())
+	_, err := acs.CreateApprovalChain(ctx, chainReq, tenantID)
+	require.NoError(t, err)
+
+	manager := mkChainUser(t, client, tenantID, "manager", "IT")
+	agent := mkChainUser(t, client, tenantID, "agent", "IT")
+	requester := mkChainUser(t, client, tenantID, "end_user", "IT")
+
+	created, err := svc.Create(ctx, tenantID, requester, catalogID, chainReqData("Condition skipped level not projected"))
+	require.NoError(t, err)
+	require.Equal(t, 1, created.TotalLevels, "条件跳过的 satisfied 层不得计入待审批级数")
+
+	_, approvals, err := svc.Get(ctx, created.ID, tenantID)
+	require.NoError(t, err)
+	require.Len(t, approvals, 1, "条件跳过的 satisfied 层不得生成待审批行")
+	require.Equal(t, 1, approvals[0].Level, "剩余待审批层应从 1 级起连续编号")
+	require.Equal(t, []int{agent}, nodeApproverIDs(approvals[0].Node),
+		"待审批人应为 L2 的 agent，而不是被跳过层的 manager")
+	require.NotContains(t, nodeApproverIDs(approvals[0].Node), manager)
+}
+
+// TestServiceRequest_Create_AllLevelsSatisfiedAutoApproved 锁定全层满足语义：
+// 链上唯一必需层显式 auto_approve → 无可执行审批动作。不得生成审批行，也不得
+// 落入「approvals 为空 → 默认三级兜底」分支，必须像免审批目录一样直接进入履约门禁。
+func TestServiceRequest_Create_AllLevelsSatisfiedAutoApproved(t *testing.T) {
+	svc, client, tenantID, catalogID := setupApprovalChainTest(t)
+	ctx := context.Background()
+
+	chainReq := &dto.ApprovalChainRequest{
+		Name:       "All Satisfied SR Chain",
+		EntityType: "service_request",
+		Status:     "active",
+		Chain: []dto.ApprovalChainStepDTO{
+			{
+				Level: 1, Role: "no_such_role_xyz", Name: "L1 自动通过", IsRequired: true,
+				ApprovalType: "serial", FallbackAction: "auto_approve",
+			},
+		},
+	}
+	acs := service.NewApprovalChainService(client, zaptest.NewLogger(t).Sugar())
+	_, err := acs.CreateApprovalChain(ctx, chainReq, tenantID)
+	require.NoError(t, err)
+
+	requester := mkChainUser(t, client, tenantID, "end_user", "IT")
+	created, err := svc.Create(ctx, tenantID, requester, catalogID, chainReqData("All levels satisfied"))
+	require.NoError(t, err)
+	require.Equal(t, SRStatusSecurityApproved, created.Status, "全部层级 satisfied 应直接进入履约门禁")
+	require.Equal(t, 0, created.TotalLevels, "无待审批层时 TotalLevels 必须为 0")
+	require.Equal(t, 0, created.CurrentLevel, "无待审批层时 CurrentLevel 必须为 0")
+	require.NotNil(t, created.ApprovedAt, "全层满足应记录自动通过时间")
+
+	_, approvals, err := svc.Get(ctx, created.ID, tenantID)
+	require.NoError(t, err)
+	require.Empty(t, approvals, "不得生成审批行，也不得落入默认三级兜底")
+}
+
+// TestPostgres_CatalogApprovalChainBinding_ActionableLevels 在真实 PostgreSQL 上验证
+// ActionableLevels 公共契约经 JSONB 往返后仍然成立：satisfied 的 auto_approve
+// 层不落 service_request_approvals 行，TotalLevels 只统计 pending 层。
+//
+// 复用目录级审批链 PG 夹具的隔离库（ITSM_V19_CATALOG_APPROVAL_DSN），每个用例
+// 开头清空本包涉及的表。函数名沿用 TestPostgres_CatalogApprovalChainBinding 前缀，
+// 使 pg-integration-guard.yml 既有批处理步骤（-run 未加锚点）自动纳入本用例，
+// 由零 SKIP 哨兵保证真实执行；无需为此新增工作流接线。
+func TestPostgres_CatalogApprovalChainBinding_ActionableLevels(t *testing.T) {
+	client := openCatalogPolicyPG(t)
+	ctx := context.Background()
+	logger := zaptest.NewLogger(t).Sugar()
+
+	for _, del := range []func() error{
+		func() error { _, err := client.ServiceRequestApproval.Delete().Exec(ctx); return err },
+		func() error { _, err := client.ServiceRequest.Delete().Exec(ctx); return err },
+		func() error { _, err := client.ServiceCatalog.Delete().Exec(ctx); return err },
+		func() error { _, err := client.ApprovalChain.Delete().Exec(ctx); return err },
+		func() error { _, err := client.User.Delete().Exec(ctx); return err },
+		func() error { _, err := client.Tenant.Delete().Exec(ctx); return err },
+	} {
+		require.NoError(t, del())
+	}
+
+	tenant, err := client.Tenant.Create().
+		SetName("PgActionableTenant").
+		SetCode("PA" + srUID()).
+		SetDomain("pg-actionable.test").
+		SetStatus("active").
+		Save(ctx)
+	require.NoError(t, err)
+
+	scRepo := service_catalog.NewEntRepository(client)
+	scSvc := service_catalog.NewService(scRepo, logger)
+	cat, err := scSvc.Create(ctx, &service_catalog.ServiceCatalog{
+		Name:             "PgActionableCatalog",
+		Category:         "software",
+		Description:      "PG actionable level contract",
+		DeliveryTime:     1,
+		TenantID:         tenant.ID,
+		Status:           "enabled",
+		RequiresApproval: true,
+	})
+	require.NoError(t, err)
+
+	mkUser := func(role string) int {
+		u, uerr := client.User.Create().
+			SetUsername("pg-act-" + role + "-" + srUID()).
+			SetEmail("pg-act-" + role + "-" + srUID() + "@example.com").
+			SetName("Pg Actionable " + role).
+			SetPasswordHash("hash").
+			SetRole(entuser.Role(role)).
+			SetDepartment("IT").
+			SetActive(true).
+			SetTenantID(tenant.ID).
+			Save(ctx)
+		require.NoError(t, uerr)
+		return u.ID
+	}
+	_ = mkUser("manager") // 若 L1 被错误投影，默认 manager 会变成真实待办审批人
+	agent := mkUser("agent")
+	requester := mkUser("end_user")
+
+	_, err = client.ApprovalChain.Create().
+		SetName("PgActionableChain-" + srUID()).
+		SetEntityType("service_request").
+		SetStatus("active").
+		SetTenantID(tenant.ID).
+		SetChain([]schema.ApprovalChainStep{
+			{Level: 1, Role: "no_such_role_xyz", Name: "L1 自动通过", IsRequired: true, ApprovalType: "serial", FallbackAction: service.FallbackAutoApprove},
+			{Level: 2, Role: "agent", Name: "L2 agent", IsRequired: true, ApprovalType: "serial"},
+		}).
+		Save(ctx)
+	require.NoError(t, err)
+
+	repo := NewEntRepository(client)
+	svc := newTestService(repo, scRepo, cmdb.NewEntRepository(client), client, logger, service.NewApprovalChainService(client, logger))
+	created, err := svc.Create(ctx, tenant.ID, requester, cat.ID, chainReqData("PG actionable plan"))
+	require.NoError(t, err)
+	require.Equal(t, 1, created.TotalLevels, "TotalLevels 只统计 pending 层")
+
+	_, approvals, err := svc.Get(ctx, created.ID, tenant.ID)
+	require.NoError(t, err)
+	require.Len(t, approvals, 1, "satisfied 层不得在 PG 落待审批行")
+	require.Equal(t, ApprovalStatusPending, approvals[0].Status)
+	require.Equal(t, []int{agent}, nodeApproverIDs(approvals[0].Node),
+		"JSONB 往返后 approver_ids 仍应只指向 L2 的 agent")
 }

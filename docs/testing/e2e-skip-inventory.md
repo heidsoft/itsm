@@ -5,7 +5,7 @@
 
 ## 1. 为什么需要台账
 
-75 个 spec 中有 16 个文件使用了跳过标记，共 52 处
+77 个 spec 中有 17 个文件使用了跳过标记，共 54 处
 `test.skip` / `describe.skip` / `test.fixme`。其中 27 处是**无原因、无条件的运行时裸
 `test.skip()`**：当前置数据或页面元素不存在时静默跳过，测试报告里不会显示跳过理由。
 这类跳过会持续制造"用例存在 = 覆盖到位"的错觉，因此先建台账、再分批治理，不一次性全接 CI
@@ -19,7 +19,7 @@
 | `G` 环境开关 | `test.skip(!process.env.X, 'reason')` 或能力探测后有 reason | 有条件表达式**且**有原因字符串 | 合规写法，登记到 CI 能力矩阵即可 |
 | `D` 数据依赖裸跳过 | 测试体内 `if (!token) { test.skip(); return; }` | 无原因字符串 | 改为 `test.skip(cond, '原因')`，并补 fixture 使条件可满足 |
 
-## 3. 逐文件清单（16 文件 / 52 处）
+## 3. 逐文件清单（17 文件 / 54 处）
 
 | 文件（相对 `itsm-frontend/tests/e2e/`） | 数量 | 类别 | 现状 / 触发条件 | 建议处置 |
 |:--|--:|:--:|:--|:--|
@@ -40,7 +40,9 @@
 | `business-flows/change-review-management.spec.ts` | 1 | `G` | `test.skip(!ADMIN_PASSWORD, 'E2E_ADMIN_PASSWORD not set ...')` | 合规；凭据走环境变量 |
 | `business-flows/ticket-first-run.spec.ts` | 1 | `G` | 仅在一次性隔离栈写入首张工单 | 在隔离栈设置 `ITSM_E2E_ISOLATED_STACK=1` |
 
-小计：`P` = 11、`G` = 14、`D` = 27，合计 **52**。
+| `k12-approval-priority.spec.ts` | 2 | `G` | 隔离栈未发布可申请的服务目录项时带 reason 条件跳过 | 合规；随种子数据补齐后逐步去掉条件跳过 |
+
+小计：`P` = 11、`G` = 16、`D` = 27，合计 **54**。
 
 ## 4. 分批治理路线（本轮未执行）
 

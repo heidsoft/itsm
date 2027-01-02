@@ -2547,29 +2547,6 @@ func HasCcUsersWith(preds ...predicate.TicketCC) predicate.Ticket {
 	})
 }
 
-// HasSLAViolations applies the HasEdge predicate on the "sla_violations" edge.
-func HasSLAViolations() predicate.Ticket {
-	return predicate.Ticket(func(s *sql.Selector) {
-		step := sqlgraph.NewStep(
-			sqlgraph.From(Table, FieldID),
-			sqlgraph.Edge(sqlgraph.O2M, false, SLAViolationsTable, SLAViolationsColumn),
-		)
-		sqlgraph.HasNeighbors(s, step)
-	})
-}
-
-// HasSLAViolationsWith applies the HasEdge predicate on the "sla_violations" edge with a given conditions (other predicates).
-func HasSLAViolationsWith(preds ...predicate.SLAViolation) predicate.Ticket {
-	return predicate.Ticket(func(s *sql.Selector) {
-		step := newSLAViolationsStep()
-		sqlgraph.HasNeighborsWith(s, step, func(s *sql.Selector) {
-			for _, p := range preds {
-				p(s)
-			}
-		})
-	})
-}
-
 // HasSLAAlertHistory applies the HasEdge predicate on the "sla_alert_history" edge.
 func HasSLAAlertHistory() predicate.Ticket {
 	return predicate.Ticket(func(s *sql.Selector) {

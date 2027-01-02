@@ -130,6 +130,44 @@ func TestChange_SubmitChange_UsesResolvedChainApprovers(t *testing.T) {
 	require.NotContains(t, approvers, creator, "创建人不应出现在审批人中")
 }
 
+// TestChange_SubmitChange_SatisfiedLevelNotProjected 锁定跨领域复用的内核契约
+// （dto.ApprovalChainEvaluation.ActionableLevels）：L2 配置了不匹配当前上下文的
+// 条件（critical），引擎判定 skipped+satisfied，不得投影为待审批层级。
+// 变更域此前靠「ApproverIDs 是否为空」自行推断跳过，与 service_request 口径分叉；
+// 改用公共契约后行为保持等价（仍只投影 pending 层），且不再依赖空名单启发式。
+func TestChange_SubmitChange_SatisfiedLevelNotProjected(t *testing.T) {
+	svc, client, db, tenantID := setupChangeChainTest(t)
+	ctx := context.Background()
+
+	chainReq := &dto.ApprovalChainRequest{
+		Name:       "Change Conditional Chain",
+		EntityType: "change",
+		Status:     "active",
+		Chain: []dto.ApprovalChainStepDTO{
+			{Level: 1, Role: "manager", Name: "L1 待审批", IsRequired: true, ApprovalType: "serial"},
+			{
+				Level: 2, Role: "security_admin", Name: "L2 仅 critical", IsRequired: true,
+				ApprovalType: "serial", ConditionPriorities: []string{"critical"},
+			},
+		},
+	}
+	acs := service.NewApprovalChainService(client, zaptest.NewLogger(t).Sugar())
+	_, err := acs.CreateApprovalChain(ctx, chainReq, tenantID)
+	require.NoError(t, err)
+
+	mgr := mkChangeUser(t, client, tenantID, "manager")
+	sec := mkChangeUser(t, client, tenantID, "security_admin")
+	creator := mkChangeUser(t, client, tenantID, "end_user")
+	changeID := mkChangeDraft(t, client, tenantID, creator)
+
+	_, err = svc.SubmitChange(ctx, changeID, tenantID, creator, &dto.SubmitChangeRequest{Comment: "submit"})
+	require.NoError(t, err)
+
+	approvers := queryChangeChainApprovers(t, db, changeID, tenantID)
+	require.Equal(t, []int{mgr}, approvers, "条件跳过的 satisfied 层不得投影为审批人")
+	require.NotContains(t, approvers, sec, "被跳过层的 security_admin 不得进入审批链")
+}
+
 // TestChange_SubmitChange_ChainBlockedFailsClosed 验证：激活链存在但必需层无审批人且
 // 策略为阻断时，提交失败关闭（不创建审批记录、变更保持 draft）。
 func TestChange_SubmitChange_ChainBlockedFailsClosed(t *testing.T) {
@@ -432,11 +470,13 @@ func TestChange_SubmitChange_NoChainStillFallsBack(t *testing.T) {
 	require.NotContains(t, err.Error(), "审批链解析失败", "无链回退不得误报为解析异常")
 }
 
-// noChainResolverStub 模拟「租户无激活链」（合法配置状态）。
+// noChainResolverStub 模拟「租户无激活链」（合法配置状态），按 K1.1 P1-A
+// 公共哨兵契约返回 dto.ErrNoActiveApprovalChain；与 errChainResolverStub
+// 的 context.DeadlineExceeded（基础设施异常）严格区分。
 type noChainResolverStub struct{}
 
 func (s *noChainResolverStub) ResolveApprovalPlan(ctx context.Context, tenantID int, entityType string, evalCtx dto.ApprovalEvalContext, approvals map[int][]int) (*dto.ApprovalChainEvaluation, error) {
-	return nil, context.DeadlineExceeded
+	return nil, dto.ErrNoActiveApprovalChain
 }
 
 func (s *noChainResolverStub) ShadowCompare(ctx context.Context, tenantID int, entityType string, evalCtx dto.ApprovalEvalContext, approvals map[int][]int, directPlan *dto.ApprovalChainEvaluation, directErr error) *dto.ShadowResult {
