@@ -1,0 +1,10 @@
+kind: Fixed
+body: 异步命令处理结束时，若停止心跳恰好中断续租，仍按租约归属保存处理结果，避免已成功命令再次执行或失败命令提前重试。
+time: 2027-01-01T11:01:00+08:00
+custom:
+    Breaking: "false"
+    Domain: platform
+    ID: cl-20270101-c1e77002
+    PR: TBD
+    QA: N/A
+    Upgrade: ""
