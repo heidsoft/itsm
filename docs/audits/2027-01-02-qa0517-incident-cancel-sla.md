@@ -1,4 +1,4 @@
-# QA-0506 审计报告：事件取消终态与 SLA 生命周期同事务收口
+# QA-0517 审计报告：事件取消终态与 SLA 生命周期同事务收口
 
 - 日期：2027-01-02
 - 基线：`origin/main` `c7bc8777c`（V2.3 起点）→ 开发基线 `abc91a64a`（PR #542 head，QA-0504，依赖叠加）
@@ -8,7 +8,7 @@
 
 ## 1. 前置检查（V2.3）
 
-- `origin/main` 最新 `c7bc8777c`（QA-0505 编号已被 PR #541「BPMN 历史实例按绑定定义版本展示」占用并合入，本任务候选缺陷改用 **QA-0506**）。
+- `origin/main` 最新 `c7bc8777c`（QA-0505 编号已被 PR #541「BPMN 历史实例按绑定定义版本展示」占用并合入，本任务候选缺陷改用 **QA-0517**）。
 - 开放 PR：#544/#543/#542 CLEAN；#538/#535/#534/#533/#532/#529 DIRTY；#531/#493 BLOCKED。
 - **PR #542（QA-0504）**：全部 30 项 CI SUCCESS（含 Real PostgreSQL integration guards），MERGEABLE/CLEAN，唯一评审为 Codex 自动回执无实质发现。仍未合并，等待合并授权（按协作口径由用户自行合并）。
 - 认领冲突：近 2 天活跃会话（k12-*、c11-history-02、v17-automation-round7）无人认领 incident/SLA 后端路径。本会话认领 id `qa0506-incident-cancel-sla`。
@@ -26,7 +26,7 @@ D. **查询一致性**：#542 已把工单口径读取全部按 `ticket_type='ti
 
 E. **历史数据影响**：修复前事件/问题违约从未落库——**不存在可回填的真实历史违约数据**；未合并前已终态的事件/问题，其违约事实永久缺失（扫描端排除终态，不会再生成）。可行性结论：不可伪造、不可回填，只能接受该历史窗口缺失并记录于此。修复后新违约按真实 deadline 落库（`violation_time` 锚定 deadline 而非扫描时刻）。
 
-## 3. QA-0506 缺陷本体
+## 3. QA-0517 缺陷本体
 
 ### 3.1 根因与完整生产调用路径
 
@@ -74,7 +74,7 @@ E. **历史数据影响**：修复前事件/问题违约从未落库——**不�
 
 守卫：`itsm-backend/handlers/incident/incident_cancel_sla_postgres_test.go`（4 例，经真实 gin 路由 + `handlerctx.ResolveTenantID` 契约中间件键路，DSN=ITSM_INCIDENT_CANCEL_SLA_DSN）。
 
-- **RED**（修复暂存，基线 origin/main `c7bc8777c`）：4/4 FAIL —— `sla_states 仍无 resolved_at（QA-0506 本体）`、`取消事件不得与其他字段编辑混合提交（期望 error 得 nil）`、`并发取消终局 sla_states 必须收口（INV-06）`、`SLA 收口被阻塞时取消必须失败（期望 error 得 nil）`。
+- **RED**（修复暂存，基线 origin/main `c7bc8777c`）：4/4 FAIL —— `sla_states 仍无 resolved_at（QA-0517 本体）`、`取消事件不得与其他字段编辑混合提交（期望 error 得 nil）`、`并发取消终局 sla_states 必须收口（INV-06）`、`SLA 收口被阻塞时取消必须失败（期望 error 得 nil）`。
 - **反向验证（在最终基线 abc91a64a 上中和）**：两处委托分支 `if false &&`（可编译），4/4 FAIL，随后 `cp`+`cmp` 逐字恢复 BYTE_IDENTICAL、中和标记 0 处。
 - **GREEN**（abc91a64a + 修复，带 vet）：4/4 PASS、零 SKIP。覆盖：T01–T03（HTTP 入口取消 + met/breached 双分支收口）、T04/T05（扫描零新增违约）、T06（历史违约保留）、T07（跨域同 ID 工单 SLA 不受影响，夹具强制 ticket.id==incident.id）、T08（跨租户不受影响）、重复取消幂等（首次时间戳不改写）、专用 cancellation 审计事件、SQL 直查双确认（incidents.status / sla_states.resolved_at）、规则引擎第二入口（混合编辑拒绝 + 纯取消收口）、并发取消×3 与扫描确定性屏障（终局收口恰好一次、违约不重复）、SLA 回写行锁阻塞→3s 超时→整单回滚（状态/版本不变）→锁释放重试成功。
 - **回归**：`go build ./...` ✅；`handlers/incident` 全包 + `internal/layering` ✅；`internal/services`（Incident|SLA|Rule|Cancel|Problem|Ticket 过滤）✅；gofumpt v0.7.0 ✅；`git diff --check` ✅。

@@ -710,7 +710,7 @@ func (s *Service) updateIncident(ctx context.Context, tenantID int, id int, upda
 		if !common.IsValidIncidentStatusTransition(current.Status, updates.Status) {
 			return nil, fmt.Errorf("%w: from '%s' to '%s'", dto.ErrIncidentInvalidTransition, current.Status, updates.Status)
 		}
-		// QA-0506：cancelled 与 resolved/closed 同为生命周期动作，必须委托专用
+		// QA-0517：cancelled 与 resolved/closed 同为生命周期动作，必须委托专用
 		// 事务动作同收口 sla_states（resolved_at + met/breached）并写专用审计事件；
 		// 此前 cancelled 裸写业务状态，SLA 权威表永久停留 active/paused（半截事实）。
 		// 取消是纯状态动作，禁止与其他字段编辑混合提交（部分生效会撕裂审计事实）。
@@ -823,7 +823,7 @@ func rejectLifecycleStatusViaUpdate(from, to string) error {
 }
 
 // incidentUpdateHasFieldEdits 判断除 status 外是否还有其他会被应用的字段修改
-// （QA-0506：取消是纯状态生命周期动作，禁止混合编辑导致部分生效）。
+// （QA-0517：取消是纯状态生命周期动作，禁止混合编辑导致部分生效）。
 func incidentUpdateHasFieldEdits(u *Incident) bool {
 	return u.Title != "" || u.Description != "" || u.Priority != "" || u.Severity != "" ||
 		u.Category != "" || u.Subcategory != "" || u.ServiceType != "" || u.FailureType != "" ||

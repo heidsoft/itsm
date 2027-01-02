@@ -17,7 +17,7 @@ import (
 type IncidentProductionService interface {
 	AcknowledgeIncident(ctx context.Context, id, userID, tenantID int) error
 	AssignIncident(ctx context.Context, id, assigneeID, tenantID int) (*dto.IncidentResponse, error)
-	// CancelIncident 取消事件（QA-0506）：生命周期动作，事务内同收口 SLA
+	// CancelIncident 取消事件（QA-0517）：生命周期动作，事务内同收口 SLA
 	// （sla_states resolved_at + met/breached）并写专用审计事件。
 	CancelIncident(ctx context.Context, id, userID, tenantID int) error
 	CloseIncident(ctx context.Context, id, userID, tenantID int, closeNotes string) error
