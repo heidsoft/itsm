@@ -1,0 +1,10 @@
+kind: Fixed
+body: 事件取消终态与 SLA 生命周期同事务收口：新增专用取消动作（CAS + sla_states 收口 met/breached + 专用审计 + BPMN 推进），规则引擎/告警晋升入口同步修复并接通 SLA 装配，混合编辑整单拒绝
+time: 2027-01-02T08:29:13.349159+08:00
+custom:
+    Breaking: "false"
+    Domain: incident
+    ID: cl-20270102-dfec4210
+    PR: TBD
+    QA: QA-0506
+    Upgrade: ""

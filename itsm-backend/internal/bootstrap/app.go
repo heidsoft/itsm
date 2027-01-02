@@ -750,7 +750,9 @@ func NewApplication() *Application {
 	// 向量存储管理台：只读状态视图 + 连通性测试（配置本身仍由 VECTOR_STORE_CONFIG 部署级管理）
 
 	// 控制器依赖
-	incidentRuleEngine := service.NewIncidentRuleEngine(client, sugar)
+	// QA-0506：透传 ticketSLAService，规则引擎动作内构造的 IncidentService 才能同事务收口 SLA
+	//（此前传 nil，规则驱动的取消/状态变更不落 sla_states）。
+	incidentRuleEngine := service.NewIncidentRuleEngine(client, sugar, ticketSLAService)
 	incidentService.SetRuleEngine(incidentRuleEngine)
 	incidentRulesCommandHandler := service.NewIncidentRulesCommandHandler(client, incidentRuleEngine)
 	if err := commandRegistry.Register(commandbus.CommandExecuteIncidentRules, incidentRulesCommandHandler.Handle); err != nil {

@@ -1161,6 +1161,9 @@ const BPMNDesigner: React.FC<BPMNDesignerProps> = ({
         id: el.id,
         type: el.type,
         name: el.businessObject?.name,
+        // 连通性遍历从顺序流本身读取端点，节点的入线和出线仅用于完整性检查。
+        source: el.source ? { id: el.source.id } : null,
+        target: el.target ? { id: el.target.id } : null,
         incoming: (el.incoming || []).map((flow: any) => ({
           id: flow.id,
           source: flow.source ? { id: flow.source.id } : null,

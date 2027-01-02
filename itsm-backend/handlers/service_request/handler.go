@@ -75,8 +75,8 @@ func restorePlusInTimezoneOffset(s string) (string, bool) {
 //
 // 为什么用权限码而不是角色名：受理资格是**可授予、可撤销**的能力
 // （租户可把 service_request:provision 从某个角色收回），角色名是粗粒度的。
-// 写路径的资格判定（canOperateServiceRequest）同样以运维角色为基础，但读面
-// 要精确到「这个人此刻有没有受理权限」，必须查权限码。
+// 写路径的资格判定（canOperateServiceRequest）同样按全部生效角色中的运维角色
+// 判定，但读面要精确到「这个人此刻有没有受理权限」，必须查权限码。
 //
 // 为什么必须在 handler 层：中间件只把**主角色**写进 ctx，service 拿不到 m2m
 // 附加角色（AGENTS.md §8 明文要求：权限判定留在 handler 层）。按主角色反推会
@@ -85,6 +85,16 @@ func restorePlusInTimezoneOffset(s string) (string, bool) {
 //
 // fail-closed：拿不到 ent client、租户上下文缺失、探测出错时一律返回 false，
 // 即「判定不可读就不放宽可见性」。
+// anyDataScopeAllRole 判定全部生效角色中是否存在全租户数据视野角色。
+func anyDataScopeAllRole(roles []string) bool {
+	for _, r := range roles {
+		if datascope.IsDataScopeAllRole(r) {
+			return true
+		}
+	}
+	return false
+}
+
 func (h *Handler) canProvisionServiceRequest(c *gin.Context, tenantID int) bool {
 	raw, exists := c.Get("client")
 	if !exists {
@@ -416,7 +426,8 @@ func (h *Handler) Get(c *gin.Context) {
 		return
 	}
 
-	req, approvals, err := h.service.GetForActor(c.Request.Context(), id, tenantID, c.GetInt("user_id"), c.GetString("role"))
+	actorRoles := middleware.GetContextRoles(c)
+	req, approvals, err := h.service.GetForActorWithQueueAccess(c.Request.Context(), id, tenantID, c.GetInt("user_id"), actorRoles)
 	if err != nil {
 		if ent.IsNotFound(err) {
 			common.Fail(c, common.NotFoundErrorCode, "Not Found")
@@ -430,7 +441,7 @@ func (h *Handler) Get(c *gin.Context) {
 	resp := h.toDTOForActorWithCatalog(c.Request.Context(), tenantID, req, approvals, c.GetInt("user_id"))
 	h.attachRequester(c.Request.Context(), tenantID, resp)
 	if resp.Catalog != nil {
-		resp.ManualDeliveryTarget = manualDeliveryTarget(req.Status, resp.Catalog.ServiceType, c.GetString("role"))
+		resp.ManualDeliveryTarget = manualDeliveryTarget(req.Status, resp.Catalog.ServiceType, actorRoles...)
 	}
 	common.Success(c, resp)
 }
@@ -481,7 +492,7 @@ func (h *Handler) ListApprovals(c *gin.Context) {
 		return
 	}
 
-	_, approvals, err := h.service.GetForActor(c.Request.Context(), id, tenantID, c.GetInt("user_id"), c.GetString("role"))
+	_, approvals, err := h.service.GetForActorWithQueueAccess(c.Request.Context(), id, tenantID, c.GetInt("user_id"), middleware.GetContextRoles(c))
 	if err != nil {
 		if ent.IsNotFound(err) {
 			common.Fail(c, common.NotFoundErrorCode, "Not Found")
@@ -520,9 +531,10 @@ func (h *Handler) List(c *gin.Context) {
 	if !ok {
 		return
 	}
-	// 行级数据权限：从鉴权中间件注入的 user_id/role 取得。
+	// 行级数据权限：从鉴权中间件注入的 user_id 与**全部生效角色**取得
+	//（主角色 + m2m 附加角色，与 canProvisionServiceRequest 同口径）。
 	currentUserID := c.GetInt("user_id")
-	currentRole := c.GetString("role")
+	actorRoles := middleware.GetContextRoles(c)
 
 	// 「我的请求」由路径或显式 scope=me 触发；操作者身份只取认证上下文，
 	// 从不读取查询参数里的 userId（旧代码在此还读过 req.UserID，那个字段其实从未生效）。
@@ -553,7 +565,7 @@ func (h *Handler) List(c *gin.Context) {
 	// 写进 ctx，按主角色反推会静默漏掉 m2m 附加角色（那些坐席队列永远为空）。
 	// 探测不可读时退回 OwnedOrAssigned（fail-closed：判定不出来就不放宽）。
 	dataScope := datascope.DataScopeAll
-	if !datascope.IsDataScopeAllRole(currentRole) {
+	if !anyDataScopeAllRole(actorRoles) {
 		dataScope = datascope.DataScopeOwnedOrAssigned
 	}
 
@@ -562,7 +574,7 @@ func (h *Handler) List(c *gin.Context) {
 	onlyUnclaimed := req.Unclaimed || strings.EqualFold(strings.TrimSpace(req.Scope), "queue")
 
 	// 仅在显式请求队列、且确实持有受理权限时，放宽到含未受理单的档位。
-	if onlyUnclaimed && !datascope.IsDataScopeAllRole(currentRole) &&
+	if onlyUnclaimed && !anyDataScopeAllRole(actorRoles) &&
 		h.canProvisionServiceRequest(c, tenantID) {
 		dataScope = datascope.DataScopeOwnedOrAssignedOrUnclaimed
 	}
@@ -883,8 +895,7 @@ func (h *Handler) UpdateStatus(c *gin.Context) {
 	}
 
 	userID := c.GetInt("user_id")
-	role := c.GetString("role")
-	if err := h.service.UpdateStatus(c.Request.Context(), id, tenantID, userID, role, status, req.Comment); err != nil {
+	if err := h.service.UpdateStatusWithRoles(c.Request.Context(), id, tenantID, userID, middleware.GetContextRoles(c), status, req.Comment); err != nil {
 		failServiceRequest(c, err)
 		return
 	}
@@ -938,8 +949,7 @@ func (h *Handler) Assign(c *gin.Context) {
 		return
 	}
 	actorID := c.GetInt("user_id")
-	actorRole := c.GetString("role")
-	if _, err := h.service.Assign(c.Request.Context(), id, tenantID, actorID, actorRole, req.AssigneeID); err != nil {
+	if _, err := h.service.AssignWithRoles(c.Request.Context(), id, tenantID, actorID, middleware.GetContextRoles(c), req.AssigneeID); err != nil {
 		failServiceRequest(c, err)
 		return
 	}
@@ -1093,7 +1103,7 @@ func (h *Handler) GetServiceRequestSLA(c *gin.Context) {
 		return
 	}
 
-	info, err := h.service.GetServiceRequestSLA(c.Request.Context(), id, tenantID, c.GetInt("user_id"), c.GetString("role"))
+	info, err := h.service.GetServiceRequestSLAWithQueueAccess(c.Request.Context(), id, tenantID, c.GetInt("user_id"), middleware.GetContextRoles(c))
 	if err != nil {
 		if ent.IsNotFound(err) {
 			common.Fail(c, common.NotFoundErrorCode, "Not Found")
