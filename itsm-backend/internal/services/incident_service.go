@@ -712,6 +712,25 @@ func (s *IncidentService) UpdateIncident(ctx context.Context, id int, req *dto.U
 		if currentIncident.Status == common.IncidentStatusResolved || currentIncident.Status == common.IncidentStatusClosed {
 			return nil, fmt.Errorf("use the dedicated reopen action for this status transition")
 		}
+		// QA-0506：取消是生命周期动作，必须走专用事务动作同事务收口 SLA
+		// （CancelIncident），不得与字段编辑混合提交——裸写状态会把 sla_states
+		// 永久留在 active/paused，规则引擎 StatusChangeAction 的取消同样经过这里。
+		if *req.Status == common.IncidentStatusCancelled {
+			if updateIncidentRequestHasFieldEdits(req) {
+				return nil, common.NewBusinessError(common.ConflictCode,
+					"取消事件是生命周期动作，请单独提交，不能与其他字段编辑混合", "")
+			}
+			if err := s.CancelIncident(ctx, id, 0, tenantID); err != nil {
+				return nil, err
+			}
+			refreshed, err := s.client.Incident.Query().
+				Where(incident.IDEQ(id), incident.TenantIDEQ(tenantID), incident.DeletedAtIsNil()).
+				Only(ctx)
+			if err != nil {
+				return nil, err
+			}
+			return s.toIncidentResponse(refreshed), nil
+		}
 	}
 	if req.AssigneeID != nil {
 		if err := s.validateIncidentAssignee(ctx, *req.AssigneeID, tenantID); err != nil {
@@ -830,6 +849,15 @@ func (s *IncidentService) UpdateIncident(ctx context.Context, id int, req *dto.U
 
 	s.logger.Infow("Incident updated successfully", "id", id)
 	return s.toIncidentResponse(incidentEntity), nil
+}
+
+// updateIncidentRequestHasFieldEdits 判断请求在 status/version 之外是否还携带
+// 其他字段修改（QA-0506：取消是纯生命周期动作，禁止混合编辑导致部分生效）。
+func updateIncidentRequestHasFieldEdits(req *dto.UpdateIncidentRequest) bool {
+	return req.Title != nil || req.Description != nil || req.Priority != nil || req.Severity != nil ||
+		req.Impact != nil || req.Urgency != nil || req.Category != nil || req.Subcategory != nil ||
+		req.AssigneeID != nil || len(req.RelatedCIIDs) > 0 || req.ImpactAnalysis != nil ||
+		req.RootCause != nil || len(req.ResolutionSteps) > 0 || req.Metadata != nil
 }
 
 // AssignIncident 分配事件
@@ -1839,6 +1867,85 @@ func (s *IncidentService) ReopenIncident(ctx context.Context, id, userID, tenant
 		if err := s.slaSvc.SLAStore().ReopenInTx(ctx, tx, tenantID, "incident", id); err != nil {
 			return fmt.Errorf("reopen incident SLA state: %w", err)
 		}
+	}
+	return tx.Commit()
+}
+
+// CancelIncident 取消事件（QA-0506）。
+//
+// cancelled 与 resolved/closed 同为生命周期动作：状态机白名单允许八个状态
+// 进入 cancelled（common/constants.go），但此前没有任何专用事务动作——
+// 通用更新入口裸写业务状态后返回，sla_states（aggregate_type=incident）
+// 永久停留在 active/paused，事件已终态而 SLA 仍在计时的半截事实会误导
+// SLA 读模型、看板分母与到期判定。本动作与 ResolveIncident 同构：
+//
+//	状态机校验 → CAS 写 cancelled → 同事务收口 sla_states
+//	（RecordResolutionInTx：met/breached + resolved_at，幂等）→ 审计事件
+//	→ BPMN 桥接推进 → 提交。
+//
+// userID<=0 表示系统动作（规则引擎/自动化），审计事件记 system 来源；
+// BPMN 桥接对 actorID<=0 已有防御（claimBuiltinWork 直接跳过认领）。
+// 未绑定 SLA（无 sla_states 行）是合法状态，RecordResolutionInTx 按幂等跳过。
+// 重复取消（已 cancelled）按幂等成功处理，不改写首次收口时间戳。
+func (s *IncidentService) CancelIncident(ctx context.Context, id, userID, tenantID int) error {
+	tx, err := s.client.Tx(ctx)
+	if err != nil {
+		return fmt.Errorf("start cancel transaction: %w", err)
+	}
+	defer func() { _ = tx.Rollback() }()
+	incidentEntity, err := tx.Incident.Query().
+		Where(incident.IDEQ(id), incident.TenantIDEQ(tenantID), incident.DeletedAtIsNil()).
+		Only(ctx)
+	if err != nil {
+		if ent.IsNotFound(err) {
+			return ErrIncidentNotFound
+		}
+		return err
+	}
+	// 重复取消幂等：终态一致、首次 SLA 收口时间戳不得改写。
+	if incidentEntity.Status == common.IncidentStatusCancelled {
+		return nil
+	}
+	if !isValidIncidentStatusTransition(incidentEntity.Status, common.IncidentStatusCancelled) {
+		return fmt.Errorf("%w: from '%s' to '%s'", ErrIncidentInvalidTransition, incidentEntity.Status, common.IncidentStatusCancelled)
+	}
+
+	now := time.Now()
+	err = tx.Incident.UpdateOneID(id).
+		Where(incident.TenantIDEQ(tenantID), incident.DeletedAtIsNil(), incident.VersionEQ(incidentEntity.Version)).
+		SetStatus(common.IncidentStatusCancelled).
+		SetUpdatedAt(now).
+		AddVersion(1).
+		Exec(ctx)
+	if err != nil {
+		if ent.IsNotFound(err) {
+			return ErrIncidentVersionConflict
+		}
+		return err
+	}
+	// SLA 合规必须在同一事务里收口（QA-0506 本体）：事件已 cancelled 而
+	// sla_states 仍 active/paused 是半截事实。暂停中的 SLA 以暂停时刻为
+	// 有效判定点（resolutionStatus 内置），逾期事实保留为 breached。
+	if s.slaSvc != nil && s.slaSvc.SLAStore() != nil {
+		if err := s.slaSvc.SLAStore().RecordResolutionInTx(ctx, tx, tenantID, "incident", id, now); err != nil {
+			return fmt.Errorf("record incident SLA cancellation: %w", err)
+		}
+	}
+	event := &dto.CreateIncidentEventRequest{
+		IncidentID: id, EventType: "cancellation", EventName: "事件取消",
+		Description: "事件已取消", Status: "active", Severity: "info", Source: "system",
+	}
+	if userID > 0 {
+		event.UserID = &userID
+		event.Source = "user"
+	}
+	if err := createIncidentEventTx(ctx, tx, event, tenantID); err != nil {
+		return fmt.Errorf("create cancellation event: %w", err)
+	}
+	// BPMN 桥接：取消动作随业务事务原子推进流程待办（无绑定时为 no-op）。
+	if err := s.advanceIncidentWorkflow(ctx, tx.Client(), id, userID, tenantID, "cancel",
+		map[string]interface{}{"cancelledAt": now}); err != nil {
+		return err
 	}
 	return tx.Commit()
 }

@@ -710,6 +710,24 @@ func (s *Service) updateIncident(ctx context.Context, tenantID int, id int, upda
 		if !common.IsValidIncidentStatusTransition(current.Status, updates.Status) {
 			return nil, fmt.Errorf("%w: from '%s' to '%s'", dto.ErrIncidentInvalidTransition, current.Status, updates.Status)
 		}
+		// QA-0506：cancelled 与 resolved/closed 同为生命周期动作，必须委托专用
+		// 事务动作同收口 sla_states（resolved_at + met/breached）并写专用审计事件；
+		// 此前 cancelled 裸写业务状态，SLA 权威表永久停留 active/paused（半截事实）。
+		// 取消是纯状态动作，禁止与其他字段编辑混合提交（部分生效会撕裂审计事实）。
+		if updates.Status == common.IncidentStatusCancelled {
+			if incidentUpdateHasFieldEdits(updates) {
+				return nil, common.NewBusinessError(common.ConflictCode,
+					"取消事件是生命周期动作，请单独提交，不能与其他字段编辑混合", "")
+			}
+			if s.productionService == nil {
+				// fail closed：没有生产服务就无法同事务收口 SLA，宁可拒绝也不留下半截事实。
+				return nil, common.NewBusinessError(common.ConflictCode, "取消事件动作不可用", "")
+			}
+			if err := s.productionService.CancelIncident(ctx, id, actorID, tenantID); err != nil {
+				return nil, err
+			}
+			return s.repo.Get(ctx, id, tenantID)
+		}
 		current.Status = updates.Status
 	}
 	if updates.Priority != "" {
@@ -802,6 +820,15 @@ func rejectLifecycleStatusViaUpdate(from, to string) error {
 			"已解决或已关闭的事件请使用「重新打开」操作恢复处理，不能直接修改状态", "")
 	}
 	return nil
+}
+
+// incidentUpdateHasFieldEdits 判断除 status 外是否还有其他会被应用的字段修改
+// （QA-0506：取消是纯状态生命周期动作，禁止混合编辑导致部分生效）。
+func incidentUpdateHasFieldEdits(u *Incident) bool {
+	return u.Title != "" || u.Description != "" || u.Priority != "" || u.Severity != "" ||
+		u.Category != "" || u.Subcategory != "" || u.ServiceType != "" || u.FailureType != "" ||
+		u.Urgency != "" || u.Impact != "" || u.AssigneeID != nil || u.Metadata != nil ||
+		u.ImpactAnalysis != nil || u.RootCause != nil || u.ResolutionSteps != nil
 }
 
 // Escalate 升级事件。与 Update 同理，错误在边界统一经 lifecycleError 归一化，
