@@ -1,5 +1,5 @@
 import React from 'react';
-import { render, screen, waitFor } from '@testing-library/react';
+import { within, render, screen, waitFor } from '@testing-library/react';
 import { App } from 'antd';
 import '@testing-library/jest-dom';
 
@@ -128,5 +128,29 @@ describe('审批中心业务待办状态列', () => {
     });
     // 工单词表里没有 submitted → 回退显示原值，这是可接受的（不误译优先于硬译）
     expect(screen.queryByText('待审批')).not.toBeInTheDocument();
+  });
+});
+
+describe('审批中心流程待办指派状态', () => {
+  it('created 以责任人标识区分已指派与待指派，保留处理中状态', async () => {
+    mockListTasks.mockResolvedValue({
+      items: [
+        { id: 1, taskName: '经理核验', status: 'created', assignee: '42' },
+        { id: 2, taskName: '候选组核验', status: 'created' },
+        { id: 4, taskName: '历史候选任务', status: 'created', assignee: '0' },
+        { id: 3, taskName: '已经开始核验', status: 'started', assignee: '42' },
+      ],
+    });
+    renderPage();
+
+    const row = async (name: string) => within((await screen.findByText(name)).closest('tr')!);
+    const assigned = await row('经理核验');
+    expect(assigned.getByText('已指派')).toBeInTheDocument();
+    expect(assigned.queryByRole('button', { name: /领\s*取/ })).not.toBeInTheDocument();
+    const legacy = await row('历史候选任务');
+    expect(legacy.getByText('待指派')).toBeInTheDocument();
+    expect(legacy.getByRole('button', { name: /领\s*取/ })).toBeInTheDocument();
+    expect((await row('候选组核验')).getByText('待指派')).toBeInTheDocument();
+    expect((await row('已经开始核验')).getByText('处理中')).toBeInTheDocument();
   });
 });
