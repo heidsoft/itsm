@@ -6,10 +6,12 @@ import (
 	"fmt"
 
 	"itsm-backend/common"
+	domainServiceRequest "itsm-backend/domain/servicerequest"
 	"itsm-backend/ent"
 	"itsm-backend/ent/approvalchain"
 	"itsm-backend/ent/citype"
 	"itsm-backend/ent/cloudservice"
+	"itsm-backend/ent/schema"
 	"itsm-backend/ent/servicecatalog"
 )
 
@@ -283,7 +285,29 @@ func (r *EntRepository) GetApprovalChainBinding(ctx context.Context, tenantID, c
 	if chain.Status != ApprovalChainStatusActive {
 		return &ApprovalChainBinding{ChainID: chainID, Status: ApprovalChainBindingInactive, Name: chain.Name}, nil
 	}
+	// 执行能力判定：服务请求的状态机只支持到三级，超限的链即使配置合法、
+	// 状态可用，员工提交时也会被拒（handlers/service_request 的层级上限校验）。
+	// 绑定是服务请求审批策略的第一优先级，绑定即承诺「这条链能被执行」，
+	// 因此在绑定阶段就判为不可用，把「管理员配置成功、员工申请失败」的
+	// 断点提前到配置时（K1.3 INV-09）。
+	if maxLevel := approvalChainMaxLevel(chain.Chain); maxLevel > domainServiceRequest.MaxApprovalChainLevels {
+		return &ApprovalChainBinding{ChainID: chainID, Status: ApprovalChainBindingTooManyLevels, Name: chain.Name}, nil
+	}
 	return &ApprovalChainBinding{ChainID: chainID, Status: ApprovalChainBindingOK, Name: chain.Name}, nil
+}
+
+// approvalChainMaxLevel 返回审批链的最大原始层级号；无步骤时返回 0。
+//
+// 用**原始层级**（step.Level）而非步骤个数：审批链允许层级不连续
+// （例如只配置 L1 与 L4），此时步骤数是 2 但执行跨度是 4 级。
+func approvalChainMaxLevel(steps []schema.ApprovalChainStep) int {
+	maxLevel := 0
+	for _, st := range steps {
+		if st.Level > maxLevel {
+			maxLevel = st.Level
+		}
+	}
+	return maxLevel
 }
 
 // GetApprovalChainBindings 批量判定多个审批链绑定，供列表读面一次查库回显状态。

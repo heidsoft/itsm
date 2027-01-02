@@ -19,6 +19,7 @@ import (
 	"itsm-backend/ent/ticket"
 	"itsm-backend/service/sla"
 
+	"entgo.io/ent/dialect/sql/sqlgraph"
 	"go.uber.org/zap"
 )
 
@@ -357,11 +358,14 @@ func (s *SLAMonitorService) CheckSLAViolations(ctx context.Context, tenantID int
 	pageSize := 100
 	offset := 0
 
-	// 预加载该租户所有未解决的SLA违规，避免N+1查询
+	// 预加载该租户所有未解决的工单类 SLA 违规，避免N+1查询。
+	// 必须限定 ticket_type='ticket'：ticket_id 是多态列，事件/问题违约可能
+	// 与工单同 ID，混入工单 map 会让工单违约被误判为「已存在」而漏记。
 	existingViolations, err := s.client.SLAViolation.Query().
 		Where(
 			slaviolation.TenantIDEQ(tenantID),
 			slaviolation.IsResolvedEQ(false),
+			slaviolation.TicketTypeEQ("ticket"),
 		).
 		All(ctx)
 	if err != nil {
@@ -736,7 +740,9 @@ func (s *SLAMonitorService) createIncidentViolation(ctx context.Context, inc *en
 		if rbErr := tx.Rollback(); rbErr != nil {
 			s.logger.Errorw("failed to rollback tx", "error", rbErr)
 		}
-		if ent.IsConstraintError(err) {
+		// 只有「未解决唯一索引」的并发重复才可当作幂等跳过；外键/非空等
+		// 其它约束错误必须向上返回，不能被吞成 (false, nil) 伪报成「已存在违约」。
+		if sqlgraph.IsUniqueConstraintError(err) {
 			return false, nil
 		}
 		return false, fmt.Errorf("create incident SLA violation: %w", err)
@@ -866,7 +872,7 @@ func (s *SLAMonitorService) checkProblemSLAViolations(ctx context.Context, tenan
 
 // createProblemViolation 为 Problem 创建 SLA 违规记录。
 // 幂等与竞态口径同 createIncidentViolation：事务内再查一次 +
-// 部分唯一索引 (ticket_id, violation_type) WHERE is_resolved = false。
+// 部分唯一索引 (tenant_id, ticket_type, ticket_id, violation_type) WHERE is_resolved = false。
 func (s *SLAMonitorService) createProblemViolation(ctx context.Context, pr *ent.Problem, violationType string, deadline time.Time, slaDefinitionID int, slaDefMap map[int]string) (bool, error) {
 	exceededMinutes := time.Since(deadline).Minutes()
 	if exceededMinutes < 0 {
@@ -950,7 +956,9 @@ func (s *SLAMonitorService) createProblemViolation(ctx context.Context, pr *ent.
 		if rbErr := tx.Rollback(); rbErr != nil {
 			s.logger.Errorw("failed to rollback tx", "error", rbErr)
 		}
-		if ent.IsConstraintError(err) {
+		// 同 createIncidentViolation：只把未解决唯一索引冲突当幂等跳过，
+		// 其它约束错误必须显式返回，不得静默吞掉违约写入失败。
+		if sqlgraph.IsUniqueConstraintError(err) {
 			return false, nil
 		}
 		return false, fmt.Errorf("create problem SLA violation: %w", err)
@@ -971,7 +979,8 @@ func (s *SLAMonitorService) createProblemViolation(ctx context.Context, pr *ent.
 // 的互斥由以下两层保证：
 //  1. 事务内"再查一次"，保证普通重试幂等
 //  2. 数据库上的部分唯一索引
-//     (ticket_id, violation_type) WHERE is_resolved = false，收口跨实例竞态
+//     (tenant_id, ticket_type, ticket_id, violation_type) WHERE is_resolved = false，
+//     收口跨实例竞态（必须按 ticket_type 区分：ticket/incident/problem 共用 ticket_id 列）
 //
 // 同时，本函数会明确区分「插入成功」与「重复跳过」两种结果，仅在插入成功时才
 // 提交事务 + 发送通知，重复路径下会主动中止事务以避免重复入箱。
@@ -1042,6 +1051,7 @@ func (s *SLAMonitorService) createViolation(ctx context.Context, t *ent.Ticket, 
 			slaviolation.TenantIDEQ(t.TenantID),
 			slaviolation.ViolationTypeEQ(violationType),
 			slaviolation.IsResolvedEQ(false),
+			slaviolation.TicketTypeEQ("ticket"),
 		).
 		Exist(ctx)
 	if err != nil {
@@ -1080,7 +1090,8 @@ func (s *SLAMonitorService) createViolation(ctx context.Context, t *ent.Ticket, 
 		if rollbackErr := tx.Rollback(); rollbackErr != nil {
 			s.logger.Errorw("failed to rollback SLA violation transaction", "error", rollbackErr)
 		}
-		if ent.IsConstraintError(err) {
+		// 同 createIncidentViolation：只把未解决唯一索引冲突当幂等跳过。
+		if sqlgraph.IsUniqueConstraintError(err) {
 			return false, nil
 		}
 		return false, fmt.Errorf("create SLA violation: %w", err)

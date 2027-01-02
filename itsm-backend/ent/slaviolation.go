@@ -6,7 +6,6 @@ import (
 	"fmt"
 	"itsm-backend/ent/sladefinition"
 	"itsm-backend/ent/slaviolation"
-	"itsm-backend/ent/ticket"
 	"strings"
 	"time"
 
@@ -70,11 +69,9 @@ type SLAViolation struct {
 type SLAViolationEdges struct {
 	// SLA定义
 	SLADefinition *SLADefinition `json:"sla_definition,omitempty"`
-	// 工单
-	Ticket *Ticket `json:"ticket,omitempty"`
 	// loadedTypes holds the information for reporting if a
 	// type was loaded (or requested) in eager-loading or not.
-	loadedTypes [2]bool
+	loadedTypes [1]bool
 }
 
 // SLADefinitionOrErr returns the SLADefinition value or an error if the edge
@@ -86,17 +83,6 @@ func (e SLAViolationEdges) SLADefinitionOrErr() (*SLADefinition, error) {
 		return nil, &NotFoundError{label: sladefinition.Label}
 	}
 	return nil, &NotLoadedError{edge: "sla_definition"}
-}
-
-// TicketOrErr returns the Ticket value or an error if the edge
-// was not loaded in eager-loading, or loaded but was not found.
-func (e SLAViolationEdges) TicketOrErr() (*Ticket, error) {
-	if e.Ticket != nil {
-		return e.Ticket, nil
-	} else if e.loadedTypes[1] {
-		return nil, &NotFoundError{label: ticket.Label}
-	}
-	return nil, &NotLoadedError{edge: "ticket"}
 }
 
 // scanValues returns the types for scanning values from sql.Rows.
@@ -278,11 +264,6 @@ func (_m *SLAViolation) Value(name string) (ent.Value, error) {
 // QuerySLADefinition queries the "sla_definition" edge of the SLAViolation entity.
 func (_m *SLAViolation) QuerySLADefinition() *SLADefinitionQuery {
 	return NewSLAViolationClient(_m.config).QuerySLADefinition(_m)
-}
-
-// QueryTicket queries the "ticket" edge of the SLAViolation entity.
-func (_m *SLAViolation) QueryTicket() *TicketQuery {
-	return NewSLAViolationClient(_m.config).QueryTicket(_m)
 }
 
 // Update returns a builder for updating this SLAViolation.

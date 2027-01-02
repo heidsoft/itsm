@@ -99,7 +99,7 @@ export default function CatalogApprovalChainSelect({
   const invalidStatus = bindingStatus && bindingStatus !== 'ok' ? BINDING_STATUS_TEXT[bindingStatus] : undefined;
 
   return (
-    <Space direction="vertical" size={4} style={{ width: '100%' }}>
+    <Space orientation="vertical" size={4} style={{ width: '100%' }}>
       <Select
         value={value ?? 0}
         onChange={(v) => onChange?.(Number(v))}
@@ -110,13 +110,13 @@ export default function CatalogApprovalChainSelect({
         placeholder="选择目录专属审批链"
       />
       {loadError && (
-        <Alert type="error" showIcon message="审批链列表加载失败" description={loadError} />
+        <Alert type="error" showIcon title="审批链列表加载失败" description={loadError} />
       )}
       {invalidStatus && (
         <Alert
           type="warning"
           showIcon
-          message={invalidStatus.text}
+          title={invalidStatus.text}
           description={
             bindingName
               ? `原绑定「${bindingName}」已失效，新提交的申请会按审批策略失败关闭，不会静默回退到其它审批链。请重新选择或清除绑定。`

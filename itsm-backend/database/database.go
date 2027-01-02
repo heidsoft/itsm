@@ -26,9 +26,14 @@ var rawDB *sql.DB
 // EnsureOperationalIndexes 创建运营性索引与序列（幂等）。
 //
 // 这些对象不属于 ent schema，但承担数据正确性约束：
-//   - sla_violation_unique_open_idx：同一 (ticket_id, violation_type) 在未解决状态下
-//     只能有一条违规，是 SLA Monitor 跨实例竞态的最后一道防线（服务层把唯一冲突
-//     识别为幂等跳过）；部分索引条件允许已解决后再次触发新违规。
+//   - sla_violation_unique_open_idx：同一 (tenant_id, ticket_type, ticket_id,
+//     violation_type) 在未解决状态下只能有一条违规，是 SLA Monitor 跨实例竞态的
+//     最后一道防线（服务层把唯一冲突识别为幂等跳过）；部分索引条件允许已解决后
+//     再次触发新违规。必须含 ticket_type 与 tenant_id：ticket_id 是多态聚合根 ID
+//     （ticket/incident/problem 三张表各自从 1 起编，跨表同 ID 是常态），
+//     只按 (ticket_id, violation_type) 建唯一索引会让事件/问题违约被工单同号记录
+//     挤掉。存量库由 migrations/20270101_sla_violations_polymorphic_identity.sql
+//     原地重建该索引（IF NOT EXISTS 不会改变已有索引定义）。
 //   - sla_violation_ticket_type_idx：按工单查违规的常规索引。
 //   - incident_number_seq + incidents_tenant_number_idx：保证 INC-YYYYMM-NNNNNN
 //     后缀唯一且单调递增，消除「COUNT+1 并发复用 / 删除回退 / UTC 窗口错乱」。
@@ -50,7 +55,7 @@ func EnsureOperationalIndexes(ctx context.Context, db *sql.DB) error {
 			name: "sla_violation_unique_open_idx",
 			sql: `
 				CREATE UNIQUE INDEX IF NOT EXISTS sla_violation_unique_open_idx
-				ON sla_violations (ticket_id, violation_type)
+				ON sla_violations (tenant_id, ticket_type, ticket_id, violation_type)
 				WHERE is_resolved = false;`,
 		},
 		{

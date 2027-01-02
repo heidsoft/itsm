@@ -615,10 +615,15 @@ func (r *EntRepository) CreateIncidentCommentEvent(ctx context.Context, event *e
 		Save(ctx)
 }
 
-// CountTenantSLAViolations 统计租户级 SLA 违规数（供指标接口）。
+// CountTenantSLAViolations 统计租户级事件域 SLA 违规数（供指标接口）。
+// sla_violations 是 ticket/incident/problem 多态表，必须限定 ticket_type='incident'，
+// 否则工单违约会被算进事件指标。
 func (r *EntRepository) CountTenantSLAViolations(ctx context.Context, tenantID int) (int, error) {
 	return r.client.SLAViolation.Query().
-		Where(slaviolation.TenantIDEQ(tenantID)).
+		Where(
+			slaviolation.TenantIDEQ(tenantID),
+			slaviolation.TicketTypeEQ("incident"),
+		).
 		Count(ctx)
 }
 

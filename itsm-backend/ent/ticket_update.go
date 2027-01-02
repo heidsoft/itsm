@@ -11,7 +11,6 @@ import (
 	"itsm-backend/ent/predicate"
 	"itsm-backend/ent/rootcauseanalysis"
 	"itsm-backend/ent/slaalerthistory"
-	"itsm-backend/ent/slaviolation"
 	"itsm-backend/ent/ticket"
 	"itsm-backend/ent/ticketapproval"
 	"itsm-backend/ent/ticketattachment"
@@ -961,21 +960,6 @@ func (_u *TicketUpdate) AddCcUsers(v ...*TicketCC) *TicketUpdate {
 	return _u.AddCcUserIDs(ids...)
 }
 
-// AddSLAViolationIDs adds the "sla_violations" edge to the SLAViolation entity by IDs.
-func (_u *TicketUpdate) AddSLAViolationIDs(ids ...int) *TicketUpdate {
-	_u.mutation.AddSLAViolationIDs(ids...)
-	return _u
-}
-
-// AddSLAViolations adds the "sla_violations" edges to the SLAViolation entity.
-func (_u *TicketUpdate) AddSLAViolations(v ...*SLAViolation) *TicketUpdate {
-	ids := make([]int, len(v))
-	for i := range v {
-		ids[i] = v[i].ID
-	}
-	return _u.AddSLAViolationIDs(ids...)
-}
-
 // AddSLAAlertHistoryIDs adds the "sla_alert_history" edge to the SLAAlertHistory entity by IDs.
 func (_u *TicketUpdate) AddSLAAlertHistoryIDs(ids ...int) *TicketUpdate {
 	_u.mutation.AddSLAAlertHistoryIDs(ids...)
@@ -1257,27 +1241,6 @@ func (_u *TicketUpdate) RemoveCcUsers(v ...*TicketCC) *TicketUpdate {
 		ids[i] = v[i].ID
 	}
 	return _u.RemoveCcUserIDs(ids...)
-}
-
-// ClearSLAViolations clears all "sla_violations" edges to the SLAViolation entity.
-func (_u *TicketUpdate) ClearSLAViolations() *TicketUpdate {
-	_u.mutation.ClearSLAViolations()
-	return _u
-}
-
-// RemoveSLAViolationIDs removes the "sla_violations" edge to SLAViolation entities by IDs.
-func (_u *TicketUpdate) RemoveSLAViolationIDs(ids ...int) *TicketUpdate {
-	_u.mutation.RemoveSLAViolationIDs(ids...)
-	return _u
-}
-
-// RemoveSLAViolations removes "sla_violations" edges to SLAViolation entities.
-func (_u *TicketUpdate) RemoveSLAViolations(v ...*SLAViolation) *TicketUpdate {
-	ids := make([]int, len(v))
-	for i := range v {
-		ids[i] = v[i].ID
-	}
-	return _u.RemoveSLAViolationIDs(ids...)
 }
 
 // ClearSLAAlertHistory clears all "sla_alert_history" edges to the SLAAlertHistory entity.
@@ -2095,51 +2058,6 @@ func (_u *TicketUpdate) sqlSave(ctx context.Context) (_node int, err error) {
 			Bidi:    false,
 			Target: &sqlgraph.EdgeTarget{
 				IDSpec: sqlgraph.NewFieldSpec(ticketcc.FieldID, field.TypeInt),
-			},
-		}
-		for _, k := range nodes {
-			edge.Target.Nodes = append(edge.Target.Nodes, k)
-		}
-		_spec.Edges.Add = append(_spec.Edges.Add, edge)
-	}
-	if _u.mutation.SLAViolationsCleared() {
-		edge := &sqlgraph.EdgeSpec{
-			Rel:     sqlgraph.O2M,
-			Inverse: false,
-			Table:   ticket.SLAViolationsTable,
-			Columns: []string{ticket.SLAViolationsColumn},
-			Bidi:    false,
-			Target: &sqlgraph.EdgeTarget{
-				IDSpec: sqlgraph.NewFieldSpec(slaviolation.FieldID, field.TypeInt),
-			},
-		}
-		_spec.Edges.Clear = append(_spec.Edges.Clear, edge)
-	}
-	if nodes := _u.mutation.RemovedSLAViolationsIDs(); len(nodes) > 0 && !_u.mutation.SLAViolationsCleared() {
-		edge := &sqlgraph.EdgeSpec{
-			Rel:     sqlgraph.O2M,
-			Inverse: false,
-			Table:   ticket.SLAViolationsTable,
-			Columns: []string{ticket.SLAViolationsColumn},
-			Bidi:    false,
-			Target: &sqlgraph.EdgeTarget{
-				IDSpec: sqlgraph.NewFieldSpec(slaviolation.FieldID, field.TypeInt),
-			},
-		}
-		for _, k := range nodes {
-			edge.Target.Nodes = append(edge.Target.Nodes, k)
-		}
-		_spec.Edges.Clear = append(_spec.Edges.Clear, edge)
-	}
-	if nodes := _u.mutation.SLAViolationsIDs(); len(nodes) > 0 {
-		edge := &sqlgraph.EdgeSpec{
-			Rel:     sqlgraph.O2M,
-			Inverse: false,
-			Table:   ticket.SLAViolationsTable,
-			Columns: []string{ticket.SLAViolationsColumn},
-			Bidi:    false,
-			Target: &sqlgraph.EdgeTarget{
-				IDSpec: sqlgraph.NewFieldSpec(slaviolation.FieldID, field.TypeInt),
 			},
 		}
 		for _, k := range nodes {
@@ -3352,21 +3270,6 @@ func (_u *TicketUpdateOne) AddCcUsers(v ...*TicketCC) *TicketUpdateOne {
 	return _u.AddCcUserIDs(ids...)
 }
 
-// AddSLAViolationIDs adds the "sla_violations" edge to the SLAViolation entity by IDs.
-func (_u *TicketUpdateOne) AddSLAViolationIDs(ids ...int) *TicketUpdateOne {
-	_u.mutation.AddSLAViolationIDs(ids...)
-	return _u
-}
-
-// AddSLAViolations adds the "sla_violations" edges to the SLAViolation entity.
-func (_u *TicketUpdateOne) AddSLAViolations(v ...*SLAViolation) *TicketUpdateOne {
-	ids := make([]int, len(v))
-	for i := range v {
-		ids[i] = v[i].ID
-	}
-	return _u.AddSLAViolationIDs(ids...)
-}
-
 // AddSLAAlertHistoryIDs adds the "sla_alert_history" edge to the SLAAlertHistory entity by IDs.
 func (_u *TicketUpdateOne) AddSLAAlertHistoryIDs(ids ...int) *TicketUpdateOne {
 	_u.mutation.AddSLAAlertHistoryIDs(ids...)
@@ -3648,27 +3551,6 @@ func (_u *TicketUpdateOne) RemoveCcUsers(v ...*TicketCC) *TicketUpdateOne {
 		ids[i] = v[i].ID
 	}
 	return _u.RemoveCcUserIDs(ids...)
-}
-
-// ClearSLAViolations clears all "sla_violations" edges to the SLAViolation entity.
-func (_u *TicketUpdateOne) ClearSLAViolations() *TicketUpdateOne {
-	_u.mutation.ClearSLAViolations()
-	return _u
-}
-
-// RemoveSLAViolationIDs removes the "sla_violations" edge to SLAViolation entities by IDs.
-func (_u *TicketUpdateOne) RemoveSLAViolationIDs(ids ...int) *TicketUpdateOne {
-	_u.mutation.RemoveSLAViolationIDs(ids...)
-	return _u
-}
-
-// RemoveSLAViolations removes "sla_violations" edges to SLAViolation entities.
-func (_u *TicketUpdateOne) RemoveSLAViolations(v ...*SLAViolation) *TicketUpdateOne {
-	ids := make([]int, len(v))
-	for i := range v {
-		ids[i] = v[i].ID
-	}
-	return _u.RemoveSLAViolationIDs(ids...)
 }
 
 // ClearSLAAlertHistory clears all "sla_alert_history" edges to the SLAAlertHistory entity.
@@ -4516,51 +4398,6 @@ func (_u *TicketUpdateOne) sqlSave(ctx context.Context) (_node *Ticket, err erro
 			Bidi:    false,
 			Target: &sqlgraph.EdgeTarget{
 				IDSpec: sqlgraph.NewFieldSpec(ticketcc.FieldID, field.TypeInt),
-			},
-		}
-		for _, k := range nodes {
-			edge.Target.Nodes = append(edge.Target.Nodes, k)
-		}
-		_spec.Edges.Add = append(_spec.Edges.Add, edge)
-	}
-	if _u.mutation.SLAViolationsCleared() {
-		edge := &sqlgraph.EdgeSpec{
-			Rel:     sqlgraph.O2M,
-			Inverse: false,
-			Table:   ticket.SLAViolationsTable,
-			Columns: []string{ticket.SLAViolationsColumn},
-			Bidi:    false,
-			Target: &sqlgraph.EdgeTarget{
-				IDSpec: sqlgraph.NewFieldSpec(slaviolation.FieldID, field.TypeInt),
-			},
-		}
-		_spec.Edges.Clear = append(_spec.Edges.Clear, edge)
-	}
-	if nodes := _u.mutation.RemovedSLAViolationsIDs(); len(nodes) > 0 && !_u.mutation.SLAViolationsCleared() {
-		edge := &sqlgraph.EdgeSpec{
-			Rel:     sqlgraph.O2M,
-			Inverse: false,
-			Table:   ticket.SLAViolationsTable,
-			Columns: []string{ticket.SLAViolationsColumn},
-			Bidi:    false,
-			Target: &sqlgraph.EdgeTarget{
-				IDSpec: sqlgraph.NewFieldSpec(slaviolation.FieldID, field.TypeInt),
-			},
-		}
-		for _, k := range nodes {
-			edge.Target.Nodes = append(edge.Target.Nodes, k)
-		}
-		_spec.Edges.Clear = append(_spec.Edges.Clear, edge)
-	}
-	if nodes := _u.mutation.SLAViolationsIDs(); len(nodes) > 0 {
-		edge := &sqlgraph.EdgeSpec{
-			Rel:     sqlgraph.O2M,
-			Inverse: false,
-			Table:   ticket.SLAViolationsTable,
-			Columns: []string{ticket.SLAViolationsColumn},
-			Bidi:    false,
-			Target: &sqlgraph.EdgeTarget{
-				IDSpec: sqlgraph.NewFieldSpec(slaviolation.FieldID, field.TypeInt),
 			},
 		}
 		for _, k := range nodes {

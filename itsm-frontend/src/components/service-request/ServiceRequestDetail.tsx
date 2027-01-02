@@ -26,6 +26,7 @@ import dayjs from 'dayjs';
 
 import { ServiceRequestApi } from '@/lib/api/';
 import { ServiceRequestStatus, ApprovalStatus, ApprovalAction, serviceRequestStatusLabel } from '@/constants/service-request';
+import { priorityLabel } from '@/constants/priority';
 import type { ServiceRequest, ServiceRequestApproval } from '@/lib/api/service-request-api';
 import { useI18n } from '@/lib/i18n/useI18n';
 import { usePermissions } from '@/lib/hooks/use-permissions';
@@ -302,6 +303,11 @@ const ServiceRequestDetail: React.FC = () => {
                 <Descriptions.Item label="成本中心">{request.costCenter || '-'}</Descriptions.Item>
                 <Descriptions.Item label="数据分类">
                   {request.dataClassification || 'Public'}
+                </Descriptions.Item>
+                <Descriptions.Item label="优先级">
+                  {/* priority 决定审批链条件层是否适用（QA-0499）：回显出来，
+                      申请人与审批人都能确认该单命中的条件层依据。 */}
+                  {priorityLabel(request.priority, '中 (medium)')}
                 </Descriptions.Item>
                 <Descriptions.Item label="需要公网IP">
                   {request.needsPublicIp ? '是' : '否'}

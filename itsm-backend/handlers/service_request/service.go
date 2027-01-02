@@ -65,6 +65,28 @@ const (
 	RoleSecAdmin   = domainrole.SecurityAdmin
 )
 
+// 服务请求优先级。取值口径与工单 domain（handlers/ticket 的
+// ticketPriorityOrder、dto/ticket_dto.go 的 oneof 约束）保持一致，
+// 不另立一套词表：审批链 ConditionPriorities 的白名单是跨聚合通用语义，
+// 服务请求与变更/工单必须用同一套优先级取值，否则同一份审批链在不同聚合上
+// 命中结果会不一致。
+const (
+	ServiceRequestPriorityLow      = "low"
+	ServiceRequestPriorityMedium   = "medium"
+	ServiceRequestPriorityHigh     = "high"
+	ServiceRequestPriorityCritical = "critical"
+	ServiceRequestPriorityUrgent   = "urgent"
+)
+
+// serviceRequestPriorities 是服务请求优先级的合法取值闭集。
+var serviceRequestPriorities = map[string]bool{
+	ServiceRequestPriorityLow:      true,
+	ServiceRequestPriorityMedium:   true,
+	ServiceRequestPriorityHigh:     true,
+	ServiceRequestPriorityCritical: true,
+	ServiceRequestPriorityUrgent:   true,
+}
+
 // errApprovalChainBlocked 是「激活链存在但必需层无合格审批人且策略为阻断」的域内哨兵。
 // 调用方据此把它与「无激活链 / 解析异常」区分开：前者必须失败关闭（审批绕过防线）。
 // 用哨兵而非裸 error 文案比较，避免文案漂移导致防线失效。
@@ -78,7 +100,12 @@ var errApprovalChainUnavailable = errors.New("approval chain unavailable: resolv
 // srMaxApprovalChainLevels 是服务请求审批链支持的层级上限。
 // 状态机（SRStatusManagerApproved→ITApproved→SecurityApproved）、履约门禁与
 // 前端均按三级建模；超过必须拒绝提交而非截断，动态多级审批为独立重构项。
-const srMaxApprovalChainLevels = 3
+//
+// 值取自 domain/servicerequest.MaxApprovalChainLevels（单一事实源）：
+// service_catalog 域在**绑定**目录专属审批链时也要用同一上限判定可用性，
+// 绑定方向是 service_request → service_catalog 单向，共享常量必须落在
+// domain/ 这一中立层（K1.3 INV-09）。
+const srMaxApprovalChainLevels = domainServiceRequest.MaxApprovalChainLevels
 
 type workflowCommandCreator interface {
 	CreateWithWorkflowCommand(context.Context, *ServiceRequest, []*ServiceRequestApproval) (*ServiceRequest, error)
@@ -369,6 +396,17 @@ func (s *Service) Create(ctx context.Context, tenantID, requesterID int, catalog
 	default:
 		return nil, common.NewBadRequestError("Invalid data classification", nil)
 	}
+	// 优先级是审批求值上下文的可信输入，非法值必须失败关闭：静默修正会把
+	// 「紧急件」当成「普通件」求值，带 conditionPriorities 的必需层被跳过
+	// 等于绕过该层审批。缺省在此归一到 medium（HTTP 入口已做同样归一，
+	// service 层独立兜底，保证任何调用方都拿不到空优先级）。
+	if strings.TrimSpace(reqData.Priority) == "" {
+		reqData.Priority = ServiceRequestPriorityMedium
+	}
+	if !serviceRequestPriorities[strings.TrimSpace(reqData.Priority)] {
+		return nil, common.NewBadRequestError("Invalid priority", nil)
+	}
+	reqData.Priority = strings.TrimSpace(reqData.Priority)
 
 	// 2.5 提交幂等快速路径：同一 (tenant, requester, requestId) 已落库则直接返回既有申请。
 	// 构建审批链之前命中，零审批链构建、零 SLA 重绑定、零 outbox 副作用。
@@ -401,6 +439,7 @@ func (s *Service) Create(ctx context.Context, tenantID, requesterID int, catalog
 		CostCenter:         reqData.CostCenter,
 		SourceIPWhitelist:  reqData.SourceIPWhitelist,
 		ExpireAt:           reqData.ExpireAt,
+		Priority:           reqData.Priority,
 	}
 
 	if cat.CITypeID > 0 {
@@ -420,6 +459,9 @@ func (s *Service) Create(ctx context.Context, tenantID, requesterID int, catalog
 	now := time.Now()
 	totalLevels := 3
 	approvals := make([]*ServiceRequestApproval, 0)
+	// chainPolicyApplied 表示审批策略已由审批链求值结果决定（含 0 个待审批层级）。
+	// 此时不得再落入默认三级兜底：链已明确判定无需人工审批。
+	chainPolicyApplied := false
 
 	// 服务目录声明免审批时直接进入履约门禁（security_approved），不生成审批行：
 	// 默认三级只是「目录要求审批却没配审批链」的兜底，不能反过来给免审批项制造待办。
@@ -434,7 +476,7 @@ func (s *Service) Create(ctx context.Context, tenantID, requesterID int, catalog
 		// 审批策略按「目录绑定 > 租户激活链 > 系统默认」解析。
 		// 目录绑定（service_catalogs.approval_chain_id）是最高优先级：两个目录
 		// 可以走两条不同审批链。目录未绑定时才回退租户激活链。
-		policy, perr := s.resolveApprovalPolicy(ctx, tenantID, requesterID, cat.ApprovalChainID)
+		policy, perr := s.resolveApprovalPolicy(ctx, tenantID, requesterID, cat.ApprovalChainID, reqData.Priority)
 		switch {
 		case errors.Is(perr, errApprovalChainBlocked):
 			// 链存在但必需层无合格审批人且策略为阻断：失败关闭，对齐 change 域 SubmitChange。
@@ -450,52 +492,89 @@ func (s *Service) Create(ctx context.Context, tenantID, requesterID int, catalog
 				"审批链解析失败，为避免绕过已配置的审批层级本次提交已拒绝，请稍后重试或联系管理员核查审批链配置", "")
 		case perr == nil && policy != nil && policy.Plan != nil && len(policy.Plan.Levels) > 0:
 			plan := policy.Plan
-			// P0-A 缺陷 A：服务请求状态机/履约门禁当前仅支持三级；超过必须拒绝提交，
-			// 不得静默 levels[:3] 丢弃第 4 级起的必需审批（审批绕过）。
-			// 动态多级审批属独立重构项，落地前配置超限一律 409。
-			if len(plan.Levels) > srMaxApprovalChainLevels {
+			// 公共契约（dto.ApprovalChainEvaluation.ActionableLevels）：只有
+			// Status=pending 的层需要人工审批。satisfied 层（条件跳过 /
+			// 非必需层无审批人 / 显式 fallback=auto_approve）已按策略放行，
+			// 不得生成待审批行——否则会把「引擎已判定无需审批」反向变成
+			// 必须由默认角色人工批准的卡点。
+			levels := plan.ActionableLevels()
+			// P0-A 缺陷 A：服务请求状态机/履约门禁当前仅支持三级；待审批层级
+			// 超过必须拒绝提交，不得静默 levels[:3] 丢弃第 4 级起的必需审批
+			// （审批绕过）。动态多级审批属独立重构项，落地前配置超限一律 409。
+			if len(levels) > srMaxApprovalChainLevels {
 				return nil, common.NewBusinessError(common.ConflictCode,
 					fmt.Sprintf("服务请求审批链共 %d 级，当前状态机仅支持 1-%d 级；请将审批链收敛到 %d 级以内后重新提交",
-						len(plan.Levels), srMaxApprovalChainLevels, srMaxApprovalChainLevels), "")
+						len(levels), srMaxApprovalChainLevels, srMaxApprovalChainLevels), "")
 			}
-			levels := plan.Levels
-			stepLabels := []string{ApprovalStepManager, ApprovalStepIT, ApprovalStepSecurity}
-			for i, lv := range levels {
-				label := stepLabels[i]
-				timeout := []int{ApprovalTimeoutManager, ApprovalTimeoutIT, ApprovalTimeoutSecurity}[i]
-				dueAt := now.Add(time.Duration(timeout) * time.Hour)
-				approvals = append(approvals, &ServiceRequestApproval{
-					TenantID:     tenantID,
-					Level:        i + 1,
-					Step:         label,
-					Status:       ApprovalStatusPending,
-					TimeoutHours: timeout,
-					DueAt:        &dueAt,
-					Node: map[string]interface{}{
-						"approver_ids":     intsToIfaces(lv.ApproverIDs),
-						"approver_names":   stringsToIfaces(lv.ApproverNames),
-						"quorum_type":      lv.ApprovalType,
-						"quorum_threshold": lv.Threshold,
-						"required":         lv.Required,
-						"approved_ids":     []interface{}{},
-						"step_label":       label,
-					},
-				})
-			}
-			totalLevels = len(levels)
-			// P0-A 缺陷 B：链路径会签阈值足额校验（失败关闭）。治理配置的会签阈值
-			// 反映审批意图，钳制到可批人数等于篡改规则；只允许在保存前拒绝。
-			// 仅校验真实待审批层级：satisfied 层（显式 auto_approve / 条件跳过）
-			// 不产生审批动作，不做阈值校验（防误伤显式 fallback 语义）。
-			if ferr := ensureChainQuorumFeasible(approvals, levels, requesterID); ferr != nil {
-				return nil, ferr
+			chainPolicyApplied = true
+			if len(levels) == 0 {
+				// 所有层级均已被策略满足（条件跳过 / auto_approve）：直接进入
+				// 履约门禁，与目录免审批同一语义，不生成审批行。
+				// 若落回下方默认三级兜底，会把「策略已放行」反转为「需要三级人工审批」。
+				approvedAt := now
+				newReq.Status = SRStatusSecurityApproved
+				newReq.CurrentLevel = 0
+				newReq.TotalLevels = 0
+				newReq.ApprovedAt = &approvedAt
+				totalLevels = 0
+			} else {
+				stepLabels := []string{ApprovalStepManager, ApprovalStepIT, ApprovalStepSecurity}
+				for i, lv := range levels {
+					// 步骤标签必须按链的**原层级**（lv.Level）分配，不能用过滤后的
+					// 下标 i：
+					//   - 标签决定审批资格（checkEligibility 按标签匹配角色）：按下标
+					//     分配时，条件跳过的层会让后续层拿到靠前的标签（如链上 L2
+					//     拿到 manager），而该层实际配置的审批人（如 agent）会被
+					//     判为无资格，形成「无人可批」死锁。
+					//
+					// 但审批行的 Level 必须保持从 1 起连续编号（i+1）：Level 是
+					// 服务请求的**推进序号**——审批执行按 CurrentLevel 匹配待批行，
+					// 状态推进按 srLevelApprovedStatus(level, total) 计算。若用链
+					// 原层级编号，条件跳过 L1 后待批行 Level=2 而 CurrentLevel=1，
+					// 审批行永远匹配不上，流程卡死。
+					labelIndex := lv.Level - 1
+					if labelIndex < 0 || labelIndex >= len(stepLabels) {
+						// 链层级超出服务请求三级语义：上面的层级上限校验已拒绝，
+						// 这里仅作防御，避免越界 panic。
+						return nil, common.NewBusinessError(common.ConflictCode,
+							fmt.Sprintf("审批链层级 %d 超出服务请求支持范围 1-%d", lv.Level, len(stepLabels)), "")
+					}
+					label := stepLabels[labelIndex]
+					timeout := []int{ApprovalTimeoutManager, ApprovalTimeoutIT, ApprovalTimeoutSecurity}[labelIndex]
+					dueAt := now.Add(time.Duration(timeout) * time.Hour)
+					approvals = append(approvals, &ServiceRequestApproval{
+						TenantID:     tenantID,
+						Level:        i + 1,
+						Step:         label,
+						Status:       ApprovalStatusPending,
+						TimeoutHours: timeout,
+						DueAt:        &dueAt,
+						Node: map[string]interface{}{
+							"approver_ids":     intsToIfaces(lv.ApproverIDs),
+							"approver_names":   stringsToIfaces(lv.ApproverNames),
+							"quorum_type":      lv.ApprovalType,
+							"quorum_threshold": lv.Threshold,
+							"required":         lv.Required,
+							"approved_ids":     []interface{}{},
+							"step_label":       label,
+						},
+					})
+				}
+				totalLevels = len(levels)
+				// P0-A 缺陷 B：链路径会签阈值足额校验（失败关闭）。治理配置的会签阈值
+				// 反映审批意图，钳制到可批人数等于篡改规则；只允许在保存前拒绝。
+				// levels 已按 ActionableLevels 过滤，与 approvals 一一对应，
+				// 不再对 satisfied 层做无意义的阈值校验。
+				if ferr := ensureChainQuorumFeasible(approvals, levels, requesterID); ferr != nil {
+					return nil, ferr
+				}
 			}
 		default:
 			// perr == nil && plan == nil：租户无激活链，走存量默认三级兜底。
 		}
 	}
 
-	if cat.RequiresApproval && len(approvals) == 0 {
+	if cat.RequiresApproval && !chainPolicyApplied && len(approvals) == 0 {
 		// 默认三级审批（manager/it/security）
 		defaultSteps := []struct {
 			level        int
@@ -1343,12 +1422,11 @@ func (s *Service) enrichApprovalsWithApprovers(ctx context.Context, tenantID int
 // 链配置的会签阈值反映治理意图；normalizeApprovalPlan 的「钳制到可批人数」
 // 只应服务默认三级兜底路径，对链路径等于静默篡改审批规则（P0-A 缺陷 B）。
 // 发起人不能自审，剔除发起人后的候选人数才是真实票仓。
-// levels[i].Status != "pending" 的层级（显式 auto_approve / 条件跳过的 satisfied 层）
-// 不产生审批动作，跳过校验。quorum_type 仅由审批链求值引擎写入，
-// 默认三级行没有该键，天然只作用于链路径。
+// levels 与 approvals 均只包含 ActionableLevels（pending）层；这里仍按公共
+// 契约过滤，防止调用方误传完整 Levels 后把 satisfied 层当作必须足额的会签层。
 func ensureChainQuorumFeasible(approvals []*ServiceRequestApproval, levels []dto.ApprovalLevelEval, requesterID int) error {
 	for i, app := range approvals {
-		if i >= len(levels) || levels[i].Status != "pending" {
+		if i >= len(levels) || !levels[i].Actionable() {
 			continue
 		}
 		if app.Status != ApprovalStatusPending || app.Node == nil {
