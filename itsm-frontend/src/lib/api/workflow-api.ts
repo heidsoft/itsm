@@ -161,6 +161,11 @@ export interface BpmnAssignTaskRequest {
   assignee: number;
 }
 
+export interface BpmnReassignTaskRequest {
+  newAssigneeId: number;
+  reason: string;
+}
+
 export interface BpmnProcessApprovalDecision {
   id: number;
   processInstanceId: number;
@@ -1704,6 +1709,11 @@ export class WorkflowApi {
       `/api/v1/bpmn/tasks/${encodeURIComponent(id)}/assign`,
       data
     );
+  }
+
+  /** 改派使用待办的 taskId（流程任务标识），与列表数字主键 id 区分。 */
+  static async reassignTask(taskId: string, data: BpmnReassignTaskRequest): Promise<void> {
+    await httpClient.put(`/api/v1/bpmn/tasks/${encodeURIComponent(taskId)}/reassign`, data);
   }
 
   /**

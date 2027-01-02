@@ -2670,6 +2670,11 @@ GET /api/v1/bpmn/tasks?status=&processDefinitionKey=&page=1&pageSize=20
 - `tenantId`、`userId`、`assignee`、`candidateUsers`、`candidateGroups` 不是可查询参数，一律来自
   认证上下文；`processDefinitionKey`/`status` 的取值见实例状态词表
   `running | suspended | completed | terminated`。
+- 改派活动任务使用 `PUT /api/v1/bpmn/tasks/{taskId}/reassign`，兼容路径为
+  `PUT /api/v1/workflow/tasks/{taskId}/reassign`。路径取待办返回的字符串 `taskId`，不要传列表数字主键 `id`。
+  请求示例为 `{"newAssigneeId":42,"reason":"原审批人休假交接"}`，两项必填。调用需 `task:update`，
+  仍执行现有任务归属及业务约束，目标须为同租户启用用户。成功返回 HTTP 200、业务码 0，
+  任务改派与 `reassigned` 审计在同一事务提交，包含操作人、改派前后负责人及原因。
 - 生命周期端点 `suspend`/`resume`/`terminate` 校验源状态：`suspend←running`、`resume←suspended`、
   `terminate←running|suspended`，非法迁移返回 **409/`4090`**（实例状态与审计均不变），实例不存在
   或跨租户返回 **404/`4004`**，不再对已完成的实例返回 200。

@@ -99,6 +99,7 @@ func (c *WorkflowHandler) RegisterRoutes(r *gin.RouterGroup) {
 		bpmn.GET("/tasks/all", middleware.RequirePermission("task", "admin"), c.ListAllTasks)
 		bpmn.GET("/tasks/:id", middleware.RequirePermission("task", "read"), c.GetTask)
 		bpmn.PUT("/tasks/:id/assign", middleware.RequirePermission("task", "update"), c.AssignTask)
+		bpmn.PUT("/tasks/:id/reassign", middleware.RequirePermission("task", "update"), c.ReassignTask)
 		bpmn.PUT("/tasks/:id/claim", middleware.RequirePermission("task", "update"), c.ClaimTask)
 		bpmn.PUT("/tasks/:id/complete", middleware.RequirePermission("task", "update"), c.CompleteTask)
 		bpmn.POST("/tasks/:id/decisions", middleware.RequirePermission("task", "update"), c.SubmitTaskDecision)

@@ -923,6 +923,14 @@ describe('WorkflowApi', () => {
     });
   });
 
+  it('reassigns by BPMN taskId with an explicit target and reason', async () => {
+    await WorkflowApi.reassignTask('TASK-review 1', { newAssigneeId: 42, reason: '休假交接' });
+    expect(httpClient.put).toHaveBeenCalledWith('/api/v1/bpmn/tasks/TASK-review%201/reassign', {
+      newAssigneeId: 42,
+      reason: '休假交接',
+    });
+  });
+
   describe('claimMyTask', () => {
     it('should claim a task', async () => {
       (httpClient.put as jest.Mock).mockResolvedValueOnce(undefined);
