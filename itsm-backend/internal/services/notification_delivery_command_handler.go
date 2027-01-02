@@ -111,13 +111,13 @@ func (h *NotificationDeliveryCommandHandler) Handle(ctx context.Context, cmd *en
 		_, err = h.client.Change.Query().Where(change.IDEQ(resourceID), change.TenantIDEQ(cmd.TenantID)).Only(ctx)
 		actionURL, actionText = fmt.Sprintf("/changes/%d", resourceID), "查看变更"
 	case "incident":
-		// QA-0507：三域 SLA 违约通知——事件（软删守卫随租户校验一并收口）。
+		// QA-0516：三域 SLA 违约通知——事件（软删守卫随租户校验一并收口）。
 		_, err = h.client.Incident.Query().Where(
 			incident.IDEQ(resourceID), incident.TenantIDEQ(cmd.TenantID), incident.DeletedAtIsNil(),
 		).Only(ctx)
 		actionURL, actionText = fmt.Sprintf("/incidents/%d", resourceID), "查看事件"
 	case "problem":
-		// QA-0507：三域 SLA 违约通知——问题。
+		// QA-0516：三域 SLA 违约通知——问题。
 		_, err = h.client.Problem.Query().Where(
 			problem.IDEQ(resourceID), problem.TenantIDEQ(cmd.TenantID), problem.DeletedAtIsNil(),
 		).Only(ctx)

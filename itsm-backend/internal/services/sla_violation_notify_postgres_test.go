@@ -27,7 +27,7 @@ import (
 	"itsm-backend/service/sla"
 )
 
-// 三域 SLA 违约通知入箱守卫（真实 PostgreSQL，QA-0507）。
+// 三域 SLA 违约通知入箱守卫（真实 PostgreSQL，QA-0516）。
 //
 // 缺陷形态：QA-0504（#542）修复后，incident/problem 的 SLA 违约记录可以真实
 // 落库，但 createIncidentViolation / createProblemViolation 在违约插入成功的

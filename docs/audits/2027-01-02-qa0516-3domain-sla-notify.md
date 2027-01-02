@@ -1,4 +1,4 @@
-# QA-0507 审计：三域 SLA 违约通知与可靠执行内核收敛
+# QA-0516 审计：三域 SLA 违约通知与可靠执行内核收敛
 
 - 日期：2027-01-02
 - 分支：`fix/qa0507-3domain-sla-notify`（基于 #547 head `a0399e8a5`，前置链：#542 → #547 → 本 PR）
@@ -70,7 +70,7 @@ DSN：`ITSM_SLA_VIOLATION_NOTIFY_DSN`（库 `itsm_init_test_sla_violation_notify
 | `internal/services/notification_delivery_command_handler.go` | +14：worker dispatch 增加 `incident` / `problem` case（同租户 + 软删校验，ActionURL `/incidents/:id`、`/problems/:id`） |
 | `internal/services/incident_alerting_service.go` | -67：删除孤儿 `ProcessSLAViolationAlerts`（零调用方、硬编码收件人） |
 | `internal/services/sla_violation_notify_postgres_test.go` | 新增 ~470 行守卫（4 tests） |
-| `.github/workflows/pg-integration-guard.yml` | 新增 DSN env、建库条目、QA-0507 guard step（PASS=4 哨兵） |
+| `.github/workflows/pg-integration-guard.yml` | 新增 DSN env、建库条目、QA-0516 guard step（PASS=4 哨兵） |
 
 ## 6. 回归证据
 

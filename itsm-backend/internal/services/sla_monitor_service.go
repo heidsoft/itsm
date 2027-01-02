@@ -748,7 +748,7 @@ func (s *SLAMonitorService) createIncidentViolation(ctx context.Context, inc *en
 		return false, fmt.Errorf("create incident SLA violation: %w", err)
 	}
 
-	// QA-0507：违约落库与通知入箱必须同生同死（INV-02）。事件违约此前只落库
+	// QA-0516：违约落库与通知入箱必须同生同死（INV-02）。事件违约此前只落库
 	// 不通知（工单域同事务入箱，事件/问题域缺位，孤儿 ProcessSLAViolationAlerts
 	// 无生产调用方且收件人硬编码）。收件人按域内真实业务上下文解析（reporter +
 	// assignee），通知只在首插事务内产生，重扫/并发扫描天然不重复（INV-03/04）。
@@ -981,7 +981,7 @@ func (s *SLAMonitorService) createProblemViolation(ctx context.Context, pr *ent.
 		return false, fmt.Errorf("create problem SLA violation: %w", err)
 	}
 
-	// QA-0507：同 createIncidentViolation——违约落库与通知入箱同生同死（INV-02）。
+	// QA-0516：同 createIncidentViolation——违约落库与通知入箱同生同死（INV-02）。
 	// 收件人按域内真实业务上下文解析（创建人 + 受理人），不硬编码（INV-05）。
 	if s.notificationSvc != nil {
 		if err := s.enqueueAggregateSLABreachNotifyTx(ctx, tx, "problem", pr.ID, pr.TenantID,
@@ -1017,7 +1017,7 @@ func slaViolationTypeName(violationType string) string {
 }
 
 // enqueueAggregateSLABreachNotifyTx 把 incident/problem 域的 SLA 违约通知按资源型
-// 命令入箱（QA-0507）。复用既有 Transactional Outbox（enqueueResourceNotificationCommandTx，
+// 命令入箱（QA-0516）。复用既有 Transactional Outbox（enqueueResourceNotificationCommandTx，
 // 与变更/服务请求同一条 operational_commands 通道），不新增消息设施。
 //
 // occurrenceKey 不含超时分钟数——分钟数随扫描时刻漂移（time.Since(deadline)），
