@@ -9,6 +9,8 @@ export interface ConnectivityElement {
   id: string;
   type: string;
   name?: string;
+  source?: { id: string } | null;
+  target?: { id: string } | null;
   incoming?: ReadonlyArray<{ id: string; source?: { id: string } | null }>;
   outgoing?: ReadonlyArray<{ id: string; target?: { id: string } | null }>;
 }
@@ -86,8 +88,8 @@ export function buildConnectivityIssues(
 
   // 2) SequenceFlow 悬空检查
   for (const flow of flows) {
-    const srcId = (flow as { source?: { id: string } | null }).source?.id;
-    const tgtId = (flow as { target?: { id: string } | null }).target?.id;
+    const srcId = flow.source?.id;
+    const tgtId = flow.target?.id;
     if (!srcId || !tgtId) {
       issues.push({
         type: 'error',
@@ -102,8 +104,8 @@ export function buildConnectivityIssues(
   // 3) 从开始事件 BFS，所有 FlowNode 必须可达
   const adjacency = new Map<string, string[]>();
   for (const flow of flows) {
-    const srcId = (flow as { source?: { id: string } | null }).source?.id;
-    const tgtId = (flow as { target?: { id: string } | null }).target?.id;
+    const srcId = flow.source?.id;
+    const tgtId = flow.target?.id;
     if (!srcId || !tgtId) continue;
     if (!nodeIds.has(srcId) || !nodeIds.has(tgtId)) continue;
     adjacency.set(srcId, [...(adjacency.get(srcId) ?? []), tgtId]);

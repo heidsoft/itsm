@@ -715,11 +715,31 @@ func (s *Service) Get(ctx context.Context, id, tenantID int) (*ServiceRequest, [
 // GetForActor 读取服务请求并执行行级可见性检查。
 // 不可见时返回 NotFound 而非 Forbidden：同租户内的存在性本身也不该泄漏。
 func (s *Service) GetForActor(ctx context.Context, id, tenantID, actorID int, actorRole string) (*ServiceRequest, []*ServiceRequestApproval, error) {
+	return s.GetForActorWithRoles(ctx, id, tenantID, actorID, []string{actorRole})
+}
+
+// GetForActorWithRoles 与 GetForActor 同口径，但接受 handler 层物化的全部生效
+// 角色（主角色 + m2m 附加角色）。多角色授权下若只看主角色，会出现「待受理队列
+// 用权限码看得见、点进详情 404」的断链（AGENTS.md §8：权限判定留在 handler 层）。
+func (s *Service) GetForActorWithRoles(ctx context.Context, id, tenantID, actorID int, actorRoles []string) (*ServiceRequest, []*ServiceRequestApproval, error) {
+	return s.getForActor(ctx, id, tenantID, actorID, actorRoles, false)
+}
+
+// GetForActorWithQueueAccess 在 GetForActorWithRoles 之上，仅为持有受理权限码的
+// 操作者补上「未受理单」可见性（req.ProcessorID == nil），与待受理队列的
+// DataScopeOwnedOrAssignedOrUnclaimed 严格同口径。
+// 绝不扩大到已归属他人的单据，也不把 DataScopeAll 赋予普通服务台。
+func (s *Service) GetForActorWithQueueAccess(ctx context.Context, id, tenantID, actorID int, actorRoles []string) (*ServiceRequest, []*ServiceRequestApproval, error) {
+	return s.getForActor(ctx, id, tenantID, actorID, actorRoles, true)
+}
+
+func (s *Service) getForActor(ctx context.Context, id, tenantID, actorID int, actorRoles []string, allowUnclaimed bool) (*ServiceRequest, []*ServiceRequestApproval, error) {
 	req, approvals, err := s.Get(ctx, id, tenantID)
 	if err != nil {
 		return nil, nil, err
 	}
-	if !canReadServiceRequest(req, approvals, actorID, actorRole) {
+	if !canReadServiceRequest(req, approvals, actorID, actorRoles...) &&
+		!(allowUnclaimed && req.ProcessorID == nil && anyServiceRequestOperator(actorRoles)) {
 		return nil, nil, common.NewNotFoundError("Service Request")
 	}
 	return req, approvals, nil
@@ -735,11 +755,19 @@ func (s *Service) AssertReadable(ctx context.Context, id, tenantID, actorID int,
 	return err
 }
 
-// canReadServiceRequest 判定行级可见性：管理角色、发起人、经办人、
-// 以及审批链上出现过的审批人可见。
-func canReadServiceRequest(req *ServiceRequest, approvals []*ServiceRequestApproval, actorID int, actorRole string) bool {
-	if datascope.IsDataScopeAllRole(actorRole) {
-		return true
+// AssertReadableWithRoles 供传递全部生效角色的读面复用。
+func (s *Service) AssertReadableWithRoles(ctx context.Context, id, tenantID, actorID int, actorRoles []string) error {
+	_, _, err := s.GetForActorWithRoles(ctx, id, tenantID, actorID, actorRoles)
+	return err
+}
+
+// canReadServiceRequest 判定行级可见性：管理/全视野角色、发起人、经办人、
+// 以及审批链上出现过的审批人可见。actorRoles 为handler层物化的全部生效角色。
+func canReadServiceRequest(req *ServiceRequest, approvals []*ServiceRequestApproval, actorID int, actorRoles ...string) bool {
+	for _, role := range actorRoles {
+		if datascope.IsDataScopeAllRole(role) {
+			return true
+		}
 	}
 	if actorID <= 0 {
 		return false
@@ -789,19 +817,22 @@ func nodeApproverContains(node map[string]interface{}, userID int) bool {
 // （含 manager / sysadmin / audit_admin，可见全租户），不是**操作能力**口径。
 // 两者混用会让 manager 拿到推进履约状态的权限——「看得见」不等于「能推进」。
 // 角色资格一律以 isServiceRequestOperator（admin / super_admin / agent /
-// technician）为单一事实源，与本域既有判定保持一致。
+// technician）为单一事实源，与本域既有判定保持一致；handler 层传入全部生效
+// 角色（主角色 + m2m 附加角色），与待受理队列的权限码判定同口径。
+// 刻意仍不复用 datascope.IsDataScopeAllRole：manager 等只读全视野角色不得
+// 因此获得履约写权限。
 //
 // 跨租户不在此判：租户谓词在仓储层强制，越租户请求取数阶段即 404。
-func canOperateServiceRequest(req *ServiceRequest, actorID int, actorRole string) bool {
+func canOperateServiceRequest(req *ServiceRequest, actorID int, actorRoles ...string) bool {
 	if actorID <= 0 {
 		return false
 	}
-	if !isServiceRequestOperator(actorRole) {
+	if !anyServiceRequestOperator(actorRoles) {
 		return false
 	}
 	// 管理角色拥有全租户履约管理权，可接管/改派已归属他人的申请；
 	// 该例外只授予 admin / super_admin，普通服务台与技术人员的抢单守卫仍在下方生效。
-	if isServiceRequestAdmin(actorRole) {
+	if anyServiceRequestAdmin(actorRoles) {
 		return true
 	}
 	// 已归属他人：不得抢单。归属人为自己或尚未归属均可受理。
@@ -809,6 +840,24 @@ func canOperateServiceRequest(req *ServiceRequest, actorID int, actorRole string
 		return false
 	}
 	return true
+}
+
+func anyServiceRequestAdmin(roles []string) bool {
+	for _, r := range roles {
+		if isServiceRequestAdmin(r) {
+			return true
+		}
+	}
+	return false
+}
+
+func anyServiceRequestOperator(roles []string) bool {
+	for _, r := range roles {
+		if isServiceRequestOperator(r) {
+			return true
+		}
+	}
+	return false
 }
 
 // CanActorApproveCurrentLevel 判定 actor 是否具备当前审批节点的审批资格。
@@ -1684,6 +1733,11 @@ func (s *Service) classifyWriteFailure(ctx context.Context, req *ServiceRequest,
 //   - 版本 CAS、履约证据校验、幂等语义均不变；
 //   - 拒绝路径零写入（状态、经办人、版本、审批版本均不变）。
 func (s *Service) UpdateStatus(ctx context.Context, id, tenantID, actorID int, actorRole, status string, comment ...string) error {
+	return s.UpdateStatusWithRoles(ctx, id, tenantID, actorID, []string{actorRole}, status, comment...)
+}
+
+// UpdateStatusWithRoles 与 UpdateStatus 同口径，角色资格按全部生效角色判定。
+func (s *Service) UpdateStatusWithRoles(ctx context.Context, id, tenantID, actorID int, actorRoles []string, status string, comment ...string) error {
 	// 写面取数只做租户隔离，不做行级可见性收窄；行级资格由 canOperateServiceRequest 承担。
 	req, _, err := s.repo.GetWithApprovals(ctx, id, tenantID)
 	if err != nil {
@@ -1698,10 +1752,10 @@ func (s *Service) UpdateStatus(ctx context.Context, id, tenantID, actorID int, a
 			req.Status+" -> "+status)
 	}
 	if status == SRStatusCancelled {
-		if actorID != req.RequesterID && !isServiceRequestAdmin(actorRole) {
+		if actorID != req.RequesterID && !anyServiceRequestAdmin(actorRoles) {
 			return common.NewForbiddenError("Only the requester or an administrator can cancel this request")
 		}
-	} else if !canOperateServiceRequest(req, actorID, actorRole) {
+	} else if !canOperateServiceRequest(req, actorID, actorRoles...) {
 		return common.NewForbiddenError("Only service operators can update fulfillment status")
 	}
 	// 重复确认不能重写时间或再次推进 SLA 和流程。
@@ -1749,6 +1803,11 @@ func (s *Service) UpdateStatus(ctx context.Context, id, tenantID, actorID int, a
 //     无法履约的普通员工；
 //   - 写入走 AssignProcessor 的租户/状态/版本 CAS，并发分派只有一个赢家（409）。
 func (s *Service) Assign(ctx context.Context, id, tenantID, actorID int, actorRole string, assigneeID int) (*ServiceRequest, error) {
+	return s.AssignWithRoles(ctx, id, tenantID, actorID, []string{actorRole}, assigneeID)
+}
+
+// AssignWithRoles 与 Assign 同口径，操作资格按全部生效角色判定。
+func (s *Service) AssignWithRoles(ctx context.Context, id, tenantID, actorID int, actorRoles []string, assigneeID int) (*ServiceRequest, error) {
 	if tenantID <= 0 || actorID <= 0 || assigneeID <= 0 {
 		return nil, common.NewUnauthorizedError("缺少认证身份或分派目标无效")
 	}
@@ -1762,7 +1821,7 @@ func (s *Service) Assign(ctx context.Context, id, tenantID, actorID int, actorRo
 	if req.Status != SRStatusProvisioning {
 		return nil, common.NewStateConflictError("仅已受理的服务请求可分派或转派履约责任人", req.Status)
 	}
-	if !canOperateServiceRequest(req, actorID, actorRole) {
+	if !canOperateServiceRequest(req, actorID, actorRoles...) {
 		return nil, common.NewForbiddenError("Only the current processor can transfer this service request")
 	}
 	// 同租户 + 活跃 + 未软删 + 履约角色（主角色或 m2m 附加角色）；
@@ -1915,8 +1974,8 @@ func isServiceRequestOperator(role string) bool {
 }
 
 // manualDeliveryTarget 仅为明确的人工服务给出下一步，未知类型不推断交付方式。
-func manualDeliveryTarget(status, catalogType, actorRole string) string {
-	if catalogType != "custom" || !isServiceRequestOperator(actorRole) {
+func manualDeliveryTarget(status, catalogType string, actorRoles ...string) string {
+	if catalogType != "custom" || !anyServiceRequestOperator(actorRoles) {
 		return ""
 	}
 	switch status {
@@ -1944,7 +2003,29 @@ var serviceRequestStatusTransitions = domainServiceRequest.OperationalTransition
 // 绝不返回伪数据让调用方把「能力没接/没配置」读成「SLA 正常且未超时」。
 // 存储态为 active 时按 SLAStatus 实时推导 warning/breached（与 problem 一致）。
 func (s *Service) GetServiceRequestSLA(ctx context.Context, id, tenantID, actorID int, actorRole string) (*dto.ServiceRequestSLAResponse, error) {
-	req, _, err := s.GetForActor(ctx, id, tenantID, actorID, actorRole)
+	return s.GetServiceRequestSLAWithRoles(ctx, id, tenantID, actorID, []string{actorRole})
+}
+
+// GetServiceRequestSLAWithRoles 与 GetServiceRequestSLA 同口径，行级可见性按全部生效角色判定。
+func (s *Service) GetServiceRequestSLAWithRoles(ctx context.Context, id, tenantID, actorID int, actorRoles []string) (*dto.ServiceRequestSLAResponse, error) {
+	return s.getServiceRequestSLA(ctx, id, tenantID, actorID, actorRoles, false)
+}
+
+// GetServiceRequestSLAWithQueueAccess 与详情同口径，补上未受理单的队列可见性。
+func (s *Service) GetServiceRequestSLAWithQueueAccess(ctx context.Context, id, tenantID, actorID int, actorRoles []string) (*dto.ServiceRequestSLAResponse, error) {
+	return s.getServiceRequestSLA(ctx, id, tenantID, actorID, actorRoles, true)
+}
+
+func (s *Service) getServiceRequestSLA(ctx context.Context, id, tenantID, actorID int, actorRoles []string, allowUnclaimed bool) (*dto.ServiceRequestSLAResponse, error) {
+	var (
+		req *ServiceRequest
+		err error
+	)
+	if allowUnclaimed {
+		req, _, err = s.GetForActorWithQueueAccess(ctx, id, tenantID, actorID, actorRoles)
+	} else {
+		req, _, err = s.GetForActorWithRoles(ctx, id, tenantID, actorID, actorRoles)
+	}
 	if err != nil {
 		return nil, err
 	}

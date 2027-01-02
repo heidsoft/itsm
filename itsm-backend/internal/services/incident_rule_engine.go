@@ -17,12 +17,16 @@ import (
 type IncidentRuleEngine struct {
 	client *ent.Client
 	logger *zap.SugaredLogger
+	// slaSvc 透传给动作内构造的 IncidentService（QA-0506）：此前动作传 nil，
+	// 规则引擎驱动的事件取消无法同事务收口 sla_states。
+	slaSvc *TicketSLAService
 }
 
-func NewIncidentRuleEngine(client *ent.Client, logger *zap.SugaredLogger) *IncidentRuleEngine {
+func NewIncidentRuleEngine(client *ent.Client, logger *zap.SugaredLogger, slaSvc *TicketSLAService) *IncidentRuleEngine {
 	return &IncidentRuleEngine{
 		client: client,
 		logger: logger,
+		slaSvc: slaSvc,
 	}
 }
 
@@ -143,10 +147,11 @@ type EscalationAction struct {
 	AutoAssign  bool
 	client      *ent.Client
 	logger      *zap.SugaredLogger
+	slaSvc      *TicketSLAService
 }
 
 func (a *EscalationAction) Execute(ctx context.Context, incident *ent.Incident, tenantID int) error {
-	incidentService := NewIncidentService(a.client, a.logger, nil)
+	incidentService := NewIncidentService(a.client, a.logger, a.slaSvc)
 
 	_, err := incidentService.EscalateIncident(ctx, &dto.IncidentEscalationRequest{
 		IncidentID:      incident.ID,
@@ -167,10 +172,11 @@ type NotificationAction struct {
 	Severity   string
 	client     *ent.Client
 	logger     *zap.SugaredLogger
+	slaSvc     *TicketSLAService
 }
 
 func (a *NotificationAction) Execute(ctx context.Context, incident *ent.Incident, tenantID int) error {
-	incidentService := NewIncidentService(a.client, a.logger, nil)
+	incidentService := NewIncidentService(a.client, a.logger, a.slaSvc)
 
 	_, err := incidentService.CreateIncidentAlert(ctx, &dto.CreateIncidentAlertRequest{
 		IncidentID: incident.ID,
@@ -191,10 +197,11 @@ type AssignmentAction struct {
 	Reason     string
 	client     *ent.Client
 	logger     *zap.SugaredLogger
+	slaSvc     *TicketSLAService
 }
 
 func (a *AssignmentAction) Execute(ctx context.Context, incident *ent.Incident, tenantID int) error {
-	incidentService := NewIncidentService(a.client, a.logger, nil)
+	incidentService := NewIncidentService(a.client, a.logger, a.slaSvc)
 
 	_, err := incidentService.UpdateIncident(ctx, incident.ID, &dto.UpdateIncidentRequest{
 		AssigneeID: &a.AssigneeID,
@@ -209,10 +216,11 @@ type StatusChangeAction struct {
 	Reason string
 	client *ent.Client
 	logger *zap.SugaredLogger
+	slaSvc *TicketSLAService
 }
 
 func (a *StatusChangeAction) Execute(ctx context.Context, incident *ent.Incident, tenantID int) error {
-	incidentService := NewIncidentService(a.client, a.logger, nil)
+	incidentService := NewIncidentService(a.client, a.logger, a.slaSvc)
 
 	_, err := incidentService.UpdateIncident(ctx, incident.ID, &dto.UpdateIncidentRequest{
 		Status: &a.Status,
@@ -230,10 +238,11 @@ type MetricCollectionAction struct {
 	Tags        map[string]string
 	client      *ent.Client
 	logger      *zap.SugaredLogger
+	slaSvc      *TicketSLAService
 }
 
 func (a *MetricCollectionAction) Execute(ctx context.Context, incident *ent.Incident, tenantID int) error {
-	incidentService := NewIncidentService(a.client, a.logger, nil)
+	incidentService := NewIncidentService(a.client, a.logger, a.slaSvc)
 
 	_, err := incidentService.CreateIncidentMetric(ctx, &dto.CreateIncidentMetricRequest{
 		IncidentID:  incident.ID,
@@ -652,6 +661,7 @@ func (e *IncidentRuleEngine) parseEscalationAction(actionData map[string]interfa
 		AutoAssign:  autoAssign,
 		client:      e.client,
 		logger:      e.logger,
+		slaSvc:      e.slaSvc,
 	}, nil
 }
 
@@ -682,6 +692,7 @@ func (e *IncidentRuleEngine) parseNotificationAction(actionData map[string]inter
 		Severity:   severity,
 		client:     e.client,
 		logger:     e.logger,
+		slaSvc:     e.slaSvc,
 	}, nil
 }
 
@@ -699,6 +710,7 @@ func (e *IncidentRuleEngine) parseAssignmentAction(actionData map[string]interfa
 		Reason:     reason,
 		client:     e.client,
 		logger:     e.logger,
+		slaSvc:     e.slaSvc,
 	}, nil
 }
 
@@ -716,6 +728,7 @@ func (e *IncidentRuleEngine) parseStatusChangeAction(actionData map[string]inter
 		Reason: reason,
 		client: e.client,
 		logger: e.logger,
+		slaSvc: e.slaSvc,
 	}, nil
 }
 
@@ -747,6 +760,7 @@ func (e *IncidentRuleEngine) parseMetricCollectionAction(actionData map[string]i
 		Tags:        tags,
 		client:      e.client,
 		logger:      e.logger,
+		slaSvc:      e.slaSvc,
 	}, nil
 }
 
