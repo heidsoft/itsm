@@ -859,6 +859,7 @@ func precheckRoutePermissions() map[string]map[string]Permission {
 			"/api/v1/bpmn/tasks/*/cancel":                         {Resource: "task", Action: "update"},
 			"/api/v1/bpmn/tasks/*/claim":                          {Resource: "task", Action: "update"},
 			"/api/v1/bpmn/tasks/*/complete":                       {Resource: "task", Action: "update"},
+			"/api/v1/bpmn/tasks/*/reassign":                       {Resource: "task", Action: "update"},
 			"/api/v1/bpmn/tasks/*/variables":                      {Resource: "task", Action: "update"},
 			"/api/v1/bpmn/tasks/*/vote":                           {Resource: "task", Action: "update"},
 			"/api/v1/bpmn/versions/*/*/activate":                  {Resource: "bpmn", Action: "write"},

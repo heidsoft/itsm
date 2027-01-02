@@ -1,0 +1,10 @@
+kind: Fixed
+body: 修复运维提示中的流程任务改派地址返回 404 的问题。改派沿用既有权限校验，记录原因和前后负责人。
+time: 2027-01-02T20:51:38.939246+08:00
+custom:
+    Breaking: "false"
+    Domain: workflow
+    ID: cl-20270102-5a23c130
+    PR: TBD
+    QA: QA-0523
+    Upgrade: ""
