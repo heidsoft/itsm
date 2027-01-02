@@ -3548,3 +3548,42 @@ fix(incident): keep business recovery confirmation retryable)
   - **真实 PostgreSQL**：本机隔离 PostgreSQL 14.18（库名 `itsm_init_test_qa0502_cmdb_reltype`，仅监听 127.0.0.1:55432）走同一 HTTP 入口验证：合法 `depends_on → hosts` 持久化且 `strength=critical` 未被覆盖；非法类型 400 且不改库；变更为已存在类型返回 409（PG `23505` 唯一约束 `cirelationship_tenant_source_target_type`）且不改库，`TestPostgresQA0502CIRelationshipTypeUpdate` PASS（1.13s）；`psql` 回查落库行 `id=1 hosts/critical`、`id=2 connects_to/critical`。该临时 PG 用例未入库（未配置 CI 守卫的 PG 用例会静默 skip，不制造假绿）。
   - **回归**：`go build ./...` PASS；`go test ./handlers/cmdb/ ./internal/layering/ -count=1` 两包 PASS；`go test ./internal/services/ -run 'CIRelationship|Relationship' -count=1` PASS。
   - **门禁**：`docs-gate --strict` 10/10 PASS；`static-gates` 8/8 PASS；`gate-at-head.sh` C.6 判定行一致、0 FAIL/0 WARN；`node scripts/changelog/validate.js --base origin/main` PASS；`git diff --check` 干净；C.6.4 表面棘轮五项均等于基线（新增测试在既有 handlers/cmdb 域内，未扩张域包或共享服务文件数）。
+## QA-0508 — 目录自定义表单可占用 priority 键，覆盖用户选择的审批优先级（P1 审批上下文一致性 / Kernel K1.3 P1-A）
+
+- **状态**：FIXED（PR 待创建；隔离树 `/private/tmp/itsm-k13`；基线 `origin/main@c7bc8777c` + 审批内核交付分支）。
+- **严重程度**：P1（审批上下文被静默改写）。服务请求申请表单内置「优先级」选择器（QA-0507），而目录自定义表单的保留键集合（前端 `RESERVED_FORM_DATA_KEYS` / 后端 `ReservedFormDataKeys`）**不含 `priority`** → 管理员可配置一个 key 为 `priority` 的自定义字段。该字段与内置选择器在 Ant Design 中注册同一个表单值，后者（自定义字段，渲染在后面）覆盖前者 → 用户在选择器里选的优先级被目录自定义值顶掉，审批条件按错误优先级求值。Codex 对 PR #543 的独立审核正是此发现（`has_any_findings: true`）。
+- **影响范围**：`itsm-frontend/src/lib/utils/form-schema.ts`、`itsm-backend/handlers/service_catalog/form_schema.go`（前后端保留键集合同步新增 `priority`）。
+- **复现步骤**：① 目录配置自定义字段 `key=priority`（修复前后端均允许）；② 员工打开申请页，选择优先级 `urgent`；③ 自定义字段渲染在优先级选择器之后，同名表单值被覆盖 → 提交时 priority 取自定义字段的值；④ 审批条件按该值求值，紧急件加审层不触发。
+- **根因**：QA-0507 引入内置 priority 控件时，未把 `priority` 纳入目录自定义表单的保留键闭集 —— 「内置字段」与「自定义字段」两套命名空间没有交汇点的校验。
+- **修复**：前后端保留键集合同步新增 `priority`，目录配置阶段直接拒绝该 key（前后端同一套闭集、同一句错误文案）。
+- **回归用例**：`itsm-backend/handlers/service_catalog/form_schema_test.go::TestParseFormSchema_RejectsReservedKeysAndInvalidDefinitions/reserved_priority_key`；`itsm-frontend/src/lib/utils/__tests__/form-schema.test.ts`（同一断言）。RED 证据：修复前两端各自精确红（后端 `An error is expected but got nil`、前端 `Received string: ""`）；反向验证中和保留键后两端各精确转红，`cp` + `cmp` 逐字还原后全绿。
+- **未闭合**：目录自定义字段与内置字段的命名空间冲突仅覆盖 `priority` 一项；其余内置键（`title`/`reason` 等）已在保留闭集内，但闭集本身仍是两份手工同步的列表（前端 TS + 后端 Go），无机制化同源保证。
+
+## QA-0509 — 审批链配置界面的条件优先级词表缺 urgent，条件层对 urgent 永不触发（P1 配置能力与执行能力不一致 / Kernel K1.3 P1-A）
+
+- **状态**：FIXED（PR 待创建；隔离树 `/private/tmp/itsm-k13`）。
+- **严重程度**：P1（配置能力缺口）。`itsm-frontend/src/types/approval-chain.ts` 的 `APPROVAL_CONDITION_PRIORITIES` 只有 4 档（`low|medium|high|critical`），**缺 `urgent`** —— 而后端口径是 5 档（`dto` 的 `oneof=low medium high critical urgent`）。审批链配置界面用该常量渲染条件优先级多选框 → 管理员**无法选择 urgent**，带 `condition_priorities=["urgent"]` 的必需审批层永远配不出来（即使手工改库能配上，界面也无从复现与维护）。这与 QA-0509 的前端词表分叉同源：`types/service-catalog.ts` 的 priority 类型也缺 `critical`。
+- **影响范围**：`itsm-frontend/src/constants/priority.ts`（新增共享词表）、`itsm-frontend/src/types/approval-chain.ts`、`itsm-frontend/src/types/service-catalog.ts`（改为引用共享词表）。
+- **根因**：前端把「实体 priority 词表」在多个模块各存一份副本（`approval-chain.ts` 4 档、`service-catalog.ts` 4 档、若干内联字面量），彼此不同步，也无机制与后端 `oneof` 对齐。
+- **修复**：新增 `src/constants/priority.ts` 作为前端唯一事实源：`PRIORITY_VALUES`（5 档，与后端 `oneof` 一致）、`Priority` 类型、`PRIORITY_LABELS`（`critical` → 「严重」、`urgent` → 「紧急」，两者标签唯一可区分）、`isValidPriority()` / `priorityLabel()`；`approval-chain.ts` 与 `service-catalog.ts` 改为引用共享词表，删除各自副本。
+- **回归用例**：`itsm-frontend/src/app/(main)/admin/approval-chains/components/__tests__/ApprovalChainModal.test.tsx::条件优先级的可选值覆盖后端全部五档（含 urgent）`（断言词表集合等于后端五档，且各档中文标签唯一、critical ≠ urgent）。RED 证据：修复前精确红（4 档 vs 5 档，差 `urgent`）；反向验证把共享词表退回 4 档后精确转红，`cp` + `cmp` 逐字还原后全绿。
+- **未闭合**：后端仍无跨域共享的 priority 词表常量（`dto` 层 5 处 `oneof` 字面量 + 各域各自常量）；前端词表与后端的一致性目前靠人工同步，无契约测试锁定。
+
+## QA-0510 — 服务请求详情页不回显 priority，申请人无法确认审批条件依据（P1 审批可解释性 / Kernel K1.3 P1-B）
+
+- **状态**：FIXED（PR 待创建；隔离树 `/private/tmp/itsm-k13`）。
+- **严重程度**：P1（可解释性缺口，非数据错误）。后端自 QA-0499 起在服务请求响应中恒定返回 `priority`（`dto.ServiceRequestResponse.Priority`），但前端详情页 `ServiceRequestDetail` 无任何 priority 展示 → 申请人刷新后看不到自己提交的是哪一档，审批人也无法在审批界面判断该单为何命中加审层。`critical` 与 `urgent` 语义相邻，若展示层做错映射还会把「严重」显示成「紧急」，审批解释直接失真。
+- **影响范围**：`itsm-frontend/src/components/service-request/ServiceRequestDetail.tsx`（新增「优先级」展示项 + 复用共享 `priorityLabel()`）。
+- **修复**：详情页在「数据分类」旁新增「优先级」项，标签取自共享词表（`critical`→「严重」、`urgent`→「紧急」），缺失时回落为后端缺省语义「中 (medium)」。
+- **回归用例**：`itsm-frontend/src/components/service-request/__tests__/ServiceRequestDetail.test.tsx::回显申请时选择的优先级，critical 与 urgent 标签不混淆`（断言 `critical` 显示为「严重」且页面不出现「紧急」）。RED 证据：修复前精确红（`Unable to find an element with the text: 优先级`）；反向验证移除展示项后精确转红，`cp` + `cmp` 逐字还原后全绿。
+- **未闭合**：审批行未持久化条件命中信息（内核求值结果有 `SkipReason`，但服务请求只把 `step_label` 等写进 `node`），因此「这一层为何被跳过」在审批历史里仍不可见 —— 需后端补持久化，属独立可解释性任务；本轮不扩大开发范围。
+
+## QA-0511 — 目录可绑定超出服务请求执行层级的审批链，形成「配置成功、申请失败」断点（P1 配置能力与执行能力不一致 / Kernel K1.3 P1-C）
+
+- **状态**：FIXED（PR 待创建；隔离树 `/private/tmp/itsm-k13`）。
+- **严重程度**：P1（业务断点）。服务请求状态机只建模到三级（`SRStatusManagerApproved→ITApproved→SecurityApproved`），超限的链在**员工提交**阶段才 409 拒绝（`handlers/service_request/service.go::Create` 的层级上限校验）；但审批链创建 API 不限制层级数，目录绑定校验也只看「存在/租户/实体类型/启用状态」四项 → 管理员可以成功配置并绑定一条 4 层链，随后每个按该目录提交的申请都失败，且错误发生在业务写入前的最后一步。改用 change 域的链不受影响（change 支持任意层级），因此**不能全局禁止四级以上审批链**。
+- **影响范围**：`itsm-backend/handlers/service_catalog/entity.go`（新增绑定状态 `ApprovalChainBindingTooManyLevels`）、`itsm-backend/handlers/service_catalog/repository_impl.go`（`GetApprovalChainBinding` 增加执行能力判定 + `approvalChainMaxLevel` 辅助）、`itsm-backend/handlers/service_catalog/service.go`（`validateApprovalChainBinding` 增加该分支的可行动错误文案）、`itsm-backend/domain/servicerequest/approval.go`（新增 `MaxApprovalChainLevels` 单一事实源）、`itsm-backend/handlers/service_request/service.go`（原 `srMaxApprovalChainLevels` 改为引用共享常量）。
+- **根因**：绑定校验只回答「这条链能不能用」，不回答「这条链能不能**被服务请求**用」；而层级能力约束只存在于提交路径。两处知识没有交汇点。
+- **修复**：① 层级上限提取为 `domain/servicerequest.MaxApprovalChainLevels`（中立层：绑定方向是 `service_request → service_catalog` 单向，共享常量必须落在两域之下）；② 绑定判定按链的**原始层级最大值**（`step.Level` 的最大值，不是步骤个数 —— 审批链允许层级不连续，只配 L1 与 L4 时步骤数 2 但跨度 4 级）与服务请求上限比较，超限即判为不可绑定；③ 绑定阶段给出可行动文案（说明层级上限并要求改用更浅的链），不在提交阶段才炸。change 域的链不受影响。
+- **回归用例**：`itsm-backend/handlers/service_catalog/approval_chain_binding_level_test.go::TestGetApprovalChainBinding_RejectsChainBeyondServiceRequestCapacity`（三层链绑定有效 + 四层链判为 `too_many_levels`）。RED 证据：修复前编译红（常量未定义）；反向验证把判定改为永假后精确转红（`too_many_levels` → `ok`），`cp` + `cmp` 逐字还原后全绿。
+- **未闭合**：租户激活链（未经目录绑定的那条）仍只能在提交阶段才发现超限 —— 租户级审批链没有「绑定」这个配置时机，需要在审批链**启用/激活**时校验，或在租户级配置面提示，属独立任务；审批链本身仍允许配置任意层级（这是对的：其他业务域支持更多层级）。

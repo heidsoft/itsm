@@ -100,7 +100,12 @@ var errApprovalChainUnavailable = errors.New("approval chain unavailable: resolv
 // srMaxApprovalChainLevels 是服务请求审批链支持的层级上限。
 // 状态机（SRStatusManagerApproved→ITApproved→SecurityApproved）、履约门禁与
 // 前端均按三级建模；超过必须拒绝提交而非截断，动态多级审批为独立重构项。
-const srMaxApprovalChainLevels = 3
+//
+// 值取自 domain/servicerequest.MaxApprovalChainLevels（单一事实源）：
+// service_catalog 域在**绑定**目录专属审批链时也要用同一上限判定可用性，
+// 绑定方向是 service_request → service_catalog 单向，共享常量必须落在
+// domain/ 这一中立层（K1.3 INV-09）。
+const srMaxApprovalChainLevels = domainServiceRequest.MaxApprovalChainLevels
 
 type workflowCommandCreator interface {
 	CreateWithWorkflowCommand(context.Context, *ServiceRequest, []*ServiceRequestApproval) (*ServiceRequest, error)

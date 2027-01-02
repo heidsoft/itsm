@@ -52,6 +52,16 @@ const (
 	ApprovalChainBindingWrongEntityType = "wrong_entity_type"
 	// ApprovalChainBindingCrossTenant 表示绑定的审批链属于其他租户。
 	ApprovalChainBindingCrossTenant = "cross_tenant"
+	// ApprovalChainBindingTooManyLevels 表示绑定的审批链层级超出服务请求的执行能力。
+	//
+	// 服务请求的状态机只建模到三级（manager→it→security），超限的链在员工
+	// 提交阶段才会 409 —— 那是「管理员配置成功、员工申请失败」的业务断点。
+	// 绑定是服务请求审批策略的第一优先级，绑定即承诺「这条链能被执行」，
+	// 因此在绑定时就判定为不可用（K1.3 INV-09）。
+	//
+	// 注意这是**服务请求域**的能力约束，不是全局多级审批限制：change 域
+	// 支持任意层级，不受影响。
+	ApprovalChainBindingTooManyLevels = "too_many_levels"
 )
 
 // ApprovalChainBinding 是目录专属审批链绑定的只读视图。
