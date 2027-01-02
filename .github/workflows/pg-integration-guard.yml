@@ -126,6 +126,8 @@ jobs:
       ITSM_SLA_VIOLATION_DSN: 'postgres://postgres:postgres@127.0.0.1:5432/itsm_init_test_sla_violation?sslmode=disable'
       # QA-0506：事件取消终态与 SLA 生命周期同事务收口守卫（真实 PG）。
       ITSM_INCIDENT_CANCEL_SLA_DSN: 'postgres://postgres:postgres@127.0.0.1:5432/itsm_init_test_incident_cancel?sslmode=disable'
+      # QA-0507：三域 SLA 违约同事务入箱 + Worker 消费守卫（真实 PG）。
+      ITSM_SLA_VIOLATION_NOTIFY_DSN: 'postgres://postgres:postgres@127.0.0.1:5432/itsm_init_test_sla_violation_notify?sslmode=disable'
     steps:
       - name: Checkout
         uses: actions/checkout@v7
@@ -186,7 +188,8 @@ jobs:
             itsm_init_test_v202_sr_sla \
             itsm_init_test_v19_catalog_approval \
             itsm_init_test_sla_violation \
-            itsm_init_test_incident_cancel; do
+            itsm_init_test_incident_cancel \
+            itsm_init_test_sla_violation_notify; do
             docker exec pg-integration-guard-pg psql -U postgres -d postgres \
               -c "CREATE DATABASE ${db};" >/dev/null
             docker exec pg-integration-guard-pg psql -U postgres -d "${db}" -Atc "SELECT 1;" >/dev/null
@@ -219,6 +222,21 @@ jobs:
           passed=$(grep -c -- '^--- PASS: TestIncidentCancel_Postgres' "$log" || true)
           if [ "$skips" -ne 0 ] || [ "$passed" -ne 4 ]; then
             echo "::error::事件取消 SLA 收口 PostgreSQL 守卫未完整执行（SKIP=${skips} PASS=${passed}，期望 PASS=4）"
+            exit 1
+          fi
+
+      - name: Run 3-domain SLA violation notify guards (QA-0507)
+        # 三域违约同事务入箱（工单/事件/问题）+ 重扫/并发不重复 + 入箱失败
+        # 整单回滚 + Worker 消费 incident/problem + 无效收件人可诊断。
+        working-directory: itsm-backend
+        run: |
+          set -euo pipefail
+          log=$(mktemp)
+          go test -count=1 -v -timeout 15m ./internal/services -run 'TestSLAViolationNotify_Postgres' | tee "$log"
+          skips=$(grep -c -- '--- SKIP:' "$log" || true)
+          passed=$(grep -c -- '^--- PASS: TestSLAViolationNotify_Postgres' "$log" || true)
+          if [ "$skips" -ne 0 ] || [ "$passed" -ne 4 ]; then
+            echo "::error::三域 SLA 违约通知 PostgreSQL 守卫未完整执行（SKIP=${skips} PASS=${passed}，期望 PASS=4）"
             exit 1
           fi
 

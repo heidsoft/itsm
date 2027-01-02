@@ -748,6 +748,23 @@ func (s *SLAMonitorService) createIncidentViolation(ctx context.Context, inc *en
 		return false, fmt.Errorf("create incident SLA violation: %w", err)
 	}
 
+	// QA-0507：违约落库与通知入箱必须同生同死（INV-02）。事件违约此前只落库
+	// 不通知（工单域同事务入箱，事件/问题域缺位，孤儿 ProcessSLAViolationAlerts
+	// 无生产调用方且收件人硬编码）。收件人按域内真实业务上下文解析（reporter +
+	// assignee），通知只在首插事务内产生，重扫/并发扫描天然不重复（INV-03/04）。
+	if s.notificationSvc != nil {
+		if err := s.enqueueAggregateSLABreachNotifyTx(ctx, tx, "incident", inc.ID, inc.TenantID,
+			uniquePositiveRecipients(inc.ReporterID, inc.AssigneeID),
+			fmt.Sprintf("【SLA违规】事件 #%s 的%s已违反SLA，超时 %.1f 分钟",
+				inc.IncidentNumber, slaViolationTypeName(violationType), exceededMinutes),
+			violationType); err != nil {
+			if rbErr := tx.Rollback(); rbErr != nil {
+				s.logger.Errorw("failed to rollback incident SLA violation tx after notify enqueue failure", "error", rbErr)
+			}
+			return false, err
+		}
+	}
+
 	if err := tx.Commit(); err != nil {
 		return false, fmt.Errorf("commit incident SLA violation: %w", err)
 	}
@@ -964,6 +981,21 @@ func (s *SLAMonitorService) createProblemViolation(ctx context.Context, pr *ent.
 		return false, fmt.Errorf("create problem SLA violation: %w", err)
 	}
 
+	// QA-0507：同 createIncidentViolation——违约落库与通知入箱同生同死（INV-02）。
+	// 收件人按域内真实业务上下文解析（创建人 + 受理人），不硬编码（INV-05）。
+	if s.notificationSvc != nil {
+		if err := s.enqueueAggregateSLABreachNotifyTx(ctx, tx, "problem", pr.ID, pr.TenantID,
+			uniquePositiveRecipients(pr.CreatedBy, pr.AssigneeID),
+			fmt.Sprintf("【SLA违规】问题 #%s 的%s已违反SLA，超时 %.1f 分钟",
+				pr.ProblemNumber, slaViolationTypeName(violationType), exceededMinutes),
+			violationType); err != nil {
+			if rbErr := tx.Rollback(); rbErr != nil {
+				s.logger.Errorw("failed to rollback problem SLA violation tx after notify enqueue failure", "error", rbErr)
+			}
+			return false, err
+		}
+	}
+
 	if err := tx.Commit(); err != nil {
 		return false, fmt.Errorf("commit problem SLA violation: %w", err)
 	}
@@ -971,6 +1003,44 @@ func (s *SLAMonitorService) createProblemViolation(ctx context.Context, pr *ent.
 	s.logger.Infow("Problem SLA violation created", "problem_id", pr.ID,
 		"violation_type", violationType, "exceeded_minutes", exceededMinutes)
 	return true, nil
+}
+
+// slaViolationTypeName 违约类型的中文展示名（与工单域通知文案口径一致）。
+func slaViolationTypeName(violationType string) string {
+	switch violationType {
+	case "response_time":
+		return "响应时间"
+	case "resolution_time":
+		return "解决时间"
+	}
+	return violationType
+}
+
+// enqueueAggregateSLABreachNotifyTx 把 incident/problem 域的 SLA 违约通知按资源型
+// 命令入箱（QA-0507）。复用既有 Transactional Outbox（enqueueResourceNotificationCommandTx，
+// 与变更/服务请求同一条 operational_commands 通道），不新增消息设施。
+//
+// occurrenceKey 不含超时分钟数——分钟数随扫描时刻漂移（time.Since(deadline)），
+// 进键会把同一次业务违约在重扫时变成新的通知任务（INV-03/INV-04）。通知只在
+// 违约行「首次插入成功」的事务内产生：违约行由 (tenant_id, ticket_type, ticket_id,
+// violation_type) WHERE is_resolved=false 的开放唯一行 1:1 标识一次业务违约事件，
+// 因此逻辑通知任务天然唯一；重复路径（存在即跳过 / 唯一冲突幂等跳过）不会入箱。
+// 收件人由调用方按域内真实业务上下文解析（INV-05），此处不做硬编码兜底；
+// 无有效收件人时告警留痕（可诊断）但不入箱，与工单域 len==0 语义一致。
+func (s *SLAMonitorService) enqueueAggregateSLABreachNotifyTx(ctx context.Context, tx *ent.Tx, resourceType string, resourceID, tenantID int, recipientIDs []int, content, violationType string) error {
+	if len(recipientIDs) == 0 {
+		s.logger.Warnw("SLA breach notification skipped: no valid recipients",
+			"resource_type", resourceType, "resource_id", resourceID,
+			"tenant_id", tenantID, "violation_type", violationType)
+		return nil
+	}
+	occurrenceKey := fmt.Sprintf("sla_breached:%s:%d:%s", resourceType, resourceID, violationType)
+	for _, recipientID := range recipientIDs {
+		if err := enqueueResourceNotificationCommandTx(ctx, tx, tenantID, resourceType, resourceID, recipientID, "sla_breached", "in_app", content, occurrenceKey); err != nil {
+			return fmt.Errorf("enqueue %s SLA breach notification: %w", resourceType, err)
+		}
+	}
+	return nil
 }
 
 // createViolation 创建SLA违规记录
