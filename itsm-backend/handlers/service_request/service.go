@@ -315,6 +315,26 @@ func (s *Service) markSLAFirstResponse(ctx context.Context, tenantID, requestID 
 	return nil
 }
 
+// settleTerminalSLA 收口不可逆终态（rejected / cancelled）的 SLA 权威态。
+//
+// 与 delivered 分支的 finalizeDeliveryFollowups 不同，驳回/取消不得推进履约作业
+// 任务，只做幂等的首次响应与解决时间补记；状态由 Store 按权威截止时间判定
+// met/breached，已 breached 的状态保持 breached，迟到终态不抹除违规事实。
+// 业务终态已经提交，收口失败不得回滚业务结论，但必须显式记录错误，禁止静默跳过。
+func (s *Service) settleTerminalSLA(ctx context.Context, tenantID, requestID, actorID int) {
+	var errs []error
+	if err := s.markSLAFirstResponse(ctx, tenantID, requestID); err != nil {
+		errs = append(errs, fmt.Errorf("sla first response: %w", err))
+	}
+	if err := s.markSLAResolved(ctx, tenantID, requestID); err != nil {
+		errs = append(errs, fmt.Errorf("sla resolved: %w", err))
+	}
+	if err := errors.Join(errs...); err != nil {
+		s.logger.Errorw("服务请求终态 SLA 收口失败",
+			"request_id", requestID, "tenant_id", tenantID, "actor_id", actorID, "error", err)
+	}
+}
+
 // markSLAResolved 记录解决时间；已 breached 的状态由 Store 保持 breached。
 func (s *Service) markSLAResolved(ctx context.Context, tenantID, requestID int) error {
 	store := s.serviceRequestSLAStore()
@@ -1142,8 +1162,13 @@ func (s *Service) ApplyApproval(ctx context.Context, id, tenantID, actorID int, 
 		return nil, nil, fmt.Errorf("提交审批事务失败: %w", err)
 	}
 
-	// 审批动作本身就是对该请求的首次人工响应。
-	s.markSLAFirstResponse(ctx, tenantID, id)
+	// 审批动作本身就是对该请求的首次人工响应；驳回是不可逆终态，须同步收口
+	// SLA 权威态，避免业务单据与流程已结束而 sla_states 仍 active / resolved_at 为空。
+	if action == "reject" {
+		s.settleTerminalSLA(ctx, tenantID, id, actorID)
+	} else {
+		s.markSLAFirstResponse(ctx, tenantID, id)
+	}
 
 	return s.Get(ctx, id, tenantID)
 }
@@ -1751,6 +1776,9 @@ func (s *Service) UpdateStatusWithRoles(ctx context.Context, id, tenantID, actor
 	switch status {
 	case SRStatusCancelled:
 		s.cancelApprovalFollowUps(ctx, tenantID, actorID, id)
+		// 取消与驳回同属不可逆终态：审批行与流程实例收口后，SLA 权威态也必须
+		// 一并收口，不得继续停留在 active 计时或误报超时。
+		s.settleTerminalSLA(ctx, tenantID, id, actorID)
 	case SRStatusProvisioning:
 		s.markSLAFirstResponse(ctx, tenantID, id)
 	case SRStatusDelivered:
